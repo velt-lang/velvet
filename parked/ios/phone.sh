@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # parked/ios/phone.sh <program> <folder> <identifier> <icon.png> [go [seconds]]: a program built for aarch64-apple-ios onto the one iPhone or iPad that
 # is connected to this Mac ($ONLY: iPhone or iPad, when one of each is), signed with the Apple account that its user has put into Xcode.
+# `go 0` installs and starts nothing: whoever holds the device opens it by its icon. (The end of a start from here ends the app.)
 # $NAME: what the app is called under its icon (Hello when not said).
 #
 # Without `go` everything is made that needs neither account nor phone, and it ends there. With `go`, which is the user's to say:
@@ -86,6 +87,7 @@ echo "signed"
 xcrun devicectl device install app --device "$device" "$app" >"$private/install.txt" 2>&1 ||
   { echo "phone: the phone didn't take it:"; errors "$private/install.txt"; exit 1; }
 echo "installed"
+[ "$seconds" != 0 ] || { echo "not started, as asked"; exit 0; }
 # (With a free account the phone's user first says that they trust their own certificate: Settings > General > VPN & Device Management.)
 xcrun devicectl device process launch --device "$device" --terminate-existing --console "$id" >"$private/run.txt" 2>"$private/launch.txt" &
 run=$!

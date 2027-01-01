@@ -33,7 +33,15 @@ quiet() {
 }
 # A camera in the glass is played where the system can, so that there is an edge. (It looks again when the display changes: hence the pixels a point.)
 camera=$("$adb" shell cmd overlay list | tr -d '\r' | sed -n 's/^\[.\] \(.*cutout\.emulation.*\)/\1/p' | head -1)
-[ -z "$camera" ] || "$adb" shell "cmd overlay enable --user 0 $camera; wm density 320; wm density reset"
+# (On a fresh device the overlay comes some seconds after the word: waited for until the display itself has a cutout.)
+if [ -n "$camera" ]; then
+  "$adb" shell "cmd overlay enable --user 0 $camera; wm density 320; wm density reset"
+  until=$((SECONDS + ${DEADLINE:-40}))
+  until "$adb" shell dumpsys display | tr -d '\r' | grep -qE 'DisplayCutout\{insets=Rect\([0-9, -]*[1-9]'; do
+    [ $SECONDS -lt $until ] || { echo "FAIL the played camera doesn't come"; failed=1; break; }
+    sleep 0.3
+  done
+fi
 "$adb" shell "am force-stop $app; settings put system accelerometer_rotation 0; settings put system user_rotation 0" >/dev/null
 step "begins once, with its size" 'begin.*focus 1.*size 3[0-9.]* x [78]|begin.*size 3[0-9.]* x [78].*focus 1' -- am start -n $main
 step "a finger, where it goes down and where it is lifted" 'finger 0: 1 at 1.*finger 0: 3 at 2' -- input swipe 300 600 600 1200 300
@@ -77,6 +85,8 @@ if "$adb" shell ime list -s | grep -q velvet.keyboard; then
   step "and counted in code points" 'typed 0 bytes in place of 0 to 3: 0 in all' -- "$(keys commit --es text 😀); $(keys points --ei a 2)"
   step "no password any more" 'keyboard: a field, password false, learns true' -- input keyevent KEYCODE_P
   step "back takes the keyboard first" 'keyboard 0' 'back' -- input keyevent BACK
+  step "a tap on what is typed into brings it again" 'keyboard [1-9]' -- input tap 300 600
+  step "and back takes it once more" 'keyboard 0' 'back' -- input keyevent BACK
 else
   echo "     (without keyboard/: typing and the keyboard's height are not tried)"
   step "a finger away from the middle" 'finger 0: 3' -- "input keyevent KEYCODE_K; input tap 300 600"
