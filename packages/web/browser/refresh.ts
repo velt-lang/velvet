@@ -3,7 +3,7 @@
 import type { AsyncState } from "./data";
 
 /** Every load of what the page shows, or has begun. */
-export const live = new Set<AsyncState<any>>();
+export const live = new Set<AsyncState<unknown>>();
 /** What the texts of all keys begin with that `key` covers, by whole parts; a text alone is the list of it. */
 const begins = (key: string): string => `${(/^\[.*\]$/s.test(key) ? key : JSON.stringify([key])).slice(0, -1)},`;
 
