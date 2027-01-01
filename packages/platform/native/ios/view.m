@@ -171,6 +171,9 @@
   if (n) [self next:vui_host_fingers(self.number, some, n, mods)];
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+  // The person is at the app. Its sound, which is not this package's, hears it so (packages/sound, native/ios/session.m): what
+  // headphones pulled out silenced sounds again.
+  [NSNotificationCenter.defaultCenter postNotificationName:@"velvet.person.back" object:nil];
   [self fingers:touches what:VUI_TOUCH_BEGIN event:event];
 }
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
