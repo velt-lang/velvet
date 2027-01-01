@@ -12,6 +12,7 @@ COMMON = "app window input ghost test pads wishes ime edit clipboard choose hear
 ANDROID = {
     "files": (["native/posix/file.c"], []),
     "media": (["native/linux/decode.c"], []),
+    "sound": (["native/android/device.c", "native/linux/thread.c", "native/linux/file.c"], ["aaudio", "m"]),
     "gpu": (["native/android/vulkan.c", "native/phone/handle.c"], ["android", "mediandk", "dl", "m"]),
     "text": ([f"native/linux/{n}.c" for n in ("faces", "shape", "raster", "colour", "marks")] + ["native/android/fonts.c", "native/android/libs.c"], ["android", "dl", "m"]),
     "platform": (
