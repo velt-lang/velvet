@@ -203,6 +203,12 @@ void vui_host_fault(const char *line);
 // own way. After a fault of the app's that `vui_host_fault` wrote down; on any thread. It doesn't come back.
 void vui_host_failed(void);
 
+// The app's sound is not this package's, and Android's view says three words of packages/sound's `sound.h` itself, as weak ones, so
+// that an app without sound links and runs: `vsnd_rest(why, on)` while the system wants silence (the app is behind another, a call
+// or another app has the sound, headphones were pulled out), and `vsnd_wanted()` with `vsnd_wanted_by(tell)`: only while the app
+// has an output does the view ask the system for the sound. Nothing of it passes through `phone/host.c`.
+// On iOS the sound hears the system itself, and the view only tells a finger on the app, by the notification `velvet.person.back`.
+
 // What `vui_window_surface` gives on a phone: one that stays while the surfaces come and go. Its `surface` is the one there is, NULL:
 // none; `number` is another with each. packages/gpu, which draws on it, has this struct too, sets `going` and `of`, and makes its own
 // part anew when `number` is another. `going(of)` is called before a surface goes, and when

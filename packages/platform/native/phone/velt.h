@@ -10,6 +10,7 @@
 //     velvet_hear         what the system told goes to the app's windows
 //     velt_run_ready      every task of this thread that is ready runs, and the app's handlers and its pictures in them
 //     velvet_settle       the end of the turn
+//     velt_run_ready      after velvet_settle gave 1: again, for as long as it says 0, so that the program hears of its app's end
 //   velt_end            once velvet_settle has given 1, or vui_host_end came; or never, as the system ends the process without a word
 //
 // Nothing else goes from C into the app. There is no call for a finger, a picture or a size: each is an event in the queue that
