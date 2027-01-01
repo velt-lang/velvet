@@ -1,9 +1,20 @@
 // Signals and computed values. `followed` false: plain fields, for a program that shows everything once.
 
 import { found, Place, wanted } from "../place";
-import { Work } from "../tables";
+import { Given } from "../tables";
 import { isFlat, isList, Item, Typed } from "../typed";
-import { changed, dropped, follow, handed, owning, UNREAD, upToDate, working } from "./graph";
+import {
+  changed,
+  dropped,
+  follow,
+  handed,
+  given,
+  inPlace,
+  owning,
+  UNREAD,
+  upToDate,
+  work,
+} from "./graph";
 
 /** A value to be shown and changed. A signal is one, and so is what a component gets for `model`. */
 export interface Model<T> {
@@ -61,23 +72,20 @@ export class Signal<T> implements Model<T> {
   }
 }
 
-/** The result, apart from `Computed`: the graph's function holds it, and nothing holds the graph. */
-class Result<T> extends Work {
-  readonly #make: () => T;
+/**
+ * The result, apart from `Computed`: the graph's function holds it, and nothing holds the graph. What makes it is with the graph alone, and goes
+ * when that ends the value: it may well hold the object that holds the `Computed`.
+ */
+class Result<T> {
   #value: T | undefined = undefined;
   #ready: bool = false;
   #failed: Error | null = null;
-
-  constructor(make: () => T) {
-    super();
-    this.#make = make;
-  }
 
   get ready(): bool {
     return this.#ready;
   }
 
-  /** What `make` gave, or threw. */
+  /** What was made, or what was thrown instead. */
   get value(): T {
     if (this.#failed !== null) {
       throw this.#failed;
@@ -85,10 +93,11 @@ class Result<T> extends Work {
     return this.#value as T;
   }
 
-  override again(): bool {
+  /** Says whether it differs from before. */
+  again(make: () => T): bool {
     let next: T | undefined = undefined;
     try {
-      next = this.#make();
+      next = make();
     } catch (e) {
       this.#failed = e instanceof Error ? e : new Error(`${e}`);
       this.#ready = true;
@@ -101,6 +110,19 @@ class Result<T> extends Work {
     this.#ready = true;
     return differs;
   }
+}
+
+/** What the graph runs for `result`. */
+function workOut<T>(result: Result<T>, make: () => T, before: Given | null): bool {
+  const hook = inPlace();
+  if (hook === null) {
+    return result.again(make);
+  }
+  const asks = hook.begin(before);
+  // (`again` throws nothing.)
+  const differs = result.again(make);
+  hook.end(asks);
+  return differs;
 }
 
 /** Held by a `Computed` that has no owner: tells the graph when that goes. */
@@ -127,24 +149,34 @@ export class Computed<T> {
   readonly #place: i64;
   /** Null when it has an owner. */
   readonly #hold: Hold | null;
+  /** Of one that isn't followed, until it is made. */
+  #make: (() => T) | null = null;
 
   /** `followed` false: made at the first read, once. */
   constructor(make: () => T, followed: bool = true) {
-    const result = new Result<T>(make);
+    const result = new Result<T>();
     this.#result = result;
-    this.#place = followed ? working(result) : PLAIN;
-    this.#hold = followed && !owning() ? new Hold(this.#place) : null;
+    if (followed) {
+      const before = given();
+      this.#place = work(() => workOut<T>(result, make, before));
+      this.#hold = owning() ? null : new Hold(this.#place);
+    } else {
+      this.#place = PLAIN;
+      this.#hold = null;
+      this.#make = make;
+    }
   }
 
   get value(): T {
     const result = this.#result;
-    if (this.#place === PLAIN) {
-      if (!result.ready) {
-        const _ = result.again();
-      }
-      return result.value;
+    let lasts = true;
+    if (this.#place !== PLAIN) {
+      lasts = upToDate(this.#place);
+    } else if (this.#make !== null) {
+      const make = this.#make;
+      this.#make = null;
+      const _ = result.again(make);
     }
-    const lasts = upToDate(this.#place);
     if (!result.ready) {
       throw new Error(
         lasts
@@ -153,7 +185,7 @@ export class Computed<T> {
       );
     }
     const value = result.value;
-    if (!isFlat<T>()) {
+    if (!isFlat<T>() && this.#place !== PLAIN) {
       handed(value, null);
     }
     return value;
