@@ -98,9 +98,14 @@ test("without first values it has no fields, and takes an input that is checked 
   const it = taker();
   const bare = useForm({ rules, send: it.take }, context);
   assert.throws(() => bare.field("title"), /no `first` values/);
-  await bare.form.onSubmit({ preventDefault() {} });
-  assert.match(bare.error.message, /no `first` values/);
-  assert.equal(it.calls, 0);
+  // (Sending never throws: without fields and without an input nothing is sent, as a button alone does, and who takes it says whether that will do.)
+  it.fails = new Error("A book, please.");
+  const alone = bare.form.onSubmit({ preventDefault() {} });
+  it.open();
+  it.fails = null;
+  await alone;
+  assert.deepEqual([it.calls, it.last, bare.pending, bare.error.message], [1, undefined, false, "A book, please."]);
+  it.calls = 0;
   await bare.send({ title: " ", year: 1, lent: false, tags: [] });
   assert.deepEqual([it.calls, bare.issue("title")], [0, "A book has a title."]);
   const sent = bare.send({ title: "Emma", year: 1, lent: false, tags: [] });

@@ -97,13 +97,10 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     tried.value = true;
     if (pending.value) return;
     if (input === undefined && typed.value.length) return;
-    if (input === undefined && !values.value) {
-      error.value = new Error(NO_FIELDS);
-      return;
-    }
     const at = round;
-    const sent = input === undefined ? all() : input;
-    const wrong = check(sent as Values);
+    // (A page has no types when it runs: without fields and without an input it may be a button alone, which sends nothing, and whoever takes it says whether that will do.)
+    const sent = input === undefined ? values.value : input;
+    const wrong = sent ? check(sent as Values) : [];
     if (wrong.length) {
       told.value = input === undefined ? [] : wrong;
       return;

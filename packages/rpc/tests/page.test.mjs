@@ -6,7 +6,10 @@ import { test } from "node:test";
 
 const { buildSync } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
 const entry = new URL("../browser/lib.ts", import.meta.url).pathname;
-const alias = { "velvet/core/wire": new URL("../../core/browser/wire.ts", import.meta.url).pathname };
+const alias = {
+  "velvet/core/wire": new URL("../../core/browser/wire.ts", import.meta.url).pathname,
+  "velvet/use": new URL("../../use/browser/lib.ts", import.meta.url).pathname,
+};
 const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, alias, write: false, format: "esm", target: "es2022" });
 const { serverFn, serverForm, ServerFnError, InputError, OutOfDate, Unreachable, useForm } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`
@@ -114,50 +117,63 @@ test("what can't be written isn't sent", async () => {
 const context = { signal: (value) => ({ value }) };
 const input = (kind, issues) => `{"e":{"kind":"${kind}","says":"x","code":"","issues":${JSON.stringify(issues)}}}`;
 
-test("a form has the line's address and its fields, and after sending the answer", async () => {
-  const adding = useForm(add, context);
+const FIRST = { title: "", year: 2027 };
+
+test("a form is the form of velvet/use over the line: its address, its fields, and after sending the answer", async () => {
+  const adding = useForm(add, context, { first: FIRST });
   assert.deepEqual([adding.form.action, adding.form.method], ["/rpc/books/add", "post"]);
-  assert.deepEqual(adding.field("title"), { name: "title", value: "", "aria-invalid": false });
-  assert.deepEqual([adding.issue("title"), adding.error, adding.pending, adding.result], [null, null, false, undefined]);
+  const title = adding.field("title");
+  assert.deepEqual([title.name, title.model.value, title["aria-invalid"], adding.model("year").value], ["title", "", false, 2027]);
+  assert.deepEqual([adding.tried, adding.error, adding.pending, adding.result], [false, null, false, undefined]);
+  title.model.value = "Emma";
   answers(200, '{"v":{"id":7,"title":"Emma"}}');
-  await adding.send({ title: "Emma" });
+  await adding.send();
+  assert.equal(sent.body, '{"v":{"title":"Emma","year":2027}}');
   assert.deepEqual([adding.result, adding.error, adding.pending], [{ id: 7, title: "Emma" }, null, false]);
 });
 
-test("a form says what is wrong beside its field and of the whole, and never rejects", async () => {
-  const adding = useForm(add, context);
+test("a form says what the server found wrong beside its field and of the whole, and never rejects", async () => {
+  const adding = useForm(add, context, { first: FIRST });
   answers(400, input("input", [{ field: "title", says: "A book has a title." }]));
-  await adding.send({ title: "" });
-  assert.deepEqual([adding.issue("title"), adding.issue("year"), adding.error], ["A book has a title.", null, null]);
+  await adding.send();
+  assert.deepEqual([adding.shown("title"), adding.shown("year"), adding.error], ["A book has a title.", null, null]);
   assert.equal(adding.field("title")["aria-invalid"], true);
   answers(400, input("input", [{ field: "", says: "Nothing of it was kept." }]));
-  await adding.send({ title: "" });
-  assert.deepEqual([adding.issue("title"), adding.error.message], [null, "Nothing of it was kept."]);
+  await adding.send();
+  assert.deepEqual([adding.shown("title"), adding.error.message], [null, "Nothing of it was kept."]);
   answers(409, '{"e":{"kind":"","says":"We have this one already.","code":"taken","issues":[]}}');
-  await adding.send({ title: "Kindred" });
+  await adding.send();
   assert.deepEqual([adding.error.constructor, adding.error.code, adding.pending], [ServerFnError, "taken", false]);
   globalThis.fetch = async () => {
     throw new TypeError("Failed to fetch");
   };
-  await adding.send({ title: "Emma" });
+  await adding.send();
   assert.equal(adding.error.constructor, Unreachable);
-  answers(200, '{"v":{"id":7}}');
-  await adding.send({ title: "Emma" });
-  assert.deepEqual([adding.error, adding.result], [null, { id: 7 }]);
 });
 
-test("a form is sent once while one is under way", async () => {
-  const adding = useForm(add, context);
+test("a form sends nothing that its rules find wrong, and once while one is under way", async () => {
   let [calls, open] = [0, () => {}];
   globalThis.fetch = async () => {
     calls += 1;
     await new Promise((done) => (open = done));
     return new Response('{"v":1}', { headers: { "x-velvet-rpc": "1" } });
   };
-  const first = adding.send({});
-  await adding.send({});
+  const rules = (book, issues) => book.title === "" && issues.wrong("title", "Said by the page.");
+  const adding = useForm(add, context, { first: FIRST, rules });
+  await adding.send();
+  assert.deepEqual([calls, adding.shown("title")], [0, "Said by the page."]);
+  adding.model("title").value = "Emma";
+  const first = adding.send();
+  await adding.send();
   assert.deepEqual([calls, adding.pending, adding.result], [1, true, undefined]);
   open();
   await first;
   assert.deepEqual([calls, adding.pending, adding.result], [1, false, 1]);
+});
+
+test("a form that is a button alone takes nothing", async () => {
+  const leaving = useForm(add, context);
+  answers(200, "{}");
+  await leaving.send();
+  assert.deepEqual([sent.body, leaving.error, leaving.pending], ["{}", null, false]);
 });
