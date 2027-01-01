@@ -21,7 +21,8 @@ started by `velt run` ([below](#the-scripts-afterwards)).
 | `velt pack web`, a server that writes its pages | `.tar.gz` for Linux | Linux | the shelf, on a bare Ubuntu 22.04, walked through from a browser | the page's own script: needs a coming Velt |
 | `velt pack android --variant …` | `.apk` to try | any; tried on Linux | Google's tools take the file, with a made-up library in it | with a real library, in an emulator, on a phone: needs a coming Velt, and the host's `classes.dex` |
 | `velt pack android`, for the store | nothing: it says so | | | the bundle |
-| `velt pack ios` | nothing: it says so | | `--plan`, and its files by tests | all of it |
+| `velt pack ios --simulator` | the `.app`, signed for nobody | a Mac with Xcode | its parts by tests, with made-up programs and tools | on a Mac: needs a coming Velt |
+| `velt pack ios` | `.ipa`, and the `.app` too where it isn't the store's | a Mac with Xcode | the same, and with made-up profiles | on a Mac, on a device; the store |
 
 `--plan` works for each of them on any machine. A file that holds a
 private key stops all of them.
@@ -458,6 +459,83 @@ refuses it even when it is named.
   command that makes it written beside it.
 - The store gets the bundle. An `.apk` for other stores would be an
   option later.
+
+## iPhone and iPad, the next part
+
+**Agreed; the order of work below says what is there.** Like the Mac's
+part it runs on a Mac, here with Xcode. `--plan` works anywhere.
+
+### What it makes
+
+| | `--simulator` | `--variant staging` | the store |
+|---|---|---|---|
+| For | the simulator on this Mac | the devices that a profile names | App Store Connect |
+| File | `Hello.app` | `Hello.app`, `Hello-0.1.0-staging.ipa` | `Hello-0.1.0.ipa` |
+| Signed by | nobody (ad hoc) | `--identity name --profile file` | the same, by a certificate and a profile for the store |
+
+`--simulator` is a word of its own, as the simulator is no copy of the
+app but another system to build for. An `.ipa` is a zip file with
+`Payload/Hello.app` in it. The pack sends nothing: Apple's Transporter or
+`altool` does that.
+
+**It asks no account, registers no device and makes no certificate.**
+Xcode makes a profile for one id when something with that id is built for
+a device. A command of ours that does this with an empty app is a later
+part, and says first what it will make in the account.
+
+### The steps
+
+1. The plan is whole, and Xcode has the system's kit.
+2. The profile is read before anything is built. It is for this id, it
+   hasn't ended, it is for devices or for the store as asked, and it
+   allows each right that the plan asks for. The keychain has exactly one
+   certificate that it names, and that one signs, whatever others have
+   the same name. No team, device or person is in any sentence.
+3. The icon becomes a full square of 1024 pixels. One that can be seen
+   through is laid on `launch.background`; without that it is refused, as
+   a phone shows black there. `actool` makes its pictures of it, and of
+   the first frame's colour and picture.
+4. `velt build --release` for the device or the simulator. The program is
+   read: for Apple's chips and for the right one of the two systems, from
+   no newer iOS than the plan promises, and bound to nothing but what
+   Apple gives every app.
+5. The folder: the program beside its files, `assets/` and
+   `package-assets/` among them, so that `velvet/files` finds both where
+   it looks first. The `Info.plist` gets what the build alone knows, and
+   what `actool` wants in it.
+6. `codesign`, with the rights that the plan asks for and no others that the
+   profile would allow. Then the app is read again: signing may write into
+   the program and add its list, and change nothing else.
+
+### How others do it, for iPhones
+
+- [Flutter](https://docs.flutter.dev/deployment/ios): `flutter build ipa`
+  makes Xcode's archive and an `.ipa`, `--export-method` says what for, and
+  Transporter or `altool` sends it. **We take** one file, sent by Apple's
+  own tool. **Otherwise:** there is no Xcode project in an app's folder, and who
+  signs is always said and never picked by itself.
+- [.NET MAUI](https://learn.microsoft.com/en-us/dotnet/maui/ios/deployment/publish-cli)
+  names a key and a profile, and the profile decides what the app is for.
+  **We take** those two words. **Otherwise:** a profile of the other kind
+  is refused, and a PC doesn't build by way of a Mac on the network.
+- [Tauri](https://v2.tauri.app/distribute/app-store/) writes an Xcode
+  project and builds that. **Not taken:** it has to be kept in step.
+
+### Order of work
+
+1. **Written, never run on a Mac.** The simulator's and a device's app: each
+   program of Apple's is started by a list of words, and made-up ones
+   stand in their place in the tests.
+2. On a Mac, compared file by file with an app that was put together by hand;
+   then started in the simulator and on a device.
+3. The `.ipa`: taken apart again it must still be signed rightly, and
+   install.
+4. The command that gets a profile.
+5. The store. Apple asks for
+   [the kit of iOS 26](https://developer.apple.com/news/upcoming-requirements/)
+   or a later one there. And `ios.icons`, for the dark and tinted.
+
+The build for both systems needs a coming Velt.
 
 ## How others do it
 

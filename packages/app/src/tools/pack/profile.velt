@@ -1,0 +1,117 @@
+// app (internal): Apple's leave to start an app on a device: the profile that whoever signs hands over. It is read before anything is
+// built, and each way in which it doesn't go with the app has its sentence. No name, team or device of it is in any of them. What it may say:
+// https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles.
+
+import { Plist, plistFile, plistOf, plistText } from "./plist";
+
+const [APPLICATION, TEAM, DEBUGGED]: string[] = [
+  "application-identifier",
+  "com.apple.developer.team-identifier",
+  "get-task-allow",
+];
+
+/** What a profile says. */
+export class Profile {
+  /** Whose app it is for: a prefix, a point, and the app's id or a beginning of it with `*` behind. */
+  application: string = "";
+  /** When it ends, as 2027-01-08T12:00:00Z. */
+  ends: string = "";
+  /** A debugger may look at the app: for a try, and never for the store. */
+  debugged: bool = false;
+  /** It names the devices it is for, or is for all of its owner's. Apple's store takes one that does neither. */
+  devices: bool = false;
+  /** Who may sign, each a certificate in letters of 64 without blanks. */
+  readonly certificates: string[] = [];
+  /** All that it allows. */
+  rights: Plist = new Plist("dict");
+}
+
+const packed = (text: string): string => text
+  .split("")
+  .filter((one) => one.trim() !== "")
+  .join("");
+
+/** The profile whose own text is `text`, out of its signature already. Throws when it is none. */
+export function profileOf(text: string): Profile {
+  const all = plistOf(text);
+  const rights = all.at("Entitlements");
+  const application = rights?.textAt(APPLICATION) ?? "";
+  const ends = all.at("ExpirationDate");
+  if (rights === null || !application.includes(".") || ends === null || ends.kind !== "date") {
+    throw new Error("app: that is no provisioning profile of an iPhone's app");
+  }
+  const profile = new Profile();
+  [profile.application, profile.ends, profile.rights] = [application, ends.text, rights];
+  profile.debugged = rights.isSet(DEBUGGED);
+  profile.devices =
+    (all.at("ProvisionedDevices")?.values.length ?? 0) > 0 || all.isSet("ProvisionsAllDevices");
+  for (const one of all.at("DeveloperCertificates")?.values ?? []) {
+    profile.certificates.push(packed(one.text));
+  }
+  return profile;
+}
+
+/** What the app is that a profile is to go with. `rights`: the entitlements that the plan asks for; `now`: as `Profile.ends`. */
+export type Signed = { id: string; store: bool; rights: Plist; now: string };
+
+/** Why `profile` doesn't go with `app`; "" when it does. */
+export function unfitProfile(profile: Profile, app: Signed): string {
+  const allowed = profile.application.slice((profile.application.indexOf(".") as i64) + 1);
+  const fits = allowed.endsWith("*") ? app.id.startsWith(allowed.slice(0, -1)) : allowed === app.id;
+  if (!fits) {
+    return `The provisioning profile is for ${allowed}, and the app is ${app.id}.`;
+  }
+  // (Both in one form, the largest part first: so the later one is the larger text.)
+  if (profile.ends.slice(0, 19) <= app.now.slice(0, 19)) {
+    return `The provisioning profile ended on ${profile.ends.slice(0, 10)}. Get a new one from Apple.`;
+  }
+  if (app.store && (profile.debugged || profile.devices)) {
+    return "The provisioning profile is for devices and not for the store.";
+  }
+  if (!app.store && !profile.devices) {
+    return "The provisioning profile is the store's: no device starts an app with it. A try needs one that names its devices.";
+  }
+  const missing = app.rights.names.filter((name) => profile.rights.at(name) === null);
+  return missing.length === 0
+    ? ""
+    : `The provisioning profile doesn't allow ${missing.join(", ")}, which the app asks for.`;
+}
+
+/** The entitlements that the app `id` is signed with: who it is, by its profile, and what its plan asks for. Nothing else that the profile would allow. */
+export function signedRights(profile: Profile, id: string, asked: Plist): string {
+  const prefix = profile.application.slice(0, profile.application.indexOf("."));
+  const team = profile.rights.textAt(TEAM) ?? prefix;
+  const lines = [
+    `<key>${APPLICATION}</key><string>${prefix}.${id}</string>`,
+    `<key>${TEAM}</key><string>${team}</string>`,
+    `<key>${DEBUGGED}</key><${profile.debugged}/>`,
+    ...asked.names.map((name, i) => `<key>${name}</key>${plistText(asked.values[i])}`),
+  ];
+  return plistFile(lines);
+}
+
+const [BEGIN, END, SUM]: string[] = [
+  "-----BEGIN CERTIFICATE-----",
+  "-----END CERTIFICATE-----",
+  "SHA-1 hash:",
+];
+
+/**
+ * By which sum `codesign` finds the one certificate that `profile` names and the keychain has. `said`: the keychain's certificates, each with its
+ * sum before it, as `security find-certificate -a -Z -p` prints them; `identity`: a sum, or "" when they were looked for by a name.
+ */
+export function signerOf(said: string, identity: string, profile: Profile): string | null {
+  const sums: string[] = [];
+  for (const part of said.split(END)) {
+    const begins = part.indexOf(BEGIN) as i64;
+    const sum = part.split("\n").find((line) => line.startsWith(SUM))?.slice(SUM.length).trim();
+    if (begins >= 0 && sum !== undefined) {
+      const certificate = packed(part.slice((begins + (BEGIN.length as i64)) as f64));
+      const asked = identity === "" || identity.toUpperCase() === sum.toUpperCase();
+      if (asked && profile.certificates.includes(certificate) && !sums.includes(sum)) {
+        sums.push(sum);
+      }
+    }
+  }
+  return sums.length === 1 ? sums[0] : null;
+}
