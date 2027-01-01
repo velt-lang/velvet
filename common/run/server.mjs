@@ -18,7 +18,7 @@ export async function startServer(program) {
     if (failed !== undefined) p.write(`<div id="app">the server failed: ${failed.replace(/</g, "&lt;")}</div>`);
     if (part !== undefined) p.write(part);
     if (said !== undefined) p.said.push(...said);
-    if (open !== undefined) p.open = new Set(open);
+    for (const key of open ?? []) p.open.add(key);
     if (end) {
       p.ended = true;
       p.done();
