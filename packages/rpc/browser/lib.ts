@@ -4,6 +4,7 @@ import { ask } from "./ask";
 
 export { InputError, OutOfDate, ServerFnError, Unreachable } from "./errors";
 export type { Issue } from "./errors";
+export { useForm } from "./form";
 
 export interface CallOptions {
   signal?: AbortSignal;
