@@ -11,11 +11,14 @@ export class Part {
   readonly kind: "fixed" | "one" | "rest";
   readonly text: string;
   readonly next: Part | null;
+  /** What is fixed as an address has it, with its "/": encoded once, as it never changes. "" for a param. */
+  readonly written: string;
 
   constructor(kind: "fixed" | "one" | "rest", text: string, next: Part | null) {
     this.kind = kind;
     this.text = text;
     this.next = next;
+    this.written = kind === "fixed" ? `/${encodeURIComponent(text)}` : "";
   }
 }
 
@@ -141,7 +144,7 @@ export class Form {
     for (let p = this.first; p !== null; p = p.next) {
       const { kind, text } = p;
       if (kind === "fixed") {
-        path += `/${encodeURIComponent(text)}`;
+        path += p.written;
       } else {
         // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
         const value: any = params?.[text];
