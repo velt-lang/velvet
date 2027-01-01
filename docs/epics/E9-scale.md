@@ -1,0 +1,182 @@
+# E9: scaling: the person's text size, zoom, and fit for games (a plan)
+
+**Folder:** `packages/native` (where a style's numbers become layout's, and `Scale`), one word of `velvet/platform`, and the kit's controls
+where they name a fixed height. **Status:** a plan; nothing is built. **Beside:** [looks that adapt](E9-adapt.md), which reads the room that is
+left after all of this.
+
+**Goal:** three things that are kept apart, and none of them stretches an ordinary app by the size of its screen: a larger screen shows more,
+not bigger.
+
+1. **The person's text size.** Every app follows the size of text set in the phone or computer, by itself and while it runs.
+2. **Zoom.** One number makes an app, or a part of it, larger or smaller, as Ctrl + does in a browser: `<Scale zoom={1.25}>`.
+3. **Fit**, for games. `<Scale fit={{ width: 1280, height: 720 }}>` draws a menu or a game's display for one size, on any screen.
+
+**Done when:** the gallery at text size 1, 1.3 and 2 has its pictures and cuts no text; a zoomed part is pressed, scrolled, typed in and read
+by a screen reader at the right places; a menu drawn for 1280 by 720 fits a phone held either way; and an app that uses none of it costs what
+it costs today.
+
+## The order
+
+| | What | Who sets it | What it changes |
+|---|---|---|---|
+| 1 | the screen's scale | the system | pixels for each point; as today, and nothing here touches it |
+| 2 | the person's text size | the person, in the system | the size of text, and what stands beside text; a point stays a point |
+| 3 | zoom, and fit (a zoom that is worked out) | the app | how much of the window a point of that part takes: everything in it |
+| 4 | adapt | the app, once | looks at the room that is left: `narrow` is the window's width divided by the zoom of the whole app |
+
+## 1. The person's text size
+
+### Where the system tells it
+
+One word in `packages/platform/native/vui.h`, for all systems at once, shaped as `vui_dark` is:
+
+```c
+// How many times larger than usual the user wants text: 1 as a rule, and 1 where the system has no such setting or doesn't say.
+// Each open window is told of a change (VUI_TEXT_SIZE).
+double vui_text_size(void);
+VUI_TEXT_SIZE = …,  // x: as `vui_text_size` now
+// Tests: as if the user had set it so; 0: as it really is.
+void vui_test_text_size(double times);
+```
+
+Second name, if `size` reads as points: `vui_text_scale`, `VUI_TEXT_SCALE`. It is one number, the factor at the size of running text; the curve
+below is ours and the same on every system, as we draw the text ourselves.
+
+| System | Read | Told of a change | Range |
+|---|---|---|---|
+| iOS | `preferredContentSizeCategory`, as a number: `UIFontMetrics` of the body style, `scaledValue(for: 17) / 17` | `UIContentSizeCategory.didChangeNotification` | about 0.8 to 3.1 |
+| Android | `Configuration.fontScale` | `onConfigurationChanged` (the activity keeps `fontScale` for itself) | 0.85 to 2 |
+| Windows | `UISettings.TextScaleFactor` | `TextScaleFactorChanged` | 1 to 2.25 |
+| Linux | the settings portal, `org.gnome.desktop.interface` `text-scaling-factor` (where `portal.c` reads the colours today) | its `SettingChanged` | 0.5 to 3; without a portal: 1 |
+| macOS | 1. Apple's pages name no text size for all apps that another app may read: the one in Accessibility is for Apple's own apps | none | 1 |
+| A page | the browser does it: see below | | |
+
+Android's pages say `fontScale` is for information only since 14, because their own views no longer use one factor. We take it as the person's
+wish and apply our own curve, which does the same thing theirs does.
+
+### The curve
+
+A function from size to size, not one factor, as Android (since 14), Windows and Apple have it: running text grows in full, large text grows
+less, and the order of sizes is kept.
+
+```
+sized(s, f) = s × (1 + (f − 1) × w(s))      w(s) = 1 up to 20 points, falling evenly to 0.5 at 40, and 0.5 from there
+```
+
+At 2: 14 becomes 28, 20 becomes 40, 28 becomes 50.4, 40 becomes 60. Below 1 it is the same function. WCAG 1.4.4 asks that text can be
+made twice as large without loss; it is met for all text up to 20 points, and what is larger is large text already. A line height given as a
+multiple follows by itself; one given in points goes through the curve with its text's size, so the proportion is kept.
+
+### What grows, and how a `Style` says it
+
+Nothing is said at an element. It goes by the field, in the one place where a style's numbers become layout's:
+
+| Grows as its text (`sized`) | Grows beside it: by `sized(s, f) / s` of the element's own font size | Never |
+|---|---|---|
+| `fontSize`, a `lineHeight` in points, `letterSpacing` | `minHeight`, `minWidth`, `padding…`, `gap`, `margin…`, a symbol's size (`<Icon>`, a check, a caret's arrow) | `width`, `height`, `maxWidth`, lines and borders, radii, shadows, pictures, offsets, everything in a canvas or a 3D view |
+
+So a row is higher at 2 because its text and its room are, and a column that was written as 320 wide stays 320 and shows fewer words to a
+line. A `height` written as a number doesn't grow: the kit's controls say `minHeight` where they say `height` today (`t.unit * 8`), which is
+this plan's only change to them, and a stage in tests names every element whose text is cut at 2.
+
+The other way, which we don't propose: native grows `fontSize` only, and the kit's provider makes a theme with larger `unit` and `space`. It is
+less code in native, but an app's own rows, written without the theme, stay too low.
+
+### The highest size
+
+- At a text or any element, in its `Style`: `textSizeMost: 1.5` (second name: `mostTextSize`). It is inherited, and the lowest wins.
+- At a part of an app: `<Scale textMost={1.5}>` (second name: `<TextSize most={1.5}>`, a component of its own).
+- The whole can't be switched off in passing: there is no word for "off", only `textMost={1.0}` written around the app, where a reader of the
+  code, devtools and the accessibility check of E10 all see it. The kit uses it for nothing by default.
+
+### A page for a browser
+
+The browser does it, and we build nothing that reads a factor. The kit's sizes are written as `rem`, a sixteenth each: 14 points is
+`0.875rem`, and so are the fields of the middle column above; those of the right column stay `px`. Then the browser's own text size and
+its zoom both work, as WCAG asks. A page that draws in a canvas (`packages/platform/src/web`) answers `vui_text_size` with the root's font
+size divided by 16.
+
+## 2. Zoom
+
+`<Scale zoom={1.25}>…</Scale>`: inside it a point means 1.25 of the window's points. It is **not** a picture made larger: every length of a
+style in it (text, room, widths, lines, radii, shadows) is multiplied where it becomes layout's, which is the same place and the same one
+multiplication as for the text size. So:
+
+- layout, wrapping, scrolling, the caret, text input's place for the system's keyboard and candidates, and the accessibility tree's frames
+  are right with no work of their own: they are all in the window's points already;
+- text is shaped and drawn at its real size, with its own hinting and its own glyphs, never stretched;
+- what a component is **told** is in its own points again: the pointer's place in an event, a measured size, a scroll offset, a `Custom`'s
+  box are divided by the zoom on the way in, so a slider or a canvas written for 1 is right at 2. (`scale` in a style stays what it is: the
+  painter's, for motion.)
+- nested zooms multiply; the person's text size is applied first and is not undone by a zoom below 1;
+- what is opened over the page (a menu, a dialog, a tooltip, a toast) has the zoom, and the highest text size, of the element that opened it;
+- a `Scale` around the whole app divides the window's width for `narrow`; a `Scale` around a part doesn't change `narrow`, which is the
+  window's.
+
+**Keys** are something an app turns on, never there by themselves: `const zoom = useZoomKeys()` (second name: `zoomKeys()`) gives a signal
+that Ctrl or Cmd with +, - and 0 change in steps of 0.1 from 0.5 to 3, to be written into `<Scale zoom={zoom.value}>` and kept by the app where
+it keeps its settings.
+
+## 3. Fit, for games
+
+`<Scale fit={{ width: 1280, height: 720 }}>` is a zoom that is worked out from the room the element gets: the largest at which 1280 by 720 is
+wholly seen. Which side counts when the shape differs, in the fewest words:
+
+| Written | Meaning | Unity, Godot |
+|---|---|---|
+| `fit={{ width: 1280, height: 720 }}` | nothing is cut, no bars: the side with room to spare gets more points, and the layout fills them | expand |
+| `… side: "width"` or `"height"` | that side always counts; the other shows more or less | match 0 or 1; keep width, keep height |
+| `… bars: true` | exactly this shape, in the middle, the rest is the ground behind it | keep |
+
+No mode stretches the two sides differently. On a phone the room is what the system doesn't cover (the notch, the home bar): `Scale` is
+given that room as any element is, and the game's picture behind it goes to the edges. The person's text size still holds inside a fit; a
+game that has drawn its menu to the point says `textMost` there, in writing.
+
+## Cost
+
+- An app with text size 1 and no `Scale` does one comparison where a style becomes layout's and no multiplication; no element gets a field,
+  nothing is allocated. Native's cost rows and `packages/heapcount` are run before and after each step and must be the same, and no picture of
+  the desktop changes (its golden images are the proof).
+- A change of the text size or of a zoom lays out the part once, as a change of theme does. Glyphs are kept by size, as today.
+- One number more in the stage; a `Scale` is one element.
+
+## How others do it
+
+From their documentation, not their source.
+
+| Who | What they do | We |
+|---|---|---|
+| [Flutter](https://api.flutter.dev/flutter/painting/TextScaler-class.html) | `TextScaler`: a function from size to size, from the system; [`withClampedTextScaling`](https://api.flutter.dev/flutter/widgets/MediaQuery/withClampedTextScaling.html) bounds it for a part | take both: the curve as a function, the bound at a part |
+| [Android](https://developer.android.com/about/versions/14/features#non-linear-font-scaling) | `sp` for text; to 200 % since 14, large text grows less; never `sp` for room, as sizes no longer add up | take the curve's idea; otherwise: room grows too, by the field |
+| [Compose](https://developer.android.com/reference/kotlin/androidx/compose/ui/unit/Density) | `Density` (`density` and `fontScale`) is provided down the tree, and a part may be given another | take: zoom is a part's own meaning of a point, at layout, not a picture |
+| [Apple](https://developer.apple.com/documentation/uikit/scaling-fonts-automatically) | Dynamic Type: a table of sizes for each text style; [`ScaledMetric`](https://developer.apple.com/documentation/swiftui/scaledmetric) lets a length grow with a text style; [`dynamicTypeSize`](https://developer.apple.com/documentation/swiftui/view/dynamictypesize(_:)) bounds a part | take: lengths beside text grow with that text; otherwise: without a word at each |
+| [React Native](https://reactnative.dev/docs/text#maxfontsizemultiplier) | `maxFontSizeMultiplier` at a text; `allowFontScaling={false}` switches off | take the first; not an easy "off" |
+| [.NET MAUI](https://learn.microsoft.com/dotnet/maui/user-interface/fonts#automatically-scale-fonts) | `FontAutoScalingEnabled`, true by default, at each control | take the default |
+| [Windows](https://learn.microsoft.com/uwp/api/windows.ui.viewmanagement.uisettings.textscalefactor) | `TextScaleFactor`, 1 to 2.25; larger text is scaled less | read it; one curve of ours for all systems |
+| [Unity](https://docs.unity3d.com/Packages/com.unity.ugui@2.0/manual/script-CanvasScaler.html) | Canvas Scaler: a reference size, and match width or height, expand or shrink | take the reference size; three words, expand by default, no shrink (it cuts) |
+| [Godot](https://docs.godotengine.org/en/stable/tutorials/rendering/multiple_resolutions.html) | a base size with keep, keep width, keep height, expand; a content scale factor on top, for the player | take: fit and zoom are two things that multiply |
+| [CSS](https://developer.mozilla.org/en-US/docs/Web/CSS/zoom) | `zoom` changes layout, `transform: scale` doesn't; `rem` follows the person's size | take the split: `Scale` is layout's, a style's `scale` the painter's |
+| [WCAG 1.4.4](https://www.w3.org/WAI/WCAG22/Understanding/resize-text.html) | text can be made 200 % without loss of content | the test at 2 |
+
+## Steps
+
+Each a pull request of its own. Linux is run here; what the other systems need is written with each step and named as not run until their
+sessions have.
+
+| Step | What | Shows |
+|---|---|---|
+| 1 | The header's word and its test word on every system (Linux reads the portal; the others answer 1 until their sessions build theirs), the event, the stage's number | a test: the platform tells a change, the window hears it |
+| 2 | The curve, and the fields that grow; `textSizeMost`; the kit's `height` to `minHeight` | the gallery at 1, 1.3 and 2 in pictures; at 1 every old picture and cost unchanged; no text cut at 2 |
+| 3 | `<Scale zoom>`: lengths, then what a component is told; what is opened over the page | one page at 1 and inside a zoom of 2 on a stage twice as large: the same picture; presses, scrolling, caret and heard frames at their places |
+| 4 | `textMost` at a part; the keys | |
+| 5 | `<Scale fit>` with `side` and `bars`; a phone's covered room | a menu for 1280 by 720 on `PhoneStage` tall and wide, and on a desktop |
+| 6 | Windows, iOS, Android: their reading of the setting, by their sessions | each system's own change, seen in a running app |
+| 7 | A page: the kit's sizes as `rem` | with the web target, when it takes the kit |
+
+## Open, for the coordinator
+
+1. The header's name: `vui_text_size` or `vui_text_scale`.
+2. Room grows by the field (proposed), or only through the theme.
+3. `textMost` on `Scale`, or a component of its own.
+4. Where the number lives for components: beside `touch` and `narrow` in the window's small value (then its owner adds the field), or in
+   the stage alone, read by nobody but native. Proposed: the stage alone, as no look should ask for it.
