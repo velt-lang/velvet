@@ -16,6 +16,9 @@ grep -q "^fn#" "$out" && [ "$(tail -n 1 "$out")" = "}" ] || { echo "app-needs: $
 # What an `any` can be has a function `_Ganyget_<its type>`. No toasts are in hello, and of what opens (dialogs, menus, popovers, tooltips) one type: that
 # was so before there was a core.
 types() { grep -aoE "^fn#[0-9]+ [a-z ]*_Ganyget_[^ (]*$1[^ (]*" "$out" | sed 's/.*_Ganyget_[0-9]*//; s/_[0-9a-f][0-9a-f]/ /g' | cut -c1-90 | sort -u; }
+if grep -q "^fn#.*anyConstructor" "$out"; then
+  echo "apps/hello has a list of every class there is: something asks an \`any\` for its \`constructor\`"; exit 1
+fi
 toasts=$(types toasts); opens=$(types defaultOpen)
 if [ -z "$toasts" ] && [ "$(grep -c . <<< "$opens")" -le 1 ]; then echo "apps/hello has no code of components it doesn't use"; rm "$out"; exit; fi
 echo "apps/hello has code for types of components that it doesn't use (the head of scripts/app-needs.sh says why that may be):"; echo "$toasts"; echo "$opens"; exit 1
