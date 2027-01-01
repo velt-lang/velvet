@@ -53,6 +53,7 @@ import type {
 import type { Attributes, Plain } from "./global";
 import type { SvgTags } from "./svg";
 
+export type { Aria, Role, Said } from "./aria";
 export type {
   UiDialog,
   UiElement,
