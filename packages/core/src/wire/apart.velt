@@ -1,8 +1,7 @@
 // wire (internal): can what stands at one place be told apart when it is read? Who reads has the JSON and the type, and looks at the word of JSON and, of an object, at
 // its fields, no further in. What that look can't tell apart doesn't compile: else a value would be read as another of the types, without a word.
 
-import { Model, Type } from "velt/generate";
-import type { Output } from "velt/generate";
+import { InstanceRequest, Model, Output, Type } from "velt/generate";
 import { flat, hidden, kindOf, leftOut } from "./kinds";
 
 /** Reports an error for the union `t`, naming two of its types. */
@@ -23,29 +22,47 @@ export function checkApart(model: Model, t: Type, out: Output): void {
   }
 }
 
-/** Reports an error for a `Set`'s things or a `Map`'s keys that can't be read yet. */
-export function checkKey(model: Model, id: i64, out: Output): void {
-  if (holdsBig(model, id, new Set<i64>())) {
-    out.error(
-      `a \`bigint\` in a Set, or in a Map's keys, is not supported yet: a list does, or its digits as a text`,
-      -1,
-    );
+/** The generator of `keysKnown<T>()`, which compiles only when what a stranger may send has in its Sets, and in the keys of its Maps, only what can be read there yet. */
+export function keysKnown(request: InstanceRequest, out: Output): void {
+  const { model, args } = request;
+  const all = new Set<i64>();
+  reached(model, args[0], all);
+  for (const id of all) {
+    const t = model.type(id);
+    const kind = kindOf(t);
+    if (kind === "set" || kind === "map") {
+      const inside = new Set<i64>();
+      reached(model, t.args[0], inside);
+      const not = [...inside].map((i) => model.type(i)).find((k) => notYet(k));
+      if (not !== undefined) {
+        out.error(
+          `\`${not.display}\` in a Set, or in a Map's keys, is not supported yet in what a server reads: a list does`,
+          -1,
+        );
+        return;
+      }
+    }
   }
 }
 
-function holdsBig(model: Model, id: i64, seen: Set<i64>): bool {
-  if (seen.has(id)) {
-    return false;
+function notYet(t: Type): bool {
+  return t.kind === "tuple" || t.kind === "struct" || kindOf(t) === "big";
+}
+
+/** All the types that `id` holds, and itself. */
+function reached(model: Model, id: i64, all: Set<i64>): void {
+  if (all.has(id)) {
+    return;
   }
-  seen.add(id);
+  all.add(id);
   const t = model.type(id);
-  return kindOf(t) === "big" ||
-    t.args.some((a) => holdsBig(model, a, seen)) ||
-    t.arms.some((a) => holdsBig(model, a, seen)) ||
-    t.fields.some((f) => holdsBig(model, f.type, seen));
+  for (const a of [...t.args, ...t.arms, ...t.fields.map((f) => f.type)]) {
+    reached(model, a, all);
+  }
 }
 
-/** What a thing of the type is in JSON: "text", "number", "bool", "list", "object"; a given one has its source behind it. "": it can't be written at all. */
+/** What a thing of the type is in JSON: "text", "number", "bool", "list", "object"; a given one has its source behind it, and "code" is a text that stands for
+ * something else, bytes say, and could be any. "": it can't be written at all. */
 function words(model: Model, t: Type): string[] {
   switch (kindOf(t)) {
     case "nothing":
@@ -71,8 +88,10 @@ function words(model: Model, t: Type): string[] {
     case "option":
     case "union":
       return [];
-    default:
+    case "text":
       return ["text"];
+    default:
+      return ["code"];
   }
 }
 
@@ -84,7 +103,8 @@ function given(source: string): string {
 
 /** Could one and the same JSON be both? */
 function meet(a: string, b: string): bool {
-  return a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `);
+  const coded = (x: string, y: string): bool => x === "code" && y.startsWith("text");
+  return a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `) || coded(a, b) || coded(b, a);
 }
 
 function apart(model: Model, a: Type, b: Type): bool {
@@ -96,9 +116,9 @@ function apart(model: Model, a: Type, b: Type): bool {
   if (one === "object" && other === "object") {
     return objectsApart(model, a, b);
   }
-  // One given text before any text, one given number before any: whoever reads looks for the given ones first. (Of two that are given alike either is right.)
-  const isGiven = (k: string): bool => k === "literal" || k === "enum";
-  return isGiven(one) !== isGiven(other);
+  // A given text beside any text, a given number beside any: it is the same which of them it is read as. Beside bytes it isn't: "none" is base64, too.
+  const given = [one, other].filter((k) => k === "literal" || k === "enum").length;
+  return given === 2 || (given === 1 && !these.includes("code") && !those.includes("code"));
 }
 
 /**
