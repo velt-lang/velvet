@@ -75,6 +75,17 @@ test("what the function named is asked for anew before the caller goes on", asyn
   assert.equal(globalThis.refreshed.length, 2);
 });
 
+// (The same two answers, and the same rule, as network.test.velt has for a program: a server of another day may still write a key as a list.)
+test("of the keys only texts are taken, and only out of a list", async () => {
+  globalThis.refreshed = [];
+  answers(200, '{"v":1,"k":["books",["book",2],null,7]}');
+  await all();
+  assert.deepEqual(globalThis.refreshed, [["books"]]);
+  answers(200, '{"v":1,"k":"books"}');
+  await all();
+  assert.equal(globalThis.refreshed.length, 1);
+});
+
 test("nothing is asked for anew without keys, after an error, or for a value's own field of that name", async () => {
   globalThis.refreshed = [];
   for (const text of ["{}", '{"v":"books"}', '{"v":{"k":["books"]}}', '{"v":"\\"k\\":[1]"}']) {

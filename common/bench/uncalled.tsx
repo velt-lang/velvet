@@ -12,8 +12,10 @@ const books = {
     if (shelf.includes(book.title)) {
       throw new Refused("We have this one already.");
     }
+    // (Changed first, as a server has it: whoever asks anew at once sees the new shelf.)
+    const number = shelf.push(book.title);
     refreshLoads(["books"]);
-    return shelf.push(book.title);
+    return number;
   },
 };
 
