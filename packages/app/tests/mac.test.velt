@@ -1,0 +1,264 @@
+// app: a packed app on a Mac: what its program is asked, its icon file, what is in its bundle and what is refused. And that laying
+// an app out anew takes nothing away but what was laid out before. (By hand, once: a program that lld linked for a Mac was read
+// right, and two other programs knew the icon file.)
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { utf8Encode } from "velt/encoding";
+import { afterAll, describe, expect, it } from "velt/test";
+import { PackedFile } from "../src/command";
+import { heldInIcns, icnsOf } from "../src/tools/pack/icns";
+import { bundleOf, macBundle, macFolder, MacParts } from "../src/tools/pack/mac";
+import { askedOfMac, unfitForMac } from "../src/tools/pack/macho";
+import { Place } from "../src/tools/pack/paths-inside";
+import { pictureOf, pngOf } from "../src/tools/pack/png";
+import { realMachine } from "../src/tools/pack/real-machine";
+import { Entry } from "../src/tools/pack/tar";
+import { macProgramOf } from "./made-mac";
+import { pictureOfSide } from "./made-windows";
+
+describe("a Mac's program", () => {
+  it(
+    "says the oldest macOS it starts on, in the newer and the older way, and every library it loads",
+    () => {
+      const asked = askedOfMac(macProgramOf(["/usr/lib/libz.1.dylib"], "12.3"));
+      expect(`${asked.minimum} ${asked.libraries.join()}`).toBe(
+        "12.3 /usr/lib/libSystem.B.dylib,/usr/lib/libz.1.dylib",
+      );
+      expect(askedOfMac(macProgramOf([], "10.15", { older: true })).minimum).toBe("10.15");
+    },
+  );
+
+  it("is none for another processor, another system, no program at all, or one cut off", () => {
+    const none = "that is no program for Macs with Apple's chips";
+    const whole = macProgramOf([], "11.0");
+    for (const bytes of [
+      utf8Encode("\x7fELF".padEnd(60, "x")),
+      whole.slice(0, 20),
+      macProgramOf([], "11.0", { processor: 0x01000007 }),
+      macProgramOf([], "11.0", { kind: 6 }),
+    ]) {
+      expect(() => askedOfMac(bytes)).toThrow(none);
+    }
+    expect(() => askedOfMac(macProgramOf([], "17.0", { platform: 2 }))).toThrow(
+      "that is no program for macOS",
+    );
+    expect(() => askedOfMac(whole.slice(0, 60))).toThrow("the program ends inside one of its");
+    const ring = [...whole];
+    ring[36] = 0;
+    expect(() => askedOfMac(ring)).toThrow("ends inside one of its tables");
+  });
+
+  it("doesn't fit when it needs a newer macOS, tells no age, or loads what macOS hasn't", () => {
+    const all = (minimum: string, libraries: string[]): string => unfitForMac(
+      { minimum, libraries },
+      11,
+      "one",
+    ).join("|");
+    expect(
+      all("11.0", ["/usr/lib/a.dylib", "/System/Library/Frameworks/Metal.framework/Metal"]),
+    ).toBe("");
+    expect(all("10.15", [])).toBe("");
+    expect(all("12.0", ["@rpath/b.dylib"])).toBe(
+      "one needs macOS 12.0, more than 11|one needs @rpath/b.dylib, which macOS does not have",
+    );
+    expect(all("", [])).toBe("one needs macOS of no age it tells, more than 11");
+  });
+});
+
+/** The colours of a part without a PNG, as the system takes its runs apart. */
+function unpacked(bytes: u8[]): u8[] {
+  const all: u8[] = [];
+  let at: i64 = 4;
+  while (at < (bytes.length as i64)) {
+    const says = bytes[at] as i64;
+    if (says < 128) {
+      all.push(...bytes.slice((at + 1) as f64, (at + 2 + says) as f64));
+      at += says + 2;
+    } else {
+      for (let i: i64 = 0; i < says - 125; i += 1) {
+        all.push(bytes[at + 1]);
+      }
+      at += 2;
+    }
+  }
+  return all;
+}
+
+describe("a Mac's icon file", () => {
+  it("has the picture in the ten sizes under their names, each as large as it should be", () => {
+    // (A picture with runs and without: each row in another colour, each pixel otherwise solid.)
+    const pixels: u8[] = [];
+    for (let i: i64 = 0; i < 512 * 512; i += 1) {
+      pixels.push(
+        (i / 512 / 2 % 256) as u8,
+        (i % 512 / 2) as u8,
+        90,
+        i % 512 < 400 ? 255 : 128,
+      );
+    }
+    const file = icnsOf(pngOf({ width: 512, height: 512, pixels }));
+    const held = heldInIcns(file);
+    expect(held.map(([name]) => name).join()).toBe(
+      "ic04,ic05,ic07,ic08,ic09,ic10,ic11,ic12,ic13,ic14",
+    );
+    let at: i64 = 8;
+    const sides: string[] = [];
+    const parts: u8[][] = [];
+    for (const [_, size] of held) {
+      const bytes = file.slice((at + 8) as f64, (at + 8 + size) as f64);
+      parts.push(bytes);
+      sides.push(bytes[0] === 65 ? `${unpacked(bytes).length}` : `${pictureOf(bytes).width}`);
+      at += 8 + size;
+    }
+    // (16 x 16 x 4 and 32 x 32 x 4 bytes, then the PNGs' sides.)
+    expect(sides.join()).toBe("1024,4096,128,256,512,1024,32,64,256,512");
+    // The one in plain colours is the same picture as the PNG of its size: how solid, red, green, blue.
+    const [plain, png] = [unpacked(parts[1]), pictureOf(parts[6]).pixels];
+    const same = png.every(
+      (byte, i) => byte === plain[1024 * ((i % 4 + 1) % 4) + Math.floor(i / 4)],
+    );
+    expect(same).toBe(true);
+  });
+
+  it("isn't made of a small picture or one that is no square, and a broken one is told", () => {
+    expect(() => icnsOf(pictureOfSide(256))).toThrow(
+      "the icon has 256 x 256 pixels: a square of at least 512 is wanted, and 1024 is best",
+    );
+    expect(() => icnsOf(pictureOfSide(512, 600))).toThrow("512 x 600");
+    const file = icnsOf(pictureOfSide(512));
+    expect(() => heldInIcns(file.slice(0, -1))).toThrow("that is no icon file of a Mac");
+    expect(() => heldInIcns([...file, 0])).toThrow("that is no icon file");
+    // (A part that says it is one byte longer, so that the last one ends past the file.)
+    const longer = [...file];
+    longer[15] = longer[15] + 1;
+    expect(() => heldInIcns(longer)).toThrow("that is no icon file");
+    expect(() => heldInIcns([])).toThrow("that is no icon file");
+  });
+});
+
+const FILES: PackedFile[] = [
+  { path: "packed.txt", text: "no" },
+  { path: "Contents/Info.plist", text: "<plist/>" },
+  { path: "Contents/Resources/velvet-variant", text: "store\n" },
+];
+const PLACES: Place[] = [{ kind: "your own folder", path: "/Users/someone" }];
+const ICON = pictureOfSide(512);
+const parts = (program: u8[], files: PackedFile[] = FILES): MacParts => ({
+  name: "hello",
+  title: "Hello: There",
+  program,
+  icon: ICON,
+  files,
+  assets: [{ path: "deep/a.txt", starts: false, bytes: [97] }],
+  licences: "MIT\n",
+});
+
+describe("the app of a packed app on a Mac", () => {
+  it(
+    "has its program, which alone may be started, its Info.plist, icon, licences, files and the name of its copy",
+    () => {
+      const made = macBundle(parts(macProgramOf([], "11.0")), PLACES);
+      expect(made.wrong.join()).toBe("");
+      expect(
+        made.entries
+          .map((one) => `${one.path.slice(17)}${one.starts ? "*" : ""}`)
+          .toSorted()
+          .join(),
+      ).toBe(
+        "Contents/Info.plist,Contents/MacOS/hello*,Contents/Resources/LICENCES.txt,Contents/Resources/assets/deep/a.txt," +
+          "Contents/Resources/icon.icns,Contents/Resources/velvet-variant",
+      );
+      expect(made.entries.every((one) => one.path.startsWith("Hello- There.app/"))).toBe(true);
+      expect([macFolder("Hello: There", "1.0"), bundleOf(".x")].join()).toBe(
+        "Hello- There-1.0-macos-arm64,-x.app",
+      );
+    },
+  );
+
+  it(
+    "is none with a folder of the machine in it, without what the plan writes, or with a program or icon that won't do",
+    () => {
+      const wrong = (of: MacParts): string => {
+        const made = macBundle(of, PLACES);
+        expect(made.entries.length).toBe(0);
+        return made.wrong.join("|");
+      };
+      expect(wrong(parts(macProgramOf([], "11.0", { text: "at /Users/someone/one.velt" })))).toBe(
+        "Contents/MacOS/hello names your own folder of this machine. A build path remains.",
+      );
+      expect(wrong(parts(macProgramOf([], "13.0"), FILES.slice(0, 2)))).toBe(
+        "the plan wrote no Contents/Resources/velvet-variant: nothing is packed|hello needs macOS 13.0, more than 11",
+      );
+      expect(wrong({ ...parts(utf8Encode("no")), icon: [] })).toBe(
+        "hello: that is no program for Macs with Apple's chips|the picture is no PNG",
+      );
+    },
+  );
+});
+
+describe("the real machine", () => {
+  const root = `${tmpdir().replaceAll("\\", "/")}/velvet-lay-${pid()}`;
+  const machine = realMachine("linux", root, []);
+  afterAll(() => {
+    rmSync(root, { recursive: true });
+  });
+
+  it(
+    "lays an app out anew, and doesn't follow a link of the old one: what that leads to stays",
+    () => {
+      // (On a Mac alone in truth, and by programs that Windows hasn't.)
+      if (platform() === "win32") {
+        return;
+      }
+      mkdirSync(`${root}/Applications`, { recursive: true });
+      writeFileSync(`${root}/Applications/precious`, "stay");
+      const stage = `${root}/stage`;
+      const first: Entry[] = [{ path: "A.app/old", starts: false, bytes: utf8Encode("old") }];
+      expect(machine.lay(stage, first)).toBe("");
+      expect(machine.link(`${stage}/Applications`, `${root}/Applications`)).toBe("");
+      expect(readlinkSync(`${stage}/Applications`)).toBe(`${root}/Applications`);
+      const second: Entry[] = [
+        { path: "A.app/Contents/run", starts: true, bytes: [1] },
+        { path: "A.app/Contents/b", starts: false, bytes: [2] },
+      ];
+      expect(machine.lay(stage, second)).toBe("");
+      expect([existsSync(`${stage}/A.app/old`), existsSync(`${stage}/Applications`)].join()).toBe(
+        "false,false",
+      );
+      expect(readFileSync(`${root}/Applications/precious`)).toBe("stay");
+      const rights = (path: string): i64 => (statSync(`${stage}/${path}`).mode as i64) & 0o777;
+      expect(
+        [rights("A.app/Contents/run"), rights("A.app/Contents/b"), rights("A.app")].join(),
+      ).toBe([0o755, 0o644, 0o755].join());
+    },
+  );
+
+  it(
+    "starts a program by its words alone, and says what it said when it fails, or that there is none",
+    () => {
+      if (platform() === "win32") {
+        return;
+      }
+      expect(machine.run(["true", "$(false)"])).toBe("");
+      expect(machine.run(["false"])).toBe("exit 1");
+      expect(machine.run(["ls", `${root}/no; echo`])).toContain("no; echo");
+      expect(machine.run(["velvet-no-such-program"]) !== "").toBe(true);
+    },
+  );
+
+  it("writes a file whole, its folders made, and says why it can't", () => {
+    expect(machine.write(`${root}/a/b/c`, [104, 105])).toBe("");
+    expect(readFileSync(`${root}/a/b/c`)).toBe("hi");
+    expect(existsSync(`${root}/a/b/c.new`)).toBe(false);
+    expect(machine.write(`${root}/a/b/c/d`, [1]) !== "").toBe(true);
+  });
+});

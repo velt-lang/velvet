@@ -5,11 +5,13 @@ import { gunzip } from "velt/compress";
 import { describe, expect, it } from "velt/test";
 import { Disk } from "../src/project";
 import { Tree } from "../src/tools/pack/assets";
-import { Done, Machine, packing, projectOf } from "../src/tools/pack/packing";
+import { Done, Machine } from "../src/tools/pack/machine";
+import { packing, projectOf } from "../src/tools/pack/packing";
 import { heldInGz } from "../src/tools/pack/tar";
 import { heldInZip } from "../src/tools/pack/zip";
 import { saidBy } from "../src/tools/pack/pe";
 import { program } from "./made-program";
+import { macProgramOf } from "./made-mac";
 import { pictureOfSide, windowsProgramOf } from "./made-windows";
 
 const APP = "/work/ws/apps/hello";
@@ -40,6 +42,7 @@ const FITS = program(["libc.so.6"], [["GLIBC_2.34"]]);
 class Log {
   readonly built: string[] = [];
   readonly written: string[] = [];
+  readonly ran: string[] = [];
   bytes: u8[] = [];
 }
 
@@ -74,6 +77,20 @@ function machine(
     write: (path, bytes) => {
       log.written.push(path);
       log.bytes = bytes;
+      return "";
+    },
+    lay: (folder, entries) => {
+      log.ran.push(
+        `lay ${folder}: ${entries.map((one) => `${one.path}${one.starts ? "*" : ""}`).join()}`,
+      );
+      return "";
+    },
+    link: (path, to) => {
+      log.ran.push(`link ${path} -> ${to}`);
+      return "";
+    },
+    run: (words) => {
+      log.ran.push(words.join(" "));
       return "";
     },
     places: [{ kind: "the project's folder", path: "/work/ws/" }],
@@ -188,6 +205,81 @@ describe("velt pack on Windows", () => {
   });
 });
 
+describe("velt pack on a Mac", () => {
+  const work = `${APP}/target/mac/store/work`;
+  const on = (log: Log, program: u8[] = macProgramOf([], "11.0")): Machine => {
+    const all = machine(log, FILES, "mac");
+    const bytes = all.bytes;
+    all.bytes = (path) =>
+      path === `${work}/stripped`
+        ? program
+        : path.endsWith("/icon.png") ? pictureOfSide(512) : bytes(path);
+    return all;
+  };
+
+  it(
+    "strips the program, lays the app out, signs it for no one, and makes an image that it checks",
+    () => {
+      const log = new Log();
+      expect(said(packing([], on(log)))).toBe(
+        "0\nMade target/mac/store/Hello-0.1.0-macos-arm64.dmg",
+      );
+      expect(log.built.join()).toBe(`${APP} -> ${work}/hello`);
+      const app = `${work}/stage/Hello.app`;
+      expect(log.ran.join("\n")).toBe(
+        [
+          `strip -x -o ${work}/stripped ${work}/hello`,
+          `lay ${work}/stage: Hello.app/Contents/Info.plist,Hello.app/Contents/Resources/velvet-variant,Hello.app/Contents/Resources/icon.icns,` +
+            "Hello.app/Contents/MacOS/hello*,Hello.app/Contents/Resources/LICENCES.txt,Hello.app/Contents/Resources/assets/a.txt," +
+            "Hello.app/Contents/Resources/assets/deep/b.txt",
+          `link ${work}/stage/Applications -> /Applications`,
+          `plutil -lint -s ${app}/Contents/Info.plist`,
+          `codesign --force -s - ${app}`,
+          `codesign --verify --deep --strict ${app}`,
+          `hdiutil create -quiet -ov -volname Hello -srcfolder ${work}/stage -format UDZO ${work}/image.dmg`,
+          `hdiutil verify -quiet ${work}/image.dmg`,
+          `mv -f ${work}/image.dmg ${APP}/target/mac/store/Hello-0.1.0-macos-arm64.dmg`,
+        ].join("\n"),
+      );
+    },
+  );
+
+  it("signs for whom it is told, as Apple's notarization wants it", () => {
+    const log = new Log();
+    expect(packing(["--identity", "Developer ID: One"], on(log)).code).toBe(0);
+    expect(log.ran.filter((one) => one.startsWith("codesign --force")).join()).toBe(
+      `codesign --force -s Developer ID: One --options runtime --timestamp ${work}/stage/Hello.app`,
+    );
+  });
+
+  it("stops at the step that fails, says which, and moves no image into its place", () => {
+    for (const step of ["strip", "plutil", "codesign", "hdiutil", "mv"]) {
+      const log = new Log();
+      const all = on(log);
+      const run = all.run;
+      all.run = (words) => words[0] === step ? "it has no wish to" : run(words);
+      const done = packing([], all);
+      expect(done.code).toBe(1);
+      expect(said(done)).toContain("it has no wish to");
+      expect(said(done)).toContain("No package made.");
+      expect(log.ran.some((one) => one.startsWith("mv"))).toBe(false);
+    }
+  });
+
+  it(
+    "stops before anything is laid out for a program that a Mac of the promised age can't start",
+    () => {
+      const log = new Log();
+      expect(
+        said(packing([], on(log, macProgramOf(["/opt/homebrew/lib/libz.dylib"], "14.2")))),
+      ).toBe(
+        "1\nhello needs macOS 14.2, more than 11\nhello needs /opt/homebrew/lib/libz.dylib, which macOS does not have\nNo package made.",
+      );
+      expect(log.ran.length).toBe(1);
+    },
+  );
+});
+
 describe("velt pack stops", () => {
   it("at a wrong word with 2, before anything is read", () => {
     const done = packing(["andriod"], machine(new Log(), {}));
@@ -202,8 +294,8 @@ describe("velt pack stops", () => {
 
   it("for a system that isn't packed yet, and for Linux on another system", () => {
     const log = new Log();
-    expect(said(packing(["mac"], machine(log)))).toBe(
-      "1\nPacking for mac is not available yet. No package made.",
+    expect(said(packing(["web"], machine(log)))).toBe(
+      "1\nPacking for web is not available yet. No package made.",
     );
     expect(said(packing(["linux"], machine(log, FILES, "mac")))).toBe(
       "1\nPacking for linux is done on linux: its program is built there. Use velt pack linux --plan to inspect the plan here.",
@@ -242,7 +334,7 @@ describe("velt pack stops", () => {
     const full = machine(new Log());
     full.write = (path, bytes) => "the disk is full";
     expect(said(packing([], full))).toBe(
-      "1\nCannot write target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz: the disk is full. No package made.",
+      "1\nCannot write target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz: the disk is full.\nNo package made.",
     );
   });
 

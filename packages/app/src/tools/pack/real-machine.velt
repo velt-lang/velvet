@@ -1,0 +1,97 @@
+// app (internal): the machine that the command packs on: how files are written and laid out, how `velt build` and a system's own programs
+// are started. Each word goes by itself and through no shell, so that no name in an app is ever a command.
+
+import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "velt/fs";
+import { execSync } from "velt/process/child";
+import { Machine } from "./machine";
+import { Place } from "./paths-inside";
+import { realBytes, realDisk, realTree } from "./real-disk";
+import { Entry } from "./tar";
+
+const folderOf = (path: string): string => path.slice(0, path.lastIndexOf("/"));
+
+/** What `work` throws, as a text; "" when it went well. */
+function tried(work: () => void): string {
+  try {
+    work();
+    return "";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** What `velt build` is told of its linker: Velt's own, so that the program starts on older systems too; on a Mac the system's. */
+function linking(system: string): Map<string, string> {
+  return system === "mac"
+    ? new Map<string, string>([
+      ["VELT_LINKER", "system"],
+      ["MACOSX_DEPLOYMENT_TARGET", "11.0"],
+    ])
+    : new Map<string, string>([["VELT_LINKER", "bundled"]]);
+}
+
+function build(folder: string, out: string, system: string): i64 {
+  mkdirSync(folderOf(out), { recursive: true });
+  const ran = execSync("velt", ["build", "--release", "-o", out], {
+    cwd: folder,
+    env: linking(system),
+  });
+  if (!ran.ok) {
+    console.error(ran.stderr.trimEnd());
+  }
+  return ran.code as i64;
+}
+
+function write(path: string, bytes: u8[]): string {
+  return tried(() => {
+    mkdirSync(folderOf(path), { recursive: true });
+    // (Whole or not at all: an archive that is there stays until the new one is.)
+    writeFileSync(`${path}.new`, bytes);
+    renameSync(`${path}.new`, path);
+  });
+}
+
+function run(words: readonly string[]): string {
+  let said = "";
+  const why = tried(() => {
+    const ran = execSync(words[0], words.slice(1));
+    said = ran.ok ? "" : ran.stderr.trim() === "" ? `exit ${ran.code}` : ran.stderr.trim();
+  });
+  return why === "" ? said : why;
+}
+
+function lay(folder: string, entries: readonly Entry[]): string {
+  const why = tried(() => {
+    if (existsSync(folder)) {
+      rmSync(folder, { recursive: true });
+    }
+    for (const entry of entries) {
+      const path = `${folder}/${entry.path}`;
+      mkdirSync(folderOf(path), { recursive: true });
+      writeFileSync(path, entry.bytes);
+    }
+  });
+  const starts = entries.filter((one) => one.starts).map((one) => `${folder}/${one.path}`);
+  // (By the system's own program, as Velt's library has none for it. Then the same for all, whatever this user's files are given.)
+  const steps = starts.length === 0 ? [] : [["chmod", "755", ...starts]];
+  steps.push(["chmod", "-R", "u=rwX,go=rX", folder]);
+  return steps.reduce((said, step) => said === "" ? run(step) : said, why);
+}
+
+/** This machine, for the app in `folder`. */
+export function realMachine(system: string, folder: string, places: readonly Place[]): Machine {
+  return {
+    system,
+    folder,
+    disk: realDisk(),
+    tree: realTree(),
+    bytes: realBytes,
+    build,
+    write,
+    lay,
+    link: (path, to) => tried(() => symlinkSync(to, path)),
+    run,
+    places,
+    time: 0,
+  };
+}
