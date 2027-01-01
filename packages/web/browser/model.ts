@@ -63,7 +63,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   // (The taking comes before any render that could take the field away: it was asked for first. The showing may find it gone.)
   if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
   else owned(by, show);
-  const on = (name: string, run: () => void): void => {
+  const on = (name: string, run: (e: Event) => void): void => {
     // (Before the handlers, wherever they stand in the tag: they find the new value in the model.)
     el.addEventListener(name, run, true);
     by.onEnd(() => el.removeEventListener(name, run, true));
@@ -83,6 +83,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   else {
     on("input", typed);
     on("change", now);
+    // (At the key itself: a handler of Enter on the field finds the value as it was typed. `change` comes after it.)
+    on("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") now(); });
     by.onEnd(now);
   }
   on("compositionstart", () => { composing = true; });
@@ -96,6 +98,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   return Object.assign(model, {
     end: () => by.end(),
     give(next: Model): void {
+      // (What was typed for the model that was there is its own: taken before another one comes.)
+      if (waits) now();
       wait = (next as Later).wait;
       Bound.prototype.give.call(model, next);
     },

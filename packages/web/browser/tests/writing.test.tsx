@@ -196,3 +196,47 @@ test("what was typed into a field of a server's page counts, also when the first
   await settled();
   same(input.value, "typed before the script");
 });
+
+test("while typed text waits the field is its writer's: what the program writes meanwhile is shown only if it is still the value afterwards", async (root) => {
+  const name = new Signal("Ada"), other = new Signal("x");
+  const end = await shown(component(() => () => <p><input model={whenLeft(name)} /><input model={whenLeft(other)} /></p>), root);
+  const [input, second] = root.querySelectorAll("input");
+  keyed(input, "Grace");
+  name.value = "cleared by the program";
+  await settled();
+  // What was typed stands, and is what counts when the field is left.
+  same(input.value, "Grace");
+  left(input);
+  await settled();
+  same([name.peek(), input.value], ["Grace", "Grace"]);
+  // A field in which nothing waits shows what the program writes, as ever.
+  other.value = "y";
+  await settled();
+  same(second.value, "y");
+  end();
+});
+
+test("whenLeft takes at Enter before the key's own handlers, which find what was typed", async (root) => {
+  const name = new Signal("Ada"), sent: string[] = [];
+  const end = await shown(component(() => () => (
+    <input model={whenLeft(name)} onKeyDown={(e) => { if (e.key === "Enter") sent.push(name.value); }} />
+  )), root);
+  const input = root.querySelector("input")!;
+  keyed(input, "Grace");
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+  same(name.peek(), "Ada");
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  same([sent, name.peek()], [["Grace"], "Grace"]);
+  end();
+});
+
+test("another model in a later render: what was typed for the one before is its own", async (root) => {
+  const a = new Signal("a"), b = new Signal("b"), first = new Signal(true);
+  const end = await shown(component(() => () => <input model={whenLeft(first.value ? a : b)} />), root);
+  const input = root.querySelector("input")!;
+  keyed(input, "typed for a");
+  first.value = false;
+  await settled();
+  same([a.peek(), b.peek(), input.value], ["typed for a", "b", "b"]);
+  end();
+});
