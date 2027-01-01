@@ -14,3 +14,5 @@ a TSX menu and score over it, at the display's rate.
 | 5 (d) The game | `apps/game`, made only with public packages; models and sounds made by our own code. | Plays itself for a minute: no leak, no missed frame |
 
 What the game finds missing or awkward in the packages is reported, not worked round.
+
+Steering by fingers, for a touch screen, is planned in [E17-fingers.md](E17-fingers.md).

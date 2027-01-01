@@ -3,7 +3,7 @@
 **Goal.** Forms as one expects them: every kind of input bound to a value, validation, focus, dialogs through a portal, SVG.
 
 **Folder:** `packages/web/browser`, the files for inputs, portal and focus; the rest there is [L4](L4-web.md)'s.
-**Check:** `APPS="form model kinds portal foreign" scripts/quick.sh web`.
+**Check:** `APPS="form model kinds portal focus dialog foreign" scripts/quick.sh web`.
 
 ## What is there
 
@@ -23,21 +23,30 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    and the field keeps the time. While typed text waits, the field is its writer's: what the program writes meanwhile is shown only if it is still the
    value afterwards. What waits is taken at Enter's key (before the key's own handlers), before a later render gives another model, and when the field
    goes, also when the whole page ends: an effect on that signal then runs once more. `debounce(x, 0)` is at each key, and what is no time throws.
-   Left: a common app for it, once the core has the two names on every target.
-3. **A form:** what is wrong and since when it is said (touched, tried), the whole form's state, sending once however often one presses, what a server answers
-   beside each field. As a store of its own over signals, with nothing in the core. Propose its types before you write it.
+   What was typed into such a field before the script came waits there too, and is taken when the field is left. The common app `later` has
+   `whenLeft` on every way; `debounce` is the page's own tests' alone, as the steps have no clock.
+3. **A form** is `velvet/use`'s `useForm` (L17), one for every target; it has what is wrong and since when it is said (touched, tried), the whole
+   form's state, sending once, and what a server answers beside each field. A page's part (there, `browser/tests/form.test.tsx`): a field of
+   `{...form.field("age")}` is bound by its `model` and marks itself touched by the `onBlur` that comes with it; a number's field tells the form's model
+   (`unread`) what stands in it when that is no number, in the browser's words where it has some, and once when it is one again; `focusWrong(form)` of
+   `velvet/web` puts the focus into the first field whose name has an issue (`wrong.ts`; false on a server). Left: a common app with a real form, when
+   `velvet/use` is on framework/next.
 4. **Portal** as a component (there, `portal.ts`, `browser/tests/portal.test.tsx` and the common app `portal`): `<Portal to="#layer">`, a selector, and
    without one the end of the body. A place that the same render brings is found when the render is done; one that is nowhere is an error in a
    development build, and the body otherwise. In what is made before it is shown (a router's next page) the content comes when that is shown, and never
    when it is given up. The place is looked for once and has to outlive what is put there; two portals to one place stand in the order in which they
-   were made. On a server it writes nothing. **Dialog:** the element `<dialog>` first; focus goes in, stays in, and
-   comes back: `showModal()` for `open` beside a new attribute `modal`, which waits for the tag's type (L6).
+   were made. On a server it writes nothing. **Dialog** (there, `dialog.ts`, `browser/tests/dialog.test.tsx` and the common app
+   `dialog`): `<dialog modal open={asks.value} onClose={…}>`. Beside `modal`, `open` is the browser's own `showModal()`: above all else, the focus goes
+   in, stays in, and comes back when it closes or goes. One that a server wrote open becomes modal when the script has it, and whoever was in one of
+   its fields is there still. Another value that is as true as the last leaves an open one alone. Somebody may close it
+   (Esc): `onClose` has to tell the state, or it can't be opened again. `modal` and `open` are written on the tag itself: out of a spread `open` is HTML's attribute. `modal` is the bare word: the tag is modal
+   whatever value stands beside it. A row that another order moves keeps its open dialog above the page where the browser can move an element
+   (`moveBefore`); elsewhere it falls out of the top layer, as such a row loses its focus ([L4](L4-web.md), traps).
 5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.test.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
-   tag itself, one out of a spread isn't taken). Left: a common app for it, which waits for `ref` and the element's type in the server's half; focus on the
-   first field that is wrong, which waits for the form.
+   tag itself, one out of a spread isn't taken). The common app `focus` has it on every way. Focus on the first field that is wrong: step 3.
 6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too (there: `nodes.ts` and the common app `icon`, fresh and takeover).
 
-**Common apps:** `form`, `model`, `kinds`, `portal`, and new ones you add with their steps: `dialog`, `svg`. A step the runners can't do yet goes into
+**Common apps:** `form`, `model`, `kinds`, `later`, `portal`, `focus`, `dialog`; `icon` for SVG. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
 **Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`: no other field is written, and one text changes.

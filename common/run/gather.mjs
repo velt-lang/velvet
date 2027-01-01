@@ -16,7 +16,7 @@ const copy = (from, file) => put(file, readFileSync(from, "utf8").replace(/from 
 
 // What the program itself needs beside the framework, and the apps it can't have yet, with the reason: program.json.
 const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {};
-// What one main file alone needs or can't have stands beside it, under its name: bench/server.json.
+// What one main file alone needs of Velt's own packages, or can't have, stands beside it, under its name: server/listen.json, bench/server.json.
 const own = `${common}${main.replace(/\.velt$/, ".json")}`;
 if (existsSync(own)) {
   const mine = JSON.parse(readFileSync(own, "utf8"));
@@ -45,6 +45,17 @@ ${names.map((n) => `    case "${n}":\n      return <${upper(n)} />;`).join("\n")
 `);
 const at = (path) => relative(resolve(to), resolve(path));
 const needs = { [name]: at(folder), ...Object.fromEntries(Object.entries(more.dependencies ?? {}).map(([n, path]) => [n, at(`${common}../${path}`)])) };
+// Velt's own packages that are in no registry yet, by their folder among them: "velt": { "velt/net/http/server": "http-server" }. scripts/env.sh says where they are.
+// Only a program whose main file imports one has it: the others build on a machine that hasn't fetched them.
+const entry = readFileSync(`${common}${main}`, "utf8");
+for (const [n, sub] of Object.entries(more.velt ?? {})) {
+  if (!entry.includes(`from "${n}"`)) continue;
+  if (!process.env.VELT_PACKAGES) {
+    console.error(`gather: ${n} is one of Velt's own packages, and they aren't on this machine: scripts/framework-toolchain.sh fetches them (then source scripts/env.sh again)`);
+    process.exit(1);
+  }
+  needs[n] = `${process.env.VELT_PACKAGES}/${sub}`;
+}
 put(`${to}/package.velt`, `import type { Package } from "velt/package";
 
 export const pkg: Package = {

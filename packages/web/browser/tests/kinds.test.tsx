@@ -163,3 +163,22 @@ test("a list of several that nobody touched before the page was alive is the pro
   await settled();
   same([likes.peek() === first, chosen(root)], [true, ["a", "c"]]);
 });
+
+test("a select of several beside a model that is one text has that one value, and never a part of it", async (root) => {
+  const one = new Signal("se");
+  const end = await shown(component(() => () => (
+    <select multiple model={one}><option value="s">s</option><option value="se">se</option><option value="e">e</option></select>
+  )), root);
+  same(chosen(root), ["se"]);
+  // What somebody chooses is one text still: the first that is chosen, or none.
+  toggled(root, "e");
+  same([one.peek(), typeof one.peek()], ["se", "string"]);
+  toggled(root, "se");
+  same(one.peek(), "e");
+  toggled(root, "e");
+  same(one.peek(), "");
+  one.value = "s";
+  await settled();
+  same(chosen(root), ["s"]);
+  end();
+});

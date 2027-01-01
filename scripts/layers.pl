@@ -106,14 +106,15 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
   ($shows ? \%src : \%else)->{$folder}{$tags} = 1 if defined $tags;
 }
 die "layers: no packages in $root\n" if !%of;
-# An import names a package and then a module of it: the package is the longest name that it begins with, as for velt. A package is one of this
-# repository, or one that the importing package.velt names and fetches from elsewhere.
-for my $uses (\%src, \%else) {
-  for my $folder (keys %$uses) {
-    my ($into, $own) = ($uses->{$folder}, { %{ $named{$folder} // {} }, %{ $later{$folder} // {} } });
+# An import names a package and then a module of it: the package is the longest name that it begins with, as for velt.
+# (One that isn't ours is the longest that the folder's package.velt names.)
+for my $by (\%src, \%else) {
+  for my $folder (keys %$by) {
+    my $into = $by->{$folder};
+    my %theirs = map { $_ => 1 } grep { !exists $of{$_} } keys %{ $named{$folder} // {} }, keys %{ $later{$folder} // {} };
     for my $said (keys %$into) {
       my $name = $said;
-      $name =~ s{/[^/]*$}{} while !exists $of{$name} && !$own->{$name} && $name =~ m{/};
+      $name =~ s{/[^/]*$}{} while !exists $of{$name} && !$theirs{$name} && $name =~ m{/};
       delete $into->{$said};
       $into->{$name} = 1;
     }
@@ -121,7 +122,7 @@ for my $uses (\%src, \%else) {
 }
 # Without comments, texts stay.
 sub bare { my ($t) = @_; $t =~ s{($quoted|$template)|//[^\n]*|/\*.*?\*/}{$1 // ''}gse; $t }
-# (A dependency that is fetched, `"name": { git: …, rev: …, path: … }`, is a name as any other: what says where it comes from is none.)
+# (A package of somebody else may be named by an object, `{ git: …, rev: …, path: … }`: what stands in it is no name.)
 sub names { my ($t, $field) = @_; my ($in) = $t =~ /\b$field:\s*\{((?:[^{}]|\{[^{}]*\})*)\}/ or return; $in =~ s/\{[^{}]*\}/0/g; $in =~ m{(?:^|[,\s])"?([\w/-]+)"?\s*:}g }
 # Where `way` leads from folder `at`, from the root on; nothing when that is outside of it.
 sub under {
