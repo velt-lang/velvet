@@ -167,7 +167,7 @@ done
 # Check the resolved graph too, in case an indirect dependency brings them back. (A font's file is read by C, so that is a package of its own: only the server that gives it takes it.)
 mkdir -p "$top/web-only/src"
 cp src/{trip,page,server,pick,outline,outline-server,glyph-server,machine-server}.velt "$top/web-only/src/"
-sed -E '/^  allowNative:/d; /^    "(icons|outlines|glyphs|machine)\/native|glyphs\/font|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
+sed -E '/^  allowNative:/d; /^    "((icons|outlines|glyphs|machine)\/native|glyphs\/font|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
 cd "$top/web-only"
 if grep -Eq 'allowNative|icons/native|outlines/native|glyphs/(native|font)|machine/native|velvet/(gpu|scene|native|platform)' package.velt; then exit 2; fi
 step web-only-install install
