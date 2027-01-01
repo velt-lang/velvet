@@ -57,7 +57,7 @@ try {
     await send("Page.enable");
     await send("Page.bringToFront"); // it has the keyboard, as the tab somebody looks at
     await send("Page.navigate", { url: `${origin}/${process.env.VELVET_WEB_MESSAGES === "1" ? "?messages" : ""}` });
-    await (leaves ? left(origin, send, evaluate) : ended(evaluate));
+    await (leaves ? left(origin, send, evaluate) : ended(origin, send, evaluate));
   });
 } catch (error) {
   console.error(error.stack ?? error);
@@ -75,13 +75,25 @@ async function left(origin, send, evaluate) {
 }
 
 /** The program ends by itself, and what it said is told. */
-async function ended(evaluate) {
-  await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), limit).catch(async (late) => {
+async function ended(origin, send, evaluate) {
+  let here = false;
+  const how = await until("Velt program", async () => {
+    const [at, done] = JSON.parse(await evaluate("JSON.stringify([location.origin, globalThis.velvetWebTest?.done])"));
+    here ||= at === origin;
+    return done ? "done" : here && at !== origin ? "left" : null;
+  }, limit).catch(async (late) => {
     // How far it came. (One that never waits gives no answer to this either.)
     const said = await until("its output", () => evaluate("velvetWebTest.lines.join('')"), 2000).catch(() => "");
     console.log(said);
     throw late;
   });
+  if (how === "left") {
+    // A test that went back further than it had come, out of the page: the program is gone, and would be waited for until the deadline. What it
+    // had said is still there for a page of the same place.
+    await send("Page.navigate", { url: `${origin}/elsewhere` });
+    console.log(await until("its output", () => evaluate("location.pathname === '/elsewhere' && (sessionStorage.velvetSaid || ' ')"), 5000));
+    throw new Error("web-test: a test left the page, and its program with it");
+  }
   const state = JSON.parse(await evaluate("JSON.stringify({ done: velvetWebTest.done, exit: velvetWebTest.exit, error: velvetWebTest.error, lines: velvetWebTest.lines })"));
   console.log(state.lines.join(""));
   if (process.env.VELVET_TEST_RESULT === "1" && !state.lines.some((line) => line.includes("test result:"))) {
