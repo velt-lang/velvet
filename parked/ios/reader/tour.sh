@@ -9,13 +9,16 @@ mkdir -p "$out"
 xcrun --sdk iphonesimulator clang -fobjc-arc -Wall -Wextra -target arm64-apple-ios17.4-simulator -dynamiclib \
   -framework UIKit -framework Foundation -framework CoreGraphics "$here/tour.m" -o "$out/tour.dylib"
 xcrun simctl install "$device" "$app"
-: >"$out/tour.log"
-SIMCTL_CHILD_DYLD_INSERT_LIBRARIES=$out/tour.dylib xcrun simctl launch --terminate-running-process --stdout="$out/app.log" --stderr="$out/tour.log" "$device" "$id" >/dev/null
+xcrun simctl terminate "$device" "$id" 2>/dev/null || true
+# (The app's lines come by the console alone; the launch stays until the app is ended below.)
+SIMCTL_CHILD_DYLD_INSERT_LIBRARIES=$out/tour.dylib xcrun simctl launch --console-pty "$device" "$id" </dev/null >"$out/tour.log" 2>&1 &
 deadline=$((SECONDS + 90))
 until grep -q '^reader: [0-9]* steps' "$out/tour.log"; do
   [ $SECONDS -lt $deadline ] || break
   sleep 0.5
 done
 xcrun simctl terminate "$device" "$id" || true
-grep '^reader:' "$out/tour.log" || true
-grep -q '^reader: [0-9]* steps, 0 failed$' "$out/tour.log" || { echo "reader: the tour failed, or didn't come to its end"; exit 1; }
+wait
+tr -d '\r' <"$out/tour.log" >"$out/tour.txt"
+grep '^reader:' "$out/tour.txt" || true
+grep -q '^reader: [0-9]* steps, 0 failed$' "$out/tour.txt" || { echo "reader: the tour failed, or didn't come to its end"; exit 1; }
