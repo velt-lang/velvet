@@ -7,6 +7,7 @@ Vulkan. An app of Velt's needs a coming Velt, which makes the library; until the
 |---|---|
 | `packages/platform/native/android/java` | the activity, the view, edges and keyboard, fingers, keys, a first `InputConnection`, "back" |
 | `packages/platform/native/android/host.c` | from Java to `native/host.h`, by one table (`RegisterNatives`) |
+| `packages/platform/native/android/heard.c`, `java/…/Heard.java` | TalkBack: the app's nodes as the view's own, from `native/phone/reader.c` |
 | `packages/platform/native/android/system.c` | the system's part of `native/common`: the clock, the folder for settings, the user's wishes, links that go out, the clipboard |
 | `packages/gpu/native/android/vulkan.c` | `os.h` of the gpu package |
 | `scripts/android/graphics.sh` | the graphics library for arm64 and x86_64, from the crate in the gpu package |

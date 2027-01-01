@@ -84,6 +84,13 @@ else
   echo "     (without keyboard/: typing and the keyboard's height are not tried)"
   step "a finger away from the middle" 'finger 0: 3' -- "input keyevent KEYCODE_K; input tap 300 600"
 fi
+# A screen reader: asking for the screen's tree makes the system listen, and the app's own nodes are in it, by Android's names for them.
+dump() { "$adb" shell "uiautomator dump /sdcard/velvet-dump.xml >/dev/null 2>&1; cat /sdcard/velvet-dump.xml; rm -f /sdcard/velvet-dump.xml" | tr -d '\r'; }
+step "somebody listens: the app is asked for what is heard" 'heard 1' -- "uiautomator dump /sdcard/velvet-dump.xml; rm -f /sdcard/velvet-dump.xml"
+heard=$(dump)
+for wanted in 'text="A triangle"[^>]*class="android.widget.TextView"' 'class="android.widget.Button"[^>]*content-desc="Centre"[^>]*clickable="true"'; do
+  if echo "$heard" | grep -Eq "$wanted"; then echo "ok   a reader finds: $wanted"; else echo "FAIL a reader finds no $wanted"; failed=1; fi
+done
 step "back, when the app wants it" 'back 3, 1.00' 'paused' -- input keyevent BACK
 step "the app ends itself" 'a key: 1.*end' -- input keyevent KEYCODE_Q
 until=$((SECONDS + 20)); while "$adb" shell pidof $app >/dev/null && [ $SECONDS -lt $until ]; do sleep 0.3; done
