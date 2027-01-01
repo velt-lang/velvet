@@ -50,7 +50,7 @@ export const app: AppConfig = {
   windows: { icon: "assets/tile.png" },
   linux: { opens: ["notes", "md"] },
   ios: {
-    minimum: "17.0",
+    minimum: "17.4",
     plist: { UISupportsDocumentBrowser: true },
     icons: { dark: "assets/dark.png", tinted: "assets/tinted.png" },
     privacy: { collected: [], tracking: false },
@@ -139,7 +139,7 @@ export const app: AppConfig = {
     darkBackground: "#102334",
   },
   android: { minimum: 30 },
-  ios: { minimum: "17.0" },
+  ios: { minimum: "17.4" },
 };
 ```
 
@@ -230,6 +230,13 @@ in the plan. Never publish over another app's entries. Until the site
 serves them and verification succeeds, expect the link to open in a
 browser. A private scheme cannot prove site ownership.
 
+**Two lists of links.** The file tells the system which schemes and
+hosts lead to the app. The window's router takes a link only from the
+list its `RouterProvider` is given: exact schemes and origins. The two
+are written in different places and must say the same. The packer and
+`velt dev` say so when a link that the system would hand over is one the
+router would refuse, or the other way round.
+
 **Who uses the data?** Each `needs.velt` lists its own
 `privacy.accessed` by API category and [approved reason codes](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api)
 inside the relevant Apple part. Include any collection by that package.
@@ -247,9 +254,13 @@ disclosure. If code still ships, removing its declaration is an error.
 imports it. A library never imports it, even for types. The packer checks
 a library's data against the same schema. The package exports the type
 `AppConfig` and one query, `appVariant(): string`. The app can narrow that
-string to its own choices. On a phone the launcher supplies no development
-shell. The packer writes the selected name into the program as a constant.
-It is available before a window exists. No file to find at run time.
+string to its own choices. **The name is no constant in the program: one
+program serves every variant.** The packer writes the chosen name beside
+it, as a small file in the packed app, and `appVariant()` reads that once,
+before a window exists. On Android a packed file is none on disk, so our
+Java host hands the name over at the start. Under `velt dev` and `velt run`
+it is an environment variable, and `dev` without one. What was tried in
+staging is then the very program that goes to the store.
 
 Use `velt dev` to run the app and `velt build` to build it. The proposed
 package command `velt pack` makes the archive. `velt pack --plan` prints
@@ -268,10 +279,10 @@ signing key. Keep each result under `target/<system>/<variant>/` and
 refuse to pack a binary made for another choice. Leave the existing
 [E15](E15-packaging.md) command as a way to pack the default copy.
 
-**Open with Velt.** How does the selected name reach `velt dev` and
-`velt build`? A build constant or a small generated module could carry it.
-Either must be an input to the build, so changing only the variant changes
-what the program reads.
+**Settled with Velt.** The selected name is no input to the build. It
+reaches a packed app as that small file, and a run under `velt dev` or
+`velt run` through the environment. Changing only the variant changes
+what the program reads and leaves the program as it is.
 
 ## What comes with a package
 
