@@ -8,6 +8,15 @@ by the order of the elements in the window, asks the window which of them can be
 change. `TabsList` would take over some thirty of its lines and be fed all that at every key. What keeps the two the same is one table of keys,
 `tests/keys-table.velt`, run against these classes and against the kit's controls (`packages/kit/tests/same-keys.velt`).
 
+**The keys don't know a writing direction yet.** Right is the next and left the one before in every language, here and in the kit; in a page
+written from right to left the tabs stand the other way round and the arrows then go against the eye. Proposed, not built: a prop
+`dir?: "ltr" | "rtl"` on `Tabs` (and on whatever comes with arrows across), which turns `ArrowLeft` and `ArrowRight` round in `press` and
+nothing else: `next()` and `previous()` keep meaning the order of `ids`, so a window's own keys and a vertical list are untouched. It is given,
+not found out: the part has no element to ask, as
+[HTML's `dir`](https://developer.mozilla.org/en-US/docs/Web/HTML/Global_attributes/dir) is the page's and a window has its own. So does
+[Radix's Tabs](https://www.radix-ui.com/primitives/docs/components/tabs), with a `dir` prop that the app or a provider around it gives. The
+table of keys gets a `dir` beside `vertical` the same day, so that the kit turns with it.
+
 ## Choice
 
 A list one chooses from with the keys.
