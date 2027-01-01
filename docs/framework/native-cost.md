@@ -24,8 +24,8 @@ commits that changed nothing for a window. So less than that says nothing, in ei
 **Blocks.** One control more on a page takes no more blocks than before, also when it is drawn again. Three rows of `heapcount` (`row`, `row, styled`, `stack`) took ten
 blocks more than a `<view>` until the kit handed on what stands between the tags by index: a `for…of` takes memory for each item of a list that `Array.isArray` told from a single child.
 
-**Not reached: the size of an app.** `apps/hello`, as shipped, is nearly 5 % larger than before the cut, and nearly all of it came with the step in bold. About half is from
-two lines in `propsOf` that handle a component's props without their types: with them comes code for every type in the program that such a value could be, also in an app that
-never runs them. The rest is the core's own classes, which a window reaches from every tag now. It has to come back to what it was before this goes to `main`.
+**Reached as well: the size of an app.** `apps/hello`, as shipped, was nearly 5 % larger after the cut than before it, and nearly all of that came with the step in bold. About half was from
+two lines in `propsOf` that handled a component's props without their types: with them came code for every type in the program that such a value could be, also in an app that
+never ran them. The rest was the core's own classes, which a window reaches from every tag now. With the props handed on by their types it is at what it was before the cut, or below, and stays there.
 
 **Whoever changes `core`, `reactive` or `native`** counts the four rows before and after, and an app's size. What adds more than a thousandth to the size says why.
