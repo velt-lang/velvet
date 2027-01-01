@@ -210,12 +210,33 @@ export class BlockPart extends Part {
       const v = now[i];
       if (v === old[i]) continue;
       const kind = kinds[i];
-      if (kind <= TEXT) this.holes[i] = patched(this.holes[i], v);
+      if (kind <= TEXT) {
+        const hole = this.holes[i];
+        // A text that is written and no longer stands in the page: a browser's translator takes each text out and puts its own element in its place.
+        if (hole.node && !hole.node.parentNode) this.lost(this.t.spec[3], this.one ? this.one.firstChild : this.first, i)?.replaceWith(hole.node);
+        this.holes[i] = patched(hole, v);
+      }
       else if (kind === HANDLER) this.holes[i].f = v;
       else if (kind % BOUND === 0) this.holes[i].give(v);
       else this.set(i, v, old[i]);
     }
     return true;
+  }
+
+  /**
+   * What stands in the place of hole `c` now, when it is a stranger's element: found as a takeover finds its way, child by child of what the app put there. (A
+   * stranger that puts one node for one keeps the count.)
+   */
+  private lost(children: Spec[3], n: N, c: number): N {
+    for (const k of children) {
+      // (Nothing is there, or the block's own first node is the one that is gone: then nobody knows where.)
+      if (!n || !n.parentNode) break;
+      if (k === c) return n.localName === "font" ? n : null;
+      const p = typeof k === "number" ? this.holes[k] : typeof k === "object" ? this.lost(k[3], n.firstChild, c) : null;
+      if (p && !(p instanceof Part)) return p;
+      n = (p && !p.node ? p.last : n).nextSibling;
+    }
+    return null;
   }
 
   end(): void {
