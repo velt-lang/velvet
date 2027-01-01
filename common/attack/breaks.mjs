@@ -5,8 +5,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("../../", import.meta.url).pathname, work = `${resolve(process.argv[2])}/attack-breaks`, copy = `${work}/copy`;
+const root = fileURLToPath(new URL("../../", import.meta.url)), work = `${resolve(process.argv[2])}/attack-breaks`, copy = `${work}/copy`;
 const part = process.argv[3] ?? "";
 const lines = readFileSync(new URL("./breaks.txt", import.meta.url), "utf8").split("\n")
   .filter((l) => l !== "" && !l.startsWith("#") && l.includes(part)).map((l) => l.split(" | "));
