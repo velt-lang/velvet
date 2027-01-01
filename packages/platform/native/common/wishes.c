@@ -50,7 +50,11 @@ void vui_test_less_motion(int32_t on) { play(&motion, on < 0 ? REALLY : on); }
 void vui_test_dark(int32_t on) { play(&dark, on < 0 ? REALLY : on); }
 void vui_test_accent(int32_t rgb) { play(&accent, rgb); }
 
+#ifdef __APPLE__ // iOS: the keyboards of an iPad
+int32_t vui_main_modifier(void) { return 8; } // Command
+#else
 int32_t vui_main_modifier(void) { return 2; } // Control
+#endif
 int32_t vui_draws_title_buttons(void) { return 0; }
 void vui_window_title_buttons(vui_window *w, double room[3]) { (void)w, room[0] = room[1] = room[2] = 0; }
 int32_t vui_window_has_title_bar(vui_window *w) { return w->title_bar != 2 && w->on->has_bar(w); }

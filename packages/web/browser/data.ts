@@ -53,9 +53,9 @@ export class AsyncState<T> {
     return this.now.value.error;
   }
 
-  /** Nothing is asked that has no answer yet, or nobody wants one any more. */
+  /** Nothing is asked that has no answer yet, also not once more, or nobody wants one any more. */
   get there(): boolean {
-    return this.key === "" || this.now.peek().is !== "pending";
+    return this.key === "" || (this.now.peek().is !== "pending" && !this.asks.peek());
   }
 
   /** Run again when the key may be another one. */
