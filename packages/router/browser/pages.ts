@@ -47,13 +47,11 @@ export function moved<A, Q>(from: Route<A, Q>, to: (at: At<A, Q>) => Place): Ent
 }
 export type PagesOptions = { missing?: Shows<{}>; failed?: Failed };
 export class Pages {
-  readonly entries: readonly Entry[];
   readonly options: PagesOptions;
   /** (This package only.) */
   readonly table: Table;
 
   constructor(entries: readonly Entry[], options: PagesOptions) {
-    this.entries = entries;
     this.table = new Table(entries.map((e) => e.line));
     this.options = options;
   }

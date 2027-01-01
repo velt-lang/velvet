@@ -4,7 +4,7 @@ import { defineInjectable, onCleanup, Signal } from "velvet/core";
 import type { Child, Injectable } from "velvet/core";
 import type { Guard, Move } from "./guard";
 import type { Moves } from "./moves";
-import { placeIn } from "./resolve";
+import { placeOf } from "./resolve";
 import type { At, Place, Route } from "./route";
 import type { Spot } from "./spot";
 
@@ -76,7 +76,7 @@ export class Router {
   }
   set title(title: string) {
     this.spot().title.value = title;
-    this.#moves.named();
+    this.#moves.history.named(title);
   }
 
   /** Goes there; where one is already nothing happens. As a handler: `onClick={() => r.push(home.to())}`. An error in a guard is for the error scope around the pages. */
@@ -143,7 +143,7 @@ export class Router {
    */
   resolve(address: string): Place | null {
     const own = this.#moves.history.own(address);
-    return own === null ? null : placeIn(this.#moves.all.table, own);
+    return own === null ? null : placeOf(this.#moves.all.table.reach(own));
   }
 
   /**

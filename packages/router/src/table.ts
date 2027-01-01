@@ -1,146 +1,67 @@
 // router (internal): `Table`, which line of an app's table has an address. It is made when the program starts, never changes after, and one is
 // enough for all requests.
 
+import { DEV } from "velvet/core/target";
 import { LayoutLine, Line, MovedLine, PageLine } from "./entry";
 import { readPath } from "./path";
-import type { Address } from "./path";
 import type { AnyRoute } from "./route";
 
-/** What an address leads to. "moved": to `to`, for good. "missing": nobody has it; `layouts` is then what stands around that all the same. */
+/** So many lines "that were" may follow each other, and so many guards may send elsewhere: more are a ring. */
+export const MOST: number = 10;
+
+/** What an address leads to. */
 export type Found = {
-  readonly kind: "page" | "moved" | "missing";
+  /** As it was asked for. */
+  readonly address: string;
+  /** Null: nobody has the address, or it is another one now. */
   readonly page: PageLine | null;
+  /** Null: nobody has it; `layouts` is then what stands around that all the same. */
   readonly route: AnyRoute | null;
   /** The outermost first. */
   readonly layouts: readonly LayoutLine[];
   readonly params: Record<string, string>;
   readonly search: string;
   readonly hash: string;
+  /** The address that it is now, for good; "": it still is this one. */
   readonly to: string;
 };
 
-/** A line with a route of its own, and the layouts around it. */
-type Spot = {
+/** A line with a route of its own, and the layouts around it. A layout: what is missing in it. */
+type Row = {
   readonly entry: Line;
   readonly route: AnyRoute;
   readonly layouts: readonly LayoutLine[];
 };
 
-/** Where one is after some parts of a path: what may come next. */
-class Node {
-  readonly #fixed: Map<string, Node> = new Map<string, Node>();
-  #one: Node | null = null;
-  #rest: Spot | null = null;
-  #here: Spot | null = null;
-
-  /** Only while the table is made. */
-  add(line: Spot, from: number): void {
-    const { parts, path } = line.route.form;
-    const part = from < parts.length ? parts[from] : null;
-    const was = part === null ? this.#here : part.kind === "rest" ? this.#rest : null;
-    if (was !== null) {
-      throw new Error(`pages: "${was.route.path}" and "${path}" have the same addresses`);
-    }
-    if (part === null) {
-      this.#here = line;
-    } else if (part.kind === "rest") {
-      this.#rest = line;
-    } else if (part.kind === "one") {
-      const next = this.#one ?? new Node();
-      this.#one = next;
-      next.add(line, from + 1);
-    } else {
-      const next = this.#fixed.get(part.text) ?? new Node();
-      this.#fixed.set(part.text, next);
-      next.add(line, from + 1);
-    }
-  }
-
-  /** A fixed part goes before a param, a param before the rest; where one leads nowhere the next is tried. */
-  find(parts: readonly string[], from: number): Spot | null {
-    if (from === parts.length) {
-      return this.#here;
-    }
-    return this.#fixed.get(parts[from])?.find(parts, from + 1) ??
-      this.#one?.find(parts, from + 1) ??
-      this.#rest;
-  }
-}
-
 export class Table {
-  readonly #root: Node = new Node();
-  /** The layouts that say what is missing in them, those with the longest paths first. */
-  readonly #missing: readonly Spot[];
+  /** The first one that fits has the address. What is missing in a layout comes after all else, the longest paths first. */
+  readonly #rows: readonly Row[];
 
   /** Throws for two lines with the same addresses, and for one outside of its layout's route. */
   constructor(entries: readonly Line[]) {
-    const missing: Spot[] = [];
-    this.#take(entries, [], missing);
-    this.#missing = missing.sort((a, b) => b.route.form.parts.length - a.route.form.parts.length);
+    const rows: Row[] = [];
+    const missing: Row[] = [];
+    take(entries, [], rows, missing);
+    this.#rows = [
+      ...rows.sort((a, b) => a.route.form.order < b.route.form.order ? -1 : 1),
+      ...missing.sort((a, b) => b.route.form.parts.length - a.route.form.parts.length),
+    ];
   }
 
-  #take(entries: readonly Line[], layouts: readonly LayoutLine[], missing: Spot[]): void {
-    for (const entry of entries) {
-      const { route } = entry;
-      if (route !== null) {
-        const outer = layouts.find((l) => l.route !== null && !route.form.begins(l.route.form));
-        if (outer !== undefined) {
-          throw new Error(
-            `pages: "${route.path}" stands in the layout of "${outer.route?.path}", and doesn't begin as that does`,
-          );
-        }
-      }
-      if (entry instanceof LayoutLine) {
-        const inside = [...layouts, entry];
-        if (route !== null && entry.options?.missing !== undefined) {
-          missing.push({ entry, route, layouts: inside });
-        }
-        this.#take(entry.inside, inside, missing);
-      } else if (route !== null) {
-        this.#root.add({ entry, route, layouts }, 0);
-      }
+  /** By way of all that were. An address that is sent on and on is one that nobody has. */
+  reach(address: string): Found {
+    let found = this.find(address);
+    for (let i: number = 0; found.to !== ""; i++) {
+      found = this.find(i < MOST ? found.to : address, i === MOST);
     }
+    return found;
   }
 
-  find(address: string): Found {
+  /** `lost`: as if nobody had it, whoever has. */
+  find(address: string, lost: boolean = false): Found {
     const read = readPath(address);
-    const line = read === null ? null : this.#root.find(read.parts, 0);
-    if (read === null || line === null) {
-      return this.#lost(read);
-    }
-    const { entry, route, layouts } = line;
-    const params = route.form.beginning(read.parts);
-    if (params === null) {
-      return this.#lost(read);
-    }
-    const { path, bent, search, hash } = read;
-    const found: Found = {
-      kind: "page",
-      page: entry instanceof PageLine ? entry : null,
-      route,
-      layouts,
-      params,
-      search,
-      hash,
-      to: "",
-    };
-    if (entry instanceof MovedLine) {
-      const to = movedTo(entry, params, search);
-      return to === null ? this.#lost(read) : { ...found, kind: "moved", to };
-    }
-    return bent
-      ? { ...found, kind: "moved", to: `${path}${search === "" ? "" : `?${search}`}${hash}` }
-      : found;
-  }
-
-  /** As if nobody had it, whoever has. */
-  lost(address: string): Found {
-    return this.#lost(readPath(address));
-  }
-
-  #lost(read: Address | null): Found {
     const nobody: Found = {
-      kind: "missing",
+      address,
       page: null,
       route: null,
       layouts: [],
@@ -149,15 +70,70 @@ export class Table {
       hash: read?.hash ?? "",
       to: "",
     };
-    if (read !== null) {
-      for (const { route, layouts } of this.#missing) {
-        const params = route.form.beginning(read.parts);
-        if (params !== null) {
-          return { ...nobody, layouts, params };
-        }
+    if (read === null) {
+      return nobody;
+    }
+    const { parts, path, bent, search, hash } = read;
+    for (const { entry, route, layouts } of this.#rows) {
+      const isLayout = entry instanceof LayoutLine;
+      const params = lost && !isLayout ? null : route.form.read(parts, isLayout);
+      if (params === null) {
+        continue;
       }
+      if (isLayout) {
+        return { ...nobody, layouts, params };
+      }
+      const to =
+        entry instanceof MovedLine
+          ? movedTo(entry, params, search)
+          : bent ? `${path}${search === "" ? "" : `?${search}`}${hash}` : "";
+      if (to === null) {
+        return this.find(address, true);
+      }
+      const page = entry instanceof PageLine ? entry : null;
+      return { ...nobody, page, route, layouts, params, to };
     }
     return nobody;
+  }
+}
+
+function take(
+  entries: readonly Line[],
+  layouts: readonly LayoutLine[],
+  rows: Row[],
+  missing: Row[],
+): void {
+  for (const entry of entries) {
+    const { route } = entry;
+    if (route !== null) {
+      const { form, path } = route;
+      const outer = layouts.find((l) => l.route !== null && !form.begins(l.route.form));
+      if (outer !== undefined) {
+        throw new Error(
+          DEV
+            ? `pages: "${path}" stands in the layout of "${outer.route?.path}", and doesn't begin as that does`
+            : `pages: "${path}" 12`,
+        );
+      }
+      if (!(entry instanceof LayoutLine)) {
+        const was = rows.find((r) => r.route.form.order === form.order);
+        if (was !== undefined) {
+          throw new Error(
+            DEV
+              ? `pages: "${was.route.path}" and "${path}" have the same addresses`
+              : `pages: "${was.route.path}" and "${path}" 11`,
+          );
+        }
+        rows.push({ entry, route, layouts });
+      }
+    }
+    if (entry instanceof LayoutLine) {
+      const inside = [...layouts, entry];
+      if (route !== null && entry.options?.missing !== undefined) {
+        missing.push({ entry, route, layouts: inside });
+      }
+      take(entry.inside, inside, rows, missing);
+    }
   }
 }
 

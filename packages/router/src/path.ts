@@ -1,57 +1,69 @@
 // router (internal): a route's path taken apart, and an address's path beside it.
 
 import { ownPath } from "velvet/core";
+import { DEV } from "velvet/core/target";
 
 /** `text`: what stands there, or the param's name. "rest": all that is left, one part at least. */
 export type Part = { readonly kind: "fixed" | "one" | "rest"; readonly text: string };
 
-const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const PARAM = /^:([A-Za-z_][A-Za-z0-9_]*)(\*?)$/;
 
 /** A route's path. It is made once, when the program starts, and never changes. */
 export class Form {
   readonly path: string;
   readonly parts: readonly Part[];
+  /**
+   * The order of a table: in the same place what is fixed comes before a param, and a param before the rest. Two with the same one have the same
+   * addresses.
+   */
+  readonly order: string;
 
   /** Throws for what no route's path may be. */
   constructor(path: string) {
     this.path = path;
+    // (The numbers, for a page's script that is released, which has no long texts: docs/epics/E38-router.md.)
     const why = (what: string): Error => new Error(`route: "${path}" ${what}`);
-    if (!path.startsWith("/") || path.startsWith("//")) {
-      throw why("has to begin with one \"/\"");
-    }
     if (/[?#%]/.test(path) || ownPath(path.replaceAll(" ", "%20")) === null) {
       throw why(
-        "has something in it that no path has; it is written as one reads it, without a query",
+        !DEV
+          ? "1"
+          : path.startsWith("/") && !path.startsWith("//")
+            ? "has something in it that no path has; it is written as one reads it, without a query"
+            : "has to begin with one \"/\"",
       );
     }
     const parts: Part[] = [];
     for (const part of path === "/" ? [] : path.slice(1).split("/")) {
       if (part === "") {
-        throw why("has an empty part, or a \"/\" at its end");
+        throw why(DEV ? "has an empty part, or a \"/\" at its end" : "3");
       }
       if (parts.at(-1)?.kind === "rest") {
-        throw why("has something after what takes all the rest");
+        throw why(DEV ? "has something after what takes all the rest" : "4");
       }
-      if (!part.startsWith(":")) {
+      const param = PARAM.exec(part);
+      if (param === null) {
         if (/[:*]/.test(part)) {
           throw why(
-            "has a pattern that isn't known: \":name\" is a whole part, \":name*\" all the rest",
+            !DEV
+              ? "5"
+              : part.startsWith(":")
+                ? `has a param whose name can't be: "${part}"`
+                : "has a pattern that isn't known: \":name\" is a whole part, \":name*\" all the rest",
           );
         }
         parts.push({ kind: "fixed", text: part });
         continue;
       }
-      const rest = part.endsWith("*");
-      const name = rest ? part.slice(1, -1) : part.slice(1);
-      if (!NAME.test(name)) {
-        throw why(`has a param whose name can't be: "${part}"`);
-      }
+      const name = param[1];
       if (parts.some((p) => p.kind !== "fixed" && p.text === name)) {
-        throw why(`has two params "${name}"`);
+        throw why(DEV ? `has two params "${name}"` : "7");
       }
-      parts.push({ kind: rest ? "rest" : "one", text: name });
+      parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name });
     }
     this.parts = parts;
+    this.order = parts
+      .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
+      .join("/");
   }
 
   /** Whether each part of `outer` stands here in the same place, a param under the same name. */
@@ -62,8 +74,14 @@ export class Form {
       );
   }
 
-  /** The params, when this path is the beginning of these parts; else null, also for params that no address is written for. */
-  beginning(of: readonly string[]): Record<string, string> | null {
+  /**
+   * The params that these parts of an address say; null when they aren't of this path, also for params that no address is written for. `more`: there may be
+   * some after it.
+   */
+  read(of: readonly string[], more: boolean): Record<string, string> | null {
+    if (!more && of.length > this.parts.length && this.parts.at(-1)?.kind !== "rest") {
+      return null;
+    }
     const found: Record<string, string> = {};
     for (let i = 0; i < this.parts.length; i++) {
       const { kind, text } = this.parts[i];
@@ -92,12 +110,12 @@ export class Form {
       // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
       const value: any = (params ?? {})[text];
       if (typeof value !== "string" || value === "") {
-        throw new RangeError(`route "${this.path}": its param "${text}" is empty`);
+        throw this.#wrong(DEV ? `its param "${text}" is empty` : "8");
       }
       const pieces = piecesOf(kind, value as string);
       if (pieces === null) {
-        throw new RangeError(
-          `route "${this.path}": "${text}" has a "/" at its begin or end, or two side by side`,
+        throw this.#wrong(
+          DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "9",
         );
       }
       parts.push(...pieces.map((p) => encodeURIComponent(p)));
@@ -105,9 +123,13 @@ export class Form {
     const path = `/${parts.join("/")}`;
     // ("." and "..", a backslash, a control character: no browser leaves them as they are.)
     if (ownPath(path) === null) {
-      throw new RangeError(`route "${this.path}": no address can have these params`);
+      throw this.#wrong(DEV ? "no address can have these params" : "10");
     }
     return path;
+  }
+
+  #wrong(what: string): RangeError {
+    return new RangeError(`route "${this.path}": ${what}`);
   }
 }
 
@@ -137,14 +159,24 @@ export function readPath(address: string): Address | null {
   if (CONTROL.test(address)) {
     return null;
   }
-  const cut = address.indexOf("#");
-  const [before, hash] = cut < 0 ? [address, ""] : [address.slice(0, cut), address.slice(cut)];
-  const ask = before.indexOf("?");
-  const [given, search] = ask < 0 ? [before, ""] : [before.slice(0, ask), before.slice(ask + 1)];
+  const [before, hash] = cutAt(address, "#");
+  const [given, ask] = cutAt(before, "?");
   if (ownPath(given) === null) {
     return null;
   }
   const raw = given.split("/").filter((p) => p !== "");
   const path = `/${raw.join("/")}`;
-  return { parts: raw.map((p) => decodeURIComponent(p)), path, bent: path !== given, search, hash };
+  return {
+    parts: raw.map((p) => decodeURIComponent(p)),
+    path,
+    bent: path !== given,
+    search: ask.slice(1),
+    hash,
+  };
+}
+
+/** What stands before the first `sign`, and the rest with it. */
+function cutAt(all: string, sign: string): [string, string] {
+  const at = all.indexOf(sign);
+  return at < 0 ? [all, ""] : [all.slice(0, at), all.slice(at)];
 }

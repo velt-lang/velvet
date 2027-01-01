@@ -4,6 +4,7 @@
 import { Field, readQuery, writeQuery } from "./field";
 import type { QueryOf, SomeOf } from "./field";
 import { ownPath } from "velvet/core";
+import { DEV } from "velvet/core/target";
 import { Form } from "./path";
 
 /**
@@ -128,7 +129,9 @@ export function route<const P extends string, const Q = {}>(
   } catch {
     // A path of the type `string` has no params for the checker, whatever stands in it.
     throw new Error(
-      `route: "${path}" has params, which only a path that is written out in the call can have`,
+      DEV
+        ? `route: "${path}" has params, which only a path that is written out in the call can have`
+        : `route: "${path}" 2`,
     );
   }
 }

@@ -20,7 +20,7 @@ export class BrowserHistory extends History {
   constructor(private readonly base: string) {
     super();
     if (numberOf(history.state) === null) history.replaceState(stateOf(0), "");
-    else [this.last, this.scrolled] = kept(this.at);
+    else [this.last, this.scrolled] = kept(base, this.at);
   }
   get address(): string {
     const { pathname, search, hash } = location;
@@ -75,7 +75,7 @@ export class BrowserHistory extends History {
   /** For a page that is loaded anew. */
   keep(): void {
     try {
-      sessionStorage.setItem(KEPT, JSON.stringify([this.last, ...this.scrolled]));
+      sessionStorage.setItem(KEPT + this.base, JSON.stringify([this.last, ...this.scrolled]));
     } catch {
       // (No storage here: then a page that is loaded anew begins at its top, and `forward()` leads nowhere.)
     }
@@ -87,11 +87,11 @@ export class BrowserHistory extends History {
   }
 }
 
-const KEY = "velvet", KEPT = "velvet scrolled";
-/** What another load of this tab's page left: the last entry, and how far each was scrolled. */
-function kept(at: number): [last: number, Map<number, [number, number]>] {
+const KEY = "velvet", KEPT = "velvet scrolled ";
+/** What another load of this tab's page left, of this app and no other of the same origin: the last entry, and how far each was scrolled. */
+function kept(base: string, at: number): [last: number, Map<number, [number, number]>] {
   try {
-    const [last, ...scrolled] = JSON.parse(sessionStorage.getItem(KEPT)!);
+    const [last, ...scrolled] = JSON.parse(sessionStorage.getItem(KEPT + base)!);
     return [Math.max(last, at), new Map(scrolled)];
   } catch {
     return [at, new Map()];
