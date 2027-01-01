@@ -1,4 +1,4 @@
-// A name for what a component gives with `expose`, and `expose` of a context.
+// A name for what a component gives with `expose`, or for a tag's element; `expose` of a context.
 
 import type { Context } from "./cx";
 
@@ -15,3 +15,15 @@ export const expose = ({ props, own }: Context) => (api: any): void => {
   to.current = api;
   own.onEnd(() => { if (to.current === api) to.current = null; });
 };
+
+type To = Ref<Element> | null | undefined;
+/** A tag's `ref`: it has the element until that ends, or until a render gives another. Only a page with a `ref` on a tag has this in its script. */
+export function elementRef(el: Element, to: To): { give(next: To): void; end(): void } {
+  const give = (next: To): void => {
+    if (to && to.current === el) to.current = null;
+    if ((to = next)) to.current = el;
+  };
+  const end = (): void => give(null);
+  give(to);
+  return { give, end };
+}
