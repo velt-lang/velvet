@@ -1,6 +1,7 @@
 // web (internal): what the page's own tests are written with. They run in a browser (run.mjs), each in an element of its own.
 
 import { mount } from "velvet/web/page";
+import { said } from "../cursor";
 
 type Test = [name: string, run: (root: HTMLElement) => Promise<void> | void];
 const all: Test[] = [];
@@ -50,6 +51,13 @@ addEventListener("unhandledrejection", (e) => {
   e.preventDefault();
 });
 
+// (A page that had to be mended looks right afterwards: who doesn't expect it has to hear of it.)
+const { warn } = console;
+console.warn = (...what: unknown[]) => {
+  unheard.push(`warned: ${what[0]}`);
+  warn(...what);
+};
+
 /** What each test said, for run.mjs: its name, and why it is red or null. */
 export async function results(only: string): Promise<[string, string | null][]> {
   const out: [string, string | null][] = [];
@@ -58,11 +66,12 @@ export async function results(only: string): Promise<[string, string | null][]> 
     const root = document.createElement("div");
     document.body.replaceChildren(root);
     unheard.length = 0;
+    said.once = false;
     let why: string | null = null;
     try {
       await run(root);
       await settled();
-      if (unheard.length > 0) why = `an error that nobody took: ${unheard.join("; ")}`;
+      if (unheard.length > 0) why = `an error or a warning that nobody took: ${unheard.join("; ")}`;
     } catch (e) {
       why = e instanceof Error ? e.message : String(e);
     }

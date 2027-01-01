@@ -3,7 +3,16 @@
 import { make, put, shape } from "./nodes";
 import type { N } from "./part";
 
-const differs = (found: N, wanted: string): void => console.warn("hydration: the page has", found, "where the app makes", wanted);
+/** Whether it was said that a page isn't what the app makes: one line is enough, as one thing that is wrong brings others. */
+export const said = { once: false };
+export function differs(found: N, wanted: string): void {
+  if (!said.once) console.warn("takeover: the page has", found, "instead of", wanted);
+  said.once = true;
+}
+
+const FIELD = "input,select,textarea";
+/** What isn't passed over in looking for an element: a comment, which may be a mark of the server's, and a field, in which somebody may have typed. */
+const stays = (n: N): unknown => n instanceof Comment || n.matches?.(FIELD) || n.querySelector?.(FIELD);
 
 /** A place: before `next` in `parent`. While a page is taken over (`hydrate`), `next` is the node to take. */
 export class Cursor {
@@ -21,23 +30,46 @@ export class Cursor {
 
   text(s: string): N {
     const { next } = this;
-    if (this.hydrate && next instanceof Text && s !== "") {
-      if (!next.data.startsWith(s)) {
-        differs(next, s);
-        next.data = s;
-      } else if (next.length > s.length) next.splitText(s.length);
-      return this.took(next);
+    if (this.hydrate && s !== "") {
+      if (next instanceof Text) {
+        const { data } = next;
+        if (data !== s) {
+          // (Texts that stand side by side are one in a page that was read.)
+          if (data.startsWith(s)) next.splitText(s.length);
+          else {
+            differs(next, s);
+            next.data = s;
+          }
+        }
+        return this.took(next);
+      }
+      differs(next, s);
     }
     return this.put(new Text(s));
   }
 
   element(tag: string): { el: N; found: boolean } {
-    const { next } = this;
     if (this.hydrate) {
-      if (next instanceof Element && next.localName === tag) return { el: this.took(next), found: true };
-      differs(next, `<${tag}>`);
+      // What somebody put in front goes, if the element follows; else it is for the next one to look at. Not for ever: this
+      // is asked anew for each element that is missing.
+      let n = this.next;
+      for (let i = 0; n !== null && n.localName !== tag && i < 32 && !stays(n); i++) n = n.nextSibling;
+      if (n !== this.next || n === null) differs(this.next, `<${tag}>`);
+      if (n !== null && n.localName === tag) {
+        this.rest(n);
+        return { el: this.took(n), found: true };
+      }
     }
     return { el: this.put(make(shape(tag), this.parent)), found: false };
+  }
+
+  /** Takes away what stands from here to `end`, which the app knows nothing of. */
+  rest(end: N): void {
+    while (this.hydrate && this.next !== end) {
+      const { next } = this;
+      differs(next, "nothing");
+      this.took(next).remove();
+    }
   }
 
   /** The text of the server's mark that is next, else null. */
