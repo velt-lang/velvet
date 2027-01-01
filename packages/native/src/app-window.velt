@@ -1,0 +1,320 @@
+// native: `useWindow`, what a component may ask of the window it is in. It is core's own and not platform's `Window`: a
+// stage without a window has one too, so what uses it can be tested and photographed.
+
+import { elements } from "./element";
+import { inject, injectable, Signal, signal } from "velvet/reactive";
+import { Chosen, ChooseOptions, linkKind, TitleButtons, WindowPlace } from "velvet/platform";
+
+/** What an `AppWindow` has done for it: by `run`'s window, or by a test that wants to know. */
+export type WindowWork = {
+  close: () => void;
+  minimize: () => void;
+  setTitle: (title: string) => void;
+  /** Gives whether it is so now. */
+  setAlwaysOnTop: (on: bool) => bool;
+  /** It follows the pointer until the button is up. */
+  drag: () => void;
+  /** A screen reader says it. */
+  announce?: (text: string, urgent: bool) => void;
+  /** The user follows a link out of the app. */
+  openLink?: (url: string) => bool;
+  /** The user chooses a folder or files. */
+  choose?: (options: ChooseOptions) => Promise<Chosen>;
+};
+
+/** What a window begins with. */
+export type WindowState = {
+  title?: string;
+  alwaysOnTop?: bool;
+  transparent?: bool;
+  place?: WindowPlace;
+  titleButtons?: TitleButtons;
+};
+
+/** Of a stage without a window: nowhere. */
+const NOWHERE: WindowPlace = { width: 0.0, height: 0.0, maximized: false, at: null };
+
+const NO_BUTTONS: TitleButtons = { left: 0.0, right: 0.0, height: 0.0 };
+
+/** So many are kept where there is no window. */
+const MOST_SAID: i64 = 100;
+
+export class AppWindow {
+  #work: WindowWork | null;
+  readonly #title: Signal<string>;
+  readonly #top: Signal<bool>;
+  readonly #transparent: Signal<bool>;
+  /** Whole, not a signal of an object, whose parts could be changed one by one: `#moves` tells who reads it. */
+  #place: WindowPlace;
+  readonly #moves: Signal<i64>;
+  readonly #buttons: Signal<TitleButtons>;
+  /** Who may say no when the user closes it. */
+  #asked: (() => bool)[] = [];
+
+  /** `work` null: no window, and it only keeps what it is told. */
+  constructor(work: WindowWork | null = null, state: WindowState = {}) {
+    this.#work = work;
+    this.#title = signal(state.title ?? "");
+    this.#top = signal(state.alwaysOnTop ?? false);
+    this.#transparent = signal(state.transparent ?? false);
+    this.#place = state.place ?? NOWHERE;
+    this.#moves = signal<i64>(0);
+    this.#buttons = signal<TitleButtons>(state.titleButtons ?? NO_BUTTONS);
+  }
+
+  /** There is one: this isn't of a stage alone. */
+  get real(): bool {
+    return this.#work !== null;
+  }
+
+  /**
+   * What a screen reader would have said since this was last empty, "! " before the urgent (tests, without a window). It is said in
+   * the oldest stage that has the keyboard, and a new one counts as having it: is this empty, an earlier test left a stage behind.
+   */
+  readonly announced: string[] = [];
+
+  /** `announce`, in this window. */
+  announce(text: string, urgent: bool = false): void {
+    const work = this.#work;
+    if (work === null) {
+      this.announced.push(urgent ? `! ${text}` : text);
+      if (this.announced.length > MOST_SAID) {
+        this.announced.shift();
+      }
+    } else {
+      work.announce?.(text, urgent);
+    }
+  }
+
+  /** Where links led out of the app since this was last empty (tests, without a window). */
+  readonly linked: string[] = [];
+
+  /** Follows a link out of the app, as a press on one with this `href` does. False: it is no such address, or the system can't open it. */
+  openLink(url: string): bool {
+    if (linkKind(url) !== "outside") {
+      return false;
+    }
+    const work = this.#work;
+    if (work === null) {
+      this.linked.push(url);
+      return true;
+    }
+    return work.openLink?.(url) ?? false;
+  }
+
+  /**
+   * `ask` is called when the user closes the window: by its button, the keys or the menu that the system has for it, or by quitting
+   * the app. False: it stays open. An app that has something to save shows its question then, and calls `close()` once that is
+   * answered:
+   *
+   * ```tsx
+   * // in a component's setup:
+   * const win = useWindow();
+   * const asks = signal(false);
+   * onUnmounted(win.beforeClose(() => {
+   *   asks.value = changed.value;
+   *   return !changed.value;
+   * }));
+   * ```
+   *
+   * After a no the window comes to the front, also one that was minimised, where the system lets it (Wayland does not), so that the
+   * question is seen. It may be asked again while that is shown. What `ask` throws ends the window, and comes out of `run`. Of
+   * several, the last one is asked first, and none after a no. What this gives takes `ask` away again.
+   *
+   * When the display is lost all are called too, so that something can be saved, but no answer keeps the window. It isn't when the
+   * system ends the program itself, as it may when the computer shuts down: what mustn't be lost then has to be on the disk already.
+   */
+  beforeClose(ask: () => bool): () => void {
+    this.#asked = [...this.#asked, ask];
+    let there = true;
+    return () => {
+      // (The same function may be there twice.)
+      const at = there ? this.#asked.lastIndexOf(ask) : -1.0;
+      there = false;
+      this.#asked = this.#asked.filter((_, i) => i !== at);
+    };
+  }
+
+  /** (Core's own, and for tests.) The user closes it: whether it may be closed. `lost`: it is, and all are asked. */
+  mayClose(lost: bool = false): bool {
+    const all = this.#asked.toReversed();
+    if (!lost) {
+      return all.every((ask) => ask());
+    }
+    let failed: Error | null = null;
+    for (const ask of all) {
+      try {
+        const _ = ask();
+      } catch (e) {
+        // (The others have something to save too.)
+        failed = failed ?? e;
+      }
+    }
+    if (failed !== null) {
+      throw failed;
+    }
+    return true;
+  }
+
+  /** Closes it, and `run` is over. Nobody is asked first (`beforeClose`): this is the program's own word. */
+  close(): void {
+    this.#work?.close();
+  }
+
+  /**
+   * The system's dialog, in which the user chooses a folder or files to open:
+   *
+   * ```tsx
+   * const win = useWindow();
+   * const open = async () => {
+   *   const chosen = await win.choose({ folder: true });
+   *   if (chosen.is === "paths") {
+   *     folder.value = chosen.paths[0];
+   *   }
+   * };
+   * ```
+   *
+   * It is `none` when they chose nothing, and `cannot` where there is no such dialog, as on some Linux desktops and in a stage without a
+   * window: a field for the path is good then. That somebody chose a folder says nothing of whether they trust what is in it.
+   */
+  async choose(options: ChooseOptions = {}): Promise<Chosen> {
+    const choose = this.#work?.choose;
+    return choose === undefined ? { is: "cannot" } : await choose(options);
+  }
+
+  /** Puts it into the Dock or the task bar; the user brings it back. On macOS not out of full screen. */
+  minimize(): void {
+    this.#work?.minimize();
+  }
+
+  /** The title bar's text, also what the system calls the window where it has no bar. */
+  get title(): string {
+    return this.#title.value;
+  }
+
+  set title(title: string) {
+    this.#title.value = title;
+    // Whoever listens to the window is told its name.
+    elements.touched += 1;
+    this.#work?.setTitle(title);
+  }
+
+  /**
+   * Whether it stays above the windows of other programs. It gives back what holds, not what was asked for: on Linux
+   * under Wayland no program may do that, and it stays false. So a switch for it shows `win.alwaysOnTop`, and not a
+   * signal of its own.
+   */
+  get alwaysOnTop(): bool {
+    return this.#top.value;
+  }
+
+  set alwaysOnTop(on: bool) {
+    this.#top.value = this.#work?.setAlwaysOnTop(on) ?? on;
+  }
+
+  /**
+   * Whether what is behind the window is seen where nothing is painted. `run`'s `transparent` asked for it, but the
+   * system may not be able to, or no longer (Linux without a compositor): the window's `background` is there then.
+   */
+  get transparent(): bool {
+    return this.#transparent.value;
+  }
+
+  /** (Core's own.) What has `dragsWindow` is dragged. */
+  drag(): void {
+    this.#work?.drag();
+  }
+
+  /** (Core's own.) `transparent` for each picture: following a signal takes memory. */
+  get seesThrough(): bool {
+    return this.#transparent.peek();
+  }
+
+  /**
+   * Where it is, how large, and whether it is maximized: for the next start, when `run`'s `place` takes it. While it is
+   * maximized or in full screen it says where the window goes back to. An app keeps it as it is, and asks nothing of it:
+   *
+   * ```tsx
+   * const kept = persist("hearth", { window: null as WindowPlace | null });
+   * // in a component's setup:
+   * const win = useWindow();
+   * effect(() => {
+   *   kept.window = win.place;
+   * });
+   * // at the start:
+   * await run({ title: "Hearth", place: kept.window }, () => <Player />);
+   * ```
+   */
+  get place(): WindowPlace {
+    const _ = this.#moves.value;
+    return this.#place;
+  }
+
+  /**
+   * How much of the window's top the system's own buttons take, in points: from its `left` edge, from its `right` edge, and
+   * how high the bar is that they stand in. It is for an app that draws its title bar itself, with `titleBar: "overlay"`:
+   *
+   * ```tsx
+   * const win = useWindow();
+   * return () => {
+   *   const { left, right, height } = win.titleButtons;
+   *   const bar = { height: Math.max(height, 36.0), paddingLeft: left, paddingRight: right };
+   *   return <view dragsWindow style={bar}><text>Hearth</text></view>;
+   * };
+   * ```
+   *
+   * All three are 0 where no button of the system lies over the content: on Windows and Linux, in full screen, and with
+   * another `titleBar`. So a bar has a least height of its own, as here. It never asks which system it is on.
+   */
+  get titleButtons(): TitleButtons {
+    return this.#buttons.value;
+  }
+
+  /** (Core's own.) The system says so. (The same three numbers are the same struct to a signal: nobody renders for them.) */
+  setTitleButtons(now: TitleButtons): void {
+    this.#buttons.value = now;
+  }
+
+  /** (Core's own.) The system says so. */
+  setTransparent(on: bool): void {
+    this.#transparent.value = on;
+  }
+
+  /** (Core's own.) It was moved, or has another size. */
+  setPlace(place: WindowPlace): void {
+    if (!samePlace(place, this.#place)) {
+      this.#place = place;
+      this.#moves.value++;
+    }
+  }
+}
+
+function samePlace(a: WindowPlace, b: WindowPlace): bool {
+  const [p, q] = [a.at, b.at];
+  return a.width === b.width &&
+    a.height === b.height &&
+    a.maximized === b.maximized &&
+    p?.x === q?.x &&
+    p?.y === q?.y &&
+    p?.screen.x === q?.screen.x &&
+    p?.screen.y === q?.screen.y &&
+    p?.screen.width === q?.screen.width &&
+    p?.screen.height === q?.screen.height;
+}
+
+/** A stage provides its own to the app in it. */
+export const WINDOW = injectable<AppWindow>("a stage");
+
+/**
+ * The window that a component is in, asked for in its setup.
+ *
+ * ```tsx
+ * const Close = component(() => {
+ *   const win = useWindow();
+ *   return () => <view label="Close" onPress={() => win.close()} style={cross} />;
+ * });
+ * ```
+ */
+export function useWindow(): AppWindow {
+  return inject(WINDOW);
+}

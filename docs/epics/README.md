@@ -10,7 +10,7 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E4 | Text | `packages/text` | M0 | 1 |
 | E5 | Layout | `packages/layout` | M0 | 1 |
 | E6 | Reactive and JSX | `packages/reactive`, core's `jsx-runtime`, `component` | M0 | 1 |
-| E7 | Core | `packages/core` (the rest) | E5, E6 | 2 |
+| E7 | Core | `packages/native` (the rest) | E5, E6 | 2 |
 | E8 | 3D | `packages/scene3d` | E2, E6 | 2 |
 | E12 | Showcase app | `apps/showcase` | E3 | 2 |
 | E16 | Media | `packages/media` | E2, E3 | 2 |

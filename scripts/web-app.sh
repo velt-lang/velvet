@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/web-app.sh <an app's folder> [port]: builds the app for a browser, as `velt build --release --host velvet-web` does it, makes the folder
+# scripts/web-app.sh <an app's folder> [port]: builds the app for a browser, as `velt build --release --host velvet/wasm` does it, makes the folder
 # target/velt/<app>-page of it, with all that a server has to give and nothing else, says how large it is, and serves it to this machine alone,
 # until Control-C. VELVET_WEB_SERVE=0: builds only.
 # (A page may use the graphics card only at https or on this machine's own address. The first build of an app takes minutes.)
@@ -15,7 +15,7 @@ name=$(sed -n 's/^  name: "\(.*\)",.*/\1/p' "$app/package.velt")
 built=$app/target/velt/$name-web out=$app/target/velt/$name-page
 cd "$app"
 from=$SECONDS
-velt build --release --host velvet-web -o "$built"
+velt build --release --host velvet/wasm -o "$built"
 node "$here/scripts/web/page-folder.mjs" "$app" "$built" "$out"
 size() { wc -c < "$1" | tr -d ' '; }
 echo "$name: $(size "$out/program.wasm") bytes, $(gzip -9 -c "$out/program.wasm" | wc -c | tr -d ' ') with gzip, built in $((SECONDS - from)) s"

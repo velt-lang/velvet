@@ -1,13 +1,13 @@
 # E7: An app's settings, kept until its next start
 
-**Status:** done in core, tried on Linux; the folder's function on macOS and Windows waits for a run there. **Folder:** `packages/core`
+**Status:** done in core, tried on Linux; the folder's function on macOS and Windows waits for a run there. **Folder:** `packages/native`
 (`persist`, `keeper`, `settings-file`), one function in `packages/platform`. **First user:** the
 player, for its look, its volume and where its window was.
 
 ## How an app writes it
 
 ```tsx
-import { persist } from "velvet";
+import { persist } from "velvet/native";
 
 type Look = "ember" | "ice";
 
@@ -107,7 +107,7 @@ and app code never asks which system it is on. So:
 const char *vui_settings_folder(void);
 ```
 
-In `velvet-platform`: `settingsFolder(): string | null`. It may be asked before the app begins, without a window: `persist` stands at
+In `velvet/platform`: `settingsFolder(): string | null`. It may be asked before the app begins, without a window: `persist` stands at
 the top of a module.
 
 ## In a browser

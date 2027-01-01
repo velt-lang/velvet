@@ -82,7 +82,7 @@ the legal metre from the last point in bounds under
    the throws below. Record the first ground crossing. Compare the same trace across
    systems. No energy gain in still air. Each test must notice a named break.
 2. **Hits and chains**, in parallel after the release and contact data agree.
-   `velvet-physics` has cylinder hulls, ball joints, sleeping and fast bodies. Its
+   `velvet/scene3d/physics` has cylinder hulls, ball joints, sleeping and fast bodies. Its
    shape cast holds the orientation fixed. Test a spinning rim between steps before
    relying on it. Put any missing general collision or joint support in physics,
    separately. Done when a 30 m/s disc cannot pass through a trunk, pole, band or

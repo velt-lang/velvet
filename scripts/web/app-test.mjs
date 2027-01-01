@@ -1,4 +1,4 @@
-// web: app-test.mjs <built folder> <steps.mjs> [folder for pictures]: opens an app that `velt build --host velvet-web` made, in Chromium without
+// web: app-test.mjs <built folder> <steps.mjs> [folder for pictures]: opens an app that `velt build --host velvet/wasm` made, in Chromium without
 // a window ($BROWSER), and takes `steps`, that file's default export, with what a user does (`Hand`); its `odd` is for the server (serve.mjs). $LIMIT (30): seconds for each wait.
 // Without a graphics card such a browser brings no canvas of WebGPU to the screen, so the picture is painted on a plain one (`copied`).
 
