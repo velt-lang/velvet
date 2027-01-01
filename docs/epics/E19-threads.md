@@ -59,7 +59,7 @@ Nothing is copied: a lane's lists stay in it.
 - **Nobody waits for a busy thread.** The caller takes every lane that no helper has begun; it only waits for those under way.
 - **A small world asks no thread.** Below some number of rows (to be measured; by the trial some 50 µs of loops) all is as today.
 - **No memory in a step** once it runs steadily, on no thread, but for what Velt takes to let a helper sleep.
-- **Which threads:** `velvet-threads` chooses, as for all else: never the one that draws, nor the last. A world stepped on another thread takes
+- **Which threads:** `velvet/threads` chooses, as for all else: never the one that draws, nor the last. A world stepped on another thread takes
   those that are left. With one or two cores there is no helper.
 
 ## Steps 1 and 2, as built

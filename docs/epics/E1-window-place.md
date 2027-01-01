@@ -1,12 +1,12 @@
 # E1: A window comes back where it was
 
-**Status:** written. Run on Linux (X11 and Wayland); Windows' and macOS' parts wait for their first run. **Folder:** `packages/platform`, and `run` and `useWindow` in `packages/core`. **First user:** the
+**Status:** written. Run on Linux (X11 and Wayland); Windows' and macOS' parts wait for their first run. **Folder:** `packages/platform`, and `run` and `useWindow` in `packages/native`. **First user:** the
 player, with `persist` (E7-settings).
 
 ## How an app writes it
 
 ```tsx
-import { persist, run, useWindow, WindowPlace } from "velvet";
+import { persist, run, useWindow, WindowPlace } from "velvet/native";
 
 const kept = persist("hearth", { window: null as WindowPlace | null });
 

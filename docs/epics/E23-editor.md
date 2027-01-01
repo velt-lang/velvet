@@ -354,7 +354,7 @@ it compiles wherever it is put.
 
 - Before the child's line, with its indentation; as the last one before `</view>`; `<view />` becomes `<view>…</view>`. Then
   `velt fmt`, if the file was in that form before.
-- The import: the name goes into the `import { … } from "velvet-kit"` that is there, or a new line comes below the last import.
+- The import: the name goes into the `import { … } from "velvet/kit"` that is there, or a new line comes below the last import.
   If the file has another thing of that name, nothing is written, and the panel says so.
 - The same care as for a value: the file is read again, the parent must be there for sure, and afterwards the reader must find
   every other tag with its values as before, and one more.

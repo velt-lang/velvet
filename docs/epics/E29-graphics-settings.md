@@ -26,7 +26,7 @@ searched for waste of its own, pass by pass, and pieces 1 to 3 begin when that t
 ## 1. One object
 
 ```ts
-import { Graphics } from "velvet-scene3d";
+import { Graphics } from "velvet/scene3d";
 
 const graphics = new Graphics();                  // level "high"
 const renderer = new Renderer({ graphics });

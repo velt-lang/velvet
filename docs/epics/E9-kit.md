@@ -1,11 +1,11 @@
 # E9: component kit
 
-**Folder:** `packages/kit` (velvet-kit), `apps/gallery`. **Goal:** what an app's author sees first: components that look
+**Folder:** `packages/kit` (velvet/kit), `apps/gallery`. **Goal:** what an app's author sees first: components that look
 finished, are pleasant to write, and can be made one's own. **Done when:** every component below works by keyboard
 alone, has its gallery page and its pictures in light and dark, and an app can change its look without copying it.
 
 ```tsx
-import { Button, Checkbox, Switch, ThemeProvider } from "velvet-kit";
+import { Button, Checkbox, Switch, ThemeProvider } from "velvet/kit";
 
 <Button color="error" variant="soft" size="sm" onPress={remove}>Delete</Button>
 <Button loading={saving.value} onPress={save}>Save</Button>
@@ -13,7 +13,7 @@ import { Button, Checkbox, Switch, ThemeProvider } from "velvet-kit";
 <Switch model={() => state.wifi} onCheckedChange={(on) => connect(on)}>Wi-Fi</Switch>
 ```
 
-**An app that is shipped and uses a few components takes them by name:** `import { Button } from "velvet-kit/button"`, the
+**An app that is shipped and uses a few components takes them by name:** `import { Button } from "velvet/kit/button"`, the
 file's name in `packages/kit/src`. It is the same component, and both ways can stand in one app. From the index an app gets the
 whole kit today, used or not: 74 MB with two components, 31 MB by name (release, Cranelift, Linux; LLVM 42 and 19 MB), a release
 build of twice the time and 13 MB more memory; it starts as fast. The code

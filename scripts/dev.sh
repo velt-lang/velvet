@@ -40,7 +40,7 @@ logs=target/logs; mkdir -p "$logs"
 root=$PWD; export root out cmd logs named; export -f told folder says one
 # (core, the kit and heapcount one after the other, in one job: the compiler takes 8 to 9 GB for each. limit.pl)
 jobs=(); large=()
-for p in "${names[@]}"; do case $p in velvet-core|velvet-kit|velvet-heapcount) large+=("$p") ;; *) jobs+=("$p") ;; esac; done
+for p in "${names[@]}"; do case $p in velvet/native|velvet/kit|velvet/heapcount) large+=("$p") ;; *) jobs+=("$p") ;; esac; done
 [ ${#large[@]} = 0 ] || jobs=("$(IFS=,; echo "${large[*]}")" ${jobs[@]+"${jobs[@]}"})
 # (The name as an argument of its own: with -I{} macOS's xargs takes no command of more than 255 bytes.)
 printf '%s\n' "${jobs[@]}" | xargs -P "${JOBS:-3}" -n 1 bash -c \

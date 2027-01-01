@@ -96,7 +96,7 @@ depth, so nothing is missing for a picture. The sun's and the spots' maps choose
 *Costs:* a second pass over the world's picture for what came into sight. On cards that draw in tiles (Apple's, phones') that is dear,
 so it is measured with and without, and can be off.
 
-**3. Loading.** Groups lie in pages of 128 KB in a pack (`velvet-packs`), the coarse ones first. A limit of memory on the card. The coarsest
+**3. Loading.** Groups lie in pages of 128 KB in a pack (`velvet/packs`), the coarse ones first. A limit of memory on the card. The coarsest
 level is always there. What the choice wanted and didn't find is read back some pictures later and fetched on another thread; until then
 the next coarser one is drawn. A group is there whole or not at all, so there is no crack then either. Never a wait in a picture.
 
