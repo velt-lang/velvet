@@ -26,6 +26,7 @@
   self.backgroundColor = UIColor.blackColor;
   _text = [[PhoneText alloc] initWithView:self];
   [self addSubview:_text];
+  [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ] withTarget:self action:@selector(wishes)];
   return self;
 }
 - (void)dealloc {
@@ -42,6 +43,7 @@
     link = nil;
     [timer invalidate];
     timer = nil;
+    [NSNotificationCenter.defaultCenter removeObserver:self];
     [keyboard stop];
     [keyboard release];
     keyboard = nil;
@@ -54,7 +56,12 @@
   link.paused = YES;
   [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
   keyboard = [[PhoneKeyboard alloc] initWithView:self];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(wishes) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
   [self setNeedsLayout];
+}
+
+- (void)wishes {
+  [self next:vui_host_wishes()];
 }
 
 // As fast as the display goes, and never below two thirds of it while something moves, as Apple advises: 80 to 120, 60 to 60.
@@ -181,7 +188,9 @@
     int32_t key = p.key ? host_key(p.key.keyCode) : 0;
     if (!key) continue;
     int32_t mods = host_mods(p.key.modifierFlags);
-    [self next:vui_host_key(self.number, key, action, mods, (int32_t)p.key.keyCode, action ? p.key.characters.UTF8String : NULL)];
+    // (In a field the system makes text of it itself, and text.m tells it.)
+    const char *text = action && !_text.isFirstResponder ? p.key.characters.UTF8String : NULL;
+    [self next:vui_host_key(self.number, key, action, mods, (int32_t)p.key.keyCode, text)];
   }
 }
 - (void)pressesBegan:(NSSet<UIPress *> *)presses withEvent:(UIPressesEvent *)event {

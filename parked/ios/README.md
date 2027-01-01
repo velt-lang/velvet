@@ -1,7 +1,7 @@
 # iPhone and iPad: a host of our own (towards step 3 of docs/epics/E24-phones.md)
 
-Not part of the product. The system's side of `packages/platform/native/host.h` in Objective-C, without an Xcode project, and a small
-program in C behind it until Velt has one for the simulator. Lowest: iOS 17. Tried in the simulator alone, never on a device.
+Not part of the product. The system's side of `packages/platform/native/host.h` in Objective-C, without an Xcode project. Behind it stand
+`packages/platform/native/phone/host.c` and `common/`, and a small program in C that uses `vui.h` as Velvet does, until Velt makes one for the simulator. Lowest: iOS 17. Tried in the simulator alone, never on a device.
 
 | | |
 |---|---|
@@ -10,7 +10,9 @@ program in C behind it until Velt has one for the simulator. Lowest: iOS 17. Tri
 | `host/view.m` | the one view: its layer, the display link, size and edges, fingers, keys |
 | `host/text.m`, `host/copy.c` | a first `UITextInput` over a copy of the text; the copy is plain C, for Android too |
 | `host/keyboard.m`, `host/keys.m` | how high the keyboard on the screen stands; a real keyboard's keys |
-| `host/field.h` | what the system asks of a field and can't wait for: a draft |
+| `host/field.h` | what the system asks of a field and can't wait for |
+| `host/system.m` | what `packages/platform/native/common` wants of a system: the loop, the user's wishes, clipboard, links, the settings' folder |
+| `sound/device.m` | the sound device, as it would lie in `packages/sound/native/ios` |
 | `play/` | the program behind it, and a tour that goes through all of it by itself |
 | `play.sh <library> <folder>` | makes `Play.app` with clang and codesign |
 
@@ -101,6 +103,6 @@ Each file by itself, for the simulator, with all warnings: 46 files of ours need
 | | What stands in the way | Proposal |
 |---|---|---|
 | `text/native/mac` `fonts.m`, `marks.m`, `shape.m` | `Cocoa.h` alone. With UIKit, CoreText and eight names (`NSFont` is `UIFont`, `NSFontDescriptor` and its constants likewise) there is no fault and no changed line | one small header with the eight names, for both systems; the folder is called `apple` once both use it |
-| `sound/native/mac/device.c` | `CoreAudio.h` with its `AudioObject…`: the desktop's devices and how late each is | `native/ios/device.m`: `kAudioUnitSubType_RemoteIO`, and `AVAudioSession` for how late it is, for a call that comes in, and for headphones that are pulled out. "paused" stops the unit. `file.c` stays |
+| `sound/native/mac/device.c` | `CoreAudio.h` with its `AudioObject…`: the desktop's devices and how late each is | `sound/device.m` here: `kAudioUnitSubType_RemoteIO` with an `AVAudioSession`, and a new unit after a call or an alarm. The thread, the clock and the bell of `mac/device.c` are the same: they go to a file of their own for both. `file.c` stays. Open: whether an app may say that it plays music (then the phone's silent switch doesn't count) |
 | `media/native/mac/decode.m`, all of `gpu`, `files`, and the C of `text`, `sound` and `platform/native/common` | nothing | taken as they are |
-| `platform/native/mac/*.m` | AppKit's from end to end | new, in `native/ios`: this host, and what an app asks of the system. Of `folder.m` the body stays (`NSSearchPathForDirectoriesInDomains`), of `pads.m` all about `GameController`, once neither needs `mac.h`. `link.m` becomes `openURL:`; wishes, clipboard, dialogs and what a screen reader hears (`UIAccessibility`) are to be written |
+| `platform/native/mac/*.m` | AppKit's from end to end | new, in `native/ios`: this host, and what an app asks of the system. Of `folder.m` the body stays (`NSSearchPathForDirectoriesInDomains`), of `pads.m` all about `GameController`, once neither needs `mac.h`. `link.m` becomes `openURL:`; wishes, clipboard and the folder are there in `host/system.m`; dialogs (`UIDocumentPickerViewController`), gamepads and what a screen reader hears (`UIAccessibility`) are to be written |

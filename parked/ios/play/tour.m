@@ -24,6 +24,28 @@
 }
 @end
 
+// A key of a real keyboard, the same way.
+@interface PlayedKey : UIKey
+@end
+@implementation PlayedKey
+- (UIKeyboardHIDUsage)keyCode {
+  return UIKeyboardHIDUsageKeyboardLeftArrow;
+}
+- (UIKeyModifierFlags)modifierFlags {
+  return 0;
+}
+- (NSString *)characters {
+  return UIKeyInputLeftArrow;
+}
+@end
+@interface PlayedPress : UIPress
+@end
+@implementation PlayedPress
+- (UIKey *)key {
+  return [[[PlayedKey alloc] init] autorelease];
+}
+@end
+
 typedef struct {
   const char *name;
   void (^does)(void);
@@ -85,6 +107,9 @@ static const step *steps(size_t *count) {
   STEP("the app sets another text", play.most = 0; play_text("one two"); woken(), text_is(@"one two"));
   STEP("return is a command", [t insertText:@"\n"], play.edit == VUI_EDIT_NEWLINE && text_is(@"one two"));
   STEP("select all, from the menu", [t selectAll:nil], [t offsetFromPosition:t.selectedTextRange.start toPosition:t.selectedTextRange.end] == 7);
+  STEP("an arrow of a real keyboard is one command", play.edits = 0; NSSet *p = [NSSet setWithObject:[[[PlayedPress alloc] init] autorelease]];
+       UIPressesEvent *e = [[[UIPressesEvent alloc] init] autorelease]; [t pressesBegan:p withEvent:e]; [t pressesEnded:p withEvent:e],
+       play.key == 263 && play.edit == VUI_EDIT_LEFT && play.edits == 1);
   STEP("a field of numbers", play.kind = VUI_KIND_NUMBER; play_text("12"); woken(), t.keyboardType == UIKeyboardTypeDecimalPad && play.keyboard > 0);
   // (iPadOS 26 and later let no app turn the screen; there the window gets another size, with no notice of the keyboard's.)
   const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;

@@ -2,6 +2,7 @@
 #import "ios.h"
 
 #import <QuartzCore/QuartzCore.h>
+#include <crt_externs.h>
 #include <os/log.h>
 
 #include "../../../packages/platform/native/vui.h"
@@ -97,11 +98,11 @@ static void wake(void *info) {
 }
 @end
 
-int main(int argc, char **argv) {
+void host_run(void) {
   @autoreleasepool {
     CFRunLoopSourceContext context = {.perform = perform};
     source = CFRunLoopSourceCreate(NULL, 0, &context);
     CFRunLoopAddSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
-    return UIApplicationMain(argc, argv, nil, NSStringFromClass([PhoneApp class]));
+    UIApplicationMain(*_NSGetArgc(), *_NSGetArgv(), nil, NSStringFromClass([PhoneApp class]));
   }
 }

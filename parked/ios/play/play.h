@@ -8,7 +8,7 @@
 typedef struct {
   double width, height, edges[4], keyboard, picture_time, interval;
   long pictures, turns, fingers;
-  int front, focused, memory, linked, nested, moving, most, heights;
+  int front, focused, memory, linked, nested, moving, most, heights, edits;
   int32_t key, edit, kind, secret, lines;
   void (*wake)(void *);
   void *wake_context;
