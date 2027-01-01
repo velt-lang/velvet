@@ -25,29 +25,33 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     if (one) {
       if (el.checked) model.value = el.value;
     } else if (box) model.value = !Array.isArray(now) ? el.checked : el.checked ? [...now, el.value] : now.filter((v: string) => v !== el.value);
-    else if (many) model.value = options((o) => o).filter((o) => o.selected).map((o) => o.value);
+    else if (many) {
+      // What of the list has no option yet stays in it, after those that are chosen: it is chosen when its option comes.
+      const all = options((o) => o.value);
+      model.value = [...options((o) => o).filter((o) => o.selected).map((o) => o.value), ...now.filter((v: string) => !all.includes(v))];
+    }
     else if (typeof now !== "number") model.value = el.value;
     else model.value = decimal(el.value) ?? now;
   };
   // An input method writes in steps, and between them the field isn't the program's to change.
   let composing = false;
   const put = (): void => {
-    const now = shown(), list = unread(() => model.value);
+    const now = shown(), value = unread(() => model.value);
     if (composing) return;
     // While somebody types "1." into a number, the number is 1: what they typed stays.
-    if (typeof list === "number" && Number(el.value) === Number(now) && el.value !== "") return;
+    if (typeof value === "number" && Number(el.value) === Number(now) && el.value !== "") return;
     if (now !== is()) {
       if (box || one) el.checked = now as boolean;
-      else if (many) options((o) => (o.selected = list.includes(o.value)));
+      else if (many) options((o) => (o.selected = value.includes(o.value)));
       else el.value = now as string;
     }
   };
   const show = (): void => {
     effect(put);
     if (!select) return;
-    // A select's options may come later than its value, in the same render or in a later one.
+    // A select's options may come later than its value, in the same render or in a later one; and one that stays may get another value.
     const late = new MutationObserver(put);
-    late.observe(el, { childList: true, subtree: true });
+    late.observe(el, { childList: true, subtree: true, attributeFilter: ["value"] });
     by.onEnd(() => late.disconnect());
   };
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
