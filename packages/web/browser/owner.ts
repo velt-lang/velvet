@@ -2,19 +2,6 @@
 
 import { Effect } from "./signal";
 
-/** What the server's page brought: loaded values, and the keys still on their way. */
-interface Page {
-  data: Record<string, unknown>;
-  wait?: Record<string, number>;
-  /** Loads that failed on the server. */
-  failed?: Record<string, string>;
-  /** Puts late content in its place (the server's inline script). */
-  late?: (id: number | string) => void;
-  /** While the server's elements are taken over. */
-  taking?: boolean;
-}
-export const page: Page = ((globalThis as any).__ui ??= { data: {} });
-
 export class Owner {
   private ends: (() => void)[] | null = null;
   private effects: (() => void)[] | null = null;
@@ -24,6 +11,8 @@ export class Owner {
   /** Set where something is begun that isn't shown yet (begun.ts). */
   begun: { mounted(run: () => void): void; load(there: () => boolean): void; look(): void } | null = null;
   active = true;
+  /** Of an app: the element it was started in. */
+  root: HTMLElement | null = null;
   constructor(readonly outer: Owner | null) {
     this.depth = outer === null ? 0 : outer.depth + 1;
   }
@@ -40,6 +29,13 @@ export class Owner {
   onEnd(run: () => void): void {
     this.link();
     (this.ends ??= []).push(run);
+  }
+
+  /** The whole app's. */
+  get app(): Owner {
+    let o: Owner = this;
+    while (o.outer !== null) o = o.outer;
+    return o;
   }
 
   /** The nearest thing around that was begun by itself. */
@@ -92,18 +88,3 @@ export function effect(run: () => void): void {
   const e = new Effect(() => owned(by, run), by.depth);
   by.onEnd(() => e.end());
 }
-
-/** Resolvers of the values the server still sends, by key. */
-export const waiting = new Map<string, { took(): boolean }>();
-export function arrived(): void {
-  for (const [key, loaded] of waiting) {
-    if (loaded.took()) waiting.delete(key);
-  }
-}
-export function take(key: string): unknown {
-  const value = page.data[key];
-  delete page.data[key];
-  delete page.wait?.[key];
-  return value;
-}
-

@@ -73,7 +73,7 @@ the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until 
 | `scripts/quick.sh core web …` | one package's types, its tests and the common apps on its target; well under two minutes |
 | `APPS="rows late" MODES=fresh scripts/quick.sh web` | some apps, one way |
 | `scripts/framework.sh [--breaks] [--budgets]` | everything in one run |
-| `scripts/budgets.sh server` | what it costs, against `common/budgets.txt` |
+| `scripts/budgets.sh server workers` | what it costs, and what more workers bring, against `common/budgets.txt` |
 | `scripts/mutate.sh packages/core` | that the tests can fail |
 
 A browser is found by its name, or named in `$BROWSER`. Nothing uses the network but the first run, which fetches esbuild and typescript by the hashes in

@@ -1,8 +1,8 @@
 // What is shown: a part has at least one node, and takes over what the next render gives in its place.
 
-import { late } from "./data";
 import type { Row } from "./order";
 import type { Cursor, Renderer } from "./renderer";
+import { late } from "./sent";
 
 export type N = any;
 export type R = Renderer<N>;
