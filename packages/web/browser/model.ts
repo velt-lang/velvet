@@ -19,8 +19,10 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   // (Of several: which of the options, one after the other. The list's own order is the program's.)
   const shown = (): unknown => {
     const now = model.value;
-    return one ? now === el.value : box ? (Array.isArray(now) ? now.includes(el.value) : now === true) : many ? `${options((o) => now.includes(o.value))}` : String(now);
+    return one ? now === el.value : box ? (Array.isArray(now) ? now.includes(el.value) : now === true) : many ? `${options((o) => listed(now).includes(o.value))}` : String(now);
   };
+  /** A model as the list that a select of several shows: a list is itself, one text is a list of it. (Never asked whether a text has a part.) */
+  const listed = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
   const is = (): unknown => (box || one ? el.checked : many ? `${options((o) => o.selected)}` : el.value);
   const take = (): void => {
     const now = unread(() => model.value);
@@ -29,8 +31,9 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     } else if (box) model.value = !Array.isArray(now) ? el.checked : el.checked ? [...now, el.value] : now.filter((v: string) => v !== el.value);
     else if (many) {
       // What of the list has no option yet stays in it, after those that are chosen: it is chosen when its option comes.
-      const all = options((o) => o.value);
-      model.value = [...options((o) => o).filter((o) => o.selected).map((o) => o.value), ...now.filter((v: string) => !all.includes(v))];
+      const all = options((o) => o.value), picked = options((o) => o).filter((o) => o.selected).map((o) => o.value);
+      // (A model that is one text stays one: the first that is chosen, or none.)
+      model.value = Array.isArray(now) ? [...picked, ...now.filter((v: string) => !all.includes(v))] : picked[0] ?? "";
     }
     else if (typeof now !== "number") model.value = el.value;
     else model.value = decimal(el.value) ?? now;
@@ -44,7 +47,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     if (typeof value === "number" && Number(el.value) === Number(now) && el.value !== "") return;
     if (now !== is()) {
       if (box || one) el.checked = now as boolean;
-      else if (many) options((o) => (o.selected = value.includes(o.value)));
+      else if (many) options((o) => (o.selected = listed(value).includes(o.value)));
       else el.value = now as string;
     }
   };
