@@ -7,13 +7,18 @@ that come late, a basket shared by all, an order with a form, an account.
 
 ## What is there
 
-The basket (`src/basket.velt`), a store with its tests, and what a browser keeps of it between pages (ids and counts in a cookie; names and prices are
-the shop's to say). The books behind an interface that waits (`src/books.velt`). The addresses (`src/routes.velt`), the pages for a page and a server
-both (`src/pages.velt`: the list with its search, one book with reviews that come late, the basket, 404), the app and a server's answer to a request
-(`src/app.velt`, `answer(request, gone)`), and a `main` that listens with Velt's own server, a dependency by git at the compiler's commit. A stylesheet by hand (`assets/shop.css`), which `src/files.velt` serves.
-The basket's form (`POST /basket`, one more of a book or one fewer) answers with the way to the basket and with what the browser is to keep; only the
-shop's own pages may send it. `tests/pages.test.velt` asks `answer` as a listener would. `tools/way.mjs` goes the way through it in Chromium with scripts off
-(in `apps/shop`: `velt build -o ./shop-server`, then `node tools/way.mjs ./shop-server`): come in, search, a book, two into the basket, one more, one fewer.
+**For a page and a server both** (no import of Velt's own modules, none of a server's: `tests/shared.test.velt` holds that until the page's script is
+built from these files): the addresses (`src/routes.velt`); what a book is and the interface behind which the books are (`src/catalogue.velt`: nobody
+has them by default, who has them is said where the app starts); the basket, a store, and what a browser keeps of it (`src/basket.velt`: ids and counts
+in a cookie; names and prices are the shop's to say); the pages (`src/pages.velt`: the list with its search, one book with reviews that come late, the
+basket with its form, 404); which address has which page (`src/site.velt`); `src/money.velt`.
+
+**A server's alone:** the books in memory, which wait as a database would (`src/shelf.velt`); the answer to a request (`src/server.velt`,
+`answer(request, gone)`: a page, or what comes of the basket's form, `POST /basket`, which only the shop's own pages may send); the stylesheet by hand
+(`assets/shop.css`) and what serves it (`src/files.velt`, for GET and HEAD alone); what the listener is given (`src/handle.velt`: a file's, or a
+page's and the form's); a `main` that listens with Velt's own server, a dependency by git at the compiler's commit.
+
+`tests/pages.test.velt` asks `answer` as a listener would. `tools/way.mjs` goes the way through it in Chromium with scripts off (in `apps/shop`: `velt build -o ./shop-server`, then `node tools/way.mjs ./shop-server`): come in, the stylesheet at work, search, a book, two into the basket, one more, one fewer, and a narrow screen.
 
 ## Found so far
 
@@ -33,6 +38,8 @@ framework lets an app's author get wrong without a word: the shop did, and a rea
 | `sleep(2)` wants an `i64`: a field written as `number` is refused two lines further on | Velt | a `number` that is whole taken where an `i64` is asked |
 | A request that is no page (`POST /basket`) makes a `ServerOut` for its stores and has to end it by hand, in a `finally`; forgotten, the request leaves something | L3 | `await withRequest(request, (out) => …)`, which ends it on every way out |
 | What comes late (`useData(…, { late: true })`) is put in its place by a few lines of script that the server sends with it: with scripts off the reader sees "…" for good, though the answer has it all | L3 | nothing to write: a way that needs no script, or a word in the docs that `late` asks for one |
+| A store's maker is one for every target: the books' default would have been the server's shelf, and a page would have got the database with it. So the store throws by default and the server provides its shelf | L1 | `defineInjectable<Catalogue>("catalogue")` without a maker: it has to be provided, and asking without is an error that says where |
+| Which page an address has (`pages(...)`, `App`) is for both, and its natural place was beside `answer`: nothing says that a file with `velvet/web/ssr` in it can't go to a page until the build refuses it | L6 | the build's word, early: `velt check` for the page's half too |
 | **Unseen.** A load that failed has no value, as one that found nothing: `found.value ?? null` followed by `r.missing()` told readers, with 404, that a book doesn't exist when the shop couldn't reach its books. Now the page throws `found.error` first and the table gives it a `failed` | L1 | a `value` that can't be read past an error: `found.match` alone, with an `error` arm that must be written, or a `value` that throws what failed |
 | **Unseen.** A page that shows its `failed` answers with 200: a search engine keeps "can't reach its books" as the book's page. A component for a page and a server both can't set a status | L3, L15 | the server's status for an error by itself, or `failed: (error, retry, answer) => …` with `answer.status` |
 | **Unseen.** What failed is sent to the page's script by its message (`__ui.failed[…]="no connection to the books"`), though the shop's `failed` shows none of it: a message with an address or a name of the shop's inside would go to every reader | L3 | nothing sent that no render showed; or the message only where a development build asks |
