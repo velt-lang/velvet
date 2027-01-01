@@ -388,6 +388,12 @@ async function main() {
 others. The first build also makes the graphics library, which takes Rust and some minutes, once (`docs/wgpu-native.md`).
 `velt run src/window.velt` opens the window; `velt run src/server.velt` is the page, as before. One folder, two programs, and the counter written once.
 
+**Larger text, and zoom.** A window follows the size of text that somebody set in their system, by itself and while it runs: say a row's `minHeight` and
+not its `height`, and it grows with its words. Where a text or a part of an app can't grow so far, `textSizeMost` bounds it, as a factor, and the lowest
+around a text counts: in a style, `<view style={{ textSizeMost: 1.5 }}>`, for elements of one's own, and at the kit's provider, `<ThemeProvider
+textSizeMost={1.5}>`, for its controls too, which grow to twice their size when nobody says it. Zoom is another thing, and the app's: `<Scale zoom={1.25}>`
+makes all of a window larger, as a browser does, and `zoomKeys` gives it the keys for that.
+
 What this window doesn't do: call the server. `books.all()` is the same line for a window, which says once where its server is (`connectTo` of
 `velvet/rpc/connect`). [`apps/shelf-window`](../apps/shelf-window) is an app that does: it signs in, lists and lends over the server of its page.
 
