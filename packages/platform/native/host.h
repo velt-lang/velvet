@@ -106,9 +106,14 @@ vui_next vui_host_link(int32_t window, const char *url);
 vui_next vui_host_memory(void);
 vui_next vui_host_wishes(void);
 
+// The system's own, not ours: writes a line into its log, as a phone has no terminal. On any thread, also right before the process ends by a
+// fault. Nothing that a user typed, nor a link, is ever in it.
+void vui_host_fault(const char *line);
+
 // What `vui_window_surface` gives on a phone: one that stays while the surfaces come and go. Its `surface` is the one there is, NULL:
 // none; `number` is another with each. packages/gpu, which draws on it, has this struct too, sets `going` and `of`, and makes its own
-// part anew when `number` is another. `going(of)` is called before a surface goes, and comes back when the card is done with it.
+// part anew when `number` is another. `going(of)` is called before a surface goes, and when
+// the app goes behind, where the surface may stay: it sends what there is, and comes back when the card is done with it.
 typedef struct {
   void *surface;
   int32_t number;
