@@ -281,8 +281,10 @@ export class Moves {
     const turn = this.#turn;
     const from = this.#open ? this.now.peek() : null;
     const first = spotAt(this.all.table, address, from);
-    // (What the history has still to tell of is overtaken as well.)
-    this.#steps.overtaken();
+    if (!gone) {
+      // (Steps that the history has still to tell of were asked for before this. After one of them they are the newer ones.)
+      this.#steps.overtaken();
+    }
     if (from !== null && from.place.href === first.place.href) {
       // (Two entries with one address: then it is the page of this one as well.)
       if (gone) {

@@ -6,6 +6,11 @@ import { History } from "velvet/router/page";
 export class BrowserHistory extends History {
   /** The entry that the browser is at. It keeps the number: a page that is loaded anew finds its own. */
   at: number = numberOf(history.state) ?? 0;
+  /**
+   * What it was told to go and hasn't yet, each by so many steps. A browser goes a moment later, and forgets a step when it is told the next one before
+   * that: so it is told one at a time.
+   */
+  private due: number[] = [];
   /** The last one that forward leads to. */
   private last: number = this.at;
   /** How far each entry's page was scrolled when it was left. */
@@ -33,11 +38,16 @@ export class BrowserHistory extends History {
     history.replaceState(stateOf(this.at), "", this.href(address));
   }
   go(by: number): boolean {
-    const to = this.at + Math.trunc(by);
-    // (Before the first one is where one came from: the browser leaves.)
-    if (!(to <= this.last) || to === this.at) return false;
-    history.go(to - this.at);
-    return to >= 0;
+    by = Math.trunc(by);
+    const to = this.due.reduce((a, b) => a + b, this.at) + by;
+    if (!(to <= this.last) || by === 0) return false;
+    // (Before the first one is where one came from: the browser leaves. Not in the middle of other steps, which it would forget.)
+    if (to < 0) {
+      if (this.due.length === 0) history.go(by);
+      return false;
+    }
+    if (this.due.push(by) === 1) history.go(by);
+    return true;
   }
   listen(run: (address: string, by: number) => void): () => void {
     const gone = (): void => {
@@ -47,6 +57,9 @@ export class BrowserHistory extends History {
       if (to === null) history.replaceState(stateOf((to = this.at + 1)), "");
       const by = to - this.at;
       this.at = to;
+      // (One of the browser's buttons may have come between and taken its place: whoever wanted to be elsewhere sees where it is, and asks again.)
+      this.due.shift();
+      if (this.due.length > 0) history.go(this.due[0]);
       if (made) this.forget();
       run(this.address, by);
     };

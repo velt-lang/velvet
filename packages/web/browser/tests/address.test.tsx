@@ -1,11 +1,12 @@
 // web: velvet/web/router in a page, with the browser's own history: links, back and forward, the title, the focus and how far the page is scrolled.
 
-import { component, hydrate } from "velvet/core";
+import { component } from "velvet/core";
+import { start } from "../lib";
 import { layout, type LayoutProps, page, type PageProps, pages, route, Router, router, text } from "velvet/router";
 import { Link, RouterProvider } from "velvet/web/router";
 import { html, press, same, settled, shown, test } from "./kit";
 
-const home = route("/"), book = route("/books/:id", { query: { q: text() } }), form = route("/form"), auto = route("/auto"), shut = route("/shut");
+const home = route("/"), book = route("/books/:id", { query: { q: text() } }), form = route("/form"), auto = route("/auto"), shut = route("/shut"), taken = route("/taken");
 let r: Router, unsaved: { value: boolean }, may: () => boolean, asked: string[] = [];
 
 const Shell = component<LayoutProps>(({ slots, inject }) => {
@@ -23,6 +24,7 @@ const Shell = component<LayoutProps>(({ slots, inject }) => {
 });
 const Tall = component<{ of: string }>(({ props }) => () => <section><h1>{props.of}</h1><div style="height:5000px">.</div><p id="notes">notes</p></section>);
 const Book = component<PageProps<typeof book>>(({ props }) => () => <Tall of={`book ${props.params.id}${props.query.q}`} />);
+const Taken = component(() => () => <Link to={home.to()} id="taken"><b onClick={(e) => e.preventDefault()}>in</b></Link>);
 const Form = component(({ signal }) => {
   const s = signal(false);
   unsaved = s;
@@ -34,6 +36,7 @@ const table = pages([
     page(home, component(() => () => <Tall of="home" />), { title: "Home" }),
     page(book, Book, { title: ({ params }) => `Book ${params.id}` }),
     page(form, Form),
+    page(taken, Taken),
     page(auto, component(() => () => <section><b>first</b><input id="in" autofocus /></section>)),
     page(shut, component(() => () => <i>in</i>), { beforeEnter: () => { asked.push("shut"); return null; } }),
   ]),
@@ -80,19 +83,31 @@ test("a link is an <a href>, and a plain click changes the page here", async (ro
   await gone(() => r.forward());
   same([seen(root), here()], ["book 1", "/shop/books/1"]);
   end();
+  // (An app that has ended goes nowhere.)
+  history.replaceState(null, "", "/elsewhere");
+  r.push(form.to());
+  await settled();
+  same(here(), "/elsewhere");
+  history.replaceState(null, "", "/");
 });
 
 test("what a click asks of the browser the browser does", async (root) => {
   const end = await at("/shop/", root);
-  const taken: boolean[] = [], look = (e: Event): void => { taken.push(e.defaultPrevented); e.preventDefault(); };
+  const all: boolean[] = [], look = (e: Event): void => { all.push(e.defaultPrevented); e.preventDefault(); };
   root.addEventListener("click", look);
   const one = root.querySelector("#one")!, click = (more: MouseEventInit): void => { one.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...more })); };
   for (const more of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { altKey: true }, { button: 1 }]) click(more);
   await settled();
-  same([taken, here()], [[false, false, false, false, false], "/shop/"]);
+  same([all, here()], [[false, false, false, false, false], "/shop/"]);
   click({});
   await settled();
-  same([taken.at(-1), here()], [true, "/shop/books/1"]);
+  same([all.at(-1), here()], [true, "/shop/books/1"]);
+  // Somebody in the link has taken the click.
+  r.push(taken.to());
+  await settled();
+  press(root, "#taken b");
+  await settled();
+  same(here(), "/shop/taken");
   end();
 });
 
@@ -199,6 +214,24 @@ test("the browser's back is undone before one is asked, and gone again after a y
   end();
 });
 
+test("two steps back in one turn are two, and one too many leads nowhere that is waited for", async (root) => {
+  const end = await at("/shop/", root);
+  for (const to of [book.to({ id: "1" }), shut.to(), form.to()]) {
+    r.push(to);
+    await settled();
+  }
+  r.back();
+  r.back();
+  await until(() => seen(root) === "book 1" && !r.pending);
+  same([here(), r.canGoBack], ["/shop/books/1", true]);
+  r.forward();
+  r.forward();
+  r.forward();
+  await until(() => seen(root) === "form" && !r.pending);
+  same([here(), r.pending], ["/shop/form", false]);
+  end();
+});
+
 test("back, and at once somewhere else: the page one was at is the one before it", async (root) => {
   const end = await at("/shop/", root);
   press(root, "#one");
@@ -254,11 +287,83 @@ test("a server's page is taken over: its guards have run there, and its elements
   const a = root.querySelector("#one");
   asked = [];
   history.replaceState(null, "", "/shop/shut");
-  hydrate(App, root);
+  // (As `hydrate` does, which gives nothing that ends it: and this one would hear of the next tests' steps.)
+  const end = start(App, root);
   await settled();
   same([html(root) === written, root.querySelector("#one") === a, asked, r.pending], [true, true, [], false]);
   press(root, "#one");
   await settled();
   same([seen(root), document.title], ["book 1", "Book 1"]);
+  end();
+  history.replaceState(null, "", "/");
+});
+
+// Changes by chance, as packages/router/tests/chance.test.velt has them, over the browser's own history and with real components.
+const slow = route("/slow/:id"), ask = route("/ask/:how");
+let answers: (() => void)[] = [], dice: (n: number) => number = () => 0;
+const Slow = component<PageProps<typeof slow>>(({ props, useData }) => {
+  const data = useData(() => `slow${props.params.id}`, () => new Promise<string>((done) => answers.push(() => done("there"))));
+  return () => <h1>slow {props.params.id}{data.value === undefined ? "?" : ""}</h1>;
+});
+const somewhere = () => [home.to(), book.to({ id: `${dice(2)}` }), slow.to({ id: `${dice(2)}` }), ask.to({ how: ["throws", "waits", "sends", "lets"][dice(4)] })][dice(4)];
+const chance = pages([
+  layout(Shell, [
+    page(home, component(() => () => <h1>home</h1>)),
+    page(book, component<PageProps<typeof book>>(({ props }) => () => <h1>book {props.params.id}</h1>)),
+    page(slow, Slow),
+    page(ask, component<PageProps<typeof ask>>(({ props }) => () => <h1>ask {props.params.how}</h1>), {
+      beforeEnter: ({ params: { how } }) => {
+        if (how === "throws") throw new Error("a guard");
+        return how === "sends" ? home.to() : how === "waits" ? new Promise<null>((done) => answers.push(() => done(null))) : null;
+      },
+    }),
+  ]),
+]);
+const Chance = component(({ errorScope }) => {
+  errorScope({ fallback: (_, retry) => { queueMicrotask(retry); return null; } });
+  return () => <RouterProvider pages={chance} base="/shop" />;
+});
+
+test("by chance: the page, its place and the browser's address agree once all is quiet", async (root) => {
+  const names = (href: string): string => (href === "/" ? "home" : href.slice(1).replace("books", "book").replace("/", " "));
+  for (let seed = 1; seed <= 40; seed++) {
+    let now = seed * 7919;
+    dice = (n) => Math.floor(((now = (now * 16807) % 2147483647) / 2147483647) * n);
+    history.replaceState(null, "", "/shop/");
+    answers = [];
+    const end = await shown(Chance, root), done: string[] = [];
+    // (Entries enough, so that no step leads out of this run's.)
+    for (let i = 0; i < 6; i++) {
+      r.push(book.to({ id: `${i % 2}` }));
+      await settled();
+    }
+    for (let i = 0; i < 14; i++) {
+      const to = somewhere();
+      const acts: [string, () => void][] = [
+        [`push ${to.href}`, () => r.push(to)], [`push ${to.href}`, () => r.push(to)], [`push ${to.href}`, () => r.push(to)], [`replace ${to.href}`, () => r.replace(to)],
+        ["back", () => { if (history.state.velvet > 3) r.back(); }], ["two back", () => { if (history.state.velvet > 4) { r.back(); r.back(); } }], ["forward", () => r.forward()], ["the browser's back", () => { if (history.state.velvet > 3) history.back(); }],
+        ["answers", () => answers.splice(0).forEach((a) => a())],
+      ];
+      const [name, act] = acts[dice(acts.length)];
+      done.push(name);
+      act();
+      if (dice(3) === 0) await settled();
+      if (dice(5) > 0) continue;
+      for (let quiet = 0, tries = 0; quiet < 3; tries++) {
+        if (tries > 300) throw new Error(`${seed}: still pending after ${done.join(", ")}`);
+        await new Promise((next) => setTimeout(next, 4));
+        answers.splice(0).forEach((a) => a());
+        quiet = r.pending ? 0 : quiet + 1;
+      }
+      done.push("rest");
+      const agree = (): boolean => root.querySelector("h1")?.textContent === names(r.place.href) && here() === `/shop${r.place.href}`;
+      // (A button of the browser's that was pressed in the middle of a step may be told of a little later.)
+      for (let tries = 0; tries < 100 && !agree(); tries++) await new Promise((next) => setTimeout(next, 5));
+      if (!agree()) throw new Error(`${seed}: ${root.querySelector("h1")?.textContent} at ${r.place.href}, the browser at ${here()}, after ${done.join(", ")}`);
+    }
+    end();
+    // (What it told the browser last is still to come.)
+    await new Promise((next) => setTimeout(next, 30));
+  }
   history.replaceState(null, "", "/");
 });
