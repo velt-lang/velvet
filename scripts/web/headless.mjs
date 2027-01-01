@@ -1,7 +1,7 @@
 // scripts/web (tool): each component of velvet/headless in a real page (headless/page.tsx), used with the browser's own keys, a mouse and a finger:
 // it opens, it closes, its keys do what they are to do, and the focus is where it belongs. The package's own tests show it as lines, and a window
 // has its own: neither knows what a page gives a component. usage: node headless.mjs [--breaks]
-// --breaks: proves that it can fail, by each line of headless-breaks.txt: <file> | <text> | <its replacement>.
+// --breaks: proves that it can fail, by each line of headless-breaks.txt: <file> | <text> | <its replacement> | <how the step's name begins that has to be red>.
 // $COMMON_NODE: the folder with esbuild (scripts/quick.sh tools). $BROWSER: the browser.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -112,6 +112,10 @@ const STEPS = {
     await u.is("open again", 'document.getElementById("dialog").open', true);
     await u.key("Escape");
     await u.is("closed by Escape, told once", `[document.getElementById("dialog").open, ${FOCUS}, ${u.told()}]`, [false, "ask", "dialog button,dialog escape"]);
+    // (The page tells of a dialog's end a moment after the key: by the time it is open again that has come too.)
+    await u.key("Enter");
+    await u.is("and once more", `[document.getElementById("dialog").matches(":modal"), ${FOCUS}]`, [true, "keep"]);
+    await u.is("nothing was told twice", u.told(), "dialog button,dialog escape");
   },
   "Disclosure: a press and the keys of its button open and close it": async (u) => {
     await u.click("more");
@@ -179,6 +183,12 @@ const STEPS = {
     await u.over("print-tip");
     await u.pass(5000);
     await u.is("it stays under the pointer", TIPS, "print-tip");
+    await u.over("");
+    await u.is("off its words it waits to go", `[window.clock.tasks.length, ${TIPS}]`, [1, "print-tip"]);
+    await u.pass(120);
+    await u.is("and goes", TIPS, "");
+    await u.over("print");
+    await u.is("soon after, at once", TIPS, "print-tip");
     await u.key("Escape");
     await u.is("Escape, though the focus is elsewhere", TIPS, "");
     await u.over("");
@@ -199,8 +209,11 @@ const STEPS = {
     await u.is("the second", `[${FOCUS}, ${TIPS}]`, ["print", "print-tip"]);
     await u.key("Tab", 8);
     await u.is("back", `[${FOCUS}, ${TIPS}]`, ["save", "save-tip"]);
+    await u.key("Tab", 8);
+    await u.is("on what has no words", `[${FOCUS}, ${TIPS}]`, ["things", ""]);
   },
   "Tooltip: a finger opens none": async (u) => {
+    // (Its press ends what would wait, and its focus is none that shows. That a finger over a thing isn't a pointer that rests is the package's own test.)
     await u.tap("save");
     await u.is("the tap came", FOCUS, "save");
     await u.pass(5000);
@@ -209,23 +222,25 @@ const STEPS = {
 };
 
 const PAGE = '<!doctype html><meta charset="utf-8"><title>headless</title><link rel="icon" href="data:,"><body><div id="app"></div><script src="page.js"></script>';
-/** All steps, each on a page of its own, in a browser of their own: what went wrong, by its name. With a break in the page the first one is enough. */
+/** All steps, each on a page of its own, in a browser of their own: what went wrong, by its name. With a break in the page only the step that has to see it. */
 async function run(change) {
   const work = mkdtempSync(join(tmpdir(), "velvet-headless-"));
   try {
     writeFileSync(join(work, "index.html"), PAGE);
-    return (await script(join(work, "page.js"), change)) ? await walk(work, change !== undefined) : ["STALE"];
+    return (await script(join(work, "page.js"), change)) ? await walk(work, change?.step) : ["STALE"];
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
 }
-async function walk(work, broken) {
+async function walk(work, step) {
+  const broken = step !== undefined;
   const wrong = [];
   await withBrowser(work, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
     const errors = [];
     await tab.send("Runtime.enable");
     tab.on("Runtime.exceptionThrown", ({ exceptionDetails: e }) => errors.push((e.exception?.description ?? e.text).split("\n")[0]));
     for (const [name, steps] of Object.entries(STEPS)) {
+      if (step !== undefined && !name.startsWith(step)) continue;
       errors.length = 0;
       await tab.send("Emulation.setTouchEmulationEnabled", { enabled: name.includes("finger") });
       await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 700, y: 5 });
@@ -242,7 +257,6 @@ async function walk(work, broken) {
         continue;
       }
       wrong.push(`${name}: ${[why, ...errors].filter((t) => t !== null).join("; ")}`);
-      if (broken) return;
     }
   });
   return wrong;
@@ -255,9 +269,10 @@ if (bad === 0 && process.argv[2] === "--breaks") {
   const rows = readFileSync(new URL("headless-breaks.txt", import.meta.url), "utf8").split("\n").filter((l) => l !== "" && !l.startsWith("#")).map((l) => l.split(" | "));
   const next = async () => {
     for (let row = rows.shift(); row !== undefined; row = rows.shift()) {
-      const [file, text, instead = ""] = row, [seen] = await run({ file, text, instead });
-      if (seen === undefined || seen === "STALE") bad++;
-      console.log(`${seen === undefined ? "MISSED " : seen === "STALE" ? "STALE  " : "noticed"} ${file}: ${text.slice(0, 70)}${seen ? ` -> ${seen.slice(0, 160)}` : ""}`);
+      const [file, text, instead, step] = row, [seen] = await run({ file, text, instead, step });
+      const word = seen === undefined ? "MISSED " : seen === "STALE" ? "STALE  " : "noticed";
+      if (word !== "noticed") bad++;
+      console.log(`${word} ${file}: ${text.slice(0, 70)}${seen ? ` -> ${seen.slice(0, 160)}` : ""}`);
     }
   };
   // Three browsers side by side.
