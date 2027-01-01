@@ -9,8 +9,8 @@ const entry = new URL("../browser/lib.ts", import.meta.url).pathname;
 const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, write: false, format: "esm", target: "es2022" });
 const { useForm } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 
-/** As a setup gives it: a cell for each value. */
-const context = { signal: (value) => ({ value }) };
+/** As a setup gives it: a cell for each value; an object that is no list is itself, as in a page, and has no `value`. */
+const context = { signal: (value) => (value === null || typeof value !== "object" || Array.isArray(value) ? { value } : value) };
 const FIRST = { title: "", year: 2027, lent: false, tags: ["new"] };
 const rules = (book, issues) => {
   if (book.title.trim() === "") issues.wrong("title", "A book has a title.");
