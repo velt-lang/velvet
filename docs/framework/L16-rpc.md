@@ -13,8 +13,8 @@ those that say `lane forms` are L17's.
 
 ## What to do
 
-1. **What is written: done,** `velvet/core/wire` (`packages/core/src/wire`, of this lane, and it names nothing else of the core). `readStrict<T>` for what a stranger sent, `writeShaped<T>` for a page, `read` and
-   `write` between two programs, `copy` for an answer in place. `packages/core/browser/wire.ts` is a page's half. `tests/wire-cases.json` has the values that both sides read; wrong texts and their errors are in `tests/wire.test.velt`.
+1. **What is written: done,** `velvet/core/wire` (`packages/core/src/wire`, of this lane, and it names nothing else of the core). `read<T>` for whatever anybody sent,
+   `readTrusted<T>` for an answer of one's own server alone, which may be newer and have more fields; `write<T>`, and `writeShaped<T>` for a page; `copy` for an answer in place. `packages/core/browser/wire.ts` is a page's half. `tests/wire-cases.json` has the values that both sides read; wrong texts and their errors are in `tests/wire.test.velt`.
    What the types allow and a value can't be, throws a `WireError` with the field's name.
 2. **The server's way** (`src/app.velt`): the table in E39, "What happens to a call", in that order. A test for each line, and one that a stranger's bytes are read by nobody before `authorize`.
    What `handle` gives reads what was sent itself, as only it knows the type: `Handled` gets the members for it.

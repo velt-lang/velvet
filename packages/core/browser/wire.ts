@@ -16,7 +16,7 @@ type Shape = 0 | number | string | readonly [string, ...(Shape | string)[]];
 type Dictionary = Record<string, unknown>;
 
 /** What a server wrote with `writeShaped`. Its own answer, so it isn't doubted; one that isn't JSON (a sign-in page of a hotel's network) throws. */
-export function read(text: string): unknown {
+export function readTrusted(text: string): unknown {
   let all: { v?: unknown; s?: Shape[] } | null;
   try {
     all = JSON.parse(text);

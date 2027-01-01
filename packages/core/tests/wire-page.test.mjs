@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { read, write, WireError } from "../browser/wire.ts";
+import { readTrusted, write, WireError } from "../browser/wire.ts";
 
 const cases = JSON.parse(readFileSync(new URL("wire-cases.json", import.meta.url), "utf8"));
 
@@ -23,9 +23,9 @@ function shown(x) {
 
 for (const [name, sent, is] of cases) {
   test(`there and back: ${name}`, () => {
-    assert.equal(shown(read(sent)), is);
+    assert.equal(shown(readTrusted(sent)), is);
     const { v } = JSON.parse(sent);
-    assert.equal(write(read(sent)), v === undefined ? "{}" : `{"v":${JSON.stringify(v)}}`);
+    assert.equal(write(readTrusted(sent)), v === undefined ? "{}" : `{"v":${JSON.stringify(v)}}`);
   });
 }
 
@@ -61,6 +61,6 @@ test("a field without a value isn't sent, minus nought is nought", () => {
 
 test("what isn't of the app's server throws", () => {
   for (const text of ["<html>", "5", "null", "[1]", ""]) {
-    assert.throws(() => read(text), WireError);
+    assert.throws(() => readTrusted(text), WireError);
   }
 });

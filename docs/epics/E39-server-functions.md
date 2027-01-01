@@ -99,7 +99,7 @@ asking first, and that is never allowed; its cookies count, as an app sent them 
 - `useData` writes a page's data in the same way, by the same code, which lies below both. There an object of a class is no compile error, as a window may load one; it throws, with the field's name, when a
   server has to send it.
 
-An error says of which kind it is beside the app's own `code`, so no code can be mistaken for `OutOfDate`. The caller overlooks fields that it doesn't know: a new server may say more to an old app. The server doesn't.
+An error says of which kind it is beside the app's own `code`, so no code can be mistaken for `OutOfDate`. The caller overlooks fields that it doesn't know (`readTrusted`): a new server may say more to an old app. The server doesn't (`read`; the short name is the safe one).
 
 **Another version.** Caller and server say theirs. A call that fits is served, however old the caller is. One that doesn't, or a name that is gone, is 409 when the versions differ: a page loads itself anew, an app says that there is
 a new one. So: new fields are optional, and what means something else gets another name.
