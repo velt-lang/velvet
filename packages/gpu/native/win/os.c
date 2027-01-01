@@ -71,6 +71,7 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
 }
 // Hidden ones are drawn to as well; a minimised one has no size.
 int32_t vgpu_os_visible(void *handle) { return IsWindow(handle) && !IsIconic(handle); }
+int32_t vgpu_os_window_format(void) { return VGPU_FORMAT_BGRA8; }
 WGPUCompositeAlphaMode vgpu_os_clear(void) { return WGPUCompositeAlphaMode_Premultiplied; }
 // A window has one swap chain at most. Untried: letting go of a surface that still has a lost device's frame.
 int32_t vgpu_os_one_surface(void) { return 1; }

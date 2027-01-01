@@ -3,10 +3,10 @@
 import { defineInjectable, onCleanup, Signal } from "velvet/core";
 import type { Child, Injectable } from "velvet/core";
 import type { Guard, Move } from "./guard";
-import type { Moves } from "./moves";
+import type { Leaving, Moves } from "./moves";
 import { placeOf } from "./resolve";
 import type { At, Place, Route } from "./route";
-import type { Spot } from "./spot";
+import { nearest, type Spot } from "./spot";
 
 /**
  * One for each request, page or window: `inject(router)`. Its getters are followed, so who reads one in a render or an effect hears of a change.
@@ -76,11 +76,12 @@ export class Router {
   }
   set title(title: string) {
     this.spot().title.value = title;
+    this.#moves.history.named(title);
   }
 
   /** Goes there; where one is already nothing happens. As a handler: `onClick={() => r.push(home.to())}`. An error in a guard is for the error scope around the pages. */
   push(to: Place): void {
-    this.#moves.go(to.href, "push");
+    this.go(to, false, false);
   }
   /** (For a target's `Link`.) `still`: the page stays scrolled as it is. */
   go(to: Place, replace: boolean, still: boolean): void {
@@ -88,7 +89,7 @@ export class Router {
   }
   /** The same, in the place of the page one is at: back leads past it. */
   replace(to: Place): void {
-    this.#moves.go(to.href, "replace");
+    this.go(to, true, false);
   }
   /** When no change is under way any more, whoever began it: then `place` says whether one got there. For tests, and after a form. */
   settled(): Promise<void> {
@@ -115,11 +116,9 @@ export class Router {
   lost(): Child {
     const { half, all: { options } } = this.#moves;
     const { levels } = this.spot();
-    for (let i = levels.length - 2; i >= 0; i--) {
-      const missing: any = levels[i].line?.options?.missing;
-      if (missing !== undefined) {
-        return half.says(missing());
-      }
+    const missing: any = nearest(levels, levels.length - 2, "missing");
+    if (missing !== undefined) {
+      return half.says(missing());
     }
     return options.missing === undefined ? null : half.tag(options.missing, {});
   }
@@ -151,37 +150,33 @@ export class Router {
    * window waits for `may`. What is returned ends it earlier.
    */
   beforeLeave(unsaved: () => boolean, may: () => boolean | Promise<boolean>): () => void {
-    const [all, one] = [this.#moves, { unsaved: () => unsaved(), may: () => may() }];
-    all.leaving.value = [...all.leaving.peek(), one];
-    return ended(all.half.stays, () => {
-      all.leaving.value = all.leaving.peek().filter((x) => x !== one);
-    });
+    const { leaving, half } = this.#moves;
+    return added<Leaving>(leaving, { unsaved: () => unsaved(), may: () => may() }, half.stays);
   }
   /** For every change but a page's first, when it takes over what a server wrote: there they have run on the server. What is returned ends it earlier. */
   beforeEach(guard: Guard<Move>): () => void {
-    const all = this.#moves;
+    const { before, half } = this.#moves;
     // (A function of its own, so that the same one may be there twice and end once.)
-    const one: Guard<Move> = (to, stores) => guard(to, stores);
-    all.before = [...all.before, one];
-    return ended(all.half.stays, () => {
-      all.before = all.before.filter((x) => x !== one);
-    });
+    return added<Guard<Move>>(before, (to, stores) => guard(to, stores), half.stays);
   }
   afterEach(run: (move: Move) => void): () => void {
-    const all = this.#moves;
-    const one = (move: Move): void => run(move);
-    all.after = [...all.after, one];
-    return ended(all.half.stays, () => {
-      all.after = all.after.filter((x) => x !== one);
-    });
+    const { after, half } = this.#moves;
+    return added<(move: Move) => void>(after, (move) => run(move), half.stays);
   }
 }
 
 /** A target's `RouterProvider` provides it; without one `inject(router)` throws and says so. */
 export const router: Injectable<Router> = defineInjectable<Router>("router");
 
-/** `end`, which also runs when what asks for it now ends. (`stays` false: on a server nothing does, and requests don't meet at the graph for it.) */
-function ended(stays: boolean, end: () => void): () => void {
+/**
+ * `one` is there until what is returned is called, or what asks for it now ends. (`stays` false: on a server nothing does, and requests don't meet at the
+ * graph for it.)
+ */
+function added<T>(all: Signal<readonly T[]>, one: T, stays: boolean): () => void {
+  all.value = [...all.peek(), one];
+  const end = (): void => {
+    all.value = all.peek().filter((x) => x !== one);
+  };
   if (stays) {
     onCleanup(end);
   }

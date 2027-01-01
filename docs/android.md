@@ -1,0 +1,49 @@
+# Android: the host, and how an app is packed
+
+An app on Android is a library that the system's own view calls. What stands between the two is ours, without Gradle, AndroidX or Kotlin. Lowest: Android 10, 64-bit,
+Vulkan. An app of Velt's needs a coming Velt, which makes the library; until then an app in C stands in its place.
+
+| | |
+|---|---|
+| `packages/platform/native/android/java` | the activity, the view, edges and keyboard, fingers, keys, a first `InputConnection`, "back" |
+| `packages/platform/native/android/host.c` | from Java to `native/host.h`, by one table (`RegisterNatives`) |
+| `packages/platform/native/android/system.c` | the system's part of `native/common`: the clock, the folder for settings, the user's wishes, links that go out, the clipboard |
+| `packages/gpu/native/android/vulkan.c` | `os.h` of the gpu package |
+| `scripts/android/graphics.sh` | the graphics library for arm64 and x86_64, from the crate in the gpu package |
+| `scripts/android/library.sh` | our C and the app behind it as one library |
+| `scripts/android/pack.sh` | the `.apk`, by the SDK's own tools |
+| `packages/platform/tests/android` | the app in C, `host.sh`, which turns, leaves, enters and types into an emulator, and a keyboard for it |
+
+```
+scripts/android/graphics.sh $SDK/ndk/29.0.14206865 $OUT/graphics
+scripts/android/library.sh $SDK/ndk/29.0.14206865 $OUT/graphics $OUT/libs
+scripts/android/pack.sh $SDK packages/platform/tests/android/AndroidManifest.xml $OUT/libs $OUT/picture.apk
+adb install -r $OUT/picture.apk
+adb shell am start -n velvet.picture/velvet.host.VelvetActivity
+adb logcat -s velvet
+```
+
+It takes a JDK (17 or later), rustup, zip, and of Google's tools, whose licence has to be accepted: `platforms;android-36`,
+`build-tools;36.1.0`, `platform-tools`, `ndk;29.0.14206865`; to try it a phone, or `emulator` and a system image.
+
+**Tests.** No check runs them, as none has these tools: who changes something of the table runs `host.sh` on an emulator. First
+`tests/android/keyboard/pack.sh`, install that too, and choose it (`ime enable` and `ime set`). Without the computer's help (no KVM) an emulator starts with
+`ANDROID_I_WANT_MY_TCG=yes` and `-accel off` in some five minutes, and ends with the first device on Vulkan: `NO_CARD=1` for `library.sh` makes the app without a
+card there, and all but the pixels is tried.
+
+Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault, turning, the keyboard, "back", away and back again.
+
+## How it is made
+
+- **The app outlives its activity.** `Host` is the process's: the library is loaded and `vui_host_begin` called once. The manifest lists every
+  change that would make the activity anew (turning, size, language, font, dark colours), so it stays; and should the system end it
+  all the same, the next one goes on with the running app.
+- **No loop of ours.** Each call gives back when the next turn is due and what is wanted, in one number (`Native`): a turn becomes a
+  message to the first thread, a picture a call of the `Choreographer`, asked for one at a time. Who wants none gets none.
+- **`wake` from any thread** writes to an eventfd that the first thread's looper listens to. So no thread of the app's needs to be known to Java.
+- **The surface** goes with its size and edges in one call, so turning is one layout. What the system must have at once
+  (`surfaceRedrawNeeded`) is drawn outside the `Choreographer`.
+- **The keyboard's height** is told with its end and its length as it begins to move (Android 11 and later), or afterwards (Android 10).
+- **"Back"** is registered only while the app wants it: with a preview from Android 14 on, without one on 13; before that `onBackPressed`.
+- **Java and not Kotlin**: the host is some 850 lines over the system's own classes, and Kotlin would bring a compiler and a library for nothing
+  that is used here.

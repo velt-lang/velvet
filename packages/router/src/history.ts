@@ -23,6 +23,8 @@ export abstract class History {
   abstract href(address: string): string;
   /** For a server: 404 for a page that is missing, 303 or 308 with the address one is sent to. Elsewhere nothing. */
   answer(status: number, to: string | null): void {}
+  /** For a server: the title of the page that is shown. Elsewhere nothing. */
+  named(title: string): void {}
 }
 
 /** In memory, for windows, phones and tests: `new MemoryHistory("/books")`. Going somewhere after going back forgets what was ahead, as a browser does. */

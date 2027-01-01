@@ -166,7 +166,7 @@ test("afterEach hears of it once the page is in its place, and what a component 
   await settled();
   same(seen, ["start / home", "push /shelves/a/2 on 2", "replace /late waits"]);
   end();
-  same(last.moves.after.length, 0);
+  same(last.moves.after.value.length, 0);
 });
 
 test("what a guard throws is shown by the scope around the pages, and its retry goes on from where one was", async (root) => {
