@@ -64,6 +64,7 @@ static void program(void *context) {
       case VUI_LINK: say("link %s;", e.text); break;
       case VUI_HEARD: say("heard %d;", e.a); break;
       case VUI_ASK: say("ask %d %d of %d;", e.a, e.b, e.c); break;
+      case VUI_SELECT: say("select %d %d;", e.c, e.d); break;
       case VUI_KEY: say("key %d %d;", e.a, e.b); break;
       case VUI_TEXT: say("text %c;", e.a); break;
       case VUI_COMMIT: say("commit '%s' %d %d;", e.text, e.c, e.d); break;
@@ -152,6 +153,9 @@ static void takes_surface(void) {
 static void wakes_itself(void) { vui_wake(NULL); }
 static void writes(void) { vui_window_set_text_input(win, 1, 0, 0, 1, 20, "ab", 0, 2, 2); }
 static void writes_same(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "abc", 0, 3, 3); }
+// "a", a face of two units, "b", a face: the caret at the end.
+static void faces(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "a\xF0\x9F\x98\x80" "b\xF0\x9F\x98\x80", 0, 6, 6); }
+static void writes_ax(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "ax", 0, 2, 2); }
 static void mail(void) { vui_window_set_text_kind(win, VUI_KIND_MAIL, VUI_FIELD_NEXT); }
 static void secret(void) {
   vui_window_set_text_kind(win, VUI_KIND_TEXT, VUI_FIELD_SECRET);
@@ -481,6 +485,28 @@ int main(void) {
   OK(!vui_host_field_now(1));
   vui_host_text(0, VUI_TEXT_UNMARK, NULL, &at);
   IS("[compose 'x';][compose '';commit 'x' -1 -1;]");
+  // The system's input puts the caret: the program hears where, and the system is answered with it at once. A place in the middle
+  // of a letter of two units goes to its start, one beyond the text to its end, and backwards stays backwards for the program.
+  in_turn = faces;
+  vui_host_turn();
+  at.from = 1, at.to = 4;
+  vui_host_text(0, VUI_TEXT_SELECT, NULL, &at);
+  f = vui_host_field_now(0);
+  OK(f && f->from == 1 && f->to == 4);
+  at.from = 99, at.to = 2;
+  vui_host_text(0, VUI_TEXT_SELECT, NULL, &at);
+  f = vui_host_field_now(0);
+  OK(f && f->from == 1 && f->to == 6);
+  // What is composed counts as typed before the caret goes.
+  at.from = at.to = -1;
+  vui_host_text(0, VUI_TEXT_MARK, "x", &at);
+  at.from = at.to = 0;
+  vui_host_text(0, VUI_TEXT_SELECT, NULL, &at);
+  IS("[][select 1 4;][select 6 1;][compose 'x';][compose '';commit 'x' -1 -1;select 0 0;]");
+  at.from = at.to = -1;
+  in_turn = writes_ax;
+  vui_host_turn();
+  IS("[]");
   // Another kind of field is told as another text is, though its text is the same; the same kind once more is not.
   in_turn = mail;
   OK(vui_host_turn().wants & VUI_WANTS_TEXT);
@@ -500,7 +526,10 @@ int main(void) {
   f = vui_host_field_now(0);
   OK(f && !f->text[0] && !f->from && !f->to);
   vui_host_edit(0, VUI_EDIT_DELETE_BACK);
-  IS("[][][][commit '7' -1 -1;][edit 64;]");
+  at.from = at.to = 1;
+  vui_host_text(0, VUI_TEXT_SELECT, NULL, &at); // a view has no places in a secret: nothing comes of it
+  at.from = at.to = -1;
+  IS("[][][][commit '7' -1 -1;][edit 64;][]");
   // A view that has no text can't count in it: so much before and after the caret goes, found in what the program has. (The
   // program of this test leaves its text as it told it: "hunter" and the 7.)
   vui_host_delete(0, 2, 0, 0);
