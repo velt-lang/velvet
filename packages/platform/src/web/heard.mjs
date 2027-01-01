@@ -11,7 +11,7 @@ const EVERY = 0.2;
 /** What may be asked for (VUI_ASK_...). */
 const [PRESS, FOCUS, STEP, SET_NUMBER, OPEN, CLOSE, SHOW, MENU] = [1, 2, 4, 8, 64, 128, 256, 1024];
 /** velvet/a11y's format (packages/a11y/src/bytes.velt), and its roles in their order (role.velt). */
-const VERSION = 3;
+const VERSION = 4;
 const ROLES = ("alert alertdialog application article button cell checkbox columnheader combobox dialog document form grid gridcell group heading img " +
   "link list listbox listitem log main menu menubar menuitem menuitemcheckbox menuitemradio meter navigation none option paragraph progressbar radio " +
   "radiogroup region row rowgroup rowheader scrollbar search searchbox separator slider spinbutton status switch tab table tablist tabpanel text " +
@@ -45,7 +45,7 @@ heardHost.page = (page, program) => {
     e.setAttribute("aria-live", live);
     return e;
   });
-  canvas.after(all, ...spoken);
+  (page.around ?? canvas).after(all, ...spoken);
   page.heard = all;
 
   /** Its element: one that can be set to a number is a slider of the browser's, as each reader knows how to move that. */
