@@ -45,6 +45,78 @@ export const Caption = component<Props>(({ props }) => () => (
 
 A tag in such a file is refused when it is checked: the core has none.
 
+### Slots, a model, and another package underneath
+
+A package without tags may stand on another one without tags, and hand on what it is given. This one puts a line above the list of
+`velvet/headless`; it names both packages it imports from:
+
+**`scripts/outside/picker/package.velt`**
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "picker",
+  version: "1.0.0",
+  jsx: { importSource: "velvet/core" },
+  dependencies: {
+    "velvet/core": "^0.1.0",
+    "velvet/headless": "^0.1.0",
+  },
+};
+```
+
+What a component takes beside its props is declared with them: `Define.Slot<"row", ChoiceRow>` is a slot `row` that is given a value,
+`Define.Slot<"default">` what stands between the tags, and `Define.Model<string | null>` a value that the component shows and changes: in the
+setup `props.model.value`, on the tag `model={chosen}` (a signal) or `model={() => form.trip}`. Null is a choice of nothing; write it to clear one.
+
+**`scripts/outside/picker/src/lib.velt`**
+```tsx
+type Props = { title: string; names: string[] } & Define.Model<string | null> & Define.Slot<"row", ChoiceRow> &
+  Define.Slot<"frame", ChoiceFrame> & Define.Slot<"default">;
+
+export const Picker = component<Props>(({ props, slots }) => () => (
+  <>
+    {props.title}: {props.model.value ?? "nothing"}
+    <Choice
+      ids={props.names}
+      model={props.model}
+      slots={{
+        // A slot is handed on by a function written here, which calls it: the slot itself, `frame: slots.frame`, compiles in one program and
+        // not in another.
+        frame: (f) => slots.frame?.(f) ?? f.rows,
+        row: (r) => slots.row?.(r) ?? r.id,
+      }}
+    />
+    {slots.default?.()}
+  </>
+));
+```
+
+- A slot that isn't given is `undefined`: call it with `?.` and say what stands there instead.
+- **Hand a slot on by a function written in place**, as above. `slots={{ row: slots.row }}` compiled for a server and was refused for a
+  window: the same file, two programs.
+- **So try a package without tags on every target before you publish it**, a server's program and a window's at least: it is one source, and
+  each program compiles it anew. `scripts/outside/app/src/pick.velt` and `pick-window.velt` are the two for this one.
+
+The app gives the tags, each target its own:
+
+**`scripts/outside/app/src/pick.velt`**
+```tsx
+const Trips = component<{ chosen: Signal<string | null> }>(({ props }) => () => (
+  <Picker
+    title="Trip"
+    names={["kite", "boat"]}
+    model={props.chosen}
+    slots={{
+      frame: (f) => <ul role="listbox" aria-label="Trips">{f.rows}</ul>,
+      row: (r) => <li role="option" aria-selected={r.chosen}>{r.id}</li>,
+    }}
+  >
+    <p>by air or by water</p>
+  </Picker>
+));
+```
+
 ## B. For one target
 
 The package names its target, and its files import `component` from there. Here the target is a page alone, since only a page has `root`:

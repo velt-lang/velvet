@@ -61,7 +61,7 @@ version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
 
 # Prepare independent publishers in dependency order. Only the current host
 # needs a native library. Test-only dependencies stay in the checkout.
-for name in reactive core web-html web-ssr web a11y layout threads wasm gpu platform text scene native; do
+for name in reactive core headless web-html web-ssr web a11y layout threads wasm gpu platform text scene native; do
   dest="$top/publish/$name"
   copy_inputs "$root/packages/$name" "$dest" package.velt src native LICENSE LICENCE NOTICE
   (
@@ -80,7 +80,7 @@ for name in reactive core web-html web-ssr web a11y layout threads wasm gpu plat
   )
 done
 
-for name in caption root-label icons icons-web icons-native app; do
+for name in caption root-label icons icons-web icons-native picker app; do
   copy_inputs "$root/scripts/outside/$name" "$top/$name" package.velt src wrong
   (
     cd "$top/$name"
@@ -106,6 +106,10 @@ for entry in page server window; do
   else bad=1; fi
 done
 
+# The fourth package, written from the guide alone: slots, a model that may be null, a list of velvet/headless, on a server and in a window.
+step picker-server run src/pick.velt && grep -F "picker: nothing, then the boat" "$top/said/picker-server.txt" || bad=1
+step picker-window run src/pick-window.velt && grep -F "picker: the keys choose the boat" "$top/said/picker-window.txt" || bad=1
+
 # A timeout, a failure in a dependency or a different error is never a pass.
 for file in wrong/*.velt; do
   report="$top/said/${file##*/}.json"
@@ -120,10 +124,10 @@ done
 # The same web entries without the window's dependencies or native permissions.
 # Check the resolved graph too, in case an indirect dependency brings them back.
 mkdir -p "$top/web-only/src"
-cp src/{trip,page,server}.velt "$top/web-only/src/"
-sed -E '/^  allowNative:/d; /^    "(icons\/native|velvet\/(gpu|scene|native))":/d' package.velt > "$top/web-only/package.velt"
+cp src/{trip,page,server,pick}.velt "$top/web-only/src/"
+sed -E '/^  allowNative:/d; /^    "(icons\/native|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
 cd "$top/web-only"
-if grep -Eq 'allowNative|icons/native|velvet/(gpu|scene|native)' package.velt; then exit 2; fi
+if grep -Eq 'allowNative|icons/native|velvet/(gpu|scene|native|platform)' package.velt; then exit 2; fi
 step web-only-install install
 grep -Fq '"icons/web"' velt.lock.json || { echo "FAIL outside: icons/web missing from lock" >&2; exit 1; }
 if grep -En '"(icons/native|velvet/(gpu|scene|native|platform|text))"' velt.lock.json; then
@@ -133,6 +137,9 @@ fi
 step web-only-page check src/page.velt
 step web-only-server run src/server.velt
 grep -F 'server: kite and escaped caption' "$top/said/web-only-server.txt"
+# (The package without tags and its list of velvet/headless bring nothing of a window with them.)
+step web-only-picker run src/pick.velt
+grep -F 'picker: nothing, then the boat' "$top/said/web-only-picker.txt"
 # The page in a browser without a window: its script is made of the app's files and of the packages as they were installed here, and a press
 # changes what two of them show. ($BROWSER: the browser; esbuild and typescript are those of the common apps.)
 (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL outside: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
