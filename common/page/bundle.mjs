@@ -15,8 +15,10 @@ export async function bundle({ contents, folder, ui, outfile }) {
   const { blocks } = await import(pathToFileURL(`${ui}/transform.mjs`));
   await build({
     stdin: { contents, resolveDir: folder, loader: "ts" }, outfile, bundle: true, minify: !process.env.PLAIN, format: "iife", target: "es2022", charset: "utf8",
-    logLevel: "warning", define: { __DEV__: "false" }, plugins: [blocks],
-    alias: { "ui/jsx": `${ui}/jsx.ts`, "ui/begun": `${ui}/begun.ts`, velvet: `${ui}/lib.ts`, "velvet/core": `${ui}/lib.ts`, "velvet/web/page": `${ui}/lib.ts`,
+    logLevel: "warning",
+    // (A field without a first value is a type and no more, as in Velt: else each costs its name once more.)
+    tsconfigRaw: { compilerOptions: { useDefineForClassFields: false } }, define: { __DEV__: "false" }, plugins: [blocks],
+    alias: { "ui/jsx": `${ui}/jsx.ts`, "ui/begun": `${ui}/begun.ts`, velvet: `${ui}/lib.ts`, "velvet/core": `${ui}/lib.ts`, "velvet/core/target": `${ui}/dev.ts`, "velvet/web/page": `${ui}/lib.ts`,
       "velvet/web/html/style": new URL("../../packages/web-html/src/style.ts", import.meta.url).pathname, "velvet/web/router": `${ui}/routing.ts`, "velvet/router": `${router}/index.ts`, "velvet/router/page": `${router}/page.ts` },
   });
   const js = readFileSync(outfile);

@@ -9,7 +9,7 @@ import { startedBy, Seat } from "../src/seat";
 import type { Item } from "../src/seat";
 import type { Pages } from "./pages";
 
-const holder: Injectable<Item> = defineInjectable<Item>("the router's level around this one");
+const holder: Injectable<Item> = defineInjectable<Item>("router level");
 
 /** `tag`: what JSX makes of a component and its props, which the page's own half has. */
 export class PageHalf extends Half {
@@ -43,32 +43,29 @@ const Around = component<{ item: Item }>(({ props, provide, errorScope, onMounte
   return () => item.shown();
 });
 
-const Inside = component(({ inject, out, effect, onUnmounted }) => {
-  const item = inject(holder), { moves } = item;
-  const seat = (item.seat = new Seat(moves, item.router, item.depth + 1, startedBy(out.begins())));
+/** `off`: the seat isn't there any more. */
+const showing = ({ effect, onUnmounted }: { effect(run: () => void): void; onUnmounted(run: () => void): void }, seat: Seat, off: () => void): void => {
   effect(() => seat.look());
   onUnmounted(() => {
     seat.end();
-    if (item.seat === seat) item.seat = null;
+    off();
   });
-  const first = seat.itemOf(null);
-  seat.show(first, moves.half.around(first));
+};
+
+const Inside = component((cx) => {
+  const item = cx.inject(holder), { moves } = item;
+  const seat = (item.seat = new Seat(moves, item.router, item.depth + 1, startedBy(cx.out.begins())));
+  showing(cx, seat, () => { if (item.seat === seat) item.seat = null; });
+  seat.first();
   return () => seat.shows.value;
 });
 
-export const RouterView = component(({ inject, out, effect, onUnmounted }) => {
-  const r = inject(router), { moves } = r;
-  const seat = (moves.root = new Seat(moves, r, 0, startedBy(out.begins())));
+export const RouterView = component((cx) => {
+  const r = cx.inject(router), { moves } = r;
+  const seat = (moves.root = new Seat(moves, r, 0, startedBy(cx.out.begins())));
   moves.fault.value = null;
-  effect(() => seat.look());
-  onUnmounted(() => {
-    seat.end();
-    if (moves.root === seat) moves.root = null;
-  });
-  if (moves.open()) {
-    const first = seat.itemOf(null);
-    seat.show(first, moves.half.around(first));
-  }
+  showing(cx, seat, () => { if (moves.root === seat) moves.root = null; });
+  if (moves.open()) seat.first();
   return () => {
     const { value: fault } = moves.fault;
     if (fault !== null) throw fault;
