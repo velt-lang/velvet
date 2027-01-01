@@ -27,6 +27,11 @@ No path into the checkout is available to the app.
   is gone (`outline-window.velt`). Four thousand marks are one call to draw with a picture for each
   outline, and come back after other pictures took all of the card's room and after the card was lost, a large one too (`outline-many.velt`). In the browser's page the ring is a real element of SVG, filled in the colour of the text
   around it, and larger after the press. All of it by Velvet's public names.
+* Icons that are letters of a font the package brings (`glyphs`, `glyphs/web`, `glyphs/font`, `glyphs/native`). The font is made from the same five
+  marks by `marks-font.velt`; the trial asks first whether the file is what that makes. The window's half tests itself by pixels: empty and in its place
+  before the font is there, then the mark, sharp at two scales. An app shows it in a window (`glyph-window.velt`), writes it on a server
+  (`glyph-server.velt`) and gives the file (`glyph-font.velt`). In the browser's page the letter's box is 20 wide before and after, and what the
+  browser draws by the package's name is the ring.
 * Check each file in `app/wrong` separately. Its one `// refused:` line is
   a regular expression for the error message. Every error must match it
   and name that file. A successful check, timeout or unrelated failure is red.
