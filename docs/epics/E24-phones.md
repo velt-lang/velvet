@@ -96,6 +96,20 @@ a small thing in Velt's linking, and the same for our own build of the graphics 
 New in the shared header, for all systems: paused, resumed, short of memory, the covered edges, the keyboard's height, `takesBack` with its
 event, and a link that opened the app. A desktop answers "never" and "none" but for the link, so the apps of today go on as they are.
 
+**Which of our C a phone takes.** Seven packages have some; all the others are Velt alone and need nothing. iPhone and iPad take the Mac's file
+only where the table says so: the rest of `native/mac` is AppKit's or the desktop's CoreAudio, and must never come along by itself. Each row was compiled and
+linked for the simulator with the frameworks named; only `platform` and `gpu` have drawn there.
+
+| Package | iPhone and iPad | Frameworks there |
+|---|---|---|
+| `files` | the Mac's as it is (`posix/file.c`) | none |
+| `media` | the Mac's as it is (`mac/decode.m`) | Foundation, CoreGraphics, ImageIO, Accelerate |
+| `heapcount` | the same C everywhere; a tool for tests, in no app | none |
+| `gpu` | the Mac's as it is (`mac/metal.m`), with `phone/handle.c` in place of `desktop.c`; the graphics library built for the target | Metal, QuartzCore |
+| `text` | the Mac's three files, once they name their font class by a header of eight names: `NSFont` there, `UIFont` here. Which fonts the system gives is to be looked at in step 4 | UIKit, CoreText, CoreGraphics, Foundation |
+| `sound` | `mac/file.c` as it is. **Its own** `ios/device.m` (the output unit and the app's audio session); the thread, the clock and the bell at the end of `mac/device.c` go to a file for both | AVFAudio, AudioToolbox, CoreFoundation, Foundation |
+| `platform` | **its own** `ios/` for the view, text input, keyboard, wishes, clipboard, links and folders, on all of `common/` and `phone/host.c`. Of the Mac's only `mac/file.c`. Not there at first: dialogs for files, gamepads, a screen reader, and the seven functions by which tests play one; nothing to replace: the pointer's shapes, files dropped from outside, windows' places, the menu | UIKit, QuartzCore, Foundation |
+
 What only a phone has (a tap that is felt, sharing, photos, notices, paying) becomes small packages of its own when somebody needs it, and the first of them
 gets its row in `docs/layers.md`, as they have code of a system. An
 app that doesn't use one has nothing of it, nor its permission.
