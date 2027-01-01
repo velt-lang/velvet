@@ -5,11 +5,16 @@ render gave: that is found by looking at the page, in development builds, by `ve
 
 ## How it is to behave
 
-- **In development builds alone.** A released script has nothing of it: not the checks, not their texts (`common/budgets.txt`, `page script KB`).
-- **After a render has settled**, over the elements that it made or changed, never over the whole page at each change. What names another element (`for`,
-  `aria-labelledby`) is looked up when the page is at rest: the other one may come later in the same render.
-- **One line for each element and kind, once:** `console.warn` with the tag as it was written, the component it stands in, what is missing and how to mend it. Nothing
-  is thrown, nothing is changed on the page.
+- **In development builds alone.** A released script has nothing of it: not the checks, not their texts (`common/budgets.txt`, `page script KB`). The check stands behind
+  an import of its own that only a development build takes.
+- **After a render has settled**, over the elements that it made or changed, never over the whole page at each change.
+- **At rest** is when what names another element or counts the whole page is looked at (cases 4, 5, 6, 16, 17): after the render, and not before the server's answer
+  has ended (`DOMContentLoaded`). A page with late parts is whole only then: until then an `id` that a late part brings isn't missing.
+- **What nobody reads is left out:** what stands in a `<template>`, has `hidden`, or is in something `inert` or `aria-hidden="true"`. By the attributes alone, never by
+  the computed style: a style sheet may change, and asking costs a layout.
+- **One line for each element and kind, once:** `console.warn` with the element's opening tag as it is on the page (after a spread and a render: the page has the
+  element, not the source), the component's name once the page knows it and until then where the element stands, what is missing and how to mend it. Nothing is
+  thrown, nothing is changed on the page.
 - **No way to silence one line.** What is right has a way to say so in HTML itself (`alt=""`, `aria-hidden="true"`, `role="presentation"`), and the list below counts those.
 - **Two kinds:** *wrong* can't be right, whatever the page is for. *Asked* may be right: the line says what to check, and stays out once the element says which it is.
 - **A server's file is read too**, since the page takes over what the server wrote: the same check runs at the takeover.
@@ -26,7 +31,7 @@ its `<label>`; last of all `title`. (https://www.w3.org/TR/accname-1.2/)
 | 3 | a field without a name: `input` (but `hidden`, `submit`, `reset`, `button`, `image`), `select`, `textarea`, `meter`, `progress`, `output` | wrong | no `<label>` around it or for its `id`, no `aria-label`, no `aria-labelledby`; a `placeholder` doesn't count | "edit text" is all that is said, and the placeholder is gone at the first letter. WCAG 1.3.1, 3.3.2 |
 | 4 | a label that is nobody's | wrong | `for` names an `id` that isn't on the page, or there is no `for` and no field in it | a press on it goes nowhere, and the field it was meant for has no name |
 | 5 | a name of another element that isn't there: `aria-labelledby`, `aria-describedby`, `aria-controls`, `aria-owns`, `aria-activedescendant`, `aria-errormessage`, `aria-details`, `list`, `popovertarget`, `commandfor`, `headers`, `form` | wrong | each word is looked up as an `id`, when the page is at rest | the name, the description or the link is silently missing |
-| 6 | an `id` twice | wrong | a table of the page's `id`s | whatever names it finds the first, which may be the wrong one; a label then names another field |
+| 6 | an `id` twice | wrong | a table of the document's `id`s, the shell's too (an app's may meet one of the shell); those inside a `<template>` don't count | whatever names it finds the first, which may be the wrong one; a label then names another field |
 | 7 | a press on what a keyboard can't reach: `onClick` (or `onPointerDown`, `onMouseDown`) on a tag that is no button, link or field, without a `role` and a `tabindex` | wrong | the handler and the tag; a handler on a `form`, `main`, `ul` … for the presses in it is the same thing, so: only where nothing in it can be focused | who has no mouse can't do it. Mended by a `<button>`, which also gets Enter and Space. WCAG 2.1.1 |
 | 8 | a role without its keys: `role="button"`, `"link"`, `"checkbox"`, `"tab"`, `"menuitem"`, `"option"`, `"switch"`, `"slider"` … with `onClick` and without `onKeyDown` or `onKeyUp` | asked | the role and the handlers | the role promises Enter or Space, and only a `<button>` has them by itself |
 | 9 | a role without what it must say: `checkbox`, `switch`, `radio`, `menuitemcheckbox`, `menuitemradio` without `aria-checked`; `slider`, `scrollbar` without `aria-valuenow`; `combobox` without `aria-expanded`; `heading` without `aria-level` | wrong | the role and the attributes (ARIA 1.2, "required states") | it is read as a checkbox that is neither ticked nor not |
