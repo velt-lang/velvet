@@ -68,5 +68,7 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
   library that opens files by itself) is not supported: there is none. A bundle for a store packs what is under `assets/`
   smaller unless it is told not to (`uncompressedGlob` for `assets/**` in the bundle's configuration): who builds one says so there, or
   every read is refused with its line.
+- **What a package brings** (`packageAssets()`) is read the same way, from `package-assets/<name>/` at the root of the .apk, where `velt pack android`
+  puts it; `pack.sh` doesn't. No device has seen it yet.
 - **Java and not Kotlin**: the host is some 850 lines over the system's own classes, and Kotlin would bring a compiler and a library for nothing
   that is used here.
