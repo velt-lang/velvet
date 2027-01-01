@@ -30,12 +30,12 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
 5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.test.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
    tag itself, one out of a spread isn't taken). Left: a common app for it, which waits for `ref` and the element's type in the server's half; focus on the
    first field that is wrong, which waits for the form.
-6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too.
+6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too (there: `nodes.ts` and the common app `icon`, fresh and takeover).
 
 **Common apps:** `form`, `model`, `kinds`, `portal`, and new ones you add with their steps: `dialog`, `svg`. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
-**Budget:** a key in a form of 10 inputs renders only what shows it; the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
+**Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`); the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
 
 ## Traps
 
