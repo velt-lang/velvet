@@ -1,7 +1,8 @@
 // rpc (internal): a call on its way over the network, from a program that is no browser.
 
+import { WireError } from "velvet/core/wire";
 import { Unreachable } from "./errors";
-import { OURS } from "./from";
+import { OURS, SIGN } from "./from";
 import { told } from "./told";
 
 /** Where the server is, as `connectTo` has looked at it. */
@@ -11,6 +12,8 @@ export type Address = {
   readonly version: string;
   /** In seconds. */
   readonly patience: number;
+  /** Of an answer, in bytes. */
+  readonly largest: number;
 };
 
 /** `fetch`, or what a test has in its place. */
@@ -56,6 +59,7 @@ export async function carry(
   }
   const late = AbortSignal.timeout(to.patience * 1000);
   let status = 0;
+  let ours = false;
   let text = "";
   let given: string[] = [];
   try {
@@ -68,17 +72,24 @@ export async function carry(
     });
     status = answer.status;
     given = answer.headers.getSetCookie();
-    text = await answer.text();
+    ours = answer.headers.get(OURS) === SIGN;
+    text = ours ? await textUpTo(answer, to.largest) : "";
   } catch (e) {
     // (Whoever gave up themselves gets their own word back.)
     signal?.throwIfAborted();
+    if (e instanceof Unreachable) {
+      throw e;
+    }
     throw new Unreachable(
       late.aborted
         ? `No answer came within ${to.patience} seconds.`
         : `The server can't be reached: ${e}`,
     );
   }
-  const error = told(status, text);
+  if (!ours) {
+    throw strange(status);
+  }
+  const error = read(() => told(status, text));
   if (error !== null) {
     throw error;
   }
@@ -86,8 +97,42 @@ export async function carry(
   if (status === 204 || status === 205) {
     return { text: "{}", given };
   }
-  if (status < 200 || status > 299 || !text.startsWith("{")) {
-    throw new Unreachable(`Something else than the app's server answered, with status ${status}.`);
+  if (status < 200 || status > 299) {
+    throw strange(status);
   }
   return { text, given };
+}
+
+function strange(status: number): Unreachable {
+  return new Unreachable(`Something else than the app's server answered, with status ${status}.`);
+}
+
+/** What `run` reads out of an answer. One that is broken, or has something else in it than this program knows, is none. */
+export function read<T>(run: () => T): T {
+  try {
+    return run();
+  } catch (e) {
+    throw e instanceof WireError
+      ? new Unreachable(`The server's answer can't be read: ${e.message}`)
+      : e;
+  }
+}
+
+/** No more than that: whoever answers could go on for ever. */
+async function textUpTo(answer: Response, most: number): Promise<string> {
+  const { body } = answer;
+  if (body === null) {
+    return "";
+  }
+  const letters = new TextDecoder();
+  let size = 0;
+  let text = "";
+  for await (const piece of body) {
+    size += piece.length;
+    if (size > most) {
+      throw new Unreachable(`The server's answer is longer than the ${most / 1024} KB that are taken.`);
+    }
+    text += letters.decode(piece, { stream: true });
+  }
+  return text + letters.decode();
 }

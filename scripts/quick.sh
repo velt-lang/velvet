@@ -76,7 +76,8 @@ for p in "$@"; do
       step "rpc: a page's calls" rpc_page
       step "rpc: the types' promises" rpc_types ;;
     router)
-      step "router: the page's half" routes ;;
+      step "router: the page's half" routes
+      step "router: requests leave nothing" velt run packages/router/tests/blocks.velt ;;
     core)
       step "core: a page reads what a server wrote" node --test --test-reporter=dot packages/core/tests/wire-page.test.mjs
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
