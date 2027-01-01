@@ -1,7 +1,8 @@
 // Data that comes later, `useData` of a context: what a page asks for itself, or takes from what the server sent.
 
-import type { Context } from "./cx";
-import type { Cursor } from "./cursor";
+import { loading, type Context } from "./cx";
+import type { Place } from "./part";
+import { live } from "./refresh";
 import { awaited, leave, sent, wait, waitNoMore } from "./sent";
 import { Signal, unread } from "./signal";
 
@@ -155,19 +156,6 @@ export class AsyncState<T> {
   }
 }
 
-/** Every load of what the page shows, or has begun. */
-export const live = new Set<AsyncState<any>>();
-/** What the texts of all keys begin with that `key` covers, by whole parts; a text alone is the list of it. */
-const begins = (key: string): string => `${(/^\[.*\]$/s.test(key) ? key : JSON.stringify([key])).slice(0, -1)},`;
-
-/** The rules: packages/core/src/refresh.velt. */
-export function refreshLoads(keys: string[]): void {
-  // (A load that has no key asks for nothing.)
-  const all = [...live].filter((data) => keys.some((key) => key !== "" && begins(data.key).startsWith(begins(key))));
-  for (const data of all) data.spoil();
-  for (const data of all) data.again();
-}
-
 /** The loads of one component. */
 export class Loads {
   private all: AsyncState<any>[] = [];
@@ -190,10 +178,11 @@ export class Loads {
   }
 
   /** Around what waits for late data the server put marks: goes past the first, and gives what goes past the other. */
-  marks(at: Cursor): (() => void) | null {
+  marks(at: Place): (() => void) | null {
     const id = this.all.length > 0 ? at.mark : null;
     if (id === null) return null;
     at.skip();
     return () => void (at.mark === `/${id}` && at.skip());
   }
 }
+loading.of = (cx) => new Loads(cx);

@@ -9,9 +9,10 @@ export declare class Issues<I> {
 }
 export type Rules<I> = (values: I, issues: Issues<I>) => void;
 
-export interface FormContext { signal: <V>(value: V) => SignalOf<V>; inject: <V>(what: Injectable<V>) => V }
+/** What a setup's context is for a function that makes state in it: it is handed the context whole, and first. */
+export interface Setup { signal: <V>(value: V) => SignalOf<V> }
 export interface FormProps { action?: string; method?: "post"; onSubmit: (event: { preventDefault(): void }) => Promise<void> }
-export interface FieldProps<V> { name: string; model: Model<V> & Unread; "aria-invalid": boolean; onBlur: () => void }
+export interface FieldProps<V> { name: string; model: Model<V> & Unread & WasAt; "aria-invalid": boolean; onBlur: () => void }
 export interface FormOptions<I, O> { first?: I; rules?: Rules<I>; send: (values: I) => Promise<O> }
 export interface Over {
   readonly action: string;
@@ -22,9 +23,10 @@ export interface Over {
 }
 export interface Typed { field: string; text: string; says: string }
 export interface Unread { unread(text: string | null, says?: string): void }
+export interface WasAt { wasAt(): void }
 export interface Form<I, O> {
   readonly values: I;
-  model<K extends keyof I>(name: K): Model<I[K]> & Unread;
+  model<K extends keyof I>(name: K): Model<I[K]> & Unread & WasAt;
   field<K extends keyof I>(name: K): FieldProps<I[K]>;
   issue(name: keyof I & string): string | null;
   shown(name: keyof I & string): string | null;
@@ -42,4 +44,4 @@ export interface Form<I, O> {
   send(input?: I): Promise<void>;
   reset(first?: I): void;
 }
-export declare function useForm<I, O>(options: FormOptions<I, O>, context: FormContext, over?: Over | null): Form<I, O>;
+export declare function useForm<I, O>(c: Setup, options: FormOptions<I, O>, over?: Over | null): Form<I, O>;
