@@ -18,20 +18,29 @@ classes `Owner`, two functions `effect`, `untrack`, `onCleanup` and `flush`, and
 
 Both sets work on one graph already, so nothing here changes what a program can do. It is a matter of one code for one thing, and of what an app's file may be given.
 
+## What is one already, read in the code
+
+Less is double than the table looks. Both sets are a few lines each over the same functions of the graph (`ends.velt`, `flush.velt`, `runs.velt`):
+
+- the framework's `untrack` is the old one behind one question (was anything ever followed here), its `onCleanup` the old one behind another (does anything own
+  this), its `flush` the old one without its count. They stay as they are: each question is what its target needs, and costs the other nothing.
+- the two `effect` make a node by the same function (`effectOf` of the objects' hook) and run it by the same `execute`; they differ in the node's kind alone.
+- the three classes (`Owner` and `Scope` of the old names, the framework's `Scope`) hold a number and its generation and call the same `within` and `dispose`.
+
 ## The steps, each a pull request, green and counted by itself
 
-1. **`signal`.** `src/signal.velt` keeps `signal(value)` as one line over the framework's `signal(value, live)`: one `SignalOf`, one question. No change for anybody.
-2. **`untrack` and `onCleanup`.** One function each, the framework's. The old `onCleanup` keeps its error where nothing owns it, as a check before the call: a window's app
-   that forgets an owner is told so today, and stays told.
-3. **`Owner` and `scope`.** The old `Owner` and `Scope` hold one of the framework's and add what they promise more: `run<T>` with its value and its error after the end,
-   `dispose()` that tells the owner around it. One class that knows the graph's numbers, the framework's.
-4. **`effect`: only if it costs nothing and changes no order.** A window's effect as a TURN runs parents first, before the old effects, and is stopped alone when it
-   never ends. That is the better promise, and it is the one `docs/framework/README.md` makes for every target. But apps and `velvet/native` are written against the
-   old order. So first a trial: the old `effect` made a TURN, all of `velvet/native`, `velvet/kit` and `heapcount` run, the rows counted. Green and not dearer: it goes
-   in, with the order said in the docs. Anything red or dearer: it stays two kinds under one name, and this page says which test or figure decided it.
-5. **`flush`, `batch`, `onSchedule`** stay as they are: they are the window's clock, and the framework's `clock` is written over them already.
+1. **`signal`.** `src/signal.velt` keeps `signal(value)` as one line over the framework's `signal(value, live)`: one `SignalOf`, one question whether a value is a
+   literal. No change for anybody. This is the one place where the same thing is written twice.
+2. **The classes stay three, and this page says why.** One class for all would need one `end()`: the old `Scope.end()` gives the error of a cleanup, the framework's
+   tells it to the flush and gives nothing, and the framework's type is frozen. An old `Owner` that holds one of the framework's would be a block more for each
+   `owner()` and `scope()` of a window, for no line less. What they share is shared already, as functions.
+3. **`effect`: a decision, then a trial.** A window's effect as a TURN runs parents first, before the old effects, and is stopped alone when it never ends. That is
+   what `docs/framework/README.md` promises every target. But apps and `velvet/native` are written against the old order. If the order is wanted: the old `effect`
+   made a TURN, all of `velvet/native`, `velvet/kit` and `heapcount` run, the rows counted. Green and not dearer: it goes in, with the order said in the docs. Red or
+   dearer: it stays two kinds, and this page says which test or figure decided it.
+4. **`flush`, `batch`, `onSchedule`** stay as they are: they are the window's clock, and the framework's `clock` is written over them already.
 
-Not before step 1 the files of `src/frame` move: they are the package's form where they lie, and a move would only turn every pull request of the other lanes over.
+The files of `src/frame` don't move: they are the package's form where they lie, and a move would only turn every pull request of the other lanes over.
 
 ## The doors (step 4 of the lane's page)
 
@@ -49,5 +58,5 @@ A page's script doesn't change: it has its own half. A server: nothing.
 
 ## How we know it is done
 
-`velvet/reactive` has one class of each name; the old names are functions of a few lines over `src/frame`; `velvet/native`, `velvet/kit` and the apps build without a
+`signal` is written once; a window's `effect` runs in the order that every target promises, or this page says what decided against it; `velvet/native`, `velvet/kit` and the apps build without a
 changed line; L2's page says what `effect` promises in a window.
