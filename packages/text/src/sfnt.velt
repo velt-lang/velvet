@@ -60,16 +60,18 @@ function tableOf(r: Reader, font: i64, tag: i64): Table | null {
   return null;
 }
 
-/** All tables of the font at `font` lie in the file: one that was cut off on its way is none. */
+/** All tables of the font at `font` lie in the file: one that was cut off on its way is none. (Nor do they say more together than the file has.) */
 function isWhole(r: Reader, font: i64): bool {
   const count = r.u16(font + 4);
+  let all: i64 = 0;
   for (let i: i64 = 0; i < count; i++) {
     const [at, length] = [r.u32(font + 12 + i * 16 + 8), r.u32(font + 12 + i * 16 + 12)];
     if (at < 0 || length < 0 || at + length > r.length) {
       return false;
     }
+    all += length;
   }
-  return count > 0;
+  return count > 0 && all <= r.length;
 }
 
 /** A weight that fonts can have. (Some old ones count from 1 to 9.) */
@@ -111,13 +113,15 @@ function memberAt(r: Reader, font: i64, index: i32): Member | null {
   return { index, weight, least, most, italic };
 }
 
+/** What a file of several fonts begins with: "ttcf". */
+const SEVERAL: i64 = 0x74746366;
+
 /** The fonts of a file (.ttf, .otf, .ttc), in its order; none: it is no such file, or one of them can't be read. */
 export function membersOf(bytes: readonly u8[]): Member[] {
   const r = new Reader(bytes);
   const kind = r.u32(0);
   const fonts: i64[] = [];
-  if (kind === 0x74746366) {
-    // "ttcf": several.
+  if (kind === SEVERAL) {
     const count = r.u32(8);
     if (count > MOST) {
       return [];
@@ -137,4 +141,52 @@ export function membersOf(bytes: readonly u8[]): Member[] {
     all.push(member);
   }
   return all;
+}
+
+/** Writes `number` in four bytes at `at`, the high one first. */
+function put(into: u8[], at: i64, number: i64): void {
+  for (let i: i64 = 0; i < 4; i++) {
+    into[at + i] = ((number >> (24 - 8 * i)) & 255) as u8;
+  }
+}
+
+/**
+ * The font `member` of `bytes`, which `membersOf` gave, as a file of its own. Every system gets one font at a time: they count those of a collection
+ * in ways of their own (a Mac has one for each named weight of a variable font, and a browser takes the first).
+ */
+export function alone(bytes: readonly u8[], member: Member): readonly u8[] {
+  const r = new Reader(bytes);
+  if (r.u32(0) !== SEVERAL) {
+    return bytes;
+  }
+  const font = r.u32(12 + (member.index as i64) * 4);
+  const count = r.u16(font + 4);
+  const start = 12 + count * 16;
+  let size = start;
+  for (let i: i64 = 0; i < count; i++) {
+    size += (r.u32(font + 12 + i * 16 + 12) + 3) & ~3;
+  }
+  const out = new Array<u8>(size).fill(0);
+  for (let i: i64 = 0; i < start; i++) {
+    out[i] = bytes[font + i];
+  }
+  let [to, fix]: [i64, i64] = [start, 0];
+  for (let i: i64 = 0; i < count; i++) {
+    const row = font + 12 + i * 16;
+    const [from, length] = [r.u32(row + 8), r.u32(row + 12)];
+    for (let k: i64 = 0; k < length; k++) {
+      out[to + k] = bytes[from + k];
+    }
+    put(out, 12 + i * 16 + 8, to);
+    fix = r.u32(row) === HEAD ? to + 8 : fix;
+    to += (length + 3) & ~3;
+  }
+  // The file's own sum stands in `head`, and is made with nothing in its place.
+  put(out, fix, 0);
+  let sum: i64 = 0;
+  for (let i: i64 = 0; i < size; i++) {
+    sum += (out[i] as i64) << (24 - 8 * (i & 3));
+  }
+  put(out, fix, 0xb1b0afba - sum);
+  return out;
 }

@@ -65,8 +65,6 @@ export default function textHost({ memory }, page) {
   const brought = [];
   const adding = new Map();
   const added = async ({ bytes, family, weight, least, most, italic }) => {
-    // (Of a file with several fonts a browser may take the first for each of them.)
-    if (String.fromCharCode(...bytes.subarray(0, 4)) === "ttcf") return 0;
     const named = brought.filter((b) => b.family === family.toLowerCase());
     if (named.some((b) => b.bytes.length === bytes.length && b.bytes.every((n, i) => n === bytes[i]))) return 1;
     if (named.some((b) => b.weight === weight && b.italic === italic)) return -1;

@@ -38,12 +38,11 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic);
 // 1 when that is done, also when it was before; 0 when there is no such file or it is no font.
 int32_t vtext_add(const char *path);
 
-// A font in memory, one of those of a file (.ttf, .otf, .ttc), whose bytes stay where they are for as long as the process. `light`, `upright`: its
+// A font in memory, the one of a file (.ttf, .otf; never a .ttc, whose fonts each system counts in its own way), whose bytes stay where they are for as long as the process. `light`, `upright`: its
 // family has no bolder one, or no slanted one, so the bold or the slant that is asked for is made up, where the system can.
 typedef struct vtext_font {
   const uint8_t *bytes;
   int64_t size;
-  int32_t index;
   bool light, upright;
 } vtext_font;
 // Its face, at that weight on its axis if it has one; -1 when the system can't read it. Two fonts are two faces, also when both say that they

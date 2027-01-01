@@ -105,10 +105,10 @@ int32_t vtext_add_font(const char *path) {
   return added;
 }
 
-int32_t vtext_add_font_bytes(const uint8_t *bytes, int64_t size, int32_t index, const char *family, int32_t weight, int32_t least, int32_t most,
+int32_t vtext_add_font_bytes(const uint8_t *bytes, int64_t size, const char *family, int32_t weight, int32_t least, int32_t most,
                              int32_t italic) {
   vtext_lock();
-  int32_t added = vtext_bring(bytes, size, index, family, weight, least, most, italic != 0);
+  int32_t added = vtext_bring(bytes, size, family, weight, least, most, italic != 0);
   if (added == 1) ask_again();
   vtext_unlock();
   return added;

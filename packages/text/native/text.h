@@ -13,10 +13,10 @@ int32_t vtext_face(const char *families, int32_t weight, int32_t italic);
 // `vtext_add` of system.h. What `vtext_face` gave before stays as it was; asked again, it may find the new font.
 int32_t vtext_add_font(const char *path);
 
-// Makes one font of a file's bytes, which are copied, a member of `family`, a name that the caller gives: whatever the font is called. `index`: which
-// of the file's. `weight`, `italic`: its place in the family; `least` to `most`: the weights it can be brought to. They come before all other fonts
+// Makes the one font of a file's bytes (.ttf, .otf), which are copied, a member of `family`, a name that the caller gives: whatever the font is
+// called. `weight`, `italic`: its place in the family; `least` to `most`: the weights it can be brought to. They come before all other fonts
 // of that name. 1: done, also when it was before; 0: the system can't read it; -1: the family has another font at that weight and slope.
-int32_t vtext_add_font_bytes(const uint8_t *bytes, int64_t size, int32_t index, const char *family, int32_t weight, int32_t least, int32_t most,
+int32_t vtext_add_font_bytes(const uint8_t *bytes, int64_t size, const char *family, int32_t weight, int32_t least, int32_t most,
                              int32_t italic);
 
 // (`vtext_hyphenates`, for any thread.) "auto" parts words of this language: not every system has rules, or any at all.
