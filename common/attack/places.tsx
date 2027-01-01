@@ -169,6 +169,83 @@ const Raws = component<{ text: string }>(({ props }) => () => (
   </div>
 ));
 
+/** Data in a script of a JSON type, as a page hands it to somebody's script; in a picture a browser reads it as markup. And a style whose tag has no spread. */
+const Json = component<{ text: string }>(({ props }) => {
+  const json = JSON.stringify({ a: props.text, b: [props.text] });
+  return () => (
+    <div id="data">
+      <script id="json" type="application/json">{json}</script>
+      <script id="linked" type="application/ld+json">{json}</script>
+      <svg viewBox="0 0 1 1">
+        <script id="drawn-json" type="application/json">{json}</script>
+      </svg>
+      <style id="css">{props.text}</style>
+      <script id="code">{props.text}</script>
+    </div>
+  );
+});
+
+/** An option that comes when its select is written already. */
+const LateOption = component<{ text: string }>(({ props, useData }) => {
+  const data = useData(
+    () => ["option", props.text],
+    async (): Promise<string> => {
+      await sleep(1);
+      return props.text;
+    },
+    { late: true },
+  );
+  return () => data.match({
+    pending: () => "",
+    ready: (v) => <option id="late-option">{v}</option>,
+  });
+});
+
+/** An error before anything of the page is sent. */
+const Early = component<{ text: string }>(({ props, useData, errorScope }) => {
+  errorScope({ fallback: (e) => <p id="early">{e.message}</p> });
+  const data = useData(
+    () => ["early", props.text],
+    async (): Promise<string> => {
+      await sleep(1);
+      throw new Error(props.text);
+    },
+  );
+  return () => <p>{data.match({ pending: () => "", ready: (v) => v })}</p>;
+});
+
+/** Addresses on other tags than a link, names that mean something of their own in a spread, and selects that are finished later. */
+const More = component<{ text: string }>(({ props, signal }) => {
+  const text = signal(props.text);
+  const several = signal([props.text, "b"]);
+  const special: Record<string, string> = {
+    html: props.text,
+    model: props.text,
+    style: props.text,
+    title: "fine",
+  };
+  return () => (
+    <section id="more">
+      <iframe id="frame" src={props.text} />
+      <object id="object" data={props.text} />
+      <svg viewBox="0 0 1 1">
+        <a id="drawn-link" href={props.text}>
+          <text>-</text>
+        </a>
+      </svg>
+      <p id="special" {...special} />
+      <select id="with-late" model={text}>
+        <LateOption text={props.text} />
+      </select>
+      <select id="multiple" multiple model={several}>
+        <option id="one" value={props.text}>one</option>
+        <option id="two" value="b">two</option>
+      </select>
+      <Early text={props.text} />
+    </section>
+  );
+});
+
 export const Places = component<{ text: string; nonce: string }>(({ props }) => () => (
   <main id="places">
     <Head text={props.text} nonce={props.nonce} />
@@ -178,7 +255,9 @@ export const Places = component<{ text: string; nonce: string }>(({ props }) => 
     <Needed text={props.text} />
     <Late text={props.text} />
     <Fails text={props.text} />
+    <More text={props.text} />
     <p id="last">last</p>
+    <Json text={props.text} />
     <Raws text={props.text} />
     <Anchors text={props.text} />
   </main>

@@ -29,16 +29,16 @@ export function rawKind(tag: string, type: string | null, fixed: boolean): numbe
 }
 
 /**
- * A text of data or of a style as it is written, so that a browser reads the same text and nothing else. Data: every `<` as `\u003c`, which is the same sign in
- * a text of JSON; nothing ends the script then, or begins a comment. A style: `\3c ` for a `<` that could begin a tag (before a letter, `/`, `!` or `?`) and for
+ * A text of data or of a style as it is written, so that a browser reads the same text and nothing else. Data: every `<` as `\u003c` and every `&` as `\u0026`,
+ * which are the same signs in a text of JSON; nothing ends the script then, or begins a comment, and inside a picture, where it is read as markup, no `&quot;` ends a text. A style: `\3c ` for a `<` that could begin a tag (before a letter, `/`, `!` or `?`) and for
  * one that ends the text, since inside a picture (`<svg>`, `<math>`) a style is read as markup; `(width < 600px)` and `<=` stay as they are.
  */
 export function rawText(kind: number, text: string): string {
+  if (kind === DATA) {
+    return text.replaceAll("<", "\\u003c").replaceAll("&", "\\u0026");
+  }
   if (text.indexOf("<") < 0) {
     return text;
-  }
-  if (kind === DATA) {
-    return text.replaceAll("<", "\\u003c");
   }
   let out = "";
   let from = 0;

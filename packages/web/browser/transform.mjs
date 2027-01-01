@@ -149,7 +149,7 @@ export function transform(path, text) {
       } else if (ts.isJsxExpression(c)) {
         if (!c.expression) continue;
         if (ts.isStringLiteral(c.expression)) { out.push(c.expression.text); continue; }
-        if (raw === RUNS) { leftOut(c, "a text that a program worked out, in a script that runs"); continue; }
+        if (raw === RUNS) { leftOut(c, "a text that a program worked out, in a script that runs; data belongs in a script of a JSON type"); continue; }
         out.push(holes.length);
         kinds.push(raw || ts.isTemplateExpression(c.expression) ? TEXT : ANY);
         holes.push(raw ? `_raw(${raw}, ${source(c.expression)})` : source(c.expression));

@@ -11,7 +11,7 @@ export async function look(page, given, shape, run, policy) {
   const D = Document.prototype;
   const all = (doc, which) => D.querySelectorAll.call(doc, which), one = (doc, which) => D.querySelector.call(doc, which), byId = (doc, id) => D.getElementById.call(doc, id);
   // Half a pair of surrogates can't go over the wire: a browser reads U+FFFD for it. (The page's script has it whole all the same, as JSON writes it.)
-  const T = given.toWellFormed(), html = page.toWellFormed();
+  const whole = given, T = given.toWellFormed(), html = page.toWellFormed();
   // A parser leaves the sign 0 out of a text between tags, and elsewhere puts U+FFFD for it.
   const left = T.replaceAll("\0", ""), put = T.replaceAll("\0", "\ufffd");
   // (What has a spread may be given another id by it.)
@@ -39,7 +39,8 @@ export async function look(page, given, shape, run, policy) {
     is("head: meta name", [...all(doc, "meta")].some((m) => m.content === "named" && m.name === put));
     is("text", text("text") === left && $("text").children.length === 0);
     is("beside", text("beside").trim() === `before ${left} after`.trim());
-    is("twice", text("twice") === left + left);
+    // (Two halves of a sign that meet are a whole one.)
+    is("twice", text("twice") === (whole + whole).toWellFormed().replaceAll("\0", ""));
     // (A line feed that comes first in a `<pre>` is dropped, and the server writes one more for it. After a sign 0 it is the first for the parser alone.)
     is("pre", text("pre") === (T.startsWith("\0") && left.startsWith("\n") ? left.slice(1) : left));
     is("within", text("within") === put);
@@ -61,8 +62,8 @@ export async function look(page, given, shape, run, policy) {
     }
     // A name out of a spread: as it is, or left out; and never one that a browser runs.
     const spread = $("spread").firstElementChild ?? $("none"), given = spread.getAttributeNames();
-    // (`key` is JSX's own word, and no attribute.)
-    const bare = /^[^ "'<>/=\0-\x1f]+$/.test(T) && !/^on/i.test(T) && !/^srcdoc$/i.test(T) && T !== "key";
+    // (`key` is JSX's own word, and no attribute; `html` is for what trustedHtml made, and left out beside children.)
+    const bare = /^[^ "'<>/=\0-\x1f]+$/.test(T) && !/^on/i.test(T) && !/^srcdoc$/i.test(T) && T !== "key" && T !== "html";
     is(`spread: it has ${given}`, given.every((n) => n === "title" || (bare && n === small(T))) && given.includes(small(T)) === bare);
     is("spread: the other", spread.getAttribute("title") === (T === "title" ? "named" : "fine"));
     is("values", attr("values", "title") === put && attr("values", "lang") === put);
@@ -81,6 +82,17 @@ export async function look(page, given, shape, run, policy) {
     // (The late parts have to be in their places whatever these two are called: `late` and `failed` below say so.)
     const [anchor, named] = [...$("anchors").children];
     is("anchors", anchor?.id === put && named?.getAttribute("name") === put);
+    // (Data is read back as it was: what a browser shows of it isn't asked. Half a pair of surrogates stands in JSON as an escape.)
+    const says = JSON.stringify({ a: whole, b: [whole] }), parsed = (id) => { try { return JSON.stringify(JSON.parse(text(id))); } catch (e) { return `${e}`; } };
+    for (const id of ["json", "linked", "drawn-json"]) is(`${id}: the data is ${parsed(id)}`, parsed(id) === says);
+    is(`code: it has ${text("code")}`, text("code") === "");
+    is("css: an element in it", $("css").children.length === 0);
+    for (const [id, name] of [["frame", "src"], ["object", "data"], ["drawn-link", "href"]]) address(id, name, true);
+    is("special", attr("special", "title") === "fine" && $("special").childNodes.length === 0);
+    // (As `bare` above: chosen when its text is the model's.)
+    is("late-option", text("late-option") === left && (T.includes("\0") || $("late-option").hasAttribute("selected") === ($("late-option").value === T)));
+    is("multiple", $("one").hasAttribute("selected") && $("two").hasAttribute("selected"));
+    is("early", text("early") === left);
     is("needed", text("needed") === left);
     is("late", text("late") === left);
     is("failed", text("failed") === left);
