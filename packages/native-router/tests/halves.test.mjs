@@ -219,6 +219,56 @@ for (const how of ["throws", "drops"]) {
     assert.equal(program.way_at(), 0);
   });
 
+  /** At "#/b" with "#/c" refused, and the browser, which drops steps now too, was taken back to "#/a". */
+  const steppedBack = async () => {
+    let refused = "";
+    const all = await both(() => refused);
+    for (const to of ["#/a", "#/b"]) all.program.way_put(to, false);
+    all.pageHears();
+    refused = how;
+    all.program.way_put("#/c", false);
+    all.pageHears();
+    globalThis.history.go = () => {};
+    all.step(-1);
+    all.programHears();
+    assert.equal(all.program.way_address(), "/c");
+    return { ...all, takes: () => void (refused = "") };
+  };
+
+  test(`a step back while a new place is owed, and the step that would put it right is dropped (it ${how}): the app goes where the browser is`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { program, programHears } = await steppedBack();
+    t.mock.timers.tick(1000);
+    programHears();
+    assert.equal(location.hash, "#/a");
+    assert.equal(program.way_address(), "/a");
+    assert.equal(program.way_at(), 1);
+    assert.equal(await program.way_came(), "0");
+  });
+
+  test(`a place that the app writes while that step is awaited (it ${how}) is where it stays, and an app that ended hears nothing`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { program, pageHears, programHears, takes } = await steppedBack();
+    // (Refused as well: it is owed, and nobody takes the app away from it meanwhile.)
+    program.way_put("#/d", false);
+    pageHears();
+    t.mock.timers.tick(1000);
+    programHears();
+    assert.equal(program.way_address(), "/d");
+    takes();
+    t.mock.timers.tick(1000);
+    programHears();
+    assert.equal(location.hash, "#/d");
+    assert.equal(program.way_at(), 2);
+
+    const ended = await steppedBack();
+    ended.program.way_end();
+    ended.pageHears();
+    t.mock.timers.tick(3000);
+    ended.programHears();
+    assert.equal(ended.program.way_address(), "/c");
+  });
+
   test(`an app that ends owes the browser nothing (it ${how})`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let refused = "";
