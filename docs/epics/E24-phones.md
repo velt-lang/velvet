@@ -72,6 +72,11 @@ loop too. That call never returns: what an app does after `await run(…)`, and 
 end hangs on "paused", and our own apps are looked through for it. `platform` is written from the start so that the view calls us and owns nothing of the
 app: when the library is there, the same view stands in somebody else's app, and Android's host calls the same few functions.
 
+**What the system's view calls**, the same few on both systems, each on the first thread, and each gives it back: begin and end; a surface is there, has
+another size, is gone; draw a picture; a finger, a key, a text; in front, behind, short of memory; a link. After each of them Velt's tasks that are
+ready get their turn, and the view is told when the next one is due. No call starts a loop or waits in one. On iOS as an ordinary program these calls are
+made inside `vui_run`; in a library they are its C entry points. This list becomes a header in step 1, where the phone in a window is its first caller.
+
 Native libraries must be laid out for memory pages of 16 KB, [or Google Play takes no updates from 1 February 2027](https://developer.android.com/guide/practices/page-sizes):
 a small thing in Velt's linking, and the same for our own build of the graphics library.
 
@@ -79,7 +84,7 @@ a small thing in Velt's linking, and the same for our own build of the graphics 
 
 | What | Where |
 |---|---|
-| One window that fills the screen, or that the user resizes (iPad, and [Android's large screens, where an app can't refuse it](https://developer.android.com/about/versions/16/behavior-changes-16)). Turning is a resize. Edges are covered: camera, rounded corners, the bar at the bottom | `platform`: the covered edges and the keyboard's height as numbers of the window; `native`: padding that follows them |
+| One window that fills the screen, or that the user resizes (iPad, and [Android's large screens, where an app made for Android 16 is resized unless it opts out](https://developer.android.com/about/versions/16/behavior-changes-16)). We don't opt out. Turning is a resize. Edges are covered: camera, rounded corners, the bar at the bottom | `platform`: the covered edges and the keyboard's height as numbers of the window; `native`: padding that follows them |
 | The keyboard on the screen comes with the focus and covers half the page; the field must stay in sight. Text input itself (`UITextInput`, `InputConnection`: correction, dictation, composing, handles) is the largest piece of all | `platform`; `native`'s scrolling and fields |
 | Fingers only: nothing hovers, targets of a finger's size, long press for a menu, handles to choose text, a swipe that goes on by itself as the system's do | `native` has touch as pointers, by reading alone and never on a real screen; `kit` for the sizes |
 | The app is stopped when another comes to the front, and may be ended without a word | `platform`: paused, resumed, short of memory; settings are written by then; a game and its sound stop |
