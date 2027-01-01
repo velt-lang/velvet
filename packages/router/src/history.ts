@@ -43,8 +43,9 @@ export class MemoryHistory extends History {
   }
   /** At once. Beyond either end it does nothing, and nobody hears of it. */
   go(by: number): void {
-    const to = this.#now + (Math.trunc(by));
-    if (to < 0 || to >= (this.#all.length) || to === this.#now) {
+    const to = this.#now + Math.trunc(by);
+    // (Asked so that what is no number is beyond the ends too.)
+    if (!(to >= 0 && to < this.#all.length) || to === this.#now) {
       return;
     }
     this.#now = to;
