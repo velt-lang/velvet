@@ -234,3 +234,19 @@ test("a form begins with what the server found wrong when a browser had sent it 
   assert.deepEqual([right.values.year, right.text("year"), right.values.title], [1815, null, ""]);
   delete globalThis.__ui;
 });
+
+test("a form says in its address on which page it stands, as the server wrote it", () => {
+  const actionAt = (pathname, search) => {
+    globalThis.location = { pathname, search };
+    return useForm(add, context, { first: FIRST }).form.action;
+  };
+  assert.equal(actionAt("/shelf", "?page=2"), "/rpc/books/add?from=%2Fshelf%3Fpage%3D2");
+  assert.equal(actionAt("/", ""), "/rpc/books/add?from=%2F");
+  // The page that was written again stands at the function's address, and says there where it stood.
+  assert.equal(actionAt("/rpc/books/add", "?from=%2Fshelf%3Fpage%3D2"), "/rpc/books/add?from=%2Fshelf%3Fpage%3D2");
+  for (const said of ["", "?from=%2F%2Fevil.example", "?from=https%3A%2F%2Fevil.example", "?from=%2Frpc%2Fbooks%2Fadd", "?other=1"]) {
+    assert.equal(actionAt("/rpc/books/add", said), "/rpc/books/add", said);
+  }
+  delete globalThis.location;
+  assert.equal(useForm(add, context, { first: FIRST }).form.action, "/rpc/books/add");
+});
