@@ -1,0 +1,183 @@
+// common: a server that really listens, and asks itself over HTTP what a browser would: a page with a server function called in place, a part that
+// comes late, a form without a script, a call that is refused. usage: VELT_THREADS=1 serving, and the same with 4 (common/run/serving.sh).
+// Every other program of the common apps hands its server a Request it made itself: this one alone goes through a socket and the server's workers.
+
+import { serve } from "velt/net/http/server";
+import type { Element } from "velvet";
+import { jsxWriteChild } from "velvet/web/ssr/jsx-runtime";
+import { pageResponse, ServerOut } from "velvet/web/ssr";
+import type { Shell } from "velvet/web/ssr";
+import { serverApp } from "./answers";
+import { appOf } from "./apps";
+import { answer } from "./src/outside";
+
+// (Known by another name than it listens on, as behind a proxy: the port is the system's choice.)
+const KNOWN = "http://serving.test";
+const SHELL: Shell = { html: "<div id=\"app\"><!--app--></div>" };
+const FORM = "application/x-www-form-urlencoded";
+
+// (A constant of the module, and nothing that the listener's function captures: what that captures is copied to each worker.)
+const APP = serverApp(KNOWN);
+
+/** The page of the common app that the path names. */
+async function page(request: Request): Promise<Response> {
+  const found: Element | null = appOf(new URL(request.url).pathname.slice(1));
+  if (found === null) {
+    return new Response("There is no such page.", { status: 404 });
+  }
+  const out = new ServerOut(request, new AbortController().signal);
+  return await APP.within(out, () => pageResponse((to) => jsxWriteChild(to, found), out, SHELL));
+}
+
+async function answered(request: Request, from: string): Promise<Response> {
+  return (await APP.answer(request, { from, page })) ?? (await page(request));
+}
+
+class Asked {
+  readonly status: number;
+  readonly headers: Headers;
+  readonly text: string;
+
+  constructor(status: number, headers: Headers, text: string) {
+    this.status = status;
+    this.headers = headers;
+    this.text = text;
+  }
+
+  /** What a browser shows before a script has run. */
+  get shown(): string {
+    const script = this.text.indexOf("<script");
+    return script < 0 ? this.text : this.text.slice(0, script);
+  }
+}
+
+class Asker {
+  private readonly at: string;
+  failed: i64 = 0;
+
+  constructor(port: number) {
+    this.at = `http://127.0.0.1:${port}`;
+  }
+
+  async get(path: string): Promise<Asked> {
+    const got = await fetch(`${this.at}${path}`);
+    return new Asked(got.status, got.headers, await got.text());
+  }
+
+  /** As a page of this server sends it; `from`: the origin the sender says it has. */
+  async post(path: string, type: string, body: string, from: string = KNOWN): Promise<Asked> {
+    const got = await fetch(`${this.at}${path}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "content-type": type,
+        origin: from,
+        "sec-fetch-site": from === KNOWN ? "same-origin" : "cross-site",
+        referer: `${from}/send`,
+      },
+      body,
+    });
+    return new Asked(got.status, got.headers, await got.text());
+  }
+
+  /** The page's parts as they arrive; after the first one `then` runs. */
+  async parts(path: string, then: () => void): Promise<string[]> {
+    const got = await fetch(`${this.at}${path}`);
+    const parts: string[] = [];
+    if (got.body === null) {
+      return parts;
+    }
+    const text = new TextDecoder();
+    for await (const part of got.body) {
+      parts.push(text.decode(part));
+      if (parts.length === 1) {
+        then();
+      }
+    }
+    return parts;
+  }
+
+  expect(what: string, right: bool, saw: string): void {
+    if (right) {
+      console.log(`ok   ${what}`);
+    } else {
+      this.failed += 1;
+      console.log(`RED  ${what}: ${saw.slice(0, 300)}`);
+    }
+  }
+}
+
+async function inPlace(asks: Asker): Promise<void> {
+  const calls = await asks.get("/calls");
+  asks.expect(
+    "a page waits for a server function called in place",
+    calls.status === 200 && calls.shown.includes("Kindred") && !calls.shown.includes("Loading"),
+    `${calls.status} ${calls.shown}`,
+  );
+}
+
+async function late(asks: Asker): Promise<void> {
+  const parts = await asks.parts("/late", () => {
+    answer("book-1", "Emma");
+  });
+  const [first = "", ...rest] = parts;
+  asks.expect(
+    "a part that comes late is a part of its own",
+    first.includes("Loading") && !first.includes("Emma") && rest.join("").includes("Emma"),
+    parts.join(" | "),
+  );
+}
+
+async function form(asks: Asker): Promise<void> {
+  const good = await asks.post("/rpc/send/add", FORM, "title=Emma&year=1815");
+  asks.expect(
+    "a form without a script leads on",
+    good.status === 303 && good.headers.get("location") === "/send",
+    `${good.status} ${good.headers.get("location")} ${good.text}`,
+  );
+  const bad = await asks.post("/rpc/send/add", FORM, "title=&year=1815");
+  asks.expect(
+    "a form that is wrong is the page again, with what was sent",
+    bad.status === 422 && bad.shown.includes("A book has a title.") && bad.shown.includes("1815"),
+    `${bad.status} ${bad.shown}`,
+  );
+}
+
+async function refused(asks: Asker): Promise<void> {
+  const json = "application/json";
+  const books = await asks.post("/rpc/calls/books", json, "{\"v\":null}");
+  asks.expect(
+    "a call is answered",
+    books.status === 200 &&
+      books.headers.get("x-velvet-rpc") === "1" &&
+      books.text.includes("Kindred"),
+    `${books.status} ${books.text}`,
+  );
+  const mine = await asks.post("/rpc/calls/mine", json, "{\"v\":null}");
+  asks.expect("a stranger's call is refused", mine.status === 401, `${mine.status} ${mine.text}`);
+  const foreign = await asks.post(
+    "/rpc/calls/books",
+    json,
+    "{\"v\":null}",
+    "http://elsewhere.test",
+  );
+  asks.expect(
+    "a call from another site is refused",
+    foreign.status === 403,
+    `${foreign.status} ${foreign.text}`,
+  );
+}
+
+async function main() {
+  const server = await serve(
+    { port: 0 },
+    (request, info) => answered(request, info.remoteAddr.hostname),
+  );
+  const asks = new Asker(server.port);
+  await inPlace(asks);
+  await late(asks);
+  await form(asks);
+  await refused(asks);
+  server.close();
+  process.exit(asks.failed === 0 ? 0 : 1);
+}
