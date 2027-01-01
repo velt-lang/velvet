@@ -7,8 +7,8 @@ import { BrowserHistory } from "./address";
 import { Arrival } from "./arrival";
 import "./begun";
 import type { Context } from "./cx";
-import { child, Child, Part, type N } from "./part";
-import { part } from "./place-part";
+import { ChildPart } from "./component";
+import { child, Child, type Part } from "./part";
 import { sent } from "./sent";
 import type { Cursor } from "./cursor";
 import { taking } from "./owner";
@@ -17,45 +17,35 @@ export { Link } from "./link";
 
 /** Where each level is, for the focus. */
 const places = new WeakMap<Item, Part>();
-/** A level's component, and its place noted. */
-class LevelPart extends Part {
-  private inner: Part;
-  constructor(private v: Child, at: Cursor) {
-    super();
-    this.key = v.key;
-    this.inner = part(v.props.level, at);
+/** A level's component, and its place noted. Another level is another part: nothing of the one before is used again. */
+class LevelPart extends ChildPart {
+  private item: unknown;
+  constructor(v: Child, at: Cursor) {
+    super(v, at);
+    this.item = v.props.item;
     places.set(v.props.item as Item, this);
   }
-  get first(): N {
-    return this.inner.first;
-  }
-  get last(): N {
-    return this.inner.last;
-  }
-  patch(v: unknown): boolean {
-    return v instanceof Child && v.props.item === this.v.props.item;
-  }
-  end(): void {
-    this.inner.end();
+  override patch(v: unknown): boolean {
+    return v instanceof Child && v.props.item === this.item && super.patch(v);
   }
 }
-const Level: any = Object.assign(() => null, { part: LevelPart });
 
 class Half extends PageHalf {
   arrival: Arrival | null = null;
-  title: () => string = () => "";
 
   constructor() {
     super(child as any);
   }
   override around(item: Item): any {
-    return child(Level, { item, level: super.around(item) });
+    const level: any = super.around(item);
+    level.c.part = LevelPart;
+    return level;
   }
   override leaves(): void {
     this.arrival?.leaves();
   }
   override arrives(move: Move, item: Item | null, still: boolean): void {
-    this.arrival?.arrives(move, (item && places.get(item)) ?? null, still, this.title());
+    this.arrival?.arrives(move, (item && places.get(item)) ?? null, still);
   }
 }
 
@@ -70,8 +60,7 @@ const setup = (cx: Context) => {
   const { props, slots, effect, provide, onUnmounted } = cx;
   const history = new BrowserHistory(baseOf(props.base)), half = new Half();
   const r = createRouter(cx, { pages: props.pages, history }, half), { moves } = r;
-  const arrival = (half.arrival = new Arrival(history));
-  half.title = () => r.title;
+  const arrival = (half.arrival = new Arrival(history, () => r.title));
   // A server asked its guards before it wrote the page that is taken over now.
   moves.taken = taking !== null;
   moves.refused = moves.taken && sent(ASKED)?.value === "missing";

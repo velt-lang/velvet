@@ -36,7 +36,10 @@ export abstract class Half {
 export type All = { readonly table: Table; readonly options: any };
 
 /** Somebody who has to be asked before one leaves. */
-type Leaving = { readonly unsaved: () => boolean; readonly may: () => boolean | Promise<boolean> };
+export type Leaving = {
+  readonly unsaved: () => boolean;
+  readonly may: () => boolean | Promise<boolean>;
+};
 
 /** What is begun and waits for its data. `show`: once it has them. */
 type Under = { readonly seat: Seat; readonly begun: Started; readonly show: () => void };
@@ -55,10 +58,12 @@ export class Moves {
   readonly fault: Signal<Error | null> = new Signal<Error | null>(null);
   /** Where the outermost level is shown; null: nowhere yet. */
   root: Seat | null = null;
-  before: Guard<Move>[] = [];
+  readonly before: Signal<readonly Guard<Move>[]> = new Signal<readonly Guard<Move>[]>([]);
   /** (Followed, for who wants to know whether something isn't saved.) */
   readonly leaving: Signal<readonly Leaving[]> = new Signal<readonly Leaving[]>([]);
-  after: ((move: Move) => void)[] = [];
+  readonly after: Signal<readonly ((move: Move) => void)[]> = new Signal<readonly ((move: Move) => void)[]>(
+    [],
+  );
   /** A server has asked for the first page already, and wrote what is taken over now. */
   taken: boolean = false;
   /** And its guard said that there is no such page. */
@@ -150,10 +155,8 @@ export class Moves {
   /** What is begun has its data. */
   arrived(): void {
     const waits = this.#waits;
-    if (waits !== null) {
-      this.#waits = null;
-      waits.show();
-    }
+    this.#waits = null;
+    waits?.show();
   }
 
   /** What is new stands in its place: `item`, where a level is. */
@@ -161,9 +164,7 @@ export class Moves {
     this.#say(item);
     const next = this.#next;
     this.#next = null;
-    if (next !== null) {
-      next();
-    }
+    next?.();
   }
 
   #say(item: Item | null): void {
@@ -175,7 +176,7 @@ export class Moves {
     this.half.arrives(move, item, this.#still);
     this.#telling = true;
     try {
-      for (const run of [...this.after]) {
+      for (const run of this.after.peek()) {
         run(move);
       }
     } finally {
@@ -187,8 +188,7 @@ export class Moves {
   giveUp(): void {
     this.#turn += 1;
     this.#drop();
-    this.#home();
-    this.#rest();
+    this.#stay();
   }
 
   /** The app has ended: it listens to nobody any more, and goes nowhere. */
@@ -198,9 +198,9 @@ export class Moves {
     this.#unheard?.();
     this.#unheard = null;
     this.root = null;
-    this.before = [];
+    this.before.value = [];
     this.leaving.value = [];
-    this.after = [];
+    this.after.value = [];
   }
 
   #drop(): void {
@@ -236,8 +236,9 @@ export class Moves {
   }
 
   /** A change comes to nothing: the history goes back to the page that is shown, when it has left it. */
-  #home(): void {
+  #stay(): void {
     void this.#walk(0, this.#turn);
+    this.#rest();
   }
 
   /** Whether something isn't saved, whoever says so. */
@@ -250,7 +251,7 @@ export class Moves {
     const { stores } = this;
     const move: Move = { to: to.place, from: from?.place ?? null, way };
     const enter: any = ends(from, to) ? to.found.page?.options?.beforeEnter : undefined;
-    const all = this.before.map((guard) => (): any => guard(move, stores));
+    const all = this.before.peek().map((guard) => (): any => guard(move, stores));
     return enter === undefined ? all : [...all, () => enter(to.at, stores)];
   }
 
@@ -276,8 +277,7 @@ export class Moves {
         this.half.leaves();
         this.half.arrives({ to: first.place, from: from.place, way }, null, false);
       }
-      this.#home();
-      this.#rest();
+      this.#stay();
       return;
     }
     this.under.value = true;
@@ -307,14 +307,13 @@ export class Moves {
     } catch (e) {
       if (turn === this.#turn) {
         this.fault.value = e instanceof Error ? e : new Error(`${e}`);
-        this.#home();
-        this.#rest();
+        this.#stay();
       }
     }
   }
 
   async #mayLeave(turn: number): Promise<boolean> {
-    for (const { unsaved, may } of [...this.leaving.peek()]) {
+    for (const { unsaved, may } of this.leaving.peek()) {
       if (unsaved()) {
         const said: any = may();
         const yes: any = said instanceof Promise ? await said : said;
@@ -340,7 +339,7 @@ export class Moves {
         return new Spot(table.find(to.place.href, true), from);
       }
       last = to;
-      to = new Spot(table.reach(answer.place.href), from);
+      to = new Spot(table.reach(answer.href), from);
       if (from !== null && to.place.href === from.place.href) {
         return to;
       }
@@ -352,13 +351,13 @@ export class Moves {
     );
   }
 
-  /** What the first guard says that has something against it. (A place in an object: a class is no part of a union with texts here.) */
+  /** What the first guard says that has something against it. "missing", or a place; null: nobody has. */
   async #answer(to: Spot, from: Spot | null, way: Way, turn: number): Promise<any> {
     for (const asks of this.guards(to, from, way)) {
       const said: any = asks();
       const answer: any = said instanceof Promise ? await said : said;
       if (answer !== null || turn !== this.#turn) {
-        return answer === "missing" || answer === null ? answer : { place: answer };
+        return answer;
       }
     }
     return null;
@@ -367,8 +366,7 @@ export class Moves {
   /** The outermost level that is another one begins what is new. Where nobody shows that level nothing is begun, and it finds its own when it comes. */
   #begin(to: Spot, way: Way, from: Spot | null, still: boolean): void {
     if (from !== null && from.place.href === to.place.href) {
-      this.#home();
-      this.#rest();
+      this.#stay();
       return;
     }
     const same = from === null ? 0 : from.common(to);

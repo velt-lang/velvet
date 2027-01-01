@@ -22,7 +22,7 @@ export class Level {
     }
     this.line = line;
     this.params = own;
-    this.#said = JSON.stringify(Object.keys(own).map((name) => own[name]));
+    this.#said = JSON.stringify(own);
   }
   isSame(as: Level): boolean {
     return this.line === as.line && this.#said === as.#said;
@@ -65,8 +65,17 @@ export class Spot {
   /** The title that the table says. */
   get usual(): string {
     const title: any = this.found.page?.options?.title;
-    return typeof title === "string"
-      ? title
-      : typeof title === "function" ? `${title(this.at)}` : "";
+    return `${typeof title === "function" ? title(this.at) : title ?? ""}`;
   }
+}
+
+/** What the nearest of these levels says for `what`, from the one at `from` outwards: an option of its line. `undefined`: none does. */
+export function nearest(levels: readonly Level[], from: number, what: string): any {
+  for (let i = from; i >= 0; i--) {
+    const said: any = levels[i].line?.options?.[what];
+    if (said !== undefined) {
+      return said;
+    }
+  }
+  return undefined;
 }

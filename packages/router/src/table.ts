@@ -73,7 +73,7 @@ export class Table {
     if (read === null) {
       return nobody;
     }
-    const { parts, path, bent, search, hash } = read;
+    const { parts, search } = read;
     for (const { entry, route, layouts } of this.#rows) {
       const isLayout = entry instanceof LayoutLine;
       const params = lost && !isLayout ? null : route.form.read(parts, isLayout);
@@ -83,10 +83,7 @@ export class Table {
       if (isLayout) {
         return { ...nobody, layouts, params };
       }
-      const to =
-        entry instanceof MovedLine
-          ? movedTo(entry, params, search)
-          : bent ? `${path}${search === "" ? "" : `?${search}`}${hash}` : "";
+      const to = entry instanceof MovedLine ? movedTo(entry, params, search) : read.to;
       if (to === null) {
         return this.find(address, true);
       }

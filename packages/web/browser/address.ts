@@ -87,7 +87,7 @@ export class BrowserHistory extends History {
   }
 }
 
-const KEY = "velvet", KEPT = "velvet scrolled ";
+const KEPT = "velvet scrolled ";
 /** What another load of this tab's page left, of this app and no other of the same origin: the last entry, and how far each was scrolled. */
 function kept(base: string, at: number): [last: number, Map<number, [number, number]>] {
   try {
@@ -97,5 +97,5 @@ function kept(base: string, at: number): [last: number, Map<number, [number, num
     return [at, new Map()];
   }
 }
-const stateOf = (at: number): object => ({ ...(typeof history.state === "object" ? history.state : null), [KEY]: at });
-const numberOf = (state: any): number | null => (typeof state?.[KEY] === "number" ? state[KEY] : null);
+const stateOf = (at: number): object => ({ ...(typeof history.state === "object" ? history.state : null), velvet: at });
+const numberOf = (state: any): number | null => (typeof state?.velvet === "number" ? state.velvet : null);
