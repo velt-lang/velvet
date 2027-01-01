@@ -13,6 +13,7 @@ import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import java.util.Arrays;
 
 final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
   private final VelvetActivity activity;
@@ -21,6 +22,8 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
   private final Typing typing = new Typing(this);
   private Surface surface; // null: there is none
   private int width, height;
+  private final double[] told = new double[7]; // the last numbers of `tell`; the first is 0 when a surface is new
+  private final Runnable later = this::settled;
   private boolean keyboardUp;
 
   HostView(VelvetActivity a) {
@@ -46,12 +49,27 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
     return getResources().getDisplayMetrics().density;
   }
 
-  // The surface as it is now: its size and what covers it in one call, so that turning is one layout.
+  // Edges or scale are others. When the phone turns they come before the size that they belong to, mostly within the same message of the
+  // system's: so it is told after that one, and not at all if `surfaceChanged` came meanwhile and told it.
   void again() {
+    removeCallbacks(later);
+    post(later);
+  }
+
+  // (The view has its new size already, and the surface not: `surfaceChanged` comes.)
+  private void settled() {
+    if (width == getWidth() && height == getHeight()) tell();
+  }
+
+  // The surface as it is now: its size and what covers it in one call, so that turning is one layout.
+  private void tell() {
+    removeCallbacks(later);
     if (surface == null || !current()) return;
     double s = scale();
-    Host.next(Native.surface(0, surface, width / s, height / s, s, edges.top / s, edges.right / s, edges.bottom / s,
-        edges.left / s));
+    double[] now = {width / s, height / s, s, edges.top / s, edges.right / s, edges.bottom / s, edges.left / s};
+    if (Arrays.equals(now, told)) return;
+    System.arraycopy(now, 0, told, 0, now.length);
+    Host.next(Native.surface(0, surface, now[0], now[1], now[2], now[3], now[4], now[5], now[6]));
   }
 
   @Override
@@ -63,7 +81,7 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
     width = w;
     height = h;
     edges.read(getRootWindowInsets());
-    again();
+    tell();
   }
 
   @Override
@@ -79,6 +97,7 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
   void letGo() {
     if (surface == null) return;
     surface = null;
+    told[0] = 0;
     if (!current()) return;
     Host.stopFrames();
     Host.next(Native.surface(0, null, 0, 0, 0, 0, 0, 0, 0));

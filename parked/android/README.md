@@ -2,7 +2,7 @@
 
 Not part of the product. An activity, a view and some C that put what `packages/gpu/native` draws on an Android screen, without Gradle,
 AndroidX or Kotlin; and how it becomes an `.apk`. Lowest: Android 10, 64-bit, Vulkan. It is written so that `host/` can move to
-`packages/platform/native/android` as it is, and `gpu/android.c` to `packages/gpu/native/android`.
+`packages/platform/native/android` as it is, and `gpu/vulkan.c` to `packages/gpu/native/android`.
 
 | | |
 |---|---|
@@ -10,7 +10,7 @@ AndroidX or Kotlin; and how it becomes an `.apk`. Lowest: Android 10, 64-bit, Vu
 | `host/java/velvet/host` | the activity, the view, edges and keyboard, fingers, keys, a first `InputConnection`, "back" |
 | `host/host.c` | from Java to `host.h`, by one table (`RegisterNatives`) |
 | `host/host.h` | `packages/platform/native/host.h` as its pull request has it; the copy goes when that is in |
-| `gpu/android.c` | `os.h` of the gpu package for Android |
+| `gpu/vulkan.c` | `os.h` of the gpu package for Android |
 | `picture/` | the small app in C behind the host: a triangle that turns and a finger takes along |
 | `pack.sh <SDK> <manifest> <libraries> <file.apk>` | the packing |
 | `tries/` | small programs that ask the system about fonts and sound |

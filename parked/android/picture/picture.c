@@ -75,14 +75,6 @@ static int open_card(void) {
   return 1;
 }
 
-// The gpu package will do this by itself, behind a handle that stays.
-static void going(void *of) {
-  (void)of;
-  vgpu_wait();
-  vgpu_surface_free(surface);
-  surface = NULL;
-}
-
 static double share(double hue, double at) { // one of red, green, blue of a colour
   double d = fabs(fmod(hue + at, 1) * 6 - 3) - 1;
   return d < 0 ? 0 : d > 1 ? 1 : d;
@@ -138,8 +130,9 @@ vui_next vui_host_turn(void) { return next(); }
 vui_next vui_host_surface(int32_t window, void *native, double w, double h, double s, const double e[4]) {
   (void)window;
   if (native != handle.surface) {
-    if (handle.going) handle.going(handle.of);
-    handle = (vui_phone_surface){.surface = native, .number = handle.number + 1};
+    if (handle.going) handle.going(handle.of); // the gpu package's: it lets go, and makes its part anew for another number
+    handle.surface = native;
+    handle.number++;
   }
   SAY("surface %d: %s %.1f x %.1f at %.3f, covered %.1f %.1f %.1f %.1f", handle.number, native ? "there," : "gone", w, h, s, e[0],
       e[1], e[2], e[3]);
@@ -147,10 +140,7 @@ vui_next vui_host_surface(int32_t window, void *native, double w, double h, doub
   width = w, height = h, scale = s;
   memcpy(edges, e, sizeof edges);
   if (!working && !(working = open_card())) return next();
-  if (!surface) {
-    if (!(surface = vgpu_surface_new(&handle))) return failed("surface"), next();
-    handle.going = going;
-  }
+  if (!surface && !(surface = vgpu_surface_new(&handle))) return failed("surface"), next();
   if (vgpu_surface_configure(surface, (int32_t)lround(w * s), (int32_t)lround(h * s), VGPU_FORMAT_RGBA8, 1, 2, 0)) failed("size");
   draw(now());
   return next();
@@ -209,7 +199,7 @@ vui_next vui_host_front(int32_t window, int32_t how) {
   SAY("front %d", how);
   front = how;
   last = 0;
-  if (!how && working) vgpu_wait();
+  if (!how && handle.going) handle.going(handle.of); // behind nothing is given to the card
   return next();
 }
 vui_next vui_host_back(int32_t window, int32_t what, double how_far, int32_t edge) {

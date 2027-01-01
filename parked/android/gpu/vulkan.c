@@ -1,4 +1,5 @@
-// The Android part of the GPU package, as it would lie in packages/gpu/native/android: surfaces of an ANativeWindow, by Vulkan.
+// The Android part of the GPU package, as it would lie in packages/gpu/native/android: surfaces of an ANativeWindow, by Vulkan. A window here is
+// that, as wgpu.c takes it out of the handle that stays (os.h, vgpu_phone).
 #include <android/log.h>
 #include <dlfcn.h>
 #include <media/NdkImageReader.h>
@@ -8,7 +9,6 @@
 
 #include "../../../packages/gpu/native/gpu.h"
 #include "../../../packages/gpu/native/os.h"
-#include "../host/host.h"
 
 void *vgpu_os_open(const char *path) { return dlopen(path, RTLD_NOW | RTLD_LOCAL); }
 void *vgpu_os_find(void *library, const char *name) { return dlsym(library, name); }
@@ -20,14 +20,12 @@ const char *vgpu_os_why(void) {
 WGPUInstanceBackend vgpu_os_backends(void) { return WGPUInstanceBackend_Vulkan; }
 
 WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle) {
-  const vui_phone_surface *h = handle;
-  if (!h->surface) return NULL;
   WGPUSurfaceSourceAndroidNativeWindow window = {.chain = {.sType = WGPUSType_SurfaceSourceAndroidNativeWindow},
-                                                 .window = h->surface};
+                                                 .window = handle};
   WGPUSurfaceDescriptor d = {.nextInChain = &window.chain};
   return w->InstanceCreateSurface(instance, &d);
 }
-int32_t vgpu_os_visible(void *handle) { return ((vui_phone_surface *)handle)->surface != NULL; }
+int32_t vgpu_os_visible(void *handle) { return handle != NULL; }
 
 // A window here hides what is behind it: Android's Vulkan says "inherit", so premultiplied is refused by `vgpu_surface_configure` in words.
 WGPUCompositeAlphaMode vgpu_os_clear(void) { return WGPUCompositeAlphaMode_Premultiplied; }
@@ -39,8 +37,8 @@ int32_t vgpu_os_second_surface(const char *driver) {
   return 0;
 }
 int32_t vgpu_os_presentable(void *handle, char *why, size_t size) {
-  (void)why; (void)size;
-  return ((vui_phone_surface *)handle)->surface != NULL;
+  (void)handle; (void)why; (void)size;
+  return 1;
 }
 void vgpu_os_sizing(void *handle, int32_t width, int32_t height) { (void)handle; (void)width; (void)height; }
 void vgpu_os_configured(void *handle) { (void)handle; }
@@ -65,7 +63,7 @@ void *vgpu_test_layer(void) {
   AImageReader *reader;
   ANativeWindow *window;
   if (AImageReader_newWithUsage(8, 8, AIMAGE_FORMAT_RGBA_8888, AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER, 3, &reader)) return NULL;
-  vui_phone_surface *h = calloc(1, sizeof *h);
+  vgpu_phone *h = calloc(1, sizeof *h);
   if (!h || AImageReader_getWindow(reader, &window)) {
     free(h);
     AImageReader_delete(reader);

@@ -2,17 +2,31 @@
 
 ## What in packages/gpu/native is only for a desktop
 
-The C compiles for Android as it is, none of it was changed, and `gpu/android.c` fills in `os.h`. To do, in this order:
+The C compiles for Android as it is, and `gpu/vulkan.c` fills in `os.h`. To do, in this order:
 
 | What | Why | Proposal |
 |---|---|---|
 | **The frame's format is always BGRA8** (`src/surface.velt`, `configure` and `acquire`) | Android's screens offer RGBA8; BGRA8 only on some | the surface says which one it has (`vgpu_surface_format`), asked once of wgpu; pipelines that draw to a window take it. On today's systems it says BGRA8, and nothing changes |
-| **A surface goes and comes back as another** | `vgpu_surface` keeps its WGPUSurface for good | `vui_phone_surface`, as `host.h` has it: in `going` wait for the card, let the frame and the surface go (`surface_release`), NULL from then on; `vgpu_surface_acquire` gives NULL without one, and with a new `number` sizes itself anew. `size_window` makes a missing surface already |
+| A surface goes and comes back as another | done: `vgpu_phone` in `os.h`, `native/phone/handle.c` | the picture here stands on it |
 | Turning | the driver may want the picture turned already (`preTransform`), and says "suboptimal" when it isn't: the system then turns it, which costs it a pass | see what wgpu asks for, and measure on a real phone; not now |
 | `clear`, a window that shows what is behind it | Android's Vulkan offers "inherit" only | refused in words, as today on other systems |
 | Compiled pipelines aren't kept between two starts | a phone compiles slowly | wgpu has a pipeline cache on Vulkan; wgpu-native's C doesn't give it. Count first at step 6 |
 | `vgpu_memory` is 0 | as on Linux | the process's own figures (`Debug.MemoryInfo`) say more there; for step 6 |
 | `VELVET_WGPU_LIB`, `vgpu_open(path)` | an app may open only libraries of its own | leave: nobody sets it there |
+
+## Each package with a part of its own for a system
+
+Most of the Linux files ask for a desktop, though all but three compile. ("Compiles" is tried with the
+NDK, lowest Android 10; "right" means that it would also work there.)
+
+| Package | The Linux part on Android |
+|---|---|
+| `velvet/files` | `native/posix/file.c`: right as it is, for files in the app's own folder. **Its own**: `#assets`. What an app brings along isn't in a folder but in the .apk: `AAssetManager` reads it there by name, and gives a descriptor and a place for what is stored uncompressed |
+| `velvet/gpu` | **its own** in place of `linux/vulkan.c`: `gpu/vulkan.c`, with `native/phone/handle.c` in place of `desktop.c`; links `android`, `mediandk` |
+| `velvet/media` | `linux/decode.c`: right as it is ("the system has no decoder", ours is taken). Later its own by `AImageDecoder` |
+| `velvet/sound` | `linux/file.c`, and the lower half of `linux/device.c` (thread, clock, bell): right. **Its own** in place of `pipewire.c` and `alsa.c`: AAudio. It links `aaudio`. So `device.c` is cut in two first |
+| `velvet/text` | `shape.c`, `raster.c`, `colour.c`: right. `libs.c`: **its own** (FreeType and HarfBuzz in the app). `fonts.c`: half **its own**. `marks.c`: **its own** beginning (where ICU is, and no libhyphen). `desktop.c`: left out |
+| `velvet/platform` | all of `native/common` and `native/phone`: right. Of `native/linux` only `file.c` (writing settings whole, in the app's folder). **Its own**, in `native/android`: the host; the clock (`vui_now`: CLOCK_MONOTONIC); the folder for settings (`getFilesDir`); a link that goes out (`ACTION_VIEW`); the clipboard (`ClipboardManager`); the wishes (less motion: `ANIMATOR_DURATION_SCALE` is 0; dark: the configuration; colour: `system_accent1_500` from Android 12); TalkBack. **Not there at first**: dialogs for files (say "cannot", later by the system's picker), gamepads (`/dev/input` is closed to apps: they come as key and motion events of the view), dropping files. **Never**: `bar`, `wayland*`, `x11*`, `portal`, `bus`, `atspi*` |
 
 ## The Linux folders, compiled for Android
 

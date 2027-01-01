@@ -19,11 +19,23 @@ step() {
   if [ -n "$never" ] && say | grep -qE "$never"; then echo "FAIL $name: $never"; failed=1; return; fi
   echo "ok   $name"; [ -z "${SHOW:-}" ] || say | sed 's/^/     /'
 }
+# How many surfaces were told since the last step: one. (Looked at after the next 300 pictures, when all that a turn brings has come.)
+once() {
+  local until=$((SECONDS + ${DEADLINE:-40})) n
+  while ! say | sed -n '/surface/,$p' | grep -q pictures && [ $SECONDS -lt $until ]; do sleep 0.3; done
+  n=$(say | grep -c '^surface')
+  if [ "$n" = 1 ]; then echo "ok   $1: told once"; else echo "FAIL $1: told $n times"; say | sed 's/^/     /'; failed=1; fi
+}
 "$adb" shell "am force-stop $app; settings put system accelerometer_rotation 0; settings put system user_rotation 0" >/dev/null
 step "begins once, then the surface with its size" 'begin\|front 1\|.*surface 1: there,.*front 2' -- am start -n $main
 step "a finger, where it goes down and where it is lifted" 'finger 0: 1 at 1.*finger 0: 3 at 2' -- input swipe 300 600 600 1200 300
-step "turned: one surface of another size, the same app" 'surface 1: there, 8[0-9.]* x 3' 'begin|gone|surface 2' -- settings put system user_rotation 1
-step "turned back" 'surface 1: there, 3[0-9.]* x 8' 'begin|gone|surface 2' -- settings put system user_rotation 0
+# Bars to have edges: this system may have none, so a camera in the glass is played where it can be.
+camera=$("$adb" shell cmd overlay list | tr -d '\r' | sed -n 's/^\[.\] \(.*cutout\.emulation.*\)/\1/p' | head -1)
+[ -z "$camera" ] || step "a camera in the glass covers an edge" 'covered [1-9]' 'begin' -- cmd overlay enable --user 0 "$camera"
+step "turned: one surface of another size, the same app" 'surface 1: there, [78][0-9.]* x 3' 'begin|gone|surface 2' -- settings put system user_rotation 1
+once "turned"
+step "turned back" 'surface 1: there, 3[0-9.]* x [78]' 'begin|gone|surface 2' -- settings put system user_rotation 0
+once "turned back"
 step "behind: the surface goes and nothing is drawn" 'front 0.*gone|gone.*front 0' 'begin' -- input keyevent HOME
 step "in front again: another surface, the same app" 'surface 3: there.*front 2' 'begin' -- am start -n $main
 step "an address while it runs" 'a link of 19 bytes' 'begin' -- am start -a android.intent.action.VIEW -d velvetpicture://abc
@@ -60,4 +72,5 @@ step "the app ends itself, and its process" 'a key: 1' -- input keyevent KEYCODE
 until=$((SECONDS + 20)); while "$adb" shell pidof $app >/dev/null && [ $SECONDS -lt $until ]; do sleep 0.3; done
 if "$adb" shell pidof $app >/dev/null; then echo "FAIL the process is still there"; failed=1; else echo "ok   the process is gone"; fi
 step "a fresh start after that" 'begin\|front 1\|.*surface 1: there' -- am start -n $main
+[ -z "$camera" ] || "$adb" shell cmd overlay disable --user 0 "$camera"
 exit $failed
