@@ -17,7 +17,7 @@ ANDROID = {
     "text": ([f"native/linux/{n}.c" for n in ("faces", "shape", "raster", "colour", "marks")] + ["native/android/fonts.c", "native/android/libs.c"], ["android", "dl", "m"]),
     "platform": (
         [f"native/common/{n}.c" for n in COMMON.split()] + ["native/phone/host.c", "native/phone/library.c", "native/phone/reader.c", "native/linux/file.c"]
-        + ["native/android/host.c", "native/android/system.c", "native/android/heard.c"],
+        + ["native/android/host.c", "native/android/system.c", "native/android/heard.c", "native/android/sound.c"],
         ["android", "log", "m"],
     ),
 }

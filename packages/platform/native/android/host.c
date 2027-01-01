@@ -78,6 +78,7 @@ static void wake(void *context) {
   uint64_t one = 1;
   while (write(bell, &one, sizeof one) < 0 && errno == EINTR) {}
 }
+void vui_java_wake(void) { wake(NULL); }
 static int rung(int fd, int events, void *data) {
   (void)events; (void)data;
   uint64_t times;
@@ -272,6 +273,6 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
   native_class = (*e)->NewGlobalRef(e, c);
   woken = (*e)->GetStaticMethodID(e, native_class, "woken", "(J)V");
   if (!woken || (*e)->RegisterNatives(e, native_class, calls, sizeof calls / sizeof *calls) != JNI_OK) return JNI_ERR;
-  if (!vui_system_load(e) || !vui_heard_load(e, native_class)) return JNI_ERR;
+  if (!vui_system_load(e) || !vui_heard_load(e, native_class) || !vui_sound_load(e, native_class)) return JNI_ERR;
   return JNI_VERSION_1_6;
 }

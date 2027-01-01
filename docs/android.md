@@ -52,5 +52,9 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
   (`surfaceRedrawNeeded`) is drawn outside the `Choreographer`.
 - **The keyboard's height** is told with its end and its length as it begins to move (Android 11 and later), or afterwards (Android 10).
 - **"Back"** is registered only while the app wants it: with a preview from Android 14 on, without one on 13; before that `onBackPressed`.
+- **The sound rests** (`Sound.java`, `sound.c`) behind another app, while a call or another app has the sound (the system's audio
+  focus), and after headphones were pulled out until a finger is on the app again or it comes to the front. The system is asked
+  for the sound only while the app has an output, and gets it back when the last is closed. The words are `sound.h`'s, weak ones
+  here: an app without sound links and runs. No permission is asked for.
 - **Java and not Kotlin**: the host is some 850 lines over the system's own classes, and Kotlin would bring a compiler and a library for nothing
   that is used here.

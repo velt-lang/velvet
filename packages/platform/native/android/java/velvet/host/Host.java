@@ -26,6 +26,7 @@ final class Host {
     begun = true;
     if (variant != null) Native.variant(variant);
     next(Native.begin());
+    Sound.look();
   }
 
   static void leave(VelvetActivity a) {
@@ -63,6 +64,7 @@ final class Host {
   static void front(int how) {
     boolean before = seen;
     seen = how != Native.FRONT_BEHIND;
+    Sound.front(how);
     if (!seen) stopFrames();
     next(Native.front(0, how));
     if (seen && !before && !over) next(Native.turn());

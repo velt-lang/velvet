@@ -50,6 +50,9 @@ final class Native {
   // The kinds of what changed; `many[0]`: how many nodes, their ids in `ids`, -1: read all anew.
   static native int heardChanged(int window, long[] ids, int[] many);
   static native String heardSaid(int window, int[] urgent);
+  // sound.c: the system wants silence for a reason (Sound.java names them), or no more; and whether the app has an output at all.
+  static native void soundRest(int why, boolean on);
+  static native boolean soundWanted();
   static native long keyboard(int window, double height, double seconds);
   static native long front(int window, int how);
   static native long back(int window, int what, double howFar, int edge);
@@ -61,5 +64,6 @@ final class Native {
   @SuppressWarnings("unused")
   private static void woken(long next) {
     Host.next(next);
+    Sound.look();
   }
 }

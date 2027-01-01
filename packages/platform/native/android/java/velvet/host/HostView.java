@@ -142,6 +142,7 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
   public boolean onTouchEvent(MotionEvent e) {
     if (!current()) return false;
     int n = fingers.read(e, scale());
+    if (e.getActionMasked() == MotionEvent.ACTION_DOWN) Sound.back();
     if (n > 0) Host.next(Native.fingers(0, fingers.all, n, Keys.mods(e.getMetaState())));
     if (e.getActionMasked() == MotionEvent.ACTION_UP) performClick();
     return true;
