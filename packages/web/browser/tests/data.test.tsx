@@ -121,7 +121,7 @@ const Waits = component<{ keys: string[]; outside: Outside; seen: AsyncState<str
 
 test("a load whose answer never came asks for itself once the page is read to its end", async (root) => {
   const outside = new Outside(), through = writing();
-  page.wait = { a: 1, b: 1 };
+  page.wait = { a: 1, b: 1, c: 1 };
   page.late = () => {};
   root.innerHTML = "<p>pending -, pending -</p>";
   hydrate(component(() => () => <Waits keys={["a", "b"]} outside={outside} seen={[]} />), root);
@@ -136,7 +136,7 @@ test("a load whose answer never came asks for itself once the page is read to it
   await settled();
   same(root.textContent, "ready A, ready B");
   // And nobody waits for the server from now on.
-  await shown(component(() => () => <Waits keys={["b"]} outside={outside} seen={[]} />), root.appendChild(document.createElement("div")));
+  await shown(component(() => () => <Waits keys={["c"]} outside={outside} seen={[]} />), root.appendChild(document.createElement("div")));
   same(outside.asked.length, 2);
   delete page.wait;
   delete page.late;
@@ -234,13 +234,13 @@ test("an app that is started in an empty place during a takeover isn't one that 
 
 test("what is begun waits for no load of a component that has failed in it, or gone", async (root) => {
   const outside = new Outside();
-  const Two = component(({ useData }) => {
-    const first = useData("first", outside.ask), second = useData("second", outside.ask);
+  const Two = component<{ of: string }>(({ props, useData }) => {
+    const first = useData(`${props.of}-first`, outside.ask), second = useData(`${props.of}-second`, outside.ask);
     return () => <p>{first.match({ ready: (v): Child => { throw new Error(v); } })}{second.state}</p>;
   });
   const Holds = component(({ errorScope }) => {
     errorScope({ fallback: (e) => <em>{e.message}</em> });
-    return () => <Two />;
+    return () => <Two of="a" />;
   });
   const Goes = component(({ signal, useData }) => {
     const on = signal(true), data = useData("third", async (signal) => {
@@ -248,7 +248,7 @@ test("what is begun waits for no load of a component that has failed in it, or g
       on.value = false;
       return answer;
     });
-    return () => <i>{on.value && <Two />}{data.value}</i>;
+    return () => <i>{on.value && <Two of="b" />}{data.value}</i>;
   });
   const begun: Begun[] = [];
   await shown(component(({ out, signal }) => {
@@ -454,4 +454,136 @@ test("a field beside late data keeps what is typed, the focus and the caret when
   through();
   delete page.wait;
   delete page.late;
+});
+
+/** One load, shown by its state and its value. `seen` gets it. */
+const Asks = component<{ of: string; as: string; outside: Outside; seen: Record<string, AsyncState<string>> }>(({ props, useData }) => {
+  const data = (props.seen[props.as] = useData(() => props.of, props.outside.ask));
+  return () => <p>{data.state} {data.value ?? "-"} {data.error?.message ?? "-"};</p>;
+});
+const aborted = (of: Outside): boolean[] => of.asked.map((a) => a.signal.aborted);
+
+test("one question for a key: who comes waits with the others, and the last who goes ends it", async (root) => {
+  const first = new Outside(), others = new Outside(), seen: Record<string, AsyncState<string>> = {};
+  let now!: Signal<string[]>, key!: Signal<string>;
+  const end = await shown(component(({ signal }) => {
+    now = signal(["a", "b"]);
+    key = signal("k");
+    return () => now.value.map((as) => <Asks key={as} as={as} of={as === "b" ? key.value : "k"} outside={as === "a" ? first : others} seen={seen} />);
+  }), root);
+  now.value = ["a", "b", "c"];
+  await settled();
+  same([first.asked.length, others.asked.length], [1, 0]);
+  // Who began it goes: it is the others' question still.
+  now.value = ["b", "c"];
+  await settled();
+  same(aborted(first), [false]);
+  key.value = "other";
+  await settled();
+  same([aborted(first), others.asked.length], [[false], 1]);
+  first.asked[0].answer("K");
+  await settled();
+  same(root.textContent, "pending - -;ready K -;");
+  // Nothing is kept for who comes afterwards.
+  key.value = "k";
+  await settled();
+  same([aborted(others), root.textContent], [[true, false], "pending - -;ready K -;"]);
+  now.value = [];
+  await settled();
+  same(aborted(others), [true, true]);
+  // What was ended so is for nobody new.
+  now.value = ["a"];
+  await settled();
+  same([first.asked.length, first.asked[1].signal.aborted], [2, false]);
+  end();
+});
+
+test("a refresh puts another question in the place of the one that is asked, for all who wait, and a failure is for all", async (root) => {
+  const outside = new Outside(), seen: Record<string, AsyncState<string>> = {};
+  let now!: Signal<string[]>;
+  const end = await shown(component(({ signal }) => {
+    now = signal(["a", "b"]);
+    return () => now.value.map((as) => <Asks key={as} as={as} of="k" outside={outside} seen={seen} />);
+  }), root);
+  outside.asked[0].answer("1");
+  await settled();
+  now.value = ["a", "b", "c"];
+  await settled();
+  // `a` and `c` wait, `b` keeps what it has.
+  seen.a.refresh();
+  outside.asked[1].answer("old");
+  await settled();
+  same([aborted(outside), root.textContent], [[false, true, false], "refreshing 1 -;ready 1 -;pending - -;"]);
+  outside.asked[2].refuse("no");
+  await settled();
+  same(root.textContent, "errored 1 no;ready 1 -;errored - no;");
+  refreshLoads(["k"]);
+  await settled();
+  same([outside.asked.length, root.textContent], [4, "pending 1 no;refreshing 1 -;pending - no;"]);
+  // Also when one of them asks already: its answer may be from before.
+  refreshLoads(["k"]);
+  same([outside.asked.length, aborted(outside)[3]], [5, true]);
+  outside.asked[4].answer("2");
+  await settled();
+  same(root.textContent, "ready 2 -;ready 2 -;ready 2 -;");
+  end();
+});
+
+test("what two wait for from the server is asked for once, for both, when one of them wants it anew", async (root) => {
+  const outside = new Outside(), through = writing(), seen: AsyncState<string>[] = [];
+  page.wait = { a: 1 };
+  page.late = () => {};
+  root.innerHTML = "<div><p>pending -</p><p>pending -</p></div>";
+  let more!: Signal<boolean>;
+  hydrate(component(({ signal }) => {
+    more = signal(false);
+    return () => <div><Waits keys={["a"]} outside={outside} seen={seen} /><Waits keys={["a"]} outside={outside} seen={seen} />{more.value && <Waits keys={["a"]} outside={outside} seen={seen} />}</div>;
+  }), root);
+  await settled();
+  seen[1].refresh();
+  // Who comes now doesn't wait for the server either.
+  more.value = true;
+  await settled();
+  page.data.a = "old";
+  page.late("");
+  await settled();
+  same([outside.asked.length, root.textContent, Object.keys(page.data)], [1, "pending -pending -pending -", []]);
+  outside.asked[0].answer("new");
+  await settled();
+  // The server may write it a second time, for another place.
+  page.data.a = "old";
+  page.late("");
+  same([root.textContent, Object.keys(page.data)], ["ready newready newready new", []]);
+  through();
+  await settled();
+  same(outside.asked.length, 1);
+  delete page.wait;
+  delete page.late;
+});
+
+test("what the server sends a second time, for another place that wanted the same, isn't kept", async (root) => {
+  const outside = new Outside(), through = writing();
+  // (A key of its own: one that was waited for before is known.)
+  page.wait = { twice: 1 };
+  page.late = () => {};
+  root.innerHTML = "<p>pending -</p>";
+  hydrate(component(() => () => <Waits keys={["twice"]} outside={outside} seen={[]} />), root);
+  for (const what of ["A", "once more"]) {
+    page.data.twice = what;
+    page.late("");
+    await settled();
+  }
+  same([root.textContent, Object.keys(page.data), outside.asked.length], ["ready A", [], 0]);
+  through();
+  delete page.wait;
+  delete page.late;
+});
+
+test("two apps in one page each ask for themselves", async (root) => {
+  const outside = new Outside();
+  const App = component(() => () => <Asks as="a" of="k" outside={outside} seen={{}} />);
+  const ends: (() => void)[] = [];
+  for (let i = 0; i < 2; i++) ends.push(await shown(App, root.appendChild(document.createElement("div"))));
+  same(outside.asked.length, 2);
+  for (const end of ends) end();
 });
