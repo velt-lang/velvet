@@ -64,8 +64,6 @@ export default function way(_, page, start) {
 
 /** So far (in points) may a press move and still be a click: what is dragged and let go on the same link opens nothing. */
 const SLACK = 5;
-/** Only a place of this app is a link's address: behind the "#", or a path of this site. Never another scheme, as "javascript:", nor another host. */
-const ours = (to) => to.startsWith("#/") || (to.startsWith("/") && !to.startsWith("//") && !to.includes("\\"));
 
 /** The page's half. */
 way.page = (page, program) => {
@@ -112,10 +110,11 @@ way.page = (page, program) => {
     },
     go: (by) => history.go(by),
     under(to) {
-      page.linkMenu = ours(to);
+      // (The program tells only a place of this app, which velvet/core's `ownPath` has let through; "": the pointer is on no link.)
+      page.linkMenu = to !== "";
       // (Without an address it is no link for anybody: one that can take the focus would be told to screen readers, around all of the app.)
       for (const [name, value] of [["href", to], ["tabindex", -1]]) {
-        if (ours(to)) a.setAttribute(name, value);
+        if (to !== "") a.setAttribute(name, value);
         else a.removeAttribute(name);
       }
     },
