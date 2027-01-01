@@ -100,7 +100,7 @@ int32_t vt_face_new(const vt_found *found, int32_t weight, int32_t italic, const
 }
 
 int32_t vtext_open_bytes(const vtext_font *font, int32_t weight, int32_t italic) {
-  const vt_found found = {.bytes = font->bytes, .size = font->size, .index = font->index, .light = font->light, .upright = font->upright};
+  const vt_found found = {.bytes = font->bytes, .size = font->size, .light = font->light, .upright = font->upright};
   return vt_face_new(&found, weight, italic, "sans-serif");
 }
 

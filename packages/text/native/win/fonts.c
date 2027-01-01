@@ -261,8 +261,8 @@ int32_t vtext_open_bytes(const vtext_font *font, int32_t weight, int32_t italic)
   const DWRITE_FONT_SIMULATIONS made_up = (weight >= 600 && font->light ? DWRITE_FONT_SIMULATIONS_BOLD : DWRITE_FONT_SIMULATIONS_NONE) |
                                           (italic && font->upright ? DWRITE_FONT_SIMULATIONS_OBLIQUE : DWRITE_FONT_SIMULATIONS_NONE);
   IDWriteFontFace *plain = NULL;
-  if (SUCCEEDED(IDWriteFontFile_Analyze(file, &known, &kind, &like, &fonts)) && known && (UINT32)font->index < fonts)
-    IDWriteFactory_CreateFontFace(f, like, 1, &file, (UINT32)font->index, made_up, &plain);
+  if (SUCCEEDED(IDWriteFontFile_Analyze(file, &known, &kind, &like, &fonts)) && known && fonts == 1)
+    IDWriteFactory_CreateFontFace(f, like, 1, &file, 0, made_up, &plain);
   IDWriteFontFace5 *face = plain ? brought_to(plain, weight) : NULL;
   if (at == file_count && face) {
     files = realloc(files, (size_t)(file_count + 1) * sizeof *files);

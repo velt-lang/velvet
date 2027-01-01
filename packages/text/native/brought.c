@@ -8,9 +8,9 @@
 
 typedef struct {
   char *family;
-  const uint8_t *bytes; // also of the others of the same file
+  const uint8_t *bytes; // also of others with the same
   int64_t size;
-  int32_t index, weight, least, most;
+  int32_t weight, least, most;
   bool italic;
 } member;
 static member *members;
@@ -35,7 +35,7 @@ static int32_t distance(const member *m, int32_t weight, bool italic) {
 }
 
 static int32_t open_at(const member *m, int32_t weight, int32_t italic) {
-  return vtext_open_bytes(&(vtext_font){.bytes = m->bytes, .size = m->size, .index = m->index, .light = m->most < 550, .upright = !m->italic}, weight, italic);
+  return vtext_open_bytes(&(vtext_font){.bytes = m->bytes, .size = m->size, .light = m->most < 550, .upright = !m->italic}, weight, italic);
 }
 
 int32_t vtext_brought(const char *family, int32_t weight, int32_t italic) {
@@ -49,14 +49,14 @@ int32_t vtext_brought(const char *family, int32_t weight, int32_t italic) {
   return best ? open_at(best, weight, italic) : -1;
 }
 
-int32_t vtext_bring(const uint8_t *bytes, int64_t size, int32_t index, const char *family, int32_t weight, int32_t least, int32_t most, bool italic) {
+int32_t vtext_bring(const uint8_t *bytes, int64_t size, const char *family, int32_t weight, int32_t least, int32_t most, bool italic) {
   const uint8_t *kept = NULL;
   for (int32_t i = 0; i < count; i++) {
     const member *m = &members[i];
     const bool its = m->size == size && !memcmp(m->bytes, bytes, (size_t)size);
     if (its) kept = m->bytes;
     if (!same_name(m->family, family)) continue;
-    if (its && m->index == index) return 1;
+    if (its) return 1;
     if (m->weight == weight && m->italic == italic) return -1;
   }
   uint8_t *own = NULL;
@@ -65,7 +65,7 @@ int32_t vtext_bring(const uint8_t *bytes, int64_t size, int32_t index, const cha
     if (!own) return 0;
     kept = memcpy(own, bytes, (size_t)size);
   }
-  member m = {.bytes = kept, .size = size, .index = index, .weight = weight, .least = least, .most = most, .italic = italic};
+  member m = {.bytes = kept, .size = size, .weight = weight, .least = least, .most = most, .italic = italic};
   if (open_at(&m, weight, italic) < 0) {
     free(own);
     return 0;
