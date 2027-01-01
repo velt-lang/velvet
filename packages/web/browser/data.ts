@@ -1,11 +1,13 @@
-// Data that comes later: what a page asks for itself, or takes from what the server sent.
+// Data that comes later, `useData` of a context: what a page asks for itself, or takes from what the server sent.
 
-import { awaited, sent, wait, waitNoMore } from "./sent";
+import type { Context } from "./cx";
+import { Cursor } from "./cursor";
+import { awaited, gone, late, sent, wait, waitNoMore } from "./sent";
 import { Signal, unread } from "./signal";
 
 export type DataKey = string | (string | number | boolean | null)[] | null;
 export type Keyed = DataKey | (() => DataKey);
-type Load<T> = (context: { signal: AbortSignal }) => Promise<T>;
+export type Load<T> = (context: { signal: AbortSignal }) => Promise<T>;
 interface Arms<T, R> {
   idle?: () => R;
   pending?: () => R;
@@ -124,5 +126,37 @@ export class AsyncState<T> {
       return arms.error(error!, this.refresh);
     }
     return (is === "idle" && arms.idle ? arms.idle : arms.pending)?.();
+  }
+}
+/** The loads of one component. */
+export class Loads {
+  private all: AsyncState<any>[] = [];
+  constructor(private cx: Context) {}
+
+  add<T>(key: Keyed, load: Load<T>, late = false): AsyncState<T> {
+    const { cx } = this, { own } = cx, unseen = own.within;
+    const data = new AsyncState<T>(key, load, () => unseen?.look());
+    if (!late) unseen?.load(() => data.there);
+    if (data.state !== "idle") this.all.push(data);
+    own.onEnd(() => data.end());
+    if (typeof key === "function") cx.effect(() => data.follow());
+    return data;
+  }
+
+  /**
+   * Around what waits for late data the server put marks. Once the data has come what stands between them is another, and is taken over as the rest was:
+   * what this gives is called when the first is taken over, with how to take over anew.
+   */
+  halves(at: Cursor): ((again: (at: Cursor) => void) => void) | null {
+    const id = this.all.length > 0 ? at.mark : null;
+    if (id === null) return null;
+    const mark = at.skip();
+    return (again) => {
+      if (at.mark !== `/${id}`) return;
+      at.skip();
+      if (this.all.every((a) => a.there)) return;
+      late.set(id, () => again(new Cursor(mark.parentNode, mark.nextSibling, true)));
+      this.cx.own.onEnd(() => gone(id));
+    };
   }
 }

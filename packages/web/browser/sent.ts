@@ -1,5 +1,7 @@
 // What the server's page brought: the values it loaded, those it still sends, and the late content that comes with them.
 
+import { takeover, taking } from "./owner";
+
 /** What the server's inline scripts write to. */
 interface Page {
   data: Record<string, unknown>;
@@ -15,10 +17,10 @@ export const page: Page = ((globalThis as any).__ui ??= { data: {} });
 /** What to do when the late content with this number is in the page; null: its place has gone from the page. */
 export const late = new Map<string, (() => void) | null>();
 
-/** Whether the server's elements are being taken over now. */
-export let taking = false;
-/** What was taken in this takeover: two components may have asked for the same. */
-const taken = new Set<string>();
+/** Late content that comes for a place that is gone is for nobody. */
+export function gone(mark: string | null): void {
+  if (mark !== null && late.has(mark)) late.set(mark, null);
+}
 
 function forget(key: string): void {
   delete page.data[key];
@@ -26,27 +28,13 @@ function forget(key: string): void {
   delete page.wait?.[key];
 }
 
-/** Runs `run`, which takes over what a server wrote. */
-export function takeover<T>(run: () => T): T {
-  const outer = taking;
-  taking = true;
-  try {
-    return run();
-  } finally {
-    taking = outer;
-    if (!outer) {
-      taken.forEach(forget);
-      taken.clear();
-    }
-  }
-}
-
 /** What the server has for `key`: its value, or why it failed; null: nothing. It is there for the takeover it was sent for, and later for the first who asks. */
 export function sent(key: string): { value?: unknown; error?: Error } | null {
   const { data, failed = {} } = page;
   const it = Object.hasOwn(failed, key) ? { error: new Error(String(failed[key])) } : Object.hasOwn(data, key) ? { value: data[key] } : null;
+  // (Two components may have asked for the same.)
   if (it) {
-    if (taking) taken.add(key);
+    if (taking) taking.push(() => forget(key));
     else forget(key);
   }
   return it;
@@ -64,6 +52,7 @@ const left = new Set<string>();
 /** Whether the answer is still on its way. Once the page is read to its end the server sends nothing more. */
 export const awaited = (key: string): boolean => document.readyState === "loading" && Object.hasOwn(page.wait ?? {}, key);
 export function wait(load: Waits): void {
+  listen();
   waiting.add(load);
 }
 export function waitNoMore(load: Waits): void {
@@ -82,7 +71,7 @@ function ended(): void {
 
 let heard: Page["late"];
 /** From now on what comes late is taken over by whoever waits for it. */
-export function listen(): void {
+function listen(): void {
   const put = page.late;
   if (put === undefined || put === heard) return;
   page.late = heard = (id) => {
