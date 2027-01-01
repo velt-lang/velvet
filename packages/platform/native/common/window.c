@@ -260,7 +260,7 @@ void vui_window_request_frame(vui_window *w) {
   w->frame_asked = 1;
   w->asked_at = vui_now();
   w->on->frame(w);
-  if (w->watched) return;
+  if (w->watched || w->on->paced) return;
   w->watched = 1;
   vui_after(LATE, w, late, 0);
 }
