@@ -1,0 +1,238 @@
+// app: finds an app's files for its plan: its `app.config.velt` and `package.velt`, the nearest `velt.lock.json`, and the
+// `needs.velt` of each package the lock reaches. All of it is read as data: no velt and no git is called there. The files are a
+// stranger's: every one is read through `Project.text`, which reads nothing that really lies outside the project, whatever a
+// folder or a link says; and a package that wasn't looked at stops the plan, for it may ask for something.
+
+import { Found, FoundLibrary } from "./command";
+import { lockedIn, reached, Reached, twice } from "./packages";
+import { read, readValue } from "./read";
+
+/** How files are looked at: the tool gives the disk, a test its own. Paths have `/` between their parts. */
+export class Disk {
+  /** A file's text; null when it isn't there or is larger than a file of settings may be. */
+  readonly text: (path: string) => string | null;
+  /** Where a path really leads, every link followed, from the root; null when nothing is there. It reads no file. */
+  readonly real: (path: string) => string | null;
+
+  constructor(text: (path: string) => string | null, real: (path: string) => string | null) {
+    this.text = text;
+    this.real = real;
+  }
+}
+
+/** What `gather` gives. */
+export class Gathered {
+  /** The app's own file. */
+  app: Found | null = null;
+  readonly libraries: FoundLibrary[] = [];
+  /** What wasn't looked at: how it is reached, why not, and what to do, on a line each. Each stops the plan. */
+  readonly unread: string[] = [];
+  readonly notes: string[] = [];
+  /** What is wrong with the project itself, when no plan can be made; else "". */
+  wrong: string = "";
+}
+
+/** The folders a lock is looked for in above the app's: a workspace is seldom deeper. */
+const ABOVE: i64 = 8;
+
+const inside = (root: string, path: string): bool => path === root || path.startsWith(`${root}/`);
+const parent = (path: string): string => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+
+/** What `Project.text` found: the text, or why there is none. */
+const THERE: u8 = 0;
+const MISSING: u8 = 1;
+const OUTSIDE: u8 = 2;
+const UNREADABLE: u8 = 3;
+
+struct Opened {
+  readonly state: u8;
+  readonly text: string;
+}
+
+/** The one way to a file's text: nothing is read that doesn't really lie in `root`. */
+class Project {
+  readonly #disk: Disk;
+  readonly root: string;
+
+  constructor(disk: Disk, root: string) {
+    this.#disk = disk;
+    this.root = root;
+  }
+
+  text(path: string): Opened {
+    const real = this.#disk.real(path);
+    if (real === null) {
+      return { state: MISSING, text: "" };
+    }
+    if (!inside(this.root, real)) {
+      return { state: OUTSIDE, text: "" };
+    }
+    const text = this.#disk.text(real);
+    return text === null ? { state: UNREADABLE, text: "" } : { state: THERE, text };
+  }
+
+  /** Where the folder at `path` really lies; "" when that is outside the project, null when it isn't there. */
+  folder(path: string): string | null {
+    const real = this.#disk.real(path);
+    return real === null ? null : inside(this.root, real) ? real : "";
+  }
+}
+
+/** One of the app's own files, or "" with `into.wrong` said. */
+function own(project: Project, folder: string, file: string, into: Gathered): string {
+  const opened = project.text(`${folder}/${file}`);
+  if (opened.state === THERE) {
+    return opened.text;
+  }
+  into.wrong =
+    opened.state === MISSING
+      ? `No ${file} in ${folder}: an app's folder has one.`
+      : opened.state === OUTSIDE
+        ? `${file} in ${folder} leads out of the project: nothing is read there.`
+        : `${file} in ${folder} can't be read, or is too large.`;
+  return "";
+}
+
+/** The folder of the nearest lock from `folder` upwards, not above `within` when that is given; "" when there is none. */
+function lockAbove(disk: Disk, folder: string, within: string | null): string {
+  let at = folder;
+  for (let i: i64 = 0; i <= ABOVE && at !== ""; i++) {
+    if (within !== null && !inside(within, at)) {
+      return "";
+    }
+    if (disk.real(`${at}/velt.lock.json`) !== null) {
+      return at;
+    }
+    at = parent(at);
+  }
+  return "";
+}
+
+/** Looks at one package that is reached: its `needs.velt` into `into`, or why it wasn't looked at. */
+function look(project: Project, one: Reached, lock: string, into: Gathered): void {
+  const of = one.package;
+  const byHand = `Give its needs.velt by hand: --needs "${one.led}=<file>" (an empty one when it asks for nothing).`;
+  if (of.folder === "") {
+    into.unread.push(
+      `${one.led}\n${of.name} comes from ${of.source === "" ? "an unnamed source" : of.source}: ` +
+        `only packages in the project are looked at yet.\n${byHand}`,
+    );
+    return;
+  }
+  const folder = project.folder(`${lock}/${of.folder}`);
+  if (folder === null) {
+    into.unread.push(
+      `${one.led}\n${of.name} has no folder ${of.folder} (${of.source}).\nInstall the project's packages, then ask again.`,
+    );
+    return;
+  }
+  const opened: Opened =
+    folder === "" ? { state: OUTSIDE, text: "" } : project.text(`${folder}/needs.velt`);
+  if (opened.state === OUTSIDE) {
+    into.unread.push(
+      `${one.led}\n${of.name} lies outside the project (${of.source}): nothing is read there.\n` +
+        `Name the folder that holds both with --within, when it is yours. ${byHand}`,
+    );
+  } else if (opened.state === UNREADABLE) {
+    into.unread.push(
+      `${one.led}\n${of.name}/needs.velt can't be read, or is too large.\n${byHand}`,
+    );
+  } else if (opened.state === THERE) {
+    into.libraries.push({
+      led: one.led,
+      needs: { file: `${of.name}/needs.velt`, text: opened.text },
+    });
+  }
+  // (A library without the file asks for nothing.)
+}
+
+/** The app's name and the names its `package.velt` depends on, its tests' too; null with `into.wrong` said. */
+function named(project: Project, folder: string, into: Gathered): string[] | null {
+  const text = own(project, folder, "package.velt", into);
+  const got = into.wrong === "" ? read(text, "package.velt", "pkg") : null;
+  if (got === null || got.data === null) {
+    into.wrong = got === null ? into.wrong : got.faults.map((f) => f.text).join("\n");
+    return null;
+  }
+  const dev = got.data.at("devDependencies")?.names ?? [];
+  if (dev.length > 0) {
+    into.notes.push(
+      "the libraries are the lock file's, with those that only the tests use: the list may hold more than the program",
+    );
+  }
+  return [got.data.at("name")?.text ?? "", ...(got.data.at("dependencies")?.names ?? []), ...dev];
+}
+
+/** The libraries of the app called `names[0]`, which depends on the other `names`, by the lock in the folder `lock`. */
+function libraries(
+  project: Project,
+  names: readonly string[],
+  lock: string,
+  given: readonly string[],
+  into: Gathered,
+): void {
+  const text = own(project, lock, "velt.lock.json", into);
+  const got = into.wrong === "" ? readValue(text, "velt.lock.json") : null;
+  if (got === null || got.data === null) {
+    into.wrong = got === null ? into.wrong : got.faults.map((f) => f.text).join("\n");
+    return;
+  }
+  const packages = lockedIn(got.data);
+  const doubled = twice(packages);
+  if (doubled.length > 0) {
+    into.wrong = `velt.lock.json has a package twice: ${doubled.join(", ")}. Which is meant can't be told: install the project's packages anew.`;
+    return;
+  }
+  // (What Velt has taken into its own library since is in no lock, though a package.velt may still name it.)
+  const direct = names.slice(1).filter((name) => !name.startsWith("velt/"));
+  // (A workspace's lock has its other members' packages too: only what this app's names lead to is its own.)
+  const reach = reached(names[0], direct, packages);
+  for (const way of reach.missing) {
+    const name = way.slice(way.lastIndexOf(" -> ") + 4);
+    if (!given.includes(name)) {
+      into.unread.push(
+        `${way}\n${name} isn't in velt.lock.json, though it is depended on: nothing of it was looked at.\n` +
+          "Install the project's packages, then ask again.",
+      );
+    }
+  }
+  for (const one of reach.found) {
+    if (!given.includes(one.package.name)) {
+      look(project, one, lock, into);
+    }
+  }
+}
+
+/**
+ * The files of the app in `folder`. `within`: the folder nothing is read outside of, when the project is larger than the lock's
+ * folder (a repository that holds the app beside its packages); both as `disk.real` gives them. Without it the project is the
+ * folder of the nearest lock, or the app's own. `given`: the packages whose file the caller has by hand: those aren't looked for.
+ */
+export function gather(
+  disk: Disk,
+  folder: string,
+  within: string | null,
+  given: readonly string[],
+): Gathered {
+  const all = new Gathered();
+  if (within !== null && !inside(within, folder)) {
+    all.wrong = `${folder} lies outside ${within}, the folder named with --within: nothing is read.`;
+    return all;
+  }
+  const lock = lockAbove(disk, folder, within);
+  const project = new Project(disk, within ?? (lock === "" ? folder : lock));
+  const config = own(project, folder, "app.config.velt", all);
+  const names = all.wrong === "" ? named(project, folder, all) : null;
+  if (names === null) {
+    return all;
+  }
+  all.app = { file: "app.config.velt", text: config };
+  if (lock !== "") {
+    libraries(project, names, lock, given, all);
+  } else if (names.length > 1) {
+    all.wrong =
+      `No velt.lock.json in ${folder} or above it, and package.velt names ${names.slice(1).join(", ")}: ` +
+      "install the project's packages, then ask again.";
+  }
+  return all;
+}

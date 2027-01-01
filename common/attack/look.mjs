@@ -70,7 +70,8 @@ export async function look(page, given, shape, run) {
     is("area", text("area") === put);
     is("radio", $("radio").hasAttribute("checked") && $("other").hasAttribute("checked") === (T === "other") && $("box").hasAttribute("checked"));
     is("choice: its options", [...$("choice").querySelectorAll("option")].map((o) => o.id).join(" ") === "valued plain grouped");
-    is("choice: the chosen", $("valued").hasAttribute("selected") && $("plain").hasAttribute("selected") === (T === "other") && !$("grouped").hasAttribute("selected"));
+    // (A select of one value has one chosen option, the first of that value: `valued` stands before `plain`, whose value is "other".)
+    is("choice: the chosen", $("valued").hasAttribute("selected") && !$("plain").hasAttribute("selected") && !$("grouped").hasAttribute("selected"));
     is("choice: the text", text("plain") === left && attr("group", "label") === put);
     is("needed", text("needed") === left);
     is("late", text("late") === left);
