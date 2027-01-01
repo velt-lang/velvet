@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # parked/ios/phone.sh <program> <folder> <identifier> <icon.png> [go [seconds]]: a program built for aarch64-apple-ios onto the one iPhone or iPad that
 # is connected to this Mac ($ONLY: iPhone or iPad, when one of each is), signed with the Apple account that its user has put into Xcode.
+# $NAME: what the app is called under its icon (Hello when not said).
 #
 # Without `go` everything is made that needs neither account nor phone, and it ends there. With `go`, which is the user's to say:
 #   1. Xcode's tools build device/Stub for the phone under the app's name, and for that make what is missing: a certificate and its key in this
@@ -12,7 +13,7 @@ set -euo pipefail
 umask 077
 here=$(cd "$(dirname "$0")" && pwd)
 program=$1 folder=$2 id=$3 icon=$4 go=${5:-} seconds=${6:-20}
-name=Hello app=$folder/$name.app private=$folder/private
+name=${NAME:-Hello} app=$folder/$name.app private=$folder/private
 rm -rf "$app" "$private"
 mkdir -p "$private"
 trap 'rm -rf "$private"' EXIT
