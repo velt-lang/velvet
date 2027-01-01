@@ -1,4 +1,4 @@
-import { Define, numberOrNull, numeric } from "velvet/core";
+import { Define, numberOrNull, numeric, ref } from "velvet/core";
 import { component } from "velvet/web/page";
 import { Frame, Icon, Kite, Link } from "common-link";
 import { List } from "./list";
@@ -12,6 +12,8 @@ export const App = component(({ signal, root, onMounted, useData }) => {
   const ticks = signal(["tea"]);
   const more: Record<string, string> = { "data-x": "1" };
   const late = useData(() => ["reviews", year.value], async () => ["good"], { late: true });
+  // A file for a page alone may take all of an element.
+  const whole = ref<HTMLDialogElement>(), field = ref<HTMLInputElement>();
   onMounted(() => root.focus());
   return () => (
     <main>
@@ -41,6 +43,11 @@ export const App = component(({ signal, root, onMounted, useData }) => {
       <List books={[]} slots={{ rows: () => "x" }} />
       {/* @ts-expect-error: a book is missing its title */}
       <List books={[{ id: 1 }]} />
+      <dialog ref={whole} modal open><input ref={field} /></dialog>
+      {/* @ts-expect-error: an input is no dialog */}
+      <input ref={whole} />
+      {/* @ts-expect-error: only a dialog is modal */}
+      <div modal />
       {/* @ts-expect-error: a page has no such tag */}
       <view />
     </main>
