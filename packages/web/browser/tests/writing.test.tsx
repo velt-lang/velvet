@@ -1,6 +1,6 @@
 // web: a field with a `model` while somebody writes in it: what the program may change then, and what it may not.
 
-import { debounce, numeric, Signal, trimmed, view, whenLeft } from "velvet/core";
+import { debounce, hydrate, numeric, Signal, trimmed, view, whenLeft } from "velvet/core";
 import { component } from "velvet/web/page";
 import { same, settled, shown, test } from "./kit";
 
@@ -180,4 +180,19 @@ test("a model that a later render gives says anew when the field writes", async 
   keyed(input, "c");
   same(text.peek(), "c");
   end();
+});
+
+test("what was typed into a field of a server's page counts, also when the first render after takes the field away", async (root) => {
+  const text = new Signal("Ada"), there = new Signal(true);
+  root.innerHTML = "<p><input value=\"Ada\"></p>";
+  const input = root.querySelector("input")!;
+  input.value = "typed before the script";
+  hydrate(component(() => () => <p>{there.value && <input model={text} />}</p>), root);
+  // (In the same turn. The field is asked what it holds before any render runs, and is not shown anything after it went.)
+  there.value = false;
+  await settled();
+  same([text.peek(), root.innerHTML], ["typed before the script", "<p></p>"]);
+  text.value = "Grace";
+  await settled();
+  same(input.value, "typed before the script");
 });
