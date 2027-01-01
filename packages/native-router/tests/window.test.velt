@@ -1,0 +1,484 @@
+// velvet/native/router in a window that is never shown: a link that is pressed, a phone's "back", addresses from outside, and what is left when it ends.
+
+import { describe, expect, it } from "velt/test";
+import { component, Dialog, signal, Stage } from "velvet/native";
+import { endApp, NativeOut } from "velvet/native/out";
+import { handle } from "velvet/native/turn";
+import { Key } from "velvet/platform";
+import type { Event } from "velvet/platform";
+import {
+  layout,
+  LayoutProps,
+  page,
+  PageProps,
+  pages,
+  Place,
+  Router,
+  route,
+  router,
+} from "velvet/router";
+import { Link, RouterProvider } from "../src/lib";
+import { WindowHistory } from "../src/history";
+
+const home = route("/");
+const book = route("/books/:id");
+const secret = route("/secret");
+const ask = route("/ask");
+const LINKS = ["shop:", "https://shop.example"];
+const back: Event = { kind: "back", phase: "end", far: 0.0, from: null };
+
+/** What a test wants to know of the app it shows. */
+class Seen {
+  /** What was set up, in its order. */
+  readonly made: string[] = [];
+  r: Router | null = null;
+}
+
+/** The app, around `inside`: a layout with two links, a page for a book, and one that nobody gets into. */
+function appOf(seen: Seen, links: (readonly string[]) | undefined, start: Place | undefined) {
+  const Shell = component<LayoutProps>(({ slots, inject }) => {
+    seen.made.push("shell");
+    seen.r = inject(router);
+    return () => (
+      <view style={{ width: 200.0, height: 200.0 }}>
+        <Link to={book.to({ id: "7" })}>
+          <text>Seven</text>
+        </Link>
+        <Link to={book.to({ id: "9" })} replace label="Nine" style={{ height: 20.0 }} />
+        {slots.default?.()}
+      </view>
+    );
+  });
+  const Home = component(() => {
+    seen.made.push("home");
+    return () => <text>at home</text>;
+  });
+  const Book = component<PageProps<typeof book>>(({ props }) => {
+    seen.made.push(`book ${props.params.id}`);
+    return () => <text>{`book ${props.params.id}`}</text>;
+  });
+  const Ask = component(
+    () => () => (
+      <Dialog.Root defaultOpen>
+        <Dialog.Popup label="question" style={{ width: 60.0, height: 50.0 }} />
+      </Dialog.Root>
+    ),
+  );
+  const all = pages<NativeOut>([
+    layout(Shell, [
+      page(home, Home),
+      page(book, Book),
+      page(ask, Ask),
+      page(secret, Home, { beforeEnter: () => book.to({ id: "1" }) }),
+    ]),
+  ]);
+  return component(() => () => <RouterProvider pages={all} start={start} links={links} />);
+}
+
+/** A stage with the app in it, when `open` says so. */
+class Shown {
+  readonly seen: Seen = new Seen();
+  readonly open = signal(true);
+  readonly s: Stage;
+
+  constructor(
+    links: (readonly string[]) | null = LINKS,
+    open: bool = true,
+    start: Place | null = null,
+  ) {
+    const App = appOf(this.seen, links ?? undefined, start ?? undefined);
+    this.open.value = open;
+    this.s = new Stage(200.0, 200.0, 1.0, () => <view>{this.open.value && <App />}</view>);
+    this.frames();
+  }
+  frames(): void {
+    this.s.frame();
+    for (let i = 0; i < 6 && this.s.update(); i++) {
+      this.s.frame();
+    }
+  }
+  /** Until no change is under way any more, and what came of it is on the stage. */
+  async settled(): Promise<void> {
+    this.frames();
+    // (Nothing is shown while the first page's guard is asked: that waits for promises only, and no time passes for it.)
+    for (let i = 0; this.seen.r === null && i < 30; i++) {
+      await Promise.resolve();
+      this.frames();
+    }
+    await this.seen.r?.settled();
+    this.frames();
+  }
+  async tell(e: Event): Promise<void> {
+    const _ = handle(e, this.s);
+    await this.settled();
+  }
+  async link(url: string): Promise<void> {
+    await this.tell({ kind: "link", url });
+  }
+  get at(): string {
+    return this.seen.r?.place.href ?? "";
+  }
+  /** As the window asks it at the end of each turn: whether "back" is the app's. */
+  get goesBack(): bool {
+    return this.s.window.goesBack;
+  }
+  end(): void {
+    this.s.dispose();
+    endApp();
+  }
+}
+
+describe("a link in a window", () => {
+  it("is told as a link, and a press on it goes to its page in the layout that stays", async () => {
+    const w = new Shown();
+    expect(w.s.heard()).toContain('link "Seven"');
+    expect(w.s.heard()).toContain('link "Nine"');
+    expect(w.s.heard()).toContain("at home");
+    expect(w.s.act("link", "Seven", "press")).toBe(true);
+    await w.settled();
+    expect(w.at).toBe("/books/7");
+    expect(w.s.heard()).toContain("book 7");
+    expect(w.s.heard()).not.toContain("at home");
+    expect(w.seen.made.join()).toBe("shell,home,book 7");
+    w.end();
+  });
+
+  it("with `replace` takes the place of the page one is at", async () => {
+    const w = new Shown();
+    expect(w.s.act("link", "Seven", "press")).toBe(true);
+    await w.settled();
+    expect(w.s.act("link", "Nine", "press")).toBe(true);
+    await w.settled();
+    expect(w.at).toBe("/books/9");
+    await w.tell(back);
+    expect(w.at).toBe("/");
+    w.end();
+  });
+});
+
+describe("a link in a window, by the keys", () => {
+  for (const [name, key] of [
+    ["Enter", Key.Enter],
+    ["Space", Key.Space],
+  ] as [string, i32][]) {
+    it(
+      `takes the focus by Tab and is followed by ${name}; the focus stays on it when one comes back`,
+      async () => {
+        const w = new Shown();
+        const _ = w.s.keyDown(Key.Tab, false, 0);
+        w.frames();
+        expect(w.s.heard()).toContain('link "Seven" focused');
+        const _k = w.s.keyDown(key, false, 0);
+        w.s.keyUp();
+        await w.settled();
+        expect(w.at).toBe("/books/7");
+        expect(w.s.heard()).toContain("book 7");
+        await w.tell(back);
+        expect(w.at).toBe("/");
+        // The layout stayed, and its link with it.
+        expect(w.s.heard()).toContain('link "Seven" focused');
+        expect(w.seen.made.join()).toBe("shell,home,book 7,home");
+        w.end();
+      },
+    );
+  }
+});
+
+describe("where a window begins", () => {
+  it('is "/", or where `start` says', () => {
+    const usual = new Shown();
+    expect(usual.at).toBe("/");
+    usual.end();
+    const w = new Shown(LINKS, true, book.to({ id: "3" }));
+    expect(w.at).toBe("/books/3");
+    expect(w.seen.made.join()).toBe("shell,book 3");
+    expect(w.goesBack).toBe(false);
+    w.end();
+  });
+
+  it('is said, when no page has "/" and no `start` is given', () => {
+    const only = pages<NativeOut>([page(book, component(() => () => <text>a book</text>))]);
+    const shown = (start: Place | undefined): string => {
+      let said = "";
+      let s: Stage | null = null;
+      try {
+        s = new Stage(200.0, 200.0, 1.0, () => <RouterProvider pages={only} start={start} />);
+        s.frame();
+        said = s.heard();
+      } catch (e) {
+        said = e instanceof Error ? e.message : "";
+      }
+      s?.dispose();
+      endApp();
+      return said;
+    };
+    expect(shown(undefined)).toContain('no page has "/"');
+    expect(shown(book.to({ id: "3" }))).toContain("a book");
+  });
+});
+
+describe("back in a window", () => {
+  it("is the app's only while there is a page to go back to", async () => {
+    const w = new Shown();
+    expect(w.goesBack).toBe(false);
+    expect(w.s.act("link", "Seven", "press")).toBe(true);
+    await w.settled();
+    expect(w.goesBack).toBe(true);
+    await w.tell(back);
+    expect(w.at).toBe("/");
+    expect(w.s.heard()).toContain("at home");
+    expect(w.goesBack).toBe(false);
+    // Forward again, by the router: then it is the app's once more.
+    w.seen.r?.forward();
+    await w.settled();
+    expect(w.at).toBe("/books/7");
+    expect(w.goesBack).toBe(true);
+    w.end();
+  });
+
+  it("closes a dialog that is open on a page first, and leads back only then", async () => {
+    const w = new Shown();
+    w.seen.r?.push(ask.to());
+    await w.settled();
+    expect(w.at).toBe("/ask");
+    expect(w.s.heard()).toContain("question");
+    await w.tell(back);
+    expect(w.at).toBe("/ask");
+    expect(w.s.heard()).not.toContain("question");
+    await w.tell(back);
+    expect(w.at).toBe("/");
+    w.end();
+  });
+
+  it("is nobody's any more when the router has ended", async () => {
+    const w = new Shown();
+    expect(w.s.act("link", "Seven", "press")).toBe(true);
+    await w.settled();
+    expect(w.goesBack).toBe(true);
+    w.open.value = false;
+    w.frames();
+    expect(w.goesBack).toBe(false);
+    w.end();
+  });
+});
+
+describe("an address from outside", () => {
+  it("is gone to when it is one of the app's, and back leads to where one was", async () => {
+    const w = new Shown();
+    await w.link("shop://books/7");
+    expect(w.at).toBe("/books/7");
+    expect(w.s.heard()).toContain("book 7");
+    await w.link("https://shop.example/books/8?from=mail");
+    expect(w.at).toBe("/books/8");
+    await w.tell(back);
+    expect(w.at).toBe("/books/7");
+    await w.tell(back);
+    expect(w.at).toBe("/");
+    w.end();
+  });
+
+  it("is dropped when it is somebody else's, or no page has it", async () => {
+    const w = new Shown();
+    const others = [
+      "https://shop.example.org/books/9",
+      "https://shop.example@elsewhere.example/books/9",
+      "https://shop.example:8080/books/9",
+      "http://shop.example/books/9",
+      "other:/books/9",
+      "SHOP:/books/9",
+      "/books/9",
+      "books/9",
+      "shop://nowhere/at/all",
+      "shop:/books/%zz",
+      "shop:/books/../books/9",
+      "shop:////elsewhere.example",
+      "",
+    ];
+    for (const url of others) {
+      await w.link(url);
+      expect(`${url} ${w.at}`).toBe(`${url} /`);
+    }
+    expect(w.goesBack).toBe(false);
+    expect(w.seen.made.join()).toBe("shell,home");
+    w.end();
+  });
+
+  it("is never taken by an app that names none", async () => {
+    const w = new Shown(null);
+    for (const url of ["shop://books/7", "https://shop.example/books/7", "/books/7"]) {
+      await w.link(url);
+      expect(`${url} ${w.at}`).toBe(`${url} /`);
+    }
+    w.end();
+  });
+
+  it("asks the guards as any other change does", async () => {
+    const w = new Shown();
+    await w.link("shop:/secret");
+    expect(w.at).toBe("/books/1");
+    w.end();
+  });
+
+  it("that opened the app is its first page, and not one more", async () => {
+    const w = new Shown(LINKS, false);
+    // (Nobody listens yet: the window keeps them.)
+    for (const url of ["other:/books/3", "shop:/books/4", "shop:/nowhere/at/all"]) {
+      const _ = handle({ kind: "link", url }, w.s);
+    }
+    w.open.value = true;
+    await w.settled();
+    expect(w.at).toBe("/books/4");
+    expect(w.seen.made.join()).toBe("shell,book 4");
+    expect(w.goesBack).toBe(false);
+    // One that comes now is a change.
+    await w.link("shop:/books/5");
+    expect(w.at).toBe("/books/5");
+    expect(w.goesBack).toBe(true);
+    w.end();
+  });
+
+  it("that opened the app is asked of its guard too: the page it keeps is never made", async () => {
+    const w = new Shown(LINKS, false);
+    const _ = handle({ kind: "link", url: "shop:/secret" }, w.s);
+    w.open.value = true;
+    await w.settled();
+    // Sent on to where the guard says, in the place of the page that was asked for; its own component (the one of "/") was never set up.
+    expect(w.at).toBe("/books/1");
+    expect(w.seen.made.join()).toBe("shell,book 1");
+    expect(w.s.heard()).not.toContain("at home");
+    // Nothing lies under it: back is the system's.
+    expect(w.goesBack).toBe(false);
+    w.end();
+  });
+
+  it("is no longer listened for when the router has ended", async () => {
+    const w = new Shown();
+    w.open.value = false;
+    w.frames();
+    // (So the window keeps it for who listens next: the app that is shown again begins there.)
+    const _ = handle({ kind: "link", url: "shop:/books/7" }, w.s);
+    w.open.value = true;
+    await w.settled();
+    expect(w.at).toBe("/books/7");
+    w.end();
+  });
+});
+
+describe("which addresses are a window's own", () => {
+  const h = new WindowHistory("/", ["shop:", "https://shop.example/", "app.example:"]);
+
+  it("reads what stands behind a scheme or an origin", () => {
+    const own: [string, string][] = [
+      ["shop:/books/7", "/books/7"],
+      ["shop://books/7", "/books/7"],
+      ["shop:///books/7", "/books/7"],
+      ["shop:books/7?page=2#top", "/books/7?page=2#top"],
+      ["shop:", "/"],
+      ["shop://", "/"],
+      ["https://shop.example", "/"],
+      ["https://shop.example/", "/"],
+      ["https://shop.example?q=a", "/?q=a"],
+      ["https://shop.example#top", "/#top"],
+      ["https://shop.example/books/7", "/books/7"],
+      ["app.example:/a", "/a"],
+    ];
+    for (const [address, path] of own) {
+      expect(`${address} ${h.outside(address)}`).toBe(`${address} ${path}`);
+      expect(h.own(address)).toBe(path);
+    }
+  });
+
+  it("takes no other for its own", () => {
+    const others = [
+      "https://shop.example.org/",
+      "https://shop.examples",
+      "https://shop.example:80/",
+      "https://shop.example@elsewhere.example/",
+      "https://shop.exampl",
+      "http://shop.example/",
+      "shop",
+      "Shop:/a",
+      " shop:/a",
+      "",
+    ];
+    for (const address of others) {
+      expect(`${address} ${h.outside(address)}`).toBe(`${address} null`);
+    }
+    // (What begins with "/" is the app's, for what a page itself asks of the router: but not from outside.)
+    expect(h.outside("/books/7")).toBe(null);
+    expect(h.own("/books/7")).toBe("/books/7");
+    expect(new WindowHistory("/", []).own("shop:/a")).toBe(null);
+  });
+
+  it("refuses an entry that is neither a scheme nor an origin", () => {
+    const wrong = [
+      "",
+      "/",
+      ":",
+      "shop",
+      "shop:/",
+      "1shop:",
+      "SHOP:",
+      "sh op:",
+      "//shop.example",
+      "https:--shop.example",
+      "https://",
+      "https:///",
+      "https://shop.example//",
+      "https://shop.example/books",
+      "https://shop.example?q",
+      "https://shop.example#top",
+      "https://someone@shop.example",
+      "https://Shop.example",
+      "https://shop.example:",
+      "https://shop.example:abc",
+      "https://shop.example:123456",
+      "https://shop.example:65536",
+      "https://shop.example:000080",
+      "https://[abc]",
+      "https://[abc]:80",
+      "https://shop.example:80:80",
+      "https://:80",
+      "https://[::1",
+      "https://::1]",
+      "https://[]",
+      "https://[::1]80",
+    ];
+    for (const said of wrong) {
+      let heard = "taken";
+      try {
+        const made = new WindowHistory("/", ["shop:", said]);
+        heard = `taken, and /books/7 is ${made.outside("/books/7")}`;
+      } catch (e) {
+        heard = e instanceof Error ? e.message : "";
+      }
+      expect(`${said}: ${heard}`).toContain(`"${said}" in \`links\` is neither`);
+    }
+    // One "/" at an origin's end, and a port, are how an origin is written.
+    const fine = new WindowHistory("/", [
+      "https://shop.example:8443/",
+      "http://[::1]:8080",
+      "https://shop.example:65535",
+    ]);
+    expect(fine.outside("https://shop.example:65535/a")).toBe("/a");
+    expect(fine.outside("https://shop.example:8443/a")).toBe("/a");
+    expect(fine.outside("http://[::1]:8080/a")).toBe("/a");
+    expect(fine.outside("https://shop.example/a")).toBe(null);
+  });
+
+  it(
+    "reads an address in one way, whatever the order of a scheme and an origin with that scheme",
+    () => {
+      for (const links of [
+        ["shop:", "shop://books"],
+        ["shop://books", "shop:"],
+      ]) {
+        const h = new WindowHistory("/", links);
+        // The origin counts before the scheme alone.
+        expect(`${links.join()} ${h.outside("shop://books/7")}`).toBe(`${links.join()} /7`);
+        expect(h.outside("shop://shelves/7")).toBe("/shelves/7");
+        expect(h.outside("shop:/books/7")).toBe("/books/7");
+      }
+    },
+  );
+});
