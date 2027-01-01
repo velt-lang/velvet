@@ -5,15 +5,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 /** A browser's list, location and the one listener, as far as way.mjs uses them; and the halves with their mail. */
-function both() {
+function both(refuses = () => "") {
   const list = [{ state: null, url: "/" }];
   let [now, pop] = [0, () => {}];
   const show = () => {
-    const { hash, pathname, search } = new URL(list[now].url, "http://page");
-    Object.assign(globalThis.location, { hash, pathname, search });
+    const { hash, pathname, search, href } = new URL(list[now].url, "http://page");
+    Object.assign(globalThis.location, { hash, pathname, search, href });
     globalThis.history.state = list[now].state;
   };
   const write = (state, url, push) => {
+    // "throws": as Safari past its limit; "drops": as Chrome past its own, without a word.
+    if (refuses() === "throws") throw new DOMException("too many changes of the address", "SecurityError");
+    if (refuses() === "drops") return;
     if (push) list.splice(++now, list.length, { state, url: url ?? list[now - 1].url });
     else list[now] = { state, url: url ?? list[now].url };
     show();
@@ -86,3 +89,37 @@ test("a step that is heard in time is told with the places written by then, and 
   assert.equal(program.way_at(), 0);
   assert.equal(program.way_address(), "/b");
 });
+
+for (const how of ["throws", "drops"]) {
+  test(`a change of the address that the browser refuses (it ${how}) leaves the page where it was, and the program hears so`, async () => {
+    let refused = "";
+    const { program, pageHears, programHears } = await both(() => refused);
+    program.way_put("#/a", false);
+    pageHears();
+    refused = how;
+    // A new place, and another address for the one that is: neither is taken.
+    program.way_put("#/b", false);
+    assert.equal(program.way_at(), 2);
+    pageHears();
+    assert.equal(location.hash, "#/a");
+    assert.equal(history.state.velvet, 1);
+    programHears();
+    assert.equal(program.way_at(), 1);
+    assert.equal(program.way_address(), "/a");
+    assert.equal(await program.way_came(), "0");
+    program.way_put("#/c", true);
+    pageHears();
+    programHears();
+    assert.equal(location.hash, "#/a");
+    assert.equal(program.way_address(), "/a");
+    assert.equal(program.way_at(), 1);
+    // Once the browser takes changes again, the next place is the one after where the page is.
+    refused = "";
+    program.way_put("#/d", false);
+    pageHears();
+    programHears();
+    assert.equal(location.hash, "#/d");
+    assert.equal(history.state.velvet, 2);
+    assert.equal(program.way_at(), 2);
+  });
+}

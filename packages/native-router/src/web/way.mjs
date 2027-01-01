@@ -103,10 +103,20 @@ way.page = (page, program) => {
     put(to, believed, instead, count) {
       // The page counts. The program wrote this from where it believed it was; a step of the browser's may have come between, which it
       // hadn't heard of yet: then it is told where it is, as of a new place.
-      at = instead ? at : at + 1;
+      const next = instead ? at : at + 1;
       had = count;
-      history[instead ? "replaceState" : "pushState"]({ velvet: at }, "", to);
-      if (believed !== at) program.tell("came", at, place(), true, had);
+      // A browser takes only so many changes of its address in a while: Safari throws past 100 in 30 seconds, Chrome drops them past 200 in 10
+      // without a word. Then the page is where it was, and the program is told so: what the app shows and the address agree again.
+      let taken = false;
+      try {
+        history[instead ? "replaceState" : "pushState"]({ velvet: next }, "", to);
+        taken = history.state?.velvet === next && new URL(to, location.href).href === location.href;
+      } catch {
+        // (Refused: as if it hadn't been asked.)
+      }
+      if (taken) at = next;
+      if (!taken) program.tell("came", at, place(), false, had);
+      else if (believed !== at) program.tell("came", at, place(), true, had);
     },
     go: (by) => history.go(by),
     under(to) {
