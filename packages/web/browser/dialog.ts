@@ -8,10 +8,14 @@ export function modalDialog(el: HTMLDialogElement, open: unknown): { give(open: 
   const unseen = owner.within;
   let wanted: unknown, ended = false;
   const show = (): void => {
-    if (ended || !wanted) return;
-    // (One that a server wrote as open, or that `show()` opened, is not above the page: closed without a word, then opened as it is meant.)
+    // (Another value that is as true as the last finds it shown: nothing is done, and the focus stays where somebody put it.)
+    if (ended || !wanted || el.matches(":modal")) return;
+    // One that a server wrote as open, or that `show()` opened, is not above the page: closed without a word, then opened as it is meant. Whoever
+    // was in one of its fields before the script came is there again.
+    const had = document.activeElement;
     el.open = false;
     el.showModal();
+    if (el.contains(had)) (had as HTMLElement).focus();
   };
   const give = (now: unknown): void => {
     wanted = now;

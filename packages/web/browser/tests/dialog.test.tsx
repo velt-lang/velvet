@@ -101,3 +101,30 @@ test("in what is begun before it is shown, a modal dialog opens when that is sho
   same([one.open, two.matches(":modal")], [false, true]);
   end();
 });
+
+test("another value that is as true as the last leaves an open dialog as it is, and the focus where somebody put it", async (root) => {
+  document.body.append(root);
+  const item = new Signal<{ id: number } | null>({ id: 1 });
+  const end = await shown(component(() => () => <dialog modal open={item.value as unknown as boolean}><input id="a" /><input id="b" /></dialog>), root);
+  root.querySelector<HTMLElement>("#b")!.focus();
+  item.value = { id: 2 };
+  await settled();
+  same([modal(root), active()], [true, "b"]);
+  // Two in one turn, before the page had the first.
+  item.value = null;
+  await settled();
+  item.value = { id: 3 };
+  item.value = { id: 4 };
+  await settled();
+  same([modal(root), active()], [true, "a"]);
+  end();
+});
+
+test("somebody who is in a field of a server's open dialog is there still when the script has made it modal", async (root) => {
+  document.body.append(root);
+  root.innerHTML = '<dialog modal="" open=""><input id="one"><input id="two"></dialog>';
+  root.querySelector<HTMLElement>("#two")!.focus();
+  hydrate(component(() => () => <dialog modal open><input id="one" /><input id="two" /></dialog>), root);
+  await settled();
+  same([modal(root), active()], [true, "two"]);
+});
