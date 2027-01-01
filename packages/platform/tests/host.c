@@ -169,6 +169,11 @@ static void plain_again(void) {
 static void stops(void) { vui_stop(); }
 
 int main(void) {
+  // Which copy was packed is told before the program begins, which finds it there.
+  OK(!*vui_app_variant());
+  vui_host_variant("007");
+  vui_host_variant("store");
+  OK(!strcmp(vui_app_variant(), "007") && !vui_app_variant_wrong());
   // What the system tells before the program is there is kept.
   vui_host_begin(wake, NULL);
   OK(begun == 1);
@@ -430,6 +435,6 @@ int main(void) {
   OK(ends == 1);
   vui_window_close(win);
   vui_end();
-  OK(faults == 3);
+  OK(faults == 3 && !strcmp(vui_app_variant(), "007"));
   return failed != 0;
 }
