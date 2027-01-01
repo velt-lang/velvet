@@ -2,14 +2,19 @@
 
 import type { Context } from "./cx";
 import { owned, Owner, owner, takeover } from "./owner";
-import { child, removeNodes } from "./part";
-import { part } from "./place-part";
+import { child, target } from "./part";
+import { removeNodes } from "./text";
+import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
+import { ErrorPart } from "./errors";
+import { Scoped } from "./scope";
+import { onSeen } from "./sleep";
 import { page } from "./sent";
 import { build, unread } from "./signal";
 
-export type { Begun } from "./begun";
-export { refreshLoads } from "./data";
+export type { Begun } from "./begins";
+export { carried } from "./carried";
+export { refreshLoads } from "./refresh";
 export { ownPath } from "./own-path";
 export { Portal } from "./portal";
 export { focusWrong } from "./wrong";
@@ -18,6 +23,11 @@ export { replace } from "./replace";
 export { Computed, Signal } from "./signal";
 export { defineInjectable, Injectable } from "./stores";
 export { debounce, numberOrNull, numeric, trimmed, view, whenLeft } from "./view";
+
+// What the files that know no element take from a page (part.ts).
+target.shown = patched;
+target.seen = onSeen;
+Scoped.part = ErrorPart;
 
 /** `setup` runs once for each place the component stands in; the function it gives runs again when something it read changes. */
 export function component(setup: (cx: Context) => () => unknown): any {

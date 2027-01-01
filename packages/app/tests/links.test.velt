@@ -1,0 +1,187 @@
+// app: what the file tells the system of links and what the window's router is given must say the same, for each copy of the app.
+import { readFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { appFields } from "../src/fields";
+import { covers, routerLinks, unlikeLinks, unreached } from "../src/links";
+import { read } from "../src/read";
+import { Plan, resolve } from "../src/resolve";
+import { check } from "../src/shape";
+
+function planOf(text: string, variant: string, system: string = "ios"): Plan {
+  const got = read(text, "app.config.velt", "app");
+  const faults = got.data === null ? got.faults : check(got.data, appFields(), "app.config.velt");
+  if (got.data === null || faults.length > 0) {
+    throw new Error(faults.map((f) => f.text).join("\n"));
+  }
+  return resolve(got.data, "app.config.velt", system, variant, []);
+}
+
+const notes = (variant: string, system: string = "ios"): Plan => planOf(
+  readFileSync("tests/files/right/field-notes.velt"),
+  variant,
+  system,
+);
+
+describe("the links a window's router is to be given", () => {
+  it("are the copy's own scheme, with its suffix, and the hosts that copy claims", () => {
+    expect(routerLinks(notes("store")).join()).toBe("fieldnotes:,https://notes.example.org");
+    expect(routerLinks(notes("staging")).join()).toBe("fieldnotes-preview:");
+    expect(routerLinks(notes("dev")).join()).toBe("fieldnotes-dev:");
+  });
+
+  it("are none for an app that names no scheme and no links, and a host is there once", () => {
+    const bare = `export const app = { title: "A", id: "org.example.a", build: 1, ${"MORE"} };`;
+    expect(routerLinks(planOf(bare.replace("MORE", `icon: "a.png"`), "store")).length).toBe(0);
+    const twice = `links: [{ host: "a.example", paths: ["/x/*"] }, { host: "a.example", paths: ["/y/*"] }]`;
+    expect(routerLinks(planOf(bare.replace("MORE", twice), "store")).join()).toBe(
+      "https://a.example",
+    );
+  });
+});
+
+describe("a router's list that differs from the file", () => {
+  const unlike = (variant: string, given: string[]): string => unlikeLinks(
+    notes(variant),
+    given,
+    "app.config.velt",
+  ).join("\n");
+
+  it("is none when both say the same, in any order, an origin with or without its last /", () => {
+    expect(unlike("store", ["https://notes.example.org/", "fieldnotes:"])).toBe("");
+    expect(unlike("dev", ["fieldnotes-dev:"])).toBe("");
+  });
+
+  it("is said when the system would hand over what the router refuses", () => {
+    expect(unlike("staging", [])).toBe(
+      "ios / staging: the system hands fieldnotes-preview: to the app, and the router isn't given it: such a link opens the app " +
+        'and leads nowhere. Give RouterProvider "fieldnotes-preview:" in `links`.',
+    );
+  });
+
+  it(
+    "is said when the router takes what the system never hands over: the store's scheme in a test copy",
+    () => {
+      expect(unlike("dev", ["fieldnotes-dev:", "fieldnotes:", "https://notes.example.org"])).toBe(
+        "ios / dev: the router is given fieldnotes:, and app.config.velt names no such scheme for this copy: the system never " +
+          "hands one over. Name it there, or take it out of `links`.\n" +
+          "ios / dev: the router is given https://notes.example.org, and app.config.velt names no such host for this copy: the " +
+          "system never hands one over. Name it there, or take it out of `links`.",
+      );
+    },
+  );
+
+  it(
+    "says of every host under a name that a router can't be given it, and gives no such origin",
+    () => {
+      const wild = planOf(
+        `export const app = { title: "A", id: "org.example.a", build: 1, links: [{ host: "*.a.example" }, { host: "b.example" }] };`,
+        "store",
+      );
+      expect(routerLinks(wild).join()).toBe("https://b.example");
+      expect(unlikeLinks(wild, ["https://b.example"], "app.config.velt").join("\n")).toBe(
+        "ios / store: the system hands every host under a.example to the app, and a router is given whole origins alone: " +
+          "name each host in app.config.velt, or such a link opens the app and leads nowhere.",
+      );
+    },
+  );
+
+  it(
+    "takes no capital in a scheme: Android wants small letters, and the two lists would never say the same",
+    () => {
+      const capital = planOf(
+        `export const app = { title: "A", id: "org.example.a", build: 1, scheme: "fieldNotes" };`,
+        "store",
+      );
+      expect(capital.faults.map((f) => f.text).join()).toBe(
+        `app.config.velt:1 scheme is "fieldNotes": a scheme has small letters alone`,
+      );
+    },
+  );
+
+  it("counts capitals, as the router does", () => {
+    expect(unlike("dev", ["Fieldnotes-dev:"]).split("\n").length).toBe(2);
+  });
+});
+
+describe("the pages that a site's links open", () => {
+  const TABLE = ["/", "/page/:number", "/page/:number/notes", "/files/:path*", "/about", "/b/:old"];
+  const claiming = (paths: string): Plan => planOf(
+    `export const app = { title: "A", id: "org.example.a", build: 1, links: [{ host: "a.example"${paths} }] };`,
+    "store",
+  );
+
+  it("are all of them for a host that is claimed whole, and for an app that claims no site", () => {
+    expect(unreached(claiming(""), TABLE, "app.config.velt").length).toBe(0);
+    expect(unreached(notes("staging"), TABLE, "app.config.velt").length).toBe(0);
+  });
+
+  it(
+    "are those a claimed path covers: each page that none covers is said with the host and what is claimed",
+    () => {
+      // (Field Notes' store copy claims /page/* of its site.)
+      expect(unreached(notes("store", "android"), TABLE, "app.config.velt").join("\n")).toBe(
+        ["/", "/files/:path*", "/about", "/b/:old"]
+          .map(
+            (route) =>
+              `android / store: no link of https://notes.example.org opens the page ${route}: app.config.velt claims only /page/* there. ` +
+              "Claim a path that covers it, or it is reached from inside the app alone.",
+          )
+          .join("\n"),
+      );
+      const two = unreached(claiming(`, paths: ["/about", "/files/*"]`), TABLE, "app.config.velt");
+      expect(
+        two
+          .map((line) => line.slice(line.indexOf("the page "), line.indexOf(": app.config")))
+          .join(),
+      ).toBe("the page /,the page /page/:number,the page /page/:number/notes,the page /b/:old");
+    },
+  );
+
+  it(
+    "takes a host's entries together, as the system does: a page that one of them covers is reached",
+    () => {
+      const both = `export const app = { title: "A", id: "org.example.a", build: 1, links: [LINKS] };`;
+      const of = (links: string, system: string = "android"): string[] => unreached(
+        planOf(both.replace("LINKS", links), "store", system),
+        ["/x/:id", "/y/:id", "/z"],
+        "app.config.velt",
+      );
+      const halves = of(
+        `{ host: "a.example", paths: ["/x/*"] }, { host: "a.example", paths: ["/y/*"] }`,
+      );
+      expect(halves.join("\n")).toBe(
+        "android / store: no link of https://a.example opens the page /z: app.config.velt claims only /x/*, /y/* there. " +
+          "Claim a path that covers it, or it is reached from inside the app alone.",
+      );
+      // (One entry without paths claims the host whole, wherever it stands.)
+      expect(of(`{ host: "a.example" }, { host: "a.example", paths: ["/y/*"] }`).length).toBe(0);
+      expect(of(`{ host: "a.example", paths: ["/y/*"] }, { host: "a.example" }`).length).toBe(0);
+      // (Another host is judged by itself.)
+      expect(
+        of(
+          `{ host: "a.example", paths: ["/x/*"] }, { host: "b.example", paths: ["/x/*", "/y/*", "/z"] }`,
+        ).length,
+      ).toBe(2);
+      // (An iPhone is told hosts alone: the paths are the site's to say.)
+      const phone = of(`{ host: "a.example", paths: ["/x/*", "/y/*"] }`, "ios");
+      expect(phone.join()).toBe(
+        "ios / store: no link of https://a.example opens the page /z: app.config.velt claims only /x/*, /y/* there. " +
+          "Claim a path that covers it, or it is reached from inside the app alone. " +
+          "On an iPhone the site's own file says the paths: it must name the same.",
+      );
+    },
+  );
+
+  it("a claimed path covers a router's only when every address of that is under it", () => {
+    expect(covers("/page/*", "/page/:number")).toBe(true);
+    expect(covers("/page/*", "/page")).toBe(false);
+    expect(covers("/*", "/")).toBe(true);
+    expect(covers("/about", "/about")).toBe(true);
+    // (One address doesn't cover a path with a part that changes, and a longer claim not a shorter path.)
+    expect(covers("/page/7", "/page/:number")).toBe(false);
+    expect(covers("/page/:number", "/page/:number")).toBe(false);
+    expect(covers("/page/7/*", "/page/:number/notes")).toBe(false);
+    // (More behind the sign for anything: it can't be told, and that is a no.)
+    expect(covers("/page/*/notes", "/page/:number/notes")).toBe(false);
+  });
+});

@@ -1,0 +1,280 @@
+// native: `Pull`, something that follows a finger along one line and, let go, goes on to one of its stops: a page that is swiped back, a drawer, a
+// sheet that is pulled up. One for all of them, so that they feel the same.
+
+import { Motion } from "./path";
+import { Spring, spring } from "./spring";
+import { effect } from "velvet/reactive";
+
+/**
+ * Let go faster than this, in lengths a second, it is thrown: it goes on to the next stop that way, however far that is, or past it to the stop
+ * nearest to where it would be `COASTS` seconds on. Slower, it goes to the nearer of the two around it.
+ */
+export const FAST: f64 = 0.8;
+export const COASTS: f64 = 0.25;
+/** Past its first or its last stop it follows a finger by half, and never further than this, in lengths. */
+export const BEYOND: f64 = 0.2;
+const GIVES: f64 = 0.5;
+
+/** A number that goes along: `from` at 0, and `by` more at 1. */
+type Along = { readonly spring: Spring; from: f64; by: f64 };
+
+export type PullOptions = {
+  /** How many points are 1: the width of a page, the height of a sheet. */
+  length: f64;
+  /** Where it may rest, rising: closed and open (`[0, 1]`) when not said; a sheet has more. */
+  stops?: readonly f64[];
+  /** How it glides to a stop; a spring that suits most when not said. */
+  motion?: Motion;
+};
+
+/**
+ * ```tsx
+ * const drawer = new Pull({ length: 280.0 });
+ * const x = drawer.along(-280.0, 0.0);                      // in points: out of sight when closed, in its place when open
+ * <view style={{ translate: { x } }} … />                   // a style follows it: no render, no layout
+ * ```
+ *
+ * It is told what a finger does, by whoever hears the finger: `begin`, `move`, and `end` or `cancel`, each with whose finger it is and where that
+ * is along the line, in points (a mouse is given a number that no finger has). `far` is where it is, in lengths. Let go, it glides to the stop that `end` names, as fast as the finger was; taken again
+ * on its way, it is caught where it is; made in a setup, its springs end with the component; `onRest` hears when it has arrived. Where the user asked for less motion it still follows the finger, and is at its stop at once when let go.
+ */
+export class Pull {
+  /** How far it is, in lengths: 0 at its first stop when that is 0, 1 a length further. Read its `value`; for a style, `along`. */
+  readonly far: Spring;
+  /** What goes along with it: see `along`. */
+  readonly #along: Along[] = [];
+  readonly #motion: Motion;
+  #length: f64;
+  readonly #stops: readonly f64[];
+  /** Whose finger has it; null: nobody's. */
+  #holder: i64 | null = null;
+  /** Where that finger was when it took it, and how far it was then. */
+  #took: f64 = 0.0;
+  #was: f64 = 0.0;
+  /** Where that finger is now. */
+  #place: f64 = 0.0;
+  /** It was taken or sent off, and hasn't come to rest since. */
+  #restless: bool = false;
+  #hears: ((stop: f64) => void)[] = [];
+  #listens: bool = false;
+  /** The stop it rested at, or was on its way to, when it was taken. */
+  #home: f64;
+
+  /** `at`: the stop it begins at; the first one when not said. */
+  constructor(options: PullOptions, at?: f64) {
+    const stops = options.stops ?? [0.0, 1.0];
+    if (stops.length < 2 || stops.some((stop, i) => i > 0 && stop <= stops[i - 1])) {
+      throw new Error("Pull: its stops are two or more, each further than the one before");
+    }
+    if (!(options.length > 0.0)) {
+      throw new Error("Pull: its length is more than 0 points");
+    }
+    this.#length = options.length;
+    this.#stops = stops;
+    this.#home = at ?? stops[0];
+    this.#motion = options.motion ?? {};
+    this.far = spring(this.#home, this.#motion);
+  }
+
+  /**
+   * A number that goes along with it, for a style: `from` where `far` is 0, `to` where it is 1, and in step between and beyond. The place of what is
+   * pulled in points, how dark what lies under it is, how far that one is pushed aside: each its own, all of them moved by the one finger.
+   */
+  along(from: f64, to: f64): Spring {
+    const goes = spring(from + (to - from) * this.far.peek(), this.#motion);
+    this.#along.push({ spring: goes, from, by: to - from });
+    return goes;
+  }
+  /** Other ends for `one` of them, as when the window is another size: it is at once where that puts it, and on its way, goes on to there. */
+  ends(one: Spring, from: f64, to: f64): void {
+    const all = this.#along;
+    for (let i: i64 = 0; i < all.length; i++) {
+      const it = all[i];
+      if (it.spring === one) {
+        it.from = from;
+        it.by = to - from;
+        const moving = this.far.moving;
+        one.value = from + it.by * this.far.peek();
+        if (moving) {
+          one.to(from + it.by * this.far.target, { velocity: it.by * this.far.velocity });
+        }
+      }
+    }
+  }
+
+  /** How many points are 1. */
+  get length(): f64 {
+    return this.#length;
+  }
+  /**
+   * Another length, as when a sheet's content grows or the window turns: it stays as far as it is, in lengths, under a finger too, which moves it by
+   * the new length from where it is now.
+   */
+  set length(points: f64) {
+    if (!(points > 0.0)) {
+      throw new Error("Pull: its length is more than 0 points");
+    }
+    if (this.#holder !== null) {
+      this.#was += (this.#place - this.#took) / this.#length;
+      this.#took = this.#place;
+    }
+    this.#length = points;
+  }
+
+  /**
+   * `hears` is told the stop each time it has come to rest there after a finger had it or it was sent off: when its glide has ended, not when the
+   * finger lifts; also when it is sent and is there at once, as with less motion. Not for `to(stop, false)`: who puts it somewhere at once
+   * knows. Call it where effects may begin (a setup): it ends with that.
+   */
+  onRest(hears: (stop: f64) => void): void {
+    this.#hears.push(hears);
+    if (this.#listens) {
+      return;
+    }
+    this.#listens = true;
+    const far = this.far;
+    const _ = effect(() => {
+      const _at = far.value;
+      this.#settled();
+    });
+  }
+  #settled(): void {
+    if (this.#restless && this.#holder === null && !this.far.moving) {
+      this.#restless = false;
+      const stop = this.far.target;
+      for (const hears of this.#hears) {
+        hears(stop);
+      }
+    }
+  }
+
+  /** A finger has it. */
+  get held(): bool {
+    return this.#holder !== null;
+  }
+  /** The stop it rests at, or is on its way to; while a finger has it, the one it was taken from. */
+  get stop(): f64 {
+    return this.#holder === null ? this.far.target : this.#home;
+  }
+
+  /**
+   * The finger `by` takes it, at `place`. False: another finger has it, and this one is not listened to. On its way to a stop it is caught where it
+   * is, and goes on from there with the finger.
+   */
+  begin(by: i64, place: f64): bool {
+    if (this.#holder !== null && this.#holder !== by) {
+      return false;
+    }
+    if (this.#holder === null) {
+      this.#home = this.far.target;
+    }
+    this.#holder = by;
+    [this.#took, this.#place] = [place, place];
+    this.#restless = true;
+    this.#was = this.far.peek();
+    // (Set where it is: that ends its glide, and it has no speed but the finger's from now on.)
+    this.#put(this.#was);
+    return true;
+  }
+
+  /** That finger is at `place` now. */
+  move(by: i64, place: f64): void {
+    if (this.#holder === by) {
+      this.#place = place;
+      this.#put(this.#shown(this.#was + (place - this.#took) / this.#length));
+    }
+  }
+
+  /** The finger let go: it glides to a stop, which is said. (Of a finger that hasn't got it: where it is going anyway.) */
+  end(by: i64): f64 {
+    if (this.#holder !== by) {
+      return this.stop;
+    }
+    this.#holder = null;
+    const to = this.#goes();
+    this.#send(to);
+    return to;
+  }
+
+  /** The finger was taken away from it (the system took the gesture, another window came): back to the stop it was taken from. */
+  cancel(by: i64): f64 {
+    if (this.#holder !== by) {
+      return this.stop;
+    }
+    this.#holder = null;
+    this.#send(this.#home);
+    return this.#home;
+  }
+
+  /**
+   * By code, as a button that opens a drawer: it glides to `stop`, or with `glides` false is there at once (as it is anyway with less motion). Code
+   * may rest it anywhere, also between two stops, and `stop` says that place. False while a finger has it: the finger decides.
+   */
+  to(stop: f64, glides: bool = true): bool {
+    if (this.#holder !== null) {
+      return false;
+    }
+    if (glides) {
+      this.#send(stop);
+    } else {
+      // (No coming to rest for `onRest`: who put it there knows. Nor is the glide that it ends told of.)
+      this.#restless = glides;
+      this.#put(stop);
+    }
+    return true;
+  }
+
+  /** At once, under a finger. */
+  #put(far: f64): void {
+    this.far.value = far;
+    // (By number: this runs for each picture under a finger, and takes nothing.)
+    const all = this.#along;
+    for (let i: i64 = 0; i < all.length; i++) {
+      const it = all[i];
+      it.spring.value = it.from + it.by * far;
+    }
+  }
+
+  /** On its way to `stop`, each as fast as the finger moved it. (In step: what glides the same way from the same share of its way stays a share.) */
+  #send(stop: f64): void {
+    this.#restless = true;
+    this.far.to(stop);
+    for (const it of this.#along) {
+      it.spring.to(it.from + it.by * stop);
+    }
+    // (With less motion, or there already, it rests at once, and nothing changes that an effect could hear of.)
+    this.#settled();
+  }
+
+  /** Where it is shown for a finger that would have it at `raw`: past the ends it gives way, less and less. */
+  #shown(raw: f64): f64 {
+    const [first, last] = [this.#stops[0], this.#stops[this.#stops.length - 1]];
+    const past = raw < first ? first - raw : raw > last ? raw - last : 0.0;
+    const given = (BEYOND * GIVES * past) / (BEYOND + GIVES * past);
+    return raw < first ? first - given : raw > last ? last + given : raw;
+  }
+
+  /** The stop it goes to when it is let go where it is, as fast as it is. */
+  #goes(): f64 {
+    const stops = this.#stops;
+    const [at, speed] = [this.far.peek(), this.far.velocity];
+    const last: i64 = stops.length - 1;
+    // The stops around it: the last one that isn't further than it, and the next.
+    let under: i64 = 0;
+    while (under < last - 1 && stops[under + 1] <= at) {
+      under += 1;
+    }
+    const [low, high] = [stops[under], stops[under + 1]];
+    if (Math.abs(speed) < FAST) {
+      return at - low >= (high - low) / 2.0 ? high : low;
+    }
+    const lands = at + speed * COASTS;
+    let nearest = stops[0];
+    for (const stop of stops) {
+      if (Math.abs(stop - lands) < Math.abs(nearest - lands)) {
+        nearest = stop;
+      }
+    }
+    return speed > 0.0 ? Math.max(nearest, high) : Math.min(nearest, low);
+  }
+}
