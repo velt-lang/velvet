@@ -36,7 +36,7 @@ It needs a Velt that writes JSX to an `Out`.
 
 **Common apps:** all, `written`: the first tree, without a script. Then L4's `takeover` runs on your HTML.
 
-**Budget:** `server list`, `small`, `deep`, against the same pages by hand. `scripts/budgets.sh server` counts instructions, so any machine will do.
+**Budget:** `server list`, `small`, `deep`, against the same pages by hand. `scripts/budgets.sh server` counts instructions, so any machine will do. `server workers` is how much faster 4 workers are than one: look at it with each change (`scripts/budgets.sh workers`, half a minute).
 
 ## Safety
 
