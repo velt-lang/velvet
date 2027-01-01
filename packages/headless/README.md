@@ -157,3 +157,70 @@ where the focus belongs, the target puts it there.
   (`useTabListState`). **Taken:** `TabsList` is that state, and can be used without the component.
 - [Headless UI's Tabs](https://headlessui.com/react/tabs) gives each tab `selected` to draw by, and has `manual` and `vertical`. **Taken:** those
   two words, and the values of the slot `tab`.
+
+## Dialog
+
+Something that is asked above all else. It has whether it is open, why it closed, and whether Escape and a press outside may close it.
+Showing it above the rest and keeping the focus in it is the target's own, and each target has it: a page the browser's modal `<dialog>`, a
+window a view that traps the focus.
+
+```tsx
+// In a page and in a server's HTML (velvet/web). The browser's modal dialog keeps the focus in and gives it back; it is told here what
+// happened, and kept from closing where it is to stay open.
+<Dialog model={asks} onClose={(why) => { if (why !== "button") said.value = "not now"; }} slots={{
+  trigger: (d) => <button onClick={() => d.show()}>Empty the basket</button>,
+  content: (d) => (
+    <dialog modal open={d.open} aria-labelledby="ask"
+      onCancel={(e) => { if (!d.escape()) e.preventDefault(); }}
+      onClose={() => d.close("escape")}
+      onClick={(e) => { if (e.target === e.currentTarget) d.outside(); }}>
+      <h2 id="ask">Empty the basket?</h2>
+      <button onClick={() => { mine.empty(); d.close(); }}>Empty it</button>
+      <button onClick={() => d.close()}>Keep it</button>
+    </dialog>
+  ),
+}} />
+```
+
+```tsx
+// In a window (velvet/native). The view traps the focus while it is there; Escape is a key of its own.
+<Dialog model={asks} slots={{
+  trigger: (d) => <view role="button" label="Empty the basket" focusable onPress={() => d.show()} />,
+  content: (d) => d.open && (
+    <view role="dialog" label="Empty the basket?" focusTrap layer={above} onKey={keys({ escape: () => d.escape() })}>
+      <text>Empty the basket?</text>
+      <view role="button" label="Empty it" focusable autoFocus onPress={() => { mine.empty(); d.close(); }} />
+      <view role="button" label="Keep it" focusable onPress={() => d.close()} />
+    </view>
+  ),
+}} />
+```
+
+| | |
+|---|---|
+| `model` | whether it is open: a signal, or a function that reads one field |
+| `keepOpen` | Escape and a press outside don't close it: only something in it does. For a question that must be answered |
+| `onClose` | it closed by one of its own ways: `"escape"`, `"outside"` or `"button"`. Not called when the model is closed from outside |
+| slots `trigger`, `content` | both are given the dialog: `open`, `left` (why it closed, while it is closed), `show()`, `close(why?)`, `escape()`, `outside()`, `press(name)` |
+
+- Both slots are shown whether it is open or not, and told which: a page's `<dialog>` stays in the page and gets `open`; a window writes
+  `d.open && …`.
+- `escape()` and `outside()` say whether it closed: false when it isn't open or is to be kept open. `press(name)` is true for Escape while it is
+  open, also when it stays open: the key is the dialog's then, and the page does nothing else with it.
+- Closing one that is closed says nothing; `onClose` hears each closing once.
+- **What it leaves to the target:** being above all else, the focus going in, staying in and coming back, and what a reader is told (a name by
+  `aria-labelledby` or `label`). The part never moves the focus.
+
+### How others do it
+
+- The [modal dialog pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/): Tab stays inside, Escape
+  closes, the focus goes in when it opens and back to what opened it when it closes, and it has a name. **Taken:** Escape and the name as the
+  part's and the app's; the focus as the target's, which does it itself.
+- [The browser's `<dialog>`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/dialog) with `showModal()` does all of that for a page,
+  and says `cancel` before it closes at Escape. **Taken:** it is what a page's `content` writes; `escape()` answers its `cancel`.
+- [Radix's Dialog](https://www.radix-ui.com/primitives/docs/components/dialog) has Root, Trigger and Content, and `onEscapeKeyDown` and
+  `onPointerDownOutside` to keep it open. **Taken:** trigger and content as slots; one word, `keepOpen`, for both ways of leaving.
+- [Headless UI's Dialog](https://headlessui.com/react/dialog) is closed by its parent's state alone (`open`, `onClose`). **Taken:** the model is
+  the only state; `onClose` also says why.
+- [React Aria's `useOverlayTriggerState`](https://react-spectrum.adobe.com/react-stately/useOverlayTriggerState.html) keeps open, `open()` and
+  `close()` apart from what is shown. **Taken:** `DialogState` is that, and can be used without the component.
