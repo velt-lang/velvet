@@ -189,7 +189,7 @@ export class BlockPart extends Part {
     else {
       this.holes[i] = el;
       if (found && kind === SPREAD) this.t.more[kind](el, v, undefined, true);
-      else if (found ? kind === ATTR && wrong(el, this.t.names[i], v) : v != null && v !== false) this.set(i, v, undefined);
+      else if (found ? kind === ATTR && wrong(el, this.t.names[i], v) : v != null && (v !== false || kind === ATTR)) this.set(i, v, undefined);
     }
   }
 

@@ -67,7 +67,8 @@ Not before the window shows components of the core and the two changes of `useDa
 4. **One `Computed` (done),** with the window's promise: it ends with what it was made in, and keeps its last value (`docs/framework/L2-reactive.md` says what a page does). The hook
    for objects is told where the work on a value begins and ends, and puts no second function around it. What makes a value is with the graph alone, never with the
    `Computed`: an object that holds a value made from itself would never go. Cheaper to make, to read and to keep up to date than the window's was.
-5. **`replace`,** with its tests and a place in a common app, and `$set` goes. Then the old names as thin functions: `src/frame` is the package's form (step 3 of L2's page).
+5. **`replace` (done),** in a file that knows nothing of who follows (`src/replace.velt`; the page's is `packages/web/browser/replace.ts`, which a script that doesn't call it leaves out), with its tests and the
+   common app `replace`; `$set` is gone. Left: the old names as thin functions, `src/frame` being the package's form (step 3 of L2's page).
 
 **What it may cost:** a window nothing in sum, in instructions, in what is taken from memory and in what stays there: 10,000 rows as plain tags and as components, and `heapcount`.
 `heapcount` has limits that are to be lowered with step 3, as controls take less. A list's own comparer is made for a list that is new to the graph alone, by a function that

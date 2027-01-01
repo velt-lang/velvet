@@ -4,10 +4,15 @@ import { Frame, Icon, Kite, Link } from "common-link";
 import { List } from "./list";
 
 const Field = component<Define.Model<string>>(({ props }) => () => <input model={props.model} title={props.model.value} />);
+// A choice of nothing is null, in one model; a model of a text takes none.
+const Pick = component<Define.Model<string | null>>(({ props }) => () => <b>{props.model.value ?? "nothing"}</b>);
+const Count = component<Define.Model<number | null | undefined>>(({ props }) => () => <b>{props.model.value ?? 0}</b>);
 
 export const App = component(({ signal, root, onMounted, useData }) => {
   const year = signal(1969);
   const maybe = signal<number | null>(null);
+  const chosen = signal<string | null>(null);
+  const absent = signal<number | undefined>(undefined);
   const form = signal({ name: "", news: true });
   const ticks = signal(["tea"]);
   const more: Record<string, string> = { "data-x": "1" };
@@ -35,6 +40,11 @@ export const App = component(({ signal, root, onMounted, useData }) => {
       {/* @ts-expect-error: an empty field could mean null or nothing: numberOrNull says it */}
       <input model={maybe} />
       <input type="checkbox" model={() => form.news} />
+      <Pick model={chosen} /><Pick model={() => chosen.value} /><Count model={maybe} />
+      {/* @ts-expect-error: a model of a text takes no null */}
+      <Field model={chosen} />
+      {/* @ts-expect-error: absent is no value of a model */}
+      <Count model={absent} />
       {late.match({ pending: () => <p>…</p>, ready: (all) => <p>{all.length}</p> })}
       <section {...more}><h2>Ticks</h2><input type="checkbox" value="tea" model={ticks} /><input type="number" model={year} /></section>
       {/* @ts-expect-error: no such slot */}
