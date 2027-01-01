@@ -17,14 +17,15 @@ those that say `lane forms` are L17's.
    `readTrusted<T>` for an answer of one's own server alone, which may be newer and have more fields; `write<T>`, and `writeShaped<T>` for a page; `copy` for an answer in place. `packages/core/browser/wire.ts` is a page's half. `tests/wire-cases.json` has the values that both sides read; wrong texts and their errors are in `tests/wire.test.velt`.
    What the types allow and a value can't be, throws a `WireError` with the field's name.
 2. **The server's way: done but for forms.** `app.velt` is the way in over the network, `from.velt` and `body.velt` what it asks of a request, `run.velt` one call with its middleware, its time and its errors, `handle.velt` who may, the type,
-   `check`, `allows` and the handler, `told.velt` an error on its way. An answer is `{"v": …, "s": …, "k": …}`, `k` the keys that are another now; an error `{"e": …}`. The caller's version stands in the header `x-velvet-rpc`, which is the sign, too, that no form sent it.
+   `check`, `allows` and the handler, `told.velt` an error on its way. An answer is `{"v": …, "s": …, "k": […]}`, `k` the keys that are another now, as texts; an error `{"e": …}`. The caller's version stands in the header `x-velvet-rpc`, which is the sign, too, that no form sent it.
    A form that comes without a script gets 415 until L17 is there: `next` and `refill` are read by nobody yet.
 3. **Whose call it is: done.** `here.velt` has the asker in an `AsyncLocalStorage`; `within` and `answer` run in it. `answer` makes a `Last` and ends it when the function has really ended, which may be after the caller was told that it took too long.
 4. **`velvet/session`: done.** The cookie's text is in `signed.velt`: when it ends, what it holds (written by `velvet/core/wire`), and the signature of both with the cookie's whole name. Nothing of it is looked at before the signature is right.
    `People.of` finds a user once for a `Last`; `People.set` says who it is after signing in or out. In the server's way call `set` nowhere: only the app knows.
-5. **The call: done but for what is asked again.** `ask.velt`: in place inside of `within` or of a call that is being answered (`here.velt`), elsewhere over the network (`network.velt`, `connect.velt`, and `jar.velt` with the cookies). A page
-   has `browser/ask.ts`. An answer that isn't the app's, a redirect too, is `Unreachable`; nothing is sent a second time by itself. **Left:** `invalidates`: the keys arrive as `"k"` and nobody reads them yet. The loads in `Last.loads`
-   whose key begins so have to be refreshed, for a page and for a window, and a call knows no `Last` there. The page's version comes from the server that wrote it (`__ui.version`), which that has to write.
+5. **The call: done.** `ask.velt`: in place inside of `within` or of a call that is being answered (`here.velt`), elsewhere over the network (`network.velt`, `connect.velt`, and `jar.velt` with the cookies). A page
+   has `browser/ask.ts`. An answer that isn't the app's, a redirect too, is `Unreachable`; nothing is sent a second time by itself. `invalidates`: the server writes each key beside the answer as the text that `refreshLoads` takes (`"k"`; a list as
+   its JSON, none for null), and the caller gives them to it once the answer is read and before whoever called goes on. A program that is a server too refreshes nothing, and a call in place doesn't either. The page's
+   version comes from the server that wrote it (`__ui.version`, a `Shell`'s `version` in `velvet/web/ssr`).
 6. **`TestAsker`: done** (`testing.velt`). Left: a page in the README for whoever writes functions.
 
 **Common apps:** a new one, `calls`: a list, a change that has it asked for again, an error that was meant for the caller and one that wasn't, a stranger who may not. The same steps for a page

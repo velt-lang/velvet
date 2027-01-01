@@ -6,7 +6,8 @@ import { test } from "node:test";
 
 const { buildSync } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
 const entry = new URL("../browser/lib.ts", import.meta.url).pathname;
-const alias = { "velvet/core/wire": new URL("../../core/browser/wire.ts", import.meta.url).pathname };
+// (`velvet/core` is the page's half of the framework, whose `refreshLoads` the page's own tests try: here it says what it was given.)
+const alias = { "velvet/core/wire": new URL("../../core/browser/wire.ts", import.meta.url).pathname, "velvet/core": new URL("./refreshed.mjs", import.meta.url).pathname };
 const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, alias, write: false, format: "esm", target: "es2022" });
 const { serverFn, serverForm, ServerFnError, InputError, OutOfDate, Unreachable } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`
@@ -56,6 +57,31 @@ test("says which version of the app it is, when the server's page said so", asyn
   await all();
   assert.equal(sent.headers["x-velvet-rpc"], "3");
   delete globalThis.__ui;
+});
+
+test("what the function named is asked for anew before the caller goes on", async () => {
+  globalThis.refreshed = [];
+  answers(200, '{"v":{"id":2},"k":["books","[\\"book\\",2]"]}');
+  const call = add({});
+  assert.deepEqual(globalThis.refreshed, []);
+  assert.deepEqual(await call, { id: 2 });
+  assert.deepEqual(globalThis.refreshed, [["books", '["book",2]']]);
+  answers(200, '{"k":["books"]}');
+  assert.equal(await add({}), undefined);
+  assert.equal(globalThis.refreshed.length, 2);
+});
+
+test("nothing is asked for anew without keys, after an error, or for a value's own field of that name", async () => {
+  globalThis.refreshed = [];
+  for (const text of ["{}", '{"v":"books"}', '{"v":{"k":["books"]}}', '{"v":"\\"k\\":[1]"}']) {
+    answers(200, text);
+    await all();
+  }
+  answers(409, '{"e":{"kind":"","says":"No.","code":"","issues":[]},"k":["books"]}');
+  await assert.rejects(all());
+  answers(200, '{"v":1,"k":["books"]}', false);
+  await assert.rejects(all());
+  assert.deepEqual(globalThis.refreshed, []);
 });
 
 test("an error is the one that the server threw", async () => {
