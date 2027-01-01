@@ -2,13 +2,17 @@
 // packages the page takes in. usage: node hello.mjs <package> <its folder> <a folder to work in>; prints as page.mjs does.
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 
 const [name, folder, work] = process.argv.slice(2).map((p, i) => (i === 0 ? p : resolve(p)));
 const manifest = (called, more) => `import type { Package } from "velt/package";\n\nexport const pkg: Package = { name: "${called}", version: "0.0.1", entry: "main.velt"${more} };\n`;
+// What the program needs beside the package itself, as for the common apps (common/run/gather.mjs).
+const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {}, root = new URL("../../", import.meta.url).pathname;
+const needs = { [name]: folder, ...Object.fromEntries(Object.entries(more.dependencies ?? {}).map(([n, path]) => [n, `${root}${path}`])) };
+const dependencies = Object.entries(needs).map(([n, path]) => `"${n}": { path: "${relative(`${work}/hello`, path)}" }`).join(", ");
 const programs = {
-  hello: [`, dependencies: { "${name}": { path: "${relative(`${work}/hello`, folder)}" } }, jsx: { importSource: "${name}" }`,
+  hello: [`, dependencies: { ${dependencies} }, jsx: { importSource: "${name}" }`,
     (n) => `import { component } from "${name}";\nimport { whole } from "./drive";\n\nconst App = component(() => () => <main><h1>Hello ${n}</h1></main>);\n\nasync function main() {\n  console.log(await whole(<App />));\n}\n`],
   empty: ["", (n) => `async function main() {\n  console.log("hello ${n}");\n}\n`],
 };
@@ -31,7 +35,7 @@ for (const [who, [more, main]] of Object.entries(programs)) {
   }
 }
 const lock = JSON.parse(readFileSync(`${work}/hello/velt.lock.json`, "utf8"));
-const taken = lock.packages.map((p) => p.name).filter((n) => n !== "hello"), engine = taken.filter((n) => !/^velvet(\/(core|reactive|html|server))?$/.test(n));
+const taken = lock.packages.map((p) => p.name).filter((n) => n !== "hello"), engine = taken.filter((n) => !/^velvet(\/(core|reactive|web|web\/html|web\/ssr))?$/.test(n));
 const out = Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, [v.hello, v.empty]]));
 out["hello takes in others' packages"] = [engine.length, null];
 if (engine.length > 0) console.error(`     a hello page takes in ${engine.join(", ")}`);
