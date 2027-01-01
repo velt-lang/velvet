@@ -1,0 +1,145 @@
+/** @jsxImportSource velvet/native */
+// Four thousand outlines at once in a window's renderer, at one and at two pixels a point: what they put on the graphics card, when they are drawn again,
+// and that they come back after the card's own pictures were pushed out by others, and after the card was lost.
+import { component, elements, Image, Painting, rgb, signal, Stage, WHITE } from "velvet/native";
+import { CustomElement, element } from "velvet/native/custom-element";
+import type { Seat } from "velvet/native/custom-element";
+import { flush } from "velvet/reactive";
+import { Format, loseGpuForTest, reopenGpu, Texture, TextureUse } from "velvet/gpu";
+import { Renderer } from "velvet/scene";
+import { Icon, pictures } from "outlines/native";
+import { check, drop, plus, ring, wave } from "outlines/set";
+
+const [ROWS, COLUMNS, SIDE] = [50, 80, 12.0];
+const [WIDTH, HEIGHT] = [COLUMNS * SIDE, ROWS * SIDE];
+const MARKS = [plus, check, drop, wave, ring];
+const [BLUE, RED] = [rgb(0x0000ff), rgb(0xff0000)];
+
+/** More pictures of 256 pixels a side than the card's shared pages hold: whatever isn't shown has to go. */
+const CROWD = 140;
+
+class CrowdElement extends CustomElement<{}> {
+  readonly #images: Image[] = [];
+
+  constructor(seat: Seat<{}>) {
+    super(seat);
+  }
+  override paint(on: Painting): void {
+    while (this.#images.length < CROWD) {
+      this.#images.push(new Image(256, 256, new Array<u8>(256 * 256 * 4).fill(200)));
+    }
+    for (const image of this.#images) {
+      on.scene.image(image, on.x, on.y, on.width, on.height);
+    }
+  }
+  override end(): void {
+    for (const image of this.#images) {
+      image.dispose();
+    }
+  }
+}
+
+const Crowd = element<{}>("crowd-of-pictures", (seat) => new CrowdElement(seat));
+
+const red = signal<bool>(false);
+const shown = signal<"marks" | "crowd" | "large">("marks");
+
+const Marks = component<{}>(() => () => (
+  <view style={{ width: WIDTH, height: HEIGHT, color: red.value ? RED : BLUE }}>
+    {shown.value === "crowd" && <Crowd style={{ width: WIDTH, height: HEIGHT }} />}
+    {shown.value === "large" && <Icon outline={ring} size={HEIGHT} />}
+    {shown.value === "marks" && Array.from({ length: ROWS }, (_, row) => (
+      <view key={row} style={{ direction: "row", height: SIDE }}>
+        {Array.from({ length: COLUMNS }, (_, at) => (
+          <Icon key={at} outline={MARKS[(row + at) % MARKS.length]} size={SIDE} />
+        ))}
+      </view>
+    ))}
+  </view>
+));
+
+function expect(what: string, got: number, want: number): void {
+  if (got !== want) {
+    throw new Error(`${what}: ${got}, not ${want}`);
+  }
+}
+
+/** How many pixels of `bytes` have the ink's colour and nothing of the paper. */
+function ink(bytes: readonly u8[], inRed: bool): number {
+  let count = 0;
+  for (let i: i64 = 0; i < bytes.length; i += 4) {
+    const [strong, weak] = inRed ? [bytes[i], bytes[i + 2]] : [bytes[i + 2], bytes[i]];
+    count += strong > 250 && weak < 5 ? 1 : 0;
+  }
+  return count;
+}
+
+function look(scale: number): void {
+  red.value = false;
+  shown.value = "marks";
+  const stage = new Stage(WIDTH, HEIGHT, scale, () => <Marks />);
+  const renderer = new Renderer(Format.Rgba8);
+  const at = `at ${scale} pixels a point`;
+  /** What a window does when its card was lost: a new one, and all is painted. */
+  const lose = (): void => {
+    loseGpuForTest();
+    reopenGpu();
+    elements.dirty = true;
+  };
+  const read = (): u8[] => {
+    flush();
+    stage.frame();
+    const [w, h] = [(WIDTH * scale) as i32, (HEIGHT * scale) as i32];
+    const target = Texture.create(w, h, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    renderer.render(stage.scene, target, WHITE);
+    const bytes = target.read();
+    target.dispose();
+    return bytes;
+  };
+  try {
+    const { scene } = stage;
+    const before = pictures().drawn;
+    const first = ink(read(), false);
+    if (first < 20000 * scale * scale) {
+      throw new Error(`only ${first} pixels of ink ${at}`);
+    }
+    // One picture for each outline, put on the card once, and all four thousand in one call to draw.
+    expect(`marks ${at}`, scene.count as f64, ROWS * COLUMNS);
+    expect(`pictures held ${at}`, pictures().held, MARKS.length);
+    expect(`pictures put on the card ${at}`, scene.atlas.added as f64, MARKS.length);
+    expect(`calls to draw ${at}`, scene.batches.length as f64, 1);
+    // Another colour: as much ink, and nothing new on the card.
+    red.value = true;
+    expect(`ink in another colour ${at}`, ink(read(), true), first);
+    expect(`pictures put on the card for a colour ${at}`, scene.atlas.added as f64, MARKS.length);
+    // Away while others take the card's room, and back: the same picture, each put there once more.
+    shown.value = "crowd";
+    read();
+    shown.value = "marks";
+    const back = scene.atlas.added as f64;
+    expect(`ink after the card was full ${at}`, ink(read(), true), first);
+    expect(`pictures put back ${at}`, scene.atlas.added as f64 - back, MARKS.length);
+    // The card is lost, as when a laptop wakes up or its driver is replaced. What was made with it is gone.
+    lose();
+    expect(`ink after the card was lost ${at}`, ink(read(), true), first);
+    // So for a mark as high as the window, which is drawn from a smaller picture.
+    shown.value = "large";
+    const large = ink(read(), true);
+    if (large < 50000 * scale * scale) {
+      throw new Error(`only ${large} pixels of the large ring ${at}`);
+    }
+    lose();
+    expect(`ink of a large mark after the card was lost ${at}`, ink(read(), true), large);
+    console.log(`outlines: ${pictures().drawn - before} drawn ${at}`);
+  } finally {
+    stage.dispose();
+    renderer.dispose();
+  }
+  expect(`pictures held when the window is gone ${at}`, pictures().held, 0);
+}
+
+function main() {
+  look(1.0);
+  look(2.0);
+  console.log(`outlines: ${ROWS * COLUMNS} marks are one call to draw, and come back after a full card and a lost one`);
+}
