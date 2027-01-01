@@ -63,9 +63,12 @@ for p in "$@"; do
     ! ls "packages/$p"/tests/*.test.velt > /dev/null 2>&1 || step "$p: tests" velt_in test "$p"
   fi
   case $p in
-    web-html) step "web-html: styles in a browser" styles ;;
+    web-html)
+      step "web-html: the tags for tsc are up to date" python3 packages/web-html/for_tsc.py --check
+      step "web-html: styles in a browser" styles ;;
     web)
       step "web: the page's types" page_types
+      step "web: the core's files take nothing of the page's" node packages/web/browser/sides.mjs
       step "web: its signals" signals
       step "web: the page's own tests" page_tests
       step "web: the apps' script" script &&

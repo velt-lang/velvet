@@ -29,8 +29,9 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    form's state, sending once, and what a server answers beside each field. A page's part (there, `browser/tests/form.test.tsx`): a field of
    `{...form.field("age")}` is bound by its `model` and marks itself touched by the `onBlur` that comes with it; a number's field tells the form's model
    (`unread`) what stands in it when that is no number, in the browser's words where it has some, and once when it is one again; `focusWrong(form)` of
-   `velvet/web` puts the focus into the first field whose name has an issue (`wrong.ts`; false on a server). Left: a common app with a real form, when
-   `velvet/use` is on framework/next.
+   `velvet/web` puts the focus into the first field whose name has an issue (`wrong.ts`; false on a server). The common app `fields` (there) is a form of `useForm` with a field of every
+   kind, on every way: what is typed and ticked before the script is there is the form's, and the server says what it took of each field. Its button
+   stands first: what a field says when it is left comes into the page on the very press that leaves it, and a button that it moved would not be pressed.
 4. **Portal** as a component (there, `portal.ts`, `browser/tests/portal.test.tsx` and the common app `portal`): `<Portal to="#layer">`, a selector, and
    without one the end of the body. A place that the same render brings is found when the render is done; one that is nowhere is an error in a
    development build, and the body otherwise. In what is made before it is shown (a router's next page) the content comes when that is shown, and never
@@ -46,12 +47,45 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    tag itself, one out of a spread isn't taken). The common app `focus` has it on every way. Focus on the first field that is wrong: step 3.
 6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too (there: `nodes.ts` and the common app `icon`, fresh and takeover).
 
-**Common apps:** `form`, `model`, `kinds`, `later`, `portal`, `focus`, `dialog`; `icon` for SVG. A step the runners can't do yet goes into
+**Common apps:** `form`, `fields`, `model`, `kinds`, `later`, `portal`, `focus`, `dialog`; `icon` for SVG. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
 **Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`: no other field is written, and one text changes.
 What shows a field is what renders: a form that shows `{form.name}` itself beside `model={() => form.name}` renders at each key, rightly, and none of
 the components in it does); the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
+
+## `html={trustedHtml(…)}` (for 0.7.0, the web's alone)
+
+**It does not clean.** What a visitor wrote needs a sanitizer first: `trustedHtml` only says that the program's author vouches for the text.
+
+```tsx
+<article html={trustedHtml(post.html)} />
+```
+
+- **One type, one name.** `trustedHtml(text: string): TrustedHtml` is the only way to make one, so every place that vouches is found by that name. A text
+  or a plain object with the same fields doesn't compile, for Velt and for tsc. Velt also looks at what an `any` holds when it runs ("the value is not a
+  TrustedHtml"); tsc takes an `any` for everything, and the page refuses it when it runs. What a request's JSON brings is never one.
+- **The server** writes the text as it is between the tag's two ends. **The page** sets it as the tag's content. At the takeover what stands in the
+  tag is left alone and not compared: a browser mends markup as it reads it. A later render writes only when the text is another one.
+- **Whole markup.** What the text opens it must close: a server's page is read as one text, and an open `<table>` or `<div>` takes what follows it in.
+- **Scripts.** A `<script>` in such a text doesn't run when a page sets it. In what a server wrote a browser runs it like any other of the page, unless
+  the page's policy says no: the page's nonce and policy aren't touched, and no nonce is added. An `onerror="…"` runs in both.
+- **Trusted Types.** On a page with `require-trusted-types-for 'script'` a browser takes no text as HTML. The page says so in plain words and names
+  what is missing (a default policy of the page's own); it makes no policy itself.
+- **Where.** On ordinary tags of HTML. Not on `script`, `style`, `textarea`, `title`, `template`, `noscript`, `iframe`, `select`, nor on a tag without an end
+  (`img`, `br`, …): the types have no `html` there, and a tag that gets one all the same is refused when it is written. Not beside children (refused when
+  a page's script is built, and when a server writes it; one out of a spread beside children is left out on both halves, a made one or a text, and the children stand), and
+  not beside a `model` (a select, the one tag that could hold both, has none; the two lists of tags are compared by the page's tests).
+- **A spread.** Out of a spread it is the same rule: what `trustedHtml` made is HTML; another object, as a request's JSON may bring
+  one, is left out and the page stands (a server tells its log once, a development build of the page says why); and a text is an attribute like any other, escaped, which means nothing to a browser.
+- **A `<pre>`.** A line feed at the start of the text stays on both halves (the server doubles it, as a browser drops the first).
+- **Bytes.** A page without `html` and without a spread has the same script as before, byte for byte in size (the runner's check: nothing of
+  `trusted.ts`). A page with a spread pays 123 bytes (45 with gzip) for looking whether its spread has one.
+
+The places: `packages/web-html/src/trusted.velt` (the type), `packages/web-ssr/src/raw.velt` and `out.velt` (`attribute`, `finish`),
+`packages/web/browser/trusted.ts`, `transform.mjs` (kind 16) and `style.ts` (a spread). Tests: `packages/web-ssr/tests/trusted.test.velt`,
+`packages/web/browser/tests/trusted.test.tsx` and `trusted.dev.tsx`, the common apps `raw` and `rawlate` (in a place that waits for late data:
+what came late with a server's page is taken over as it stands).
 
 ## Traps
 
