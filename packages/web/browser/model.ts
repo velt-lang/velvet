@@ -22,6 +22,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     return one ? now === el.value : box ? (Array.isArray(now) ? now.includes(el.value) : now === true) : many ? `${options((o) => now.includes(o.value))}` : String(now);
   };
   const is = (): unknown => (box || one ? el.checked : many ? `${options((o) => o.selected)}` : el.value);
+  // What `model` was given last, and whether what stands in the field is no value of its kind.
+  let given = of, unreadable = false;
   const take = (): void => {
     const now = unread(() => model.value);
     if (one) {
@@ -33,7 +35,13 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
       model.value = [...options((o) => o).filter((o) => o.selected).map((o) => o.value), ...now.filter((v: string) => !all.includes(v))];
     }
     else if (typeof now !== "number") model.value = el.value;
-    else model.value = decimal(el.value) ?? now;
+    else {
+      const n = decimal(el.value);
+      // A form's model (velvet/use) is told when what stands in the field is no number, in the browser's words where it has some, and when it is one again.
+      if (n === null || unreadable) (given as { unread?(text: string | null, says?: string): void }).unread?.(n === null ? el.value : null, el.validationMessage || undefined);
+      unreadable = n === null;
+      if (n !== null) model.value = n;
+    }
   };
   // An input method writes in steps, and between them the field isn't the program's to change.
   let composing = false;
@@ -101,7 +109,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
       // (What was typed for the model that was there is its own: taken before another one comes.)
       if (waits) now();
       wait = (next as Later).wait;
-      Bound.prototype.give.call(model, next);
+      Bound.prototype.give.call(model, (given = next));
     },
   });
 }

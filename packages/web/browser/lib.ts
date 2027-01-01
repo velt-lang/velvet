@@ -12,6 +12,7 @@ export type { Begun } from "./begun";
 export { refreshLoads } from "./data";
 export { ownPath } from "./own-path";
 export { Portal } from "./portal";
+export { focusWrong } from "./wrong";
 export { Ref, ref } from "./ref";
 export { Computed, Signal } from "./signal";
 export { defineInjectable, Injectable } from "./stores";
