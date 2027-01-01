@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # scripts/web/mutate.sh <package> [text]: makes each break of scripts/web/<package>-mutations.txt (those with `text` in it) by itself, in a
 # copy, and runs the browser test it names: that must fail. $JOBS (2) at once, each for $LIMIT (15) seconds. Each of these tests runs unbroken
-# first, with the same limit: a program that doesn't end in time counts as "noticed", and where it is only slow that says nothing. The breaks
-# of a test that doesn't come through are left out, and named.
+# first, in such a copy and with the same limit: what is missing in the copy, or is only slow, would make every break "noticed" and says nothing.
+# The breaks of a test that doesn't come through are left out, and named.
 # (A row may name its test by its path from the root, which says where it lies, or by its name alone.)
 set -uo pipefail
 [ "$#" -ge 1 ] || { echo "usage: scripts/web/mutate.sh <package> [text]" >&2; exit 2; }
@@ -11,11 +11,15 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 export here work package=$1
 export LIMIT=${LIMIT:-15}
+# What the runner of these tests needs of the repository, in $1.
+copy_to() {
+  (cd "$here" && tar cf - --exclude=target --exclude=node_modules velt.workspace.velt velt.lock.json scripts apps/web packages/{platform,text,golden,a11y,app,core,gpu,native,layout,reactive,router,scene,threads,files,media,sound,wasm,native-router,"$package"}) | tar xf - -C "$1"
+}
 one() {
   local row=$1 copy test
   test=${row##*| }
   copy=$(mktemp -d "$work/XXXXXX")
-  (cd "$here" && tar cf - --exclude=target --exclude=node_modules velt.workspace.velt velt.lock.json scripts apps/web packages/{platform,text,golden,a11y,app,core,gpu,native,layout,reactive,router,scene,threads,files,media,sound,wasm,"$package"}) | tar xf - -C "$copy"
+  copy_to "$copy"
   ROW=$row perl -e '
     my ($file, $old, $new, $test) = map { s/^\s+|\s+$//gr } split / \|(?= |$)/, $ENV{ROW};
     open(my $in, "<", "$ARGV[0]/$file") or die "STALE no $file\n"; local $/; my $text = <$in>; close $in;
@@ -31,13 +35,14 @@ one() {
   echo "noticed ${row:0:110} -> ${failed:-$(tail -1 <<<"$said")}"
   rm -rf "$copy"
 }
-export -f one
+export -f one copy_to
 rows=$(grep -v '^#' "$here/scripts/web/$package-mutations.txt" | grep -F -- "${2:-}") || { echo "mutate: no such break" >&2; exit 2; }
 bad=0
+unbroken=$work/unbroken; mkdir "$unbroken"; copy_to "$unbroken"
 for test in $(sed 's/.*| //' <<<"$rows" | sort -u); do
-  said=$(WEB_BROWSER_TEST=1 WEB_TEST_FILES="${test##*/}" "$here/scripts/web-package-test.sh" "$package" 2>&1) && continue
+  said=$(WEB_BROWSER_TEST=1 WEB_TEST_FILES="${test##*/}" "$unbroken/scripts/web-package-test.sh" "$package" 2>&1) && continue
   bad=1
-  echo "KNOWN $test fails unbroken, with a limit of $LIMIT s: $(grep -E '^FAILED|deadline|error:' <<<"$said" | head -1 | cut -c1-150)"
+  echo "KNOWN $test fails unbroken, with a limit of $LIMIT s: $(grep -E '^FAILED|deadline|error:|cannot ' <<<"$said" | head -1 | cut -c1-150)"
   grep -F -- "| $test" <<<"$rows" | sed 's/^/UNTRIED /'
   rows=$(grep -vF -- "| $test" <<<"$rows")
 done
