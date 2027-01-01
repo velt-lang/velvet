@@ -5,17 +5,18 @@
 // under: the program knows which, and the page tells it both. The browser's list is the only one that counts: each of its places has its number
 // in `history.state`, by which the program knows whether there is one before it, also after a reload.
 
-/** What of the app stands behind a "#", as the program writes it (a browser gives other letters than A to Z as "%C3%A5"); "": nothing. */
+/**
+ * What of the app stands behind a "#", as the program wrote it: a browser codes letters beyond A to Z and blanks, "%C3%A5" (`written` of
+ * velvet/router says the same of a path); "": nothing.
+ */
 const behind = (hash) => {
   const address = hash.slice(1);
   if (!address.startsWith("/")) return "";
-  return address.replace(/(%[89A-F][0-9A-F])+/gi, (letters) => {
-    try {
-      return decodeURIComponent(letters);
-    } catch {
-      return letters;
-    }
-  });
+  try {
+    return decodeURI(address);
+  } catch {
+    return address;
+  }
 };
 /** Both readings of where a page is: of the app behind the "#", and the path with what stands behind it. */
 const placeOf = ({ hash, pathname, search }) => [behind(hash), pathname, search + hash];
