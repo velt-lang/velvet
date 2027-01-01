@@ -1,0 +1,215 @@
+// The functions of the tests, and requests written by hand, as anybody on the network may write them.
+
+import { defineInjectable } from "velvet/core";
+import { defineAccess, everyone } from "velvet/session";
+import { serverFn, ServerFnError } from "../src/lib";
+import { createServerApp, handle, handlers, ServerApp } from "../src/server";
+import type { ServerAppOptions } from "../src/server";
+
+export type User = { name: string; admin: boolean };
+export type Book = { id: number; title: string; at: Date };
+
+export const users = defineAccess<User>(async ({ request }) => {
+  const name = request.headers.get("cookie") ?? "";
+  // (Somebody else may be looked for meanwhile.)
+  await Promise.resolve();
+  return name === "" ? null : { name, admin: name === "ada" };
+});
+
+/** What a test looks at afterwards. */
+export class Seen {
+  #change: () => void = () => {};
+  /** When the function `late` has changed its mind, long after its end. */
+  readonly changed: Promise<void>;
+
+  constructor() {
+    this.changed = new Promise<void>((done) => {
+      this.#change = done;
+    });
+  }
+  change(): void {
+    this.#change();
+  }
+}
+
+export const seen = defineInjectable("seen", () => new Seen());
+
+export const lines = {
+  all: serverFn<void, Book[]>("books/all"),
+  add: serverFn<{ title: string }, Book>("books/add"),
+  me: serverFn<void, string>("me"),
+  secret: serverFn<string, string>("secret"),
+  twice: serverFn<void, string>("twice"),
+  fails: serverFn<string, void>("fails"),
+  waits: serverFn<void, string>("waits"),
+  from: serverFn<void, string>("from"),
+  counts: serverFn<number[], number>("counts"),
+  odd: serverFn<void, number>("odd"),
+  status: serverFn<number, void>("status"),
+  statusWith: serverFn<number, string>("status/with"),
+  outer: serverFn<void, void>("outer"),
+  late: serverFn<void, string>("late"),
+  bare: serverFn<void, void>("bare"),
+};
+
+const shelf: Book[] = [{ id: 1, title: "Kindred", at: new Date(0) }];
+
+export const answers = handlers(lines, {
+  all: handle(lines.all, { authorize: everyone, handler: async () => shelf }),
+  add: handle(lines.add, {
+    authorize: users.signedIn,
+    check: ({ title }, issues) => {
+      if (title === "") {
+        issues.wrong("title", "A book has a title.");
+      }
+      if (title.length > 20) {
+        issues.whole("This is too much.");
+      }
+    },
+    allows: ({ input, who }) => who.admin || input.title !== "Mine",
+    handler: async ({ input, response }) => {
+      if (input.title === "Kindred") {
+        response.headers.set("x-made", "no");
+        throw new ServerFnError(409, "We have this one already.", "taken");
+      }
+      response.status = 201;
+      response.headers.set("x-made", "yes");
+      return { id: 2, title: input.title, at: new Date(0) };
+    },
+    invalidates: (_, made) => ["books", ["book", made.id]],
+  }),
+  me: handle(lines.me, {
+    authorize: users.signedIn,
+    handler: async ({ who }) => {
+      await Promise.resolve();
+      return who.name;
+    },
+  }),
+  secret: handle(lines.secret, {
+    authorize: users.signedIn.only((user) => user.admin),
+    handler: async ({ input }) => `${input}!`,
+  }),
+  twice: handle(lines.twice, {
+    authorize: users.signedIn,
+    handler: async () => `${await lines.me()} ${await lines.me()}`,
+  }),
+  fails: handle(lines.fails, {
+    authorize: everyone,
+    handler: async ({ input }) => {
+      if (input === "status") {
+        throw new ServerFnError(200, "all is well");
+      }
+      throw new Error(`no connection to /var/db with key ${input}`);
+    },
+  }),
+  waits: handle(lines.waits, {
+    authorize: everyone,
+    handler: async ({ gone }) => {
+      await gone.whenAborted();
+      return "late";
+    },
+  }),
+  from: handle(lines.from, {
+    authorize: everyone,
+    handler: async ({ request }) => request.headers.get("cookie") ?? "no cookie",
+  }),
+  counts: handle(lines.counts, {
+    authorize: everyone,
+    handler: async ({ input }) => input.length,
+    largest: 1,
+  }),
+  status: handle(lines.status, {
+    authorize: everyone,
+    handler: async ({ input, response }) => {
+      response.status = input;
+    },
+  }),
+  statusWith: handle(lines.statusWith, {
+    authorize: everyone,
+    handler: async ({ input, response }) => {
+      response.status = input;
+      return "a";
+    },
+  }),
+  /** Calls another one, and makes a mistake in it. */
+  outer: handle(lines.outer, {
+    authorize: users.signedIn,
+    handler: async () => {
+      await lines.add({ title: "" });
+    },
+  }),
+  /** Sets the status once more, long after it has answered. */
+  late: handle(lines.late, {
+    authorize: everyone,
+    handler: async ({ response, inject }) => {
+      const mine = inject(seen);
+      setTimeout(
+        () => {
+          response.status = 304;
+          mine.change();
+        },
+        1,
+      );
+      return "a";
+    },
+  }),
+  /** No body, and something that is another now. */
+  bare: handle(lines.bare, {
+    authorize: everyone,
+    handler: async ({ response }) => {
+      response.status = 204;
+    },
+    invalidates: () => ["books"],
+  }),
+  odd: handle(lines.odd, { authorize: everyone, handler: async () => NaN }),
+});
+
+export const HOME = "https://books.example";
+
+/** An app that says nothing in the log. */
+export function appOf(more: (options: ServerAppOptions) => void = (_) => {}): ServerApp {
+  const options: ServerAppOptions = {
+    functions: answers,
+    known: HOME,
+    onError: (_, _name, _id) => {},
+  };
+  more(options);
+  return createServerApp(options);
+}
+
+/** As a browser sends it from a page of ours; `more` is set or, with "", taken away. */
+export function post(
+  name: string,
+  body: string = "{}",
+  more: Record<string, string> = {},
+): Request {
+  const headers = new Headers({
+    "content-type": "application/json",
+    origin: HOME,
+    "sec-fetch-site": "same-origin",
+  });
+  for (const [key, value] of Object.entries(more)) {
+    if (value === "") {
+      headers.delete(key);
+    } else {
+      headers.set(key, value);
+    }
+  }
+  return new Request(`${HOME}/rpc/${name}`, { method: "POST", headers, body });
+}
+
+/** Its status and its text. */
+export async function says(app: ServerApp, request: Request): Promise<string> {
+  const answer = await app.answer(request);
+  return answer === null ? "nothing" : `${answer.status} ${await answer.text()}`;
+}
+
+/** The text of an error, as it goes over the network. */
+export function error(
+  says: string,
+  kind: string = "",
+  code: string = "",
+  issues: string = "[]",
+): string {
+  return `{"e":{"kind":"${kind}","says":"${says}","code":"${code}","issues":${issues}}}`;
+}
