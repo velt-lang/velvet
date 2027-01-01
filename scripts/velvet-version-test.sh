@@ -9,7 +9,7 @@ new() { # A workspace with one member, and one app outside of it.
   printf '%s\n' 'export const workspace: Workspace = {' '  members: ["packages/*", "apps/*", "!apps/outside"],' '  version: "0.1.0",' '};' > velt.workspace.velt
   app inside workspace workspace; app outside 0.3.0 ^0.1.0
 }
-app() { printf '%s\n' 'export const pkg: Package = {' "  name: \"$1\"," "  version: \"$2\"," "  dependencies: { velvet: \"$3\", other: \"^7.0.0\" }," "  devDependencies: { \"velvet-gpu\": \"${4:-$3}\" }," '};' > "apps/$1/package.velt"; }
+app() { printf '%s\n' 'export const pkg: Package = {' "  name: \"$1\"," "  version: \"$2\"," "  dependencies: { velvet: \"$3\", other: \"^7.0.0\" }," "  devDependencies: { \"velvet/gpu\": \"${4:-$3}\" }," '};' > "apps/$1/package.velt"; }
 is() { # <what> <exit code> <a part of what is said> [argument …]
   local what=$1 want=$2 part=$3 said code; shift 3
   said=$(perl "$script" "$@" "$work/r" 2>&1); code=$?
@@ -27,7 +27,7 @@ new; app inside 0.1.0 ^0.2.0; is "their folders alone, whatever they ask for" 0 
 new; is "a new number" 0 'Velvet is 0.2.0 now, also for 1 apps' --set 0.2.0
 has velt.workspace.velt 'version: "0.2.0",' "the workspace has it"
 has apps/outside/package.velt 'velvet: "^0.2.0", other: "^7.0.0"' "the app asks for it, and for others as before"
-has apps/outside/package.velt '"velvet-gpu": "^0.2.0"' "also for its tests"
+has apps/outside/package.velt '"velvet/gpu": "^0.2.0"' "also for its tests"
 has apps/outside/package.velt 'version: "0.3.0"' "its own number stays"
 has apps/inside/package.velt 'velvet: "workspace"' "a member stays as it is"
 new; is "what is no number" 255 'is no number' --set 0.2
