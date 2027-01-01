@@ -51,8 +51,8 @@ export class Arrival {
       this.says = document.body.appendChild(document.createElement("div"));
       this.says.setAttribute("aria-live", "assertive");
       this.says.setAttribute("aria-atomic", "true");
-      // (Seen by nobody, and no reason to scroll.)
-      this.says.style.cssText = "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)";
+      // (Seen by nobody, and no reason to scroll. In one line: some readers run words together that stand below each other.)
+      this.says.style.cssText = "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap";
     }
     this.says.textContent = title;
   }
