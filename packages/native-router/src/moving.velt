@@ -1,123 +1,150 @@
 // native/router (internal): `Moving`, which of a router's levels move just now, and how: one that came goes to its place, the one it came over makes
-// room and is taken out of sight when it is covered. It holds something only from a change to the end of its movement.
+// room and is taken out of sight when it is covered. It waits for something only from a change to the end of its movement.
 
-import { signal, useLater } from "velvet/native";
-import type { PageMoves } from "velvet/native";
+import { motions, signal, untrack, useLater } from "velvet/native";
+import type { AppWindow, PageMoves, Style } from "velvet/native";
 import type { Kept } from "velvet/router/stack";
+import { SLIDE } from "./slide";
 
 /** A level as the window shows it. */
 export type Shown = {
   readonly level: Kept;
   /** It came over another just now: it begins as `comes` says. */
   readonly came: boolean;
+  /** What its view is at last, when it is taken away. */
+  readonly leaves: Style;
 };
 
-export class Moving {
-  readonly #moves: PageMoves;
-  readonly #later = useLater();
-  /** Which seat a level is of, and which level each seat showed on top last. */
-  readonly #seat: Map<number, number> = new Map<number, number>();
-  readonly #top: Map<number, number> = new Map<number, number>();
-  #seats: number = 0;
+/** What is known of the levels of one seat. */
+class Seated {
+  /** Which of them was seen last. */
+  top: number | null = null;
   /** Those under another that isn't at its place yet, each with what says when it is. */
-  readonly #covering: Map<number, i64> = new Map<number, i64>();
+  readonly covering: Map<number, i64> = new Map<number, i64>();
   /** Those that came over another, until they were shown once. */
-  readonly #came: Set<number> = new Set<number>();
+  readonly came: Set<number> = new Set<number>();
+  /** How each leaves. Its view has this very object: what takes its place may say another way when it is too late to show the view anew. */
+  readonly leaves: Map<number, Style> = new Map<number, Style>();
+}
+
+export class Moving {
+  /** What something around the router said; null: nobody did, and pages slide under a finger. */
+  readonly #given: PageMoves | null;
+  readonly #window: AppWindow;
+  readonly #later = useLater();
+  readonly #seats: Map<number, Seated> = new Map<number, Seated>();
   /** Counts up when one is covered: what shows them follows it. */
   readonly #turn = signal<i64>(0);
 
   /** (In a setup.) */
-  constructor(moves: PageMoves) {
-    this.#moves = moves;
+  constructor(given: PageMoves | null, window: AppWindow) {
+    this.#given = given;
+    this.#window = window;
   }
 
-  get moves(): PageMoves {
-    return this.#moves;
+  /** How pages move now; null: they don't, as on a desk, and where the user wants less motion. (Followed.) */
+  get moves(): PageMoves | null {
+    const moves = this.#given ?? (this.#window.touch ? SLIDE : null);
+    return motions.calm ? null : moves;
   }
 
-  /** The levels of one seat as they are from now on: what has changed since that seat was asked last moves. */
-  shown(all: readonly Kept[]): Shown[] {
+  /** The levels of `seat` as they are from now on: what has changed since it was asked last moves. */
+  shown(seat: number, all: readonly Kept[]): Shown[] {
+    const its = this.#seats.get(seat) ?? new Seated();
+    this.#seats.set(seat, its);
     const top = all[all.length - 1].key;
-    const seat = this.#seatOf(all);
-    const was = this.#top.get(seat);
-    this.#top.set(seat, top);
-    if (was !== undefined && was !== top) {
-      if (all.some((l) => l.key === was && l.under)) {
+    const was = its.top;
+    its.top = top;
+    const moves = untrack(() => this.moves);
+    if (was !== null && was !== top && moves !== null) {
+      if (all.some((l) => l.key === was)) {
         // Forward: the one that was seen is under the new one, and stays in sight until that is at its place.
-        this.#came.add(top);
-        this.#covers(was);
+        its.came.add(top);
+        this.#covers(its, was, moves.duration);
+      } else if (!its.leaves.has(top)) {
+        // In the place of another, which ends: that one makes room as if it went under.
+        its.came.add(top);
+        becomes(its.leaves.get(was), moves.under);
       }
     }
     // One that is seen again is covered by nothing.
-    this.#uncovers(top);
-    return all.map((level): Shown => ({ level, came: this.#came.has(level.key) }));
+    this.#uncovers(its, top);
+    // (Of what has ended nothing is kept.)
+    for (const key of [...its.leaves.keys()]) {
+      if (!all.some((l) => l.key === key)) {
+        if (moves === null) {
+          becomes(its.leaves.get(key), {});
+        }
+        this.#uncovers(its, key);
+        const _ = its.came.delete(key);
+        const _l = its.leaves.delete(key);
+      }
+    }
+    return all.map((level): Shown => {
+      const { key } = level;
+      const leaves: Style = its.leaves.get(key) ?? {};
+      becomes(leaves, moves?.comes ?? {});
+      its.leaves.set(key, leaves);
+      return { level, came: its.came.has(key), leaves };
+    });
   }
 
   /**
    * In a render, of a level that is under another: whether that one isn't at its place yet, so that this one is still seen. (Followed: the render is
    * made again when it is covered.)
    */
-  covering(key: number): boolean {
+  covering(seat: number, key: number): boolean {
     const _ = this.#turn.value;
-    return this.#covering.has(key);
+    return this.#seats.get(seat)?.covering.has(key) ?? false;
   }
   /** (In a render.) It was shown as one that came. */
-  began(key: number): void {
-    const _ = this.#came.delete(key);
+  began(seat: number, key: number): void {
+    const _ = this.#seats.get(seat)?.came.delete(key);
   }
 
-  #seatOf(all: readonly Kept[]): number {
-    let seat = -1;
-    for (const { key } of all) {
-      seat = this.#seat.get(key) ?? seat;
-    }
-    if (seat < 0) {
-      this.#seats += 1;
-      seat = this.#seats;
-    }
-    // (What it showed and shows no more has ended: nothing is kept of it.)
-    for (const [key, its] of [...this.#seat]) {
-      if (its === seat && !all.some((l) => l.key === key)) {
-        const _ = this.#seat.delete(key);
-        this.#uncovers(key);
-        const _c = this.#came.delete(key);
-      }
-    }
-    for (const { key } of all) {
-      this.#seat.set(key, seat);
-    }
-    return seat;
-  }
-
-  #covers(key: number): void {
-    this.#uncovers(key);
+  #covers(its: Seated, key: number, duration: f64): void {
+    this.#uncovers(its, key);
     // (What runs later holds the two it needs, and not all of this.)
-    const [covering, turn] = [this.#covering, this.#turn];
-    const covered = (): void => {
+    const { covering } = its;
+    const turn = this.#turn;
+    const id = this.#later.after(duration, () => {
       if (covering.delete(key)) {
         turn.value += 1;
       }
-    };
-    const id = this.#later.after(this.#moves.duration, covered);
-    this.#covering.set(key, id);
+    });
+    covering.set(key, id);
   }
 
-  #uncovers(key: number): void {
-    const id = this.#covering.get(key);
+  #uncovers(its: Seated, key: number): void {
+    const id = its.covering.get(key);
     if (id !== undefined) {
       this.#later.cancel(id);
-      const _ = this.#covering.delete(key);
+      const _ = its.covering.delete(key);
     }
   }
 
-  /** The router has ended: nothing waits any more. */
-  end(): void {
-    for (const id of this.#covering.values()) {
-      this.#later.cancel(id);
+  /** A seat has ended: nothing of it waits any more. */
+  ended(seat: number): void {
+    const its = this.#seats.get(seat);
+    if (its !== undefined) {
+      for (const id of its.covering.values()) {
+        this.#later.cancel(id);
+      }
+      const _ = this.#seats.delete(seat);
     }
-    this.#covering.clear();
-    this.#came.clear();
-    this.#seat.clear();
-    this.#top.clear();
+  }
+  /** The router has. */
+  end(): void {
+    for (const seat of [...this.#seats.keys()]) {
+      this.ended(seat);
+    }
+  }
+}
+
+/** `style` says from now on what `other` says of how something is shown. (In place: see `Seated.leaves`.) */
+function becomes(style: Style | undefined, other: Style): void {
+  if (style !== undefined) {
+    [style.translate, style.scale, style.rotate] = [other.translate, other.scale, other.rotate];
+    [style.opacity, style.blur, style.brightness] = [other.opacity, other.blur, other.brightness];
   }
 }
