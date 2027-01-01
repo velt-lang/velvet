@@ -175,8 +175,15 @@ int main(void) {
   vui_host_variant("store");
   OK(!strcmp(vui_app_variant(), "007") && !vui_app_variant_wrong());
   // What the system tells before the program is there is kept.
+  // An error of the app's own before there is a host waits for it. With one: a line in the system's log, and the process ends as failed.
+  vui_failed("Error: early");
+  OK(!faults && !failures);
   vui_host_begin(wake, NULL);
   OK(begun == 1);
+  OK(faults == 1 && failures == 1 && !strcmp(fault_said, "velvet: the app failed: Error: early"));
+  vui_failed("Error: it fell");
+  OK(faults == 2 && failures == 2 && !strcmp(fault_said, "velvet: the app failed: Error: it fell"));
+  faults = 0;
   vui_host_surface(0, &first, 400, 800, 3, EDGES);
   vui_host_link(0, "app://a");
   vui_host_front(0, VUI_HOST_SEEN);
