@@ -1,0 +1,118 @@
+// castle-light: a wall that falls with the torches on it, 30 pictures long: the light is right while all moves, at the picture's size and at half of it. Needs a
+// graphics card, one in software will do. (In a browser: as card.test.velt says.)
+
+import { GpuArray, hasGpu, Texture } from "velvet/gpu";
+import { expect, it } from "velt/test";
+import { vec3f } from "velt/gpu";
+import { eye, Lighting, onStone, StoneTree, Torches } from "../src/lib";
+import { FROM, TO } from "./breach";
+import { chance, halvesFor, wall } from "./wall";
+
+const COUNT: i64 = 10000;
+
+/** The wall `t` seconds after it was hit in its middle: the nearer, the sooner and the further a stone flies. By a formula, not by physics. */
+function falling(start: readonly f32[], t: f64): f32[] {
+  const poses = start.slice();
+  for (let i: i64 = 0; i < COUNT; i++) {
+    const [x, y] = [start[i * 8] as f64, start[i * 8 + 1] as f64];
+    const since = t - Math.hypot(x, y - 1.5) * 0.12;
+    if (since <= 0.0) {
+      continue;
+    }
+    const wild = (k: i64): f64 => chance(i, k) - 0.5;
+    const [vx, vy, vz] = [wild(1) * 3.0, 1.5 + wild(2) * 2.0, 2.0 + wild(3) * 4.0];
+    poses[i * 8] += (vx * since) as f32;
+    poses[i * 8 + 1] = Math.max(y + vy * since - 4.9 * since * since, 0.15) as f32;
+    poses[i * 8 + 2] += (vz * since) as f32;
+    const turn = since * 3.0;
+    const axis = [wild(4), wild(5), wild(6)];
+    const l = Math.max(Math.hypot(axis[0], axis[1], axis[2]), 1e-6);
+    for (let a: i64 = 0; a < 3; a++) {
+      poses[i * 8 + 4 + a] = (axis[a] / l * Math.sin(turn * 0.5)) as f32;
+    }
+    poses[i * 8 + 7] = Math.cos(turn * 0.5) as f32;
+  }
+  return poses;
+}
+
+/** 92 torches on stones of the wall's front, and one that stands behind it. */
+function torches(): f32[] {
+  const all: f32[] = [0.0, 0.1, 1.6, -3.5, 30.0];
+  for (let i: i64 = 0; i < 92; i++) {
+    const course = 4 + Math.floor(chance(i, 1) * 14.0) as i64;
+    all.push(
+      (course * 400 + 300 + i + 5) as f32,
+      0.0,
+      0.1,
+      0.42,
+      (0.3 + 0.2 * chance(i, 2)) as f32,
+    );
+  }
+  return all;
+}
+
+it("a flame is where its stone holds it", () => {
+  // A quarter turned about the upright axis: what is before the stone comes to its side.
+  const h = Math.SQRT1_2 as f32;
+  const at = onStone(
+    [9.0, 9.0, 9.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 3.0, 1.0, 0.0, h, 0.0, h],
+    2,
+    vec3f(0.0, 0.5, 1.0),
+  );
+  expect(`${at.x.toFixed(3)} ${at.y.toFixed(3)} ${at.z.toFixed(3)}`).toBe("2.000 2.500 3.000");
+});
+
+if (!hasGpu()) {
+  console.log("skipped (no GPU): the light of a fall");
+} else {
+  it("the light is right while a wall falls with its torches", async () => {
+    const start = wall(COUNT, 0.0);
+    const tree = new StoneTree(start, halvesFor(COUNT));
+    const held = new Torches(torches());
+    const [w, h]: i32[] = [320, 180];
+    const sees = eye(FROM, TO, 0.85, 320.0 / 180.0);
+    const exact = new Lighting(w, h);
+    const ways = [new Lighting(w, h), new Lighting(w, h, true)];
+    let [now, was] = [new GpuArray<f32>(start), new GpuArray<f32>(start)];
+    let orders = 0;
+    const off = async (t: Texture, right: f32[]): Promise<f64> => {
+      const light = await t.readFloatsAsync();
+      let [sum, all] = [0.0, 0.0];
+      for (let i: i64 = 0; i < light.length; i += 4) {
+        // (As it is seen: what is far too bright counts as bright.)
+        const [a, b] = [Math.min(light[i] as f64, 1.0), Math.min(right[i] as f64, 1.0)];
+        sum += (a - b) * (a - b);
+        all += b * b;
+      }
+      return 100.0 * Math.sqrt(sum / all);
+    };
+    const said: string[] = [];
+    for (let k = 0; k < 30; k++) {
+      const poses = falling(start, (k as f64) / 20.0);
+      [now, was] = [was, now];
+      now.set(poses);
+      if (tree.reorder(poses)) {
+        orders += 1;
+      }
+      tree.follow(now);
+      held.follow(now);
+      const smooth = ways.map((l) => l.light(tree, held.lamps, now, was, sees, 2));
+      if (k === 2 || k === 12 || k === 29) {
+        const right = await exact.light(tree, held.lamps, now, was, sees, 0).readFloatsAsync();
+        const [one, half] = [await off(smooth[0], right), await off(smooth[1], right)];
+        said.push(`${one.toFixed(1)} and ${half.toFixed(1)}`);
+        // (The most of it are splinters of a pixel or two that a flame is right beside.)
+        expect(one < (k === 2 ? 7.0 : 19.0) && half < (k === 2 ? 9.0 : 33.0)).toBe(true);
+      }
+    }
+    console.log(
+      `off by % at the picture's size and at half of it, in pictures 3, 13 and 30 of a fall: ${said.join("; ")}`,
+    );
+    expect(orders).toBe(2);
+    for (const l of [exact, ...ways]) {
+      l.dispose();
+    }
+    held.dispose();
+    tree.dispose();
+  });
+}
