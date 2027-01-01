@@ -8,6 +8,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <sys/eventfd.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include "../host.h"
@@ -19,6 +20,7 @@ static jmethodID woken;
 static int bell = -1; // an eventfd: rung on any thread, heard by the first one's looper
 static ANativeWindow *held;
 static int over; // VUI_WANTS_END was said: nothing more is called
+static int traced; // fingers are written into the log
 
 void vui_host_fault(const char *line) { __android_log_write(ANDROID_LOG_ERROR, "velvet", line); }
 
@@ -86,6 +88,8 @@ static int rung(int fd, int events, void *data) {
 
 static jlong host_begin(JNIEnv *e, jclass c) {
   (void)c;
+  char trace[PROP_VALUE_MAX];
+  traced = __system_property_get("debug.velvet.trace", trace) > 0 && trace[0] == '1';
   vui_system_begin(e);
   bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (bell < 0) __android_log_assert("eventfd", "velvet", "no eventfd: %d", errno);
@@ -127,6 +131,11 @@ static jlong host_fingers(JNIEnv *e, jclass c, jint window, jdoubleArray all, ji
     out[i] = (vui_finger){(int64_t)f[0], (int32_t)f[1], f[2], f[3], f[4], f[5]};
   }
   vui_next n = vui_host_fingers(window, out, count, mods);
+  // For a trial by a cable (`adb shell setprop debug.velvet.trace 1`, before the app starts): whether fingers arrive, and whether
+  // the app wants a picture after them, as it does when something on the page changed. Never what is typed.
+  if (traced && count > 0)
+    __android_log_print(ANDROID_LOG_INFO, "velvet", "trace: %d fingers, the first %d at %.0f %.0f: wants %d", (int)count,
+                        (int)out[0].what, out[0].x, out[0].y, (int)n.wants);
   if (in != few) {
     free(in);
     free(out);
