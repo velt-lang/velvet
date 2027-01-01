@@ -51,7 +51,8 @@ export const bookRules: Rules<NewBook> = (book, issues) => {
 
 The answer is `handleForm`. `check` is the same rules: what the page said while somebody typed is comfort, the server's word counts. `next` says where
 a browser goes that sent the form by itself, and `refill` which fields have their text again when something was wrong: a field that isn't named, a
-password say, is nowhere in the answer.
+password say, is nowhere in the answer. `handleForm` comes from `velvet/rpc/server`, and the year has to be kept as well: `years` beside `titles` in
+`Shelf`, and given by `all`.
 
 **`scripts/outside/full/1/src/answers.velt`**
 ```tsx
@@ -74,9 +75,10 @@ password say, is nowhere in the answer.
   }),
 ```
 
-In the page the form is made once, in the component's outer function, and handed that function's whole argument first. Its `form` and `field(name)`
-are spread onto the tags: a field has its value, says when it is wrong, and is bound both ways. `shown(name)` is what is wrong with a field once it
-was left or sending was tried; nobody is told off while they type.
+In the page `useForm` comes from `velvet/rpc` (`velvet/use` has one of that name too, for a form that no server answers). The form is made once, in
+the component's outer function, and handed that function's whole argument first. Its `form` and `field(name)` are spread onto the tags: a field has
+its value, says when it is wrong, and is bound both ways. `shown(name)` is what is wrong with a field once it was left or sending was tried;
+nobody is told off while they type.
 
 **`scripts/outside/full/1/src/pages.velt`**
 ```tsx
@@ -310,6 +312,20 @@ session and ends the one that the browser came with. And `refill` names the name
 
 **`scripts/outside/full/3/src/answers.velt`**
 ```tsx
+/** One sentence, whether nobody has the name or the password is wrong: a stranger learns nothing of who is here. */
+const NOT_RIGHT = "The name or the password isn't right.";
+/** Kept as a password is, and no password fits it: an unknown name takes as long as a wrong password, because the same work is done against this. */
+const NOBODY =
+  "pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+/** The longest name and password that are looked at: each round of a password's key hashes all of it. */
+const LONGEST = 200;
+```
+
+`NOBODY` has to be a whole kept text with as many rounds as `hashPassword` makes. With `""` in its place everything works and every test passes, but
+an unknown name is answered at once and a wrong password after a second: whoever has a clock learns who is here.
+
+**`scripts/outside/full/3/src/answers.velt`**
+```tsx
   signIn: handleForm(people.signIn, {
     authorize: everyone,
     check: (input, issues) => {
@@ -361,7 +377,8 @@ for a stranger.
 ```
 
 The page asks who is signed in as it asks for the books. A page that was written for somebody says of itself that no cache between may keep it for
-the next one; that comes with asking. Signing out is a form without fields: its line says where it is sent.
+the next one; that comes with asking. Signing out is a form without fields: its line says where it is sent. Its answer, `signOut` in the
+same file, ends the session in the store and takes the cookie back.
 
 **`scripts/outside/full/3/src/pages.velt`**
 ```tsx
@@ -379,7 +396,8 @@ The page for signing in is one more `route` and one more `page`, with a form wri
 ([`pages.velt`](../scripts/outside/full/3/src/pages.velt)). When it went well the browser is led to
 `next` as a whole new page, with the script and without: nothing that the page held of a stranger is kept for who is signed in now.
 
-The server's program is given both lists of answers, `[...bookAnswers, ...peopleAnswers]`, and says who is there at the start:
+The server's program is given both lists of answers, `[...bookAnswers, ...peopleAnswers]`, and says who is there at the start; for that `store.velt`
+exports `KEPT` now:
 
 **`scripts/outside/full/3/src/server.velt`**
 ```tsx
@@ -392,6 +410,9 @@ The server's program is given both lists of answers, `[...bookAnswers, ...people
 ```sh
 BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct-horse-battery" velt run src/server.velt
 ```
+
+Signing in takes a second or some: that is the work that makes a stolen list of passwords hard to use, and `velt run` doesn't optimise it. Try it in
+Chromium or Firefox: the cookie is `Secure`, and Safari keeps none of those from an address without HTTPS, not even from this machine.
 
 In a test somebody is signed in without a cookie: `new TestAsker(bookAnswers).as(users, { name: "ann" })`.
 
@@ -406,7 +427,9 @@ this, a session that gets too old and a brake: [`apps/shelf/README.md`](../apps/
 
 *After this step a book says whose it is, and only who added it can take it away, whatever anybody sends by hand.*
 
-A book gets an owner, `owner: string` in its type, and there is one more line, a form for taking a book away:
+A book gets an owner, `owner: string` in its type, and a number of its own: its place on the shelf won't do any more, or the next book would have the
+number of one that was taken away ([the store](../scripts/outside/full/4/src/store.velt) counts them). There is one more line, a form for taking a
+book away:
 
 **`scripts/outside/full/4/src/books.velt`**
 ```tsx

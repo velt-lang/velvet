@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/shelf-window-walk.sh: builds apps/shelf's server and a walk through apps/shelf-window, and runs the one over the other (shelf-window-walk.mjs). The window
-# is never shown and nothing is drawn, so it takes no screen and no graphics adapter.
+# is never shown, so it takes no screen; it takes a graphics adapter, for which one in software (lavapipe) will do.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 source scripts/env.sh
