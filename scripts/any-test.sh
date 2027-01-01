@@ -96,6 +96,18 @@ since "a list that got shorter says nothing" 0 '' "$F 1"$'\n'
 since "a number raised by hand is refused" 1 "$F: the list allows 3, and 2 at base" "$F 3"$'\n'"packages/kit/src/k.velt 1: a prop of an app"$'\n'
 since "a new line without a why is refused" 1 "packages/kit/src/n.velt: the list allows 1, and none at base" "$F 2"$'\n'"packages/kit/src/n.velt 1"$'\n'
 since "one with a why is named for the reader" 0 "for the reader: packages/kit/src/n.velt: the list allows 1, and none at base, because: JSON of an app" "$F 2"$'\n'"packages/kit/src/n.velt 1: JSON of an app"$'\n'
+# A file that moved keeps what the list allowed it where it was; more than that is refused as for any other.
+O=packages/web/browser/o.ts; M=packages/kit/src/page/o.ts
+mkdir -p packages/kit/src/page && printf '%s\n' 'export const a: any = 1;' 'export const b = 2;' 'export const c = 3;' 'export const d = 4;' > $O
+printf '%s\n' "$O 1" > $L && git add $O && git commit -q -a -m there && git branch -q there && git mv $O $M
+moved() {
+  printf '%s\n' "$M $3" > $L; git commit -q -a -m moved
+  perl "$check" --since there . > out.log 2>&1; local got=$?
+  if [ $got = "$2" ] && { { [ -z "$4" ] && [ ! -s out.log ]; } || { [ -n "$4" ] && grep -qF -- "$4" out.log; }; }; then echo "ok   $1"
+  else echo "FAIL $1: exit $got"; cat out.log; bad=1; fi
+}
+moved "a file that moved keeps what the list allowed it" 0 1 ''
+moved "and no more than that" 1 2 "$M: the list allows 2, and 1 at there"
 git checkout -q -f -b none base && : > $L && git commit -q -a -m none && git checkout -q -b after && printf '%s\n' "$F 1" > $L && git commit -q -a -m after
 perl "$check" --since none . > out.log 2>&1
 if [ $? = 1 ] && grep -qF "$F: the list allows 1, and none at none" out.log; then echo "ok   an empty list before is a list that allowed nothing"
