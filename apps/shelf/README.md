@@ -61,10 +61,9 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
   as far as it goes: the cookie opens nothing, and a person in a new browser waits with the strangers until they stop.
 - **Work.** A password costs a core for a moment. Four are compared at one time and no more; who comes then is told to come again, and the rest of
   the shelf goes on answering. One of the four is kept for browsers that signed in before.
-- **What this doesn't solve.** Somebody with many addresses can keep the other three busy with guesses, and then a person in a new browser is told
-  to come again as often as they are. They can make a name wait for everybody new, as said above. And a table of the brake that holds nothing but
-  such as wait tells a new address to wait a minute. Each of these slows strangers and the people they aim at alike; what tells them apart is a
-  service before the server that knows the networks a flood comes from, and nothing in here.
+- **What this doesn't solve.** Somebody with very many addresses can keep signing in closed for browsers that have never signed in here, while
+  browsers that have still get in. Nothing in an app tells such a flood from its people: what stands before the server, a proxy or the host, has to
+  help there.
 - **The session.** A new one at each signing in; the cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and signed with `SHELF_KEYS`. Without that
   variable the key lasts for one run and everybody is signed out at the next start: set it, with at least 32 bytes of chance each, the first signs.
   The cookie holds an id of a list that the server keeps: signing out ends it at once, also for a copy of the cookie; it ends by itself after two
