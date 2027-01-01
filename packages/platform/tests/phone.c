@@ -67,6 +67,12 @@ int main(void) {
   IS(!vui_is_variant_name("xxx.") && !vui_is_variant_name("st\xC3\xB6re"));
   long_one[64] = 0;
   IS(vui_is_variant_name(long_one) && vui_is_variant_name("Dev_1") && vui_is_variant_name("007") && vui_is_variant_name("staging-2"));
+  // By keys, until a phone's host says otherwise.
+  IS(!vui_types_on_screen());
+  vui_told_types_on_screen(1);
+  IS(vui_types_on_screen() == 1);
+  vui_test_types_on_screen(0);
+  IS(!vui_types_on_screen());
   // One that was packed and is no name is not "none": the program hears that it is wrong, and a right one after it comes too late.
   IS(!*vui_app_variant() && !vui_app_variant_wrong());
   vui_told_variant("xxx/store");

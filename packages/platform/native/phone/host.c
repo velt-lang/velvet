@@ -179,6 +179,7 @@ void vui_host_variant(const char *name) { vui_told_variant(name ? name : ""); }
 vui_next vui_host_begin(void (*wake)(void *context), void *context) {
   wake_context = context;
   wake_view = wake;
+  vui_told_types_on_screen(1);
   vui_program_begin();
   return plain(VUI_LIFE_TURN);
 }

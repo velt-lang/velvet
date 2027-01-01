@@ -17,7 +17,7 @@ final class Native {
   // A field's VUI_KIND_… and VUI_FIELD_… (vui.h).
   static final int KIND_TEXT = 0, KIND_MAIL = 1, KIND_ADDRESS = 2, KIND_NUMBER = 3, KIND_PHONE = 4, KIND_SEARCH = 5, KIND_DECIMAL = 6,
                    KIND_CODE = 7;
-  static final int FIELD_SECRET = 1, FIELD_LINES = 2, FIELD_GO = 4, FIELD_FIND = 8, FIELD_SEND = 16, FIELD_NEXT = 32, FIELD_DONE = 64;
+  static final int FIELD_SECRET = 1, FIELD_LINES = 2, FIELD_GO = 4, FIELD_FIND = 8, FIELD_SEND = 16, FIELD_NEXT = 32, FIELD_DONE = 64, FIELD_BARE = 256;
   static final int FIELD_NUMBERS = 5; // where its text begins, selected from and to, kind, flags
 
   // Which copy of the app was packed; before `begin`, or not at all.
