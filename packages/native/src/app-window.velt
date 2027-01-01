@@ -11,7 +11,11 @@ import {
   TitleButtons,
   WindowPlace,
 } from "velvet/platform";
+import { Free } from "./position";
 import { Style } from "./style";
+
+/** Below so many points across a window is narrow, when nobody says another number: a phone upright, and a small window of a desktop. */
+const NARROW: f64 = 600.0;
 
 /** What an `AppWindow` has done for it: by `run`'s window, or by a test that wants to know. */
 export type WindowWork = {
@@ -37,6 +41,8 @@ export type WindowState = {
   transparent?: bool;
   place?: WindowPlace;
   titleButtons?: TitleButtons;
+  /** Its screen is one for fingers: `touch` holds before the first of them came, so the first picture is the right one. */
+  fingers?: bool;
 };
 
 /** Of a stage without a window: nowhere. */
@@ -65,6 +71,9 @@ export class AppWindow {
   #covered: f64[] | null = null;
   /** Only once somebody asks, or the system tells. */
   #paused: Signal<bool> | null = null;
+  /** Whether the last press was a finger's, and the same for who follows it: only once somebody asks. */
+  #finger: bool = false;
+  #touch: Signal<bool> | null = null;
   /** Who would go back. (As `#asked`, which every app has; the answer means nothing.) */
   #backs: (() => bool)[] = [];
   /** Who takes links, and those that wait for somebody. */
@@ -80,6 +89,7 @@ export class AppWindow {
     this.#place = state.place ?? NOWHERE;
     this.#moves = signal<i64>(0);
     this.#buttons = signal<TitleButtons>(state.titleButtons ?? NO_BUTTONS);
+    this.#finger = state.fingers ?? false;
   }
 
   /** There is one: this isn't of a stage alone. */
@@ -249,6 +259,8 @@ export class AppWindow {
   cover(top: f64, right: f64, bottom: f64, left: f64, keyboard: f64): void {
     this.#covered = [top, right, bottom, left, keyboard];
     this.#moves.value++;
+    // What is over the page goes by what is left (`free`), whether the page itself follows `covered` or not.
+    elements.dirty = true;
   }
 
   pause(on: bool): void {
@@ -290,6 +302,24 @@ export class AppWindow {
   }
 
   /**
+   * (Core's own.) What is left of a window `wide` by `high` when the covered edges and the keyboard are taken off: where a menu, a dialog or
+   * a toast may be. It follows nothing: who changes `covered` has the stage laid out.
+   */
+  free(wide: f64, high: f64): Free {
+    const c = this.#covered;
+    if (c === null) {
+      return { left: 0.0, top: 0.0, wide, high };
+    }
+    const below = Math.max(c[2], c[4]);
+    return {
+      left: c[3],
+      top: c[0],
+      wide: Math.max(0.0, wide - c[3] - c[1]),
+      high: Math.max(0.0, high - c[0] - below),
+    };
+  }
+
+  /**
    * The paddings that keep a page inside of what is covered, and above the keyboard while that is there. An app whose page goes to the
    * edges spreads them into the style of what has to be seen whole:
    *
@@ -307,6 +337,42 @@ export class AppWindow {
       paddingBottom: Math.max(this.#edge(2), this.#edge(4)),
       paddingLeft: this.#edge(3),
     };
+  }
+
+  /**
+   * The pointer that pressed last was a finger. It follows presses, not moves: a mouse that is only pushed aside doesn't turn a tablet's look
+   * over. A look may differ by it (the kit's `adapt`), and a component of an app may read it.
+   */
+  get touch(): bool {
+    return this.#pointing().value;
+  }
+
+  /** (Core's own.) A press, by a finger or by something else. */
+  pointed(finger: bool): void {
+    this.#finger = finger;
+    if (this.#touch !== null) {
+      this.#touch.value = finger;
+    }
+  }
+
+  #pointing(): Signal<bool> {
+    const touch = this.#touch ?? signal(this.#finger);
+    this.#touch = touch;
+    return touch;
+  }
+
+  /**
+   * There is little room across: the window, without what is covered at its sides, is less than 600 points wide. A stage without a
+   * window has no width, and is wide. A look may differ by it (the kit's `adapt`), and a component of an app may read it.
+   */
+  get narrow(): bool {
+    return this.narrowBelow(NARROW);
+  }
+
+  /** The same for another number than 600. */
+  narrowBelow(below: f64): bool {
+    const { width } = this.place;
+    return width > 0.0 && width - this.#edge(1) - this.#edge(3) < below;
   }
 
   /**
@@ -340,15 +406,21 @@ export class AppWindow {
   onLink(follow: (url: string) => void): () => void {
     const one = (url: string): void => follow(url);
     this.#follows = [...this.#follows, one];
-    // (One at a time: when `follow` throws, the rest still waits.)
-    while (this.#links.length > 0) {
-      const url = this.#links[0];
-      this.#links = this.#links.slice(1);
-      follow(url);
-    }
-    return () => {
+    const end = (): void => {
       this.#follows = this.#follows.filter((f) => f !== one);
     };
+    // (One at a time: when `follow` throws, the rest still waits. And nobody was given what takes it away: then it isn't there.)
+    try {
+      while (this.#links.length > 0) {
+        const url = this.#links[0];
+        this.#links = this.#links.slice(1);
+        follow(url);
+      }
+    } catch (e) {
+      end();
+      throw e;
+    }
+    return end;
   }
 
   /** (Core's own.) Somebody would go back. */
