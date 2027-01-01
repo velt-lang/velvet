@@ -18,6 +18,8 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `beforehand` | fields in late places that are filled in before a page's script is there: a select, a password, a late place in a late one |
 | `faults` | errors in a setup, a render, a computed value, an effect and a handler |
 | `form` | every kind of input, and what is wrong with it |
+| `dialog` | a dialog above the page: open from the start, also in a server's page; what is typed into it stays; closed and opened again |
+| `focus` | a ref to an element: the program puts the focus into a field, also one that has just come; an element that went isn't in its ref |
 | `portal` | content whose place in the page is elsewhere: it follows the state of where it is written, and goes with it |
 | `kinds` | the inputs that are neither a text nor a tick: a day, a time, a colour, a range, several of a list whose options come later |
 | `begun` | a page begun before it is shown, given up, failed |
@@ -82,7 +84,8 @@ JSON; two that stand side by side are one. A block may name only what changed: a
 
 What was said begins with `>`; with `+` where only a page that stays says it (a server runs no effects); with `?` for a question to the outside,
 which a page that a server began doesn't ask again; with `*` when only the last thing said counts; with
-`~` for renders that only a page promises: in an app that has it, what other targets say isn't looked at.
+`~` for renders that only a page promises: in an app that has it, what other targets say isn't looked at; with `&` on lines side by side that
+may be said in either order (a line of reason stands with them).
 
 ## Running them
 
