@@ -361,13 +361,14 @@ export function cover(shape: readonly number[][], box: number, px: i64): number[
 ```
 
 The picture is white, with the outline's share in its alpha, and the scene tints it: a change of colour needs no new picture. It has as
-many pixels as the mark has on this screen (`on.scale` is pixels a point), so it is sharp at every scale. And it belongs to the package,
+many pixels as the mark has on this screen (`on.scale` is pixels a point), so it is sharp at every scale, up to 256 pixels a side: a
+logo of more than 128 points at two pixels a point is drawn from a smaller picture, and softer. And it belongs to the package,
 not to one element: a hundred rows with the same mark hold one, and the last to go frees it.
 
 **`scripts/outside/outlines-native/src/lib.velt`**
 ```ts
   override paint(on: Painting): void {
-    // As many pixels as it has on this screen: sharp at every scale, and a new picture only when that number changes.
+    // As many pixels as it has on this screen: sharp at every scale up to LARGEST, and a new picture only when that number changes.
     // (A mark larger than LARGEST pixels is a picture of that many, drawn larger: an icon is small, and a picture's memory goes by its square.)
     const px = Math.min(LARGEST, Math.max(1.0, Math.round(on.width * on.scale))) as i64;
     const key = `${px} ${this.props.outline.box} ${this.props.outline.d}`;
