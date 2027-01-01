@@ -55,6 +55,14 @@ async function gone(go: () => void): Promise<void> {
   await there;
   await settled();
 }
+/** Once `is` says so, for what the browser does in its own time. */
+async function until(is: () => boolean): Promise<void> {
+  for (let i = 0; !is(); i++) {
+    if (i > 200) throw new Error(`never: ${is}`);
+    await new Promise((done) => setTimeout(done, 10));
+  }
+  await settled();
+}
 const here = (): string => location.pathname + location.search + location.hash;
 const seen = (root: Element): string => root.querySelector("h1, i, b")!.textContent!;
 
@@ -173,14 +181,34 @@ test("the browser's back is undone before one is asked, and gone again after a y
   await settled();
   unsaved.value = true;
   may = () => false;
-  await gone(() => history.back());
-  await r.settled();
-  await gone(() => {});
-  same([here(), seen(root), r.place.href], ["/shop/form", "form", "/form"]);
+  history.back();
+  await until(() => asked.length === 1 && !r.pending);
+  same([asked, here(), seen(root), r.place.href, r.canGoBack], [["/shop/form"], "/shop/form", "form", "/form", true]);
   may = () => true;
+  history.back();
+  await until(() => seen(root) === "home" && !r.pending);
+  same([asked, here(), r.canGoBack], [["/shop/form", "/shop/form"], "/shop/", false]);
+  // The entry one left is still ahead, with its own address.
+  r.forward();
+  await until(() => seen(root) === "form");
+  same(here(), "/shop/form");
+  // And nothing is ahead of that.
+  r.forward();
+  await settled();
+  same([here(), r.pending], ["/shop/form", false]);
+  end();
+});
+
+test("back, and at once somewhere else: the page one was at is the one before it", async (root) => {
+  const end = await at("/shop/", root);
+  press(root, "#one");
+  await settled();
+  r.back();
+  r.push(shut.to());
+  await until(() => seen(root) === "in" && !r.pending);
+  same(here(), "/shop/shut");
   await gone(() => history.back());
-  for (let i = 0; i < 50 && seen(root) !== "home"; i++) await new Promise((done) => setTimeout(done, 10));
-  same([here(), seen(root), r.canGoBack], ["/shop/", "home", false]);
+  same([here(), seen(root)], ["/shop/books/1", "book 1"]);
   end();
 });
 

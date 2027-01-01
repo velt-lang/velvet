@@ -95,10 +95,10 @@ export class Router {
     return this.#moves.settled();
   }
   back(): void {
-    this.#moves.history.go(-1);
+    this.#moves.step(-1);
   }
   forward(): void {
-    this.#moves.history.go(1);
+    this.#moves.step(1);
   }
   get canGoBack(): boolean {
     // (Followed: it may be another one when the place is.)
@@ -153,7 +153,7 @@ export class Router {
   beforeLeave(unsaved: () => boolean, may: () => boolean | Promise<boolean>): () => void {
     const [all, one] = [this.#moves, { unsaved: () => unsaved(), may: () => may() }];
     all.leaving.value = [...all.leaving.peek(), one];
-    return ended(() => {
+    return ended(all.half.stays, () => {
       all.leaving.value = all.leaving.peek().filter((x) => x !== one);
     });
   }
@@ -163,7 +163,7 @@ export class Router {
     // (A function of its own, so that the same one may be there twice and end once.)
     const one: Guard<Move> = (to, stores) => guard(to, stores);
     all.before = [...all.before, one];
-    return ended(() => {
+    return ended(all.half.stays, () => {
       all.before = all.before.filter((x) => x !== one);
     });
   }
@@ -171,7 +171,7 @@ export class Router {
     const all = this.#moves;
     const one = (move: Move): void => run(move);
     all.after = [...all.after, one];
-    return ended(() => {
+    return ended(all.half.stays, () => {
       all.after = all.after.filter((x) => x !== one);
     });
   }
@@ -180,9 +180,11 @@ export class Router {
 /** A target's `RouterProvider` provides it; without one `inject(router)` throws and says so. */
 export const router: Injectable<Router> = defineInjectable<Router>("router");
 
-/** `end`, which also runs when what asks for it now ends. */
-function ended(end: () => void): () => void {
-  onCleanup(end);
+/** `end`, which also runs when what asks for it now ends. (`stays` false: on a server nothing does, and requests don't meet at the graph for it.) */
+function ended(stays: boolean, end: () => void): () => void {
+  if (stays) {
+    onCleanup(end);
+  }
   return end;
 }
 

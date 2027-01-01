@@ -116,7 +116,10 @@ export class Seat {
   show(item: Item, child: Child): void {
     this.waits.value = null;
     this.item = item;
-    item.router.shown();
+    // (A level that is made inside of what is still unseen has the router of that: it goes on standing ahead.)
+    if (item.router !== this.router) {
+      item.router.shown();
+    }
     this.shows.value = child;
   }
 

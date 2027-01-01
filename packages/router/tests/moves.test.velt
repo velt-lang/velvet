@@ -3,7 +3,7 @@
 import { describe, expect, it } from "velt/test";
 import { component } from "velvet/core";
 import { layout, LayoutProps, moved, number, page, pages, Place, route, Router } from "../src/lib";
-import { App } from "./stage";
+import { App, Later } from "./stage";
 
 const Any = component(() => (out) => out.text(""));
 const Frame = component<LayoutProps>(() => (out) => out.text(""));
@@ -164,6 +164,51 @@ describe("while the next page loads", () => {
   });
 });
 
+describe("one change after another, before anything is drawn", () => {
+  it("the last one counts, also when the level in which the first was begun ends meanwhile", () => {
+    const a = app("/shelves/a/books/1");
+    a.stage.slow = ["books"];
+    a.router.push(book.to({ shelf: "a", id: "2" }));
+    a.router.push(home.to());
+    a.router.push(books.to());
+    expect(a.shown).toBe("shell > / at /");
+    expect(a.router.pending).toBe(true);
+    a.ready();
+    expect(`${a.shown} ${a.router.pending}`).toBe("shell > /books at /books false");
+  });
+
+  it(
+    "where an afterEach goes is overtaken by what was asked for since, and else begins when all have been told",
+    () => {
+      const a = app("/");
+      a.moves.tell();
+      const { moves } = a;
+      const said: string[] = [];
+      const _ = [
+        a.router.afterEach(({ to }) => {
+          if (to.href === "/books") {
+            moves.go("/inner", "push");
+          }
+          said.push(`1${to.href}`);
+        }),
+        a.router.afterEach(({ to }) => said.push(`2${to.href}`)),
+      ];
+      a.router.push(books.to());
+      a.router.push(book.to({ shelf: "a", id: "1" }));
+      a.moves.tell();
+      expect(`${a.shown} ${a.history.address}`).toBe(
+        "shell > /shelves/:shelf:a > /shelves/:shelf/books/:id:a:1 at /shelves/a/books/1 /shelves/a/books/1",
+      );
+      a.router.push(books.to());
+      a.moves.tell();
+      expect(`${a.shown} ${a.history.address}`).toBe("/inner at /inner /inner");
+      expect(said.join(" ")).toBe(
+        "1/books 2/books 1/shelves/a/books/1 2/shelves/a/books/1 1/books 2/books",
+      );
+    },
+  );
+});
+
 describe("who is asked", () => {
   it("beforeEach, then the page's own, before anything is begun", async () => {
     const a = app("/");
@@ -304,6 +349,165 @@ describe("before one leaves", () => {
     expect(`${a.shown} ${a.history.address}`).toBe("shell > / at / /");
   });
 });
+
+/** The entries that back leads to, from the one that is shown on. */
+async function entries(a: App): Promise<string> {
+  const all: string[] = [a.router.place.href];
+  while (a.history.canGoBack) {
+    a.router.back();
+    await sleep(3);
+    await a.router.settled();
+    all.push(a.router.place.href);
+  }
+  return all.join(" ");
+}
+
+for (const late of [false, true]) {
+  const when = late ? "a history that goes a moment later" : "a history that goes at once";
+
+  describe(`a way back that isn't finished, ${when}`, () => {
+    /** At /shelves/a/books/1, from "/" and "/books". */
+    function deep(): App {
+      asked = [];
+      hold = null;
+      const a = new App(all, "/", late ? new Later("/") : null);
+      a.open();
+      a.router.push(books.to());
+      a.router.push(book.to({ shelf: "a", id: "1" }));
+      const _ = [a.shown, a.said];
+      return a;
+    }
+    const at = "/shelves/a/books/1";
+
+    it("a guard throws: the address is that of the page again", async () => {
+      const a = deep();
+      const end = a.router.beforeEach(({ way }) => {
+        if (way === "back") {
+          throw new Error("no");
+        }
+        return null;
+      });
+      a.router.back();
+      await sleep(5);
+      expect(`${a.router.place.href} ${a.history.address} ${a.router.pending}`).toBe(
+        `${at} ${at} false`,
+      );
+      end();
+      expect(await entries(a)).toBe(`${at} /books /`);
+    });
+
+    it("one goes on to where one is: so too", async () => {
+      const a = deep();
+      const end = a.router.beforeEach(
+        ({ way }) => (way === "back" ? new Promise<Place | "missing" | null>((done) => {}) : null),
+      );
+      a.router.back();
+      await sleep(5);
+      expect(`${a.history.address} ${a.router.pending}`).toBe("/books true");
+      a.router.push(book.to({ shelf: "a", id: "1" }));
+      await sleep(5);
+      expect(`${a.router.place.href} ${a.history.address} ${a.router.pending}`).toBe(
+        `${at} ${at} false`,
+      );
+      end();
+      expect(await entries(a)).toBe(`${at} /books /`);
+    });
+
+    it(
+      "one goes elsewhere while the page loads: that one comes after the page that is shown",
+      async () => {
+        const a = deep();
+        a.stage.slow = ["/books"];
+        a.router.back();
+        await sleep(5);
+        expect(`${a.shown.endsWith(at)} ${a.router.pending}`).toBe("true true");
+        a.stage.slow = [];
+        a.router.push(home.to());
+        await sleep(5);
+        await a.router.settled();
+        expect(a.router.pending).toBe(false);
+        expect(await entries(a)).toBe(`/ ${at} /books /`);
+      },
+    );
+
+    it("a guard answers with the place where one is: no entry is written over", async () => {
+      const a = deep();
+      const end = a.router.beforeEach(
+        ({ way }) => (way === "back" ? book.to({ shelf: "a", id: "1" }) : null),
+      );
+      a.router.back();
+      await sleep(5);
+      expect(`${a.router.place.href} ${a.history.address} ${a.router.pending}`).toBe(
+        `${at} ${at} false`,
+      );
+      end();
+      expect(await entries(a)).toBe(`${at} /books /`);
+    });
+
+    it("back, and at once somewhere else: one is there, after the page one was at", async () => {
+      const a = deep();
+      a.router.back();
+      a.router.push(inner.to());
+      await sleep(8);
+      expect(`${a.shown} ${a.history.address} ${a.router.pending}`).toBe(
+        "/inner at /inner /inner false",
+      );
+      expect(await entries(a)).toBe(late ? `/inner ${at} /books /` : "/inner /books /");
+    });
+
+    it("back to another entry of the same address: one is there", async () => {
+      const a = deep();
+      a.router.push(books.to());
+      a.moves.step(-2);
+      await sleep(5);
+      expect(`${a.shown} ${a.router.pending}`).toBe("shell > /books at /books false");
+      expect(await entries(a)).toBe("/books /");
+    });
+
+    it(
+      "back again while the first one loads goes two steps, and forward gives both up",
+      async () => {
+        const a = deep();
+        a.stage.slow = ["/books"];
+        a.router.back();
+        await sleep(5);
+        a.router.back();
+        await sleep(5);
+        expect(`${a.shown} ${a.history.canGoBack}`).toBe("shell > / at / false");
+        a.router.forward();
+        await sleep(5);
+        a.router.back();
+        await sleep(5);
+        expect(`${a.shown} ${a.router.pending} ${a.history.address}`).toBe(
+          "shell > / at / false /",
+        );
+      },
+    );
+
+    it("what isn't saved is asked about where one is, and a yes goes all the steps", async () => {
+      const a = deep();
+      const seen: string[] = [];
+      const end = a.router.beforeLeave(
+        () => true,
+        async () => {
+          seen.push(a.history.address);
+          return true;
+        },
+      );
+      a.history.go(-2);
+      await sleep(8);
+      await a.router.settled();
+      expect(`${seen.join()} ${a.shown} ${a.history.canGoBack}`).toBe(`${at} shell > / at / false`);
+      end();
+      a.router.forward();
+      await sleep(5);
+      a.router.forward();
+      await sleep(5);
+      // (No entry was written over on the way.)
+      expect(await entries(a)).toBe(`${at} /books /`);
+    });
+  });
+}
 
 describe("afterwards", () => {
   it("hears of each change once it is shown, with how it came about", () => {

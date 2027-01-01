@@ -9,8 +9,8 @@ import "./begun";
 import type { Context } from "./cx";
 import { child, Child, Part, type N } from "./part";
 import { part } from "./place-part";
-import type { Cursor } from "./renderer";
-import { taking } from "./sent";
+import type { Cursor } from "./cursor";
+import { taking } from "./owner";
 
 export { Link } from "./link";
 
@@ -58,9 +58,12 @@ class Half extends PageHalf {
   }
 }
 
-/** `cx`: of the component that provides it, whose app's stores the guards are given. Nothing of the browser's is touched: for tests, and a page in a page. */
-export const createRouter = (cx: Context, { pages, history }: { pages: Pages; history: History }, half: Half = new Half()): Router =>
-  new Router(new Moves(pages, history, half, cx));
+/** `cx`: of the component that provides it, whose app's stores the guards are given, and with which the router ends. Nothing of the browser's is touched: for tests, and a page in a page. */
+export const createRouter = (cx: Context, { pages, history }: { pages: Pages; history: History }, half: Half = new Half()): Router => {
+  const moves = new Moves(pages, history, half, cx);
+  cx.onUnmounted(() => moves.end());
+  return new Router(moves);
+};
 
 const setup = (cx: Context) => {
   const { props, slots, effect, provide, onUnmounted } = cx;
@@ -69,7 +72,7 @@ const setup = (cx: Context) => {
   const arrival = (half.arrival = new Arrival(history));
   half.title = () => r.title;
   // A server asked its guards before it wrote the page that is taken over now.
-  moves.taken = taking;
+  moves.taken = taking !== null;
   provide(router as any, r);
   effect(() => {
     const { title } = r;
@@ -82,10 +85,7 @@ const setup = (cx: Context) => {
     addEventListener("beforeunload", asks);
     onCleanup(() => removeEventListener("beforeunload", asks));
   });
-  onUnmounted(() => {
-    moves.end();
-    arrival.end();
-  });
+  onUnmounted(() => arrival.end());
   return () => slots.default?.() ?? child(RouterView, {});
 };
 export const RouterProvider: any = Object.assign(() => null, { setup });

@@ -6,6 +6,8 @@ import { History } from "velvet/router/page";
 export class BrowserHistory extends History {
   /** The entry that the browser is at. It keeps the number: a page that is loaded anew finds its own. */
   at: number = numberOf(history.state) ?? 0;
+  /** The last one that forward leads to. */
+  private last: number = this.at;
   /** How far each entry's page was scrolled when it was left. */
   readonly scrolled: Map<number, [x: number, y: number]> = new Map();
 
@@ -13,7 +15,7 @@ export class BrowserHistory extends History {
   constructor(private readonly base: string) {
     super();
     if (numberOf(history.state) === null) history.replaceState(stateOf(0), "");
-    else this.scrolled = kept();
+    else [this.last, this.scrolled] = kept(this.at);
   }
   get address(): string {
     const { pathname, search, hash } = location;
@@ -30,8 +32,12 @@ export class BrowserHistory extends History {
   replace(address: string): void {
     history.replaceState(stateOf(this.at), "", this.href(address));
   }
-  go(by: number): void {
-    history.go(by);
+  go(by: number): boolean {
+    const to = this.at + Math.trunc(by);
+    // (Before the first one is where one came from: the browser leaves.)
+    if (!(to <= this.last) || to === this.at) return false;
+    history.go(to - this.at);
+    return to >= 0;
   }
   listen(run: (address: string, by: number) => void): () => void {
     const gone = (): void => {
@@ -59,13 +65,14 @@ export class BrowserHistory extends History {
   /** For a page that is loaded anew. */
   keep(): void {
     try {
-      sessionStorage.setItem(KEPT, JSON.stringify([...this.scrolled]));
+      sessionStorage.setItem(KEPT, JSON.stringify([this.last, ...this.scrolled]));
     } catch {
-      // (No storage here: then a page that is loaded anew begins at its top.)
+      // (No storage here: then a page that is loaded anew begins at its top, and `forward()` leads nowhere.)
     }
   }
   /** What was ahead is gone: another entry has its number. */
   private forget(): void {
+    this.last = this.at;
     for (const n of this.scrolled.keys()) if (n >= this.at) this.scrolled.delete(n);
   }
   private under(path: string): string | null {
@@ -75,11 +82,13 @@ export class BrowserHistory extends History {
 }
 
 const KEY = "velvet", KEPT = "velvet scrolled";
-function kept(): Map<number, [number, number]> {
+/** What another load of this tab's page left: the last entry, and how far each was scrolled. */
+function kept(at: number): [last: number, Map<number, [number, number]>] {
   try {
-    return new Map(JSON.parse(sessionStorage.getItem(KEPT) ?? "[]"));
+    const [last, ...scrolled] = JSON.parse(sessionStorage.getItem(KEPT)!);
+    return [Math.max(last, at), new Map(scrolled)];
   } catch {
-    return new Map();
+    return [at, new Map()];
   }
 }
 const stateOf = (at: number): object => ({ ...(typeof history.state === "object" ? history.state : null), [KEY]: at });

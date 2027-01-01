@@ -1,9 +1,16 @@
-// The renderer of a page.
-
-import { setAttr } from "./place";
-import type { Renderer, Shape } from "./renderer";
+// Nodes of a page: made from what JSX says, and put into their place.
 
 const SVG = "http://www.w3.org/2000/svg";
+
+/** The part of JSX that never changes. A text is a string; `tag` is "" for several nodes without one around them. */
+export interface Shape {
+  readonly tag: string;
+  readonly fixed: Record<string, string>;
+  readonly children: (Shape | string)[];
+  /** What was made of it once, to be copied: in HTML, and inside of an `<svg>`. */
+  kept: [Node | null, Node | null];
+}
+export const shape = (tag: string, fixed: Record<string, string> = {}, children: (Shape | string)[] = []): Shape => ({ tag, fixed, children, kept: [null, null] });
 
 function built({ tag, fixed, children }: Shape, svg: boolean): Node {
   svg = tag === "svg" || svg;
@@ -13,39 +20,14 @@ function built({ tag, fixed, children }: Shape, svg: boolean): Node {
   return el;
 }
 
-export const page: Renderer<Node> = {
-  make(shape, parent) {
-    if (typeof shape === "string") return new Text(shape);
-    const kept = (shape.kept ??= [null, null]) as (Node | null)[];
-    const svg = (parent as Element).namespaceURI === SVG && (parent as Element).localName !== "foreignObject";
-    return (kept[svg ? 1 : 0] ??= built(shape, svg)).cloneNode(true);
-  },
-  first: (node) => node.firstChild,
-  next: (node) => node.nextSibling,
-  parent: (node) => node.parentNode!,
-  text(node, s) {
-    (node as Text).data = s;
-  },
-  attr: (node, name, value) => setAttr(node as HTMLElement, name, value),
-  listen: (node, name, to) => node.addEventListener(name.slice(2).toLowerCase(), to),
-  put(parent, node, before) {
-    // A node that only moves keeps its focus, its scrolling and its frames, where the browser can.
-    if (node.parentNode === parent && "moveBefore" in parent) (parent as any).moveBefore(node, before);
-    else parent.insertBefore(node, before);
-  },
-  remove(parent, node) {
-    parent.removeChild(node);
-  },
-  empty(parent) {
-    parent.textContent = "";
-  },
-  found: {
-    tag: (node) => (node instanceof Element ? node.localName : ""),
-    text: (node) => (node instanceof Text ? node.data : null),
-    mark: (node) => (node instanceof Comment ? node.data : null),
-    split(node, length) {
-      (node as Text).splitText(length);
-    },
-    differs: (found, wanted) => console.warn("hydration: the page has", found, "where the app makes", wanted),
-  },
-};
+/** New nodes for a place in `parent`: whether that is in an `<svg>` matters. */
+export function make(shape: Shape, parent: Element): Node {
+  const svg = parent.namespaceURI === SVG && parent.localName !== "foreignObject" ? 1 : 0;
+  return (shape.kept[svg] ??= built(shape, svg === 1)).cloneNode(true);
+}
+
+/** Puts `node`, new or from elsewhere in `parent`, before `before` (null: last). One that only moves keeps its focus, its scrolling and its frames, where the browser can. */
+export function put(parent: any, node: Node, before: Node | null): void {
+  if (node.parentNode === parent && parent.moveBefore) parent.moveBefore(node, before);
+  else parent.insertBefore(node, before);
+}
