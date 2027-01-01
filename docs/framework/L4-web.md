@@ -18,21 +18,25 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | File | |
 |---|---|
 | `signal.ts` | signals, computed values, effects and their turns |
+| `jsx.ts` | what the JSX of a page is written with, and its form |
 | `block.ts`, `part.ts`, `place-part.ts` | templates and their holes; what is shown |
 | `component.ts`, `props.ts`, `cx.ts` | a component's life, its props, its context |
 | `list.ts`, `order.ts` | rows by key, the fewest moves |
 | `errors.ts`, `scopes.ts` | error scopes |
-| `data.ts` | loads, and what the server's page brought or still sends |
-| `place.ts`, `handler.ts`, `portal.ts` | an element's attributes and a `model`; its handlers; content whose place is elsewhere ([L5](L5-web-inputs.md)) |
-| `renderer.ts`, `nodes.ts` | eleven functions that know nodes; the page's |
+| `data.ts` | loads and their states |
+| `place.ts`, `handler.ts` | an element's attributes; its handlers |
+| `model.ts`, `portal.ts` | an input's two ways to a value, in the script only where a tag has a `model`; content whose place is elsewhere ([L5](L5-web-inputs.md)) |
+| `sent.ts` | what the server's page brought and still sends |
+| `view.ts`, `ref.ts` | `numeric`, `trimmed` …; a component's `ref` |
+| `renderer.ts`, `nodes.ts` | ten functions that know nodes; the page's |
 
 ## What to do
 
-1. **Types that are true:** every file under `tsc --strict` against `index.d.ts`, and `any` only where the types end.
+1. **Types that are true** (there): `browser/types` compares the code with `index.d.ts`, `browser/tests` are the page's own tests, in a browser. Every new name in both.
 2. **Takeover** where the page differs from the server's: one warning that names the component, the page mended, nothing thrown.
 3. **Speed:** `scripts/budgets.sh page`. Far from the version by hand are a signal that every row reads, every tenth row and a swap.
 4. **Development builds:** a list without keys, a signal written in a render, a prop that setup took out and that changed, a link that was left out.
-5. **Sleep and wake:** `visibilitychange`, and what a page is told before it is frozen.
+5. **Sleep and wake:** they are there, by `visibilitychange`; left is what a page is told before it is frozen.
 6. **What is begun unseen** (`packages/core/src/begun.velt`, `begun.ts`) stays behind an import of its own, `velvet/web/begun`: the page's half of the router
    imports it, so an app with the router never writes it, and a page without one doesn't have its code. New there: loads that are given up are aborted.
 7. **Two starts on one page,** and an app that ends while data is on its way.

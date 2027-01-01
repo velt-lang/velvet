@@ -13,7 +13,7 @@ export async function bundle({ contents, folder, ui, outfile }) {
   await build({
     stdin: { contents, resolveDir: folder, loader: "ts" }, outfile, bundle: true, minify: !process.env.PLAIN, format: "iife", target: "es2022", charset: "utf8",
     logLevel: "warning", define: { __DEV__: "false" }, plugins: [blocks],
-    alias: { "ui/block": `${ui}/block.ts`, "ui/begun": `${ui}/begun.ts`, "ui/part": `${ui}/part.ts`, "ui/props": `${ui}/props.ts`, velvet: `${ui}/lib.ts` },
+    alias: { "ui/jsx": `${ui}/jsx.ts`, "ui/begun": `${ui}/begun.ts`, velvet: `${ui}/lib.ts`, "velvet/core": `${ui}/lib.ts`, "velvet/web/page": `${ui}/lib.ts` },
   });
   const js = readFileSync(outfile);
   return { bytes: js.length, gzip: gzipSync(js, { level: 9 }).length };

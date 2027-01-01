@@ -1,7 +1,6 @@
 // A component in the page: its setup once, its render function whenever something it read has changed.
 
-import { Context } from "./cx";
-import { late } from "./data";
+import { Context, type ErrorScope } from "./cx";
 import { ErrorPart } from "./errors";
 import { owned, Owner, owner } from "./owner";
 import { builtIn, child, Child, gone, Part, type N, type R } from "./part";
@@ -9,6 +8,7 @@ import { part, patched } from "./place-part";
 import { bound, fieldsOf, Props, propsClass, type PropsClass } from "./props";
 import { Cursor } from "./renderer";
 import { guarded } from "./scopes";
+import { late } from "./sent";
 import { build, Effect, tell, unread } from "./signal";
 
 const Scoped = builtIn(ErrorPart);
@@ -113,7 +113,7 @@ const ON = /^on[A-Z]/, DIRTY = 2;
 
 /** The component's own part of an `errorScope`: what it shows is made again by itself when it fails. */
 const Shown = Object.assign(() => null, { setup: ({ props }: Context) => () => props.render() });
-const around = (scope: { fallback?: unknown }, render: () => unknown) => {
+const around = (scope: ErrorScope, render: () => unknown) => {
   const inner = child(Shown, { render });
-  return () => child(Scoped, { fallback: scope.fallback, children: inner });
+  return () => child(Scoped, { fallback: scope.fallback, onError: scope.onError, children: inner });
 };

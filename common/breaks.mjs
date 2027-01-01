@@ -1,12 +1,13 @@
-// common: proves that the common apps can fail: makes each break of breaks.txt in a copy, and the app it names has to be red then.
-// usage: node breaks.mjs <a folder to work in>. $COMMON_NODE and $BROWSER as for page/run.mjs.
+// common: proves that the common apps can fail: makes each break of breaks.txt in a copy, and the app it names has to be red then
+// ("signals": the shared tests of the page's signals; "tests": the page's own, packages/web/browser/tests).
+// usage: node breaks.mjs <a folder to work in> [a part of the lines to try]. $COMMON_NODE and $BROWSER as for page/run.mjs.
 
 import { execFile } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 
 const common = new URL("./", import.meta.url).pathname, root = new URL("../", import.meta.url).pathname, work = `${resolve(process.argv[2])}/breaks`;
-const lines = readFileSync(`${common}breaks.txt`, "utf8").split("\n").filter((l) => l !== "" && !l.startsWith("#")).map((l) => l.split(" | "));
+const lines = readFileSync(`${common}breaks.txt`, "utf8").split("\n").filter((l) => l !== "" && !l.startsWith("#") && l.includes(process.argv[3] ?? "")).map((l) => l.split(" | "));
 const run = (args, env = {}) => new Promise((done) => {
   execFile(process.execPath, args, { env: { ...process.env, ...env }, timeout: 60000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out: out + err }));
 });
@@ -19,9 +20,12 @@ async function one([file, text, instead, app], i) {
   const tell = (word, why) => { if (word !== "ok  ") bad++; console.log(`${word} ${file}: ${text.slice(0, 70)} -> ${instead.slice(0, 40)}: ${why}`); };
   if (!was.includes(text)) return tell("STALE", "there is no such text");
   writeFileSync(at, was.replaceAll(text, instead));
-  const script = `${work}/${i}/apps.js`, steps = app === "signals" ? [[`${common}page/signals.mjs`, copy]] : [[`${common}page/build.mjs`, copy, script], [`${common}page/run.mjs`, script, app]];
+  const script = `${work}/${i}/apps.js`;
+  const steps = app === "signals" ? [[`${common}page/signals.mjs`, copy]] : app === "tests" ? [[`${copy}/tests/run.mjs`]] : [[`${common}page/build.mjs`, copy, script], [`${common}page/run.mjs`, script, app]];
   for (const [k, args] of steps.entries()) {
-    const { code, out } = await run(args, { MODES: "fresh" });
+    const { code, out } = await run(args, { MODES: "fresh", VELVET_ROOT: root });
+    // (What couldn't run at all has noticed nothing.)
+    if (k === steps.length - 1 && !/ red$/m.test(out)) return tell("BAD ", `${app} doesn't run: ${out.slice(0, 200)}`);
     if (k < steps.length - 1 ? code !== 0 : code === 0) return tell("BAD ", k < steps.length - 1 ? `doesn't build: ${out.slice(0, 200)}` : `${app} is green all the same`);
   }
   tell("ok  ", `${app} is red`);
