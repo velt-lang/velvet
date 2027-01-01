@@ -42,7 +42,7 @@ await build({
   resolveExtensions: [".velt", ".ts", ".tsx", ".js"],
   alias: { "ui/jsx": join(ui, "jsx.ts"), "ui/begun": join(ui, "begun.ts"), velvet: lib, "velvet/core": lib, "velvet/core/target": join(ui, "dev.ts"), "velvet/web": lib, "velvet/web/page": lib,
     "velvet/web/html/style": join(root, "packages/web-html/src/style.ts"), "velvet/web/router": join(ui, "routing.ts"), "velvet/router": join(router, "index.ts"),
-    "velvet/router/page": join(router, "page.ts"), "velvet/rpc": join(root, "packages/rpc/browser/lib.ts"), "velvet/core/wire": join(root, "packages/core/browser/wire.ts") },
+    "velvet/router/page": join(router, "page.ts"), "velvet/rpc": join(root, "packages/rpc/browser/lib.ts"), "velvet/use": join(root, "packages/use/browser/lib.ts"), "velvet/core/wire": join(root, "packages/core/browser/wire.ts") },
   plugins: [{
     name: "installed",
     setup(build) {

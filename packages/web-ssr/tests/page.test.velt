@@ -216,6 +216,66 @@ describe("data", () => {
     );
   });
 
+  it(
+    "options of a select that come late are chosen where they come, by the select's model",
+    async () => {
+      const Options = component<{ of: string[] }>(({ props, useData }) => {
+        const data = useData(() => props.of.join(), async () => props.of, { late: true });
+        return () => (data.value ?? []).map((o) => <option value={o}>{o}</option>);
+      });
+      const Form = component<{ one: string; several: string[] }>(({ props, signal }) => {
+        const one = signal(props.one);
+        const several = signal(props.several);
+        return () => (
+          <form>
+            <select model={one}>
+              <option value="">none</option>
+              <Options of={["a", "b", "b"]} />
+            </select>
+            <select multiple model={several}>
+              <Options of={["x", "y", "y", "z"]} />
+            </select>
+          </form>
+        );
+      });
+      const marks = (html: string): string => html
+        .split("<option")
+        .slice(1)
+        .map((o) => o.includes(" selected>") ? "1" : "0")
+        .join("");
+      const all = await parts(
+        await pageResponse((out) => Form({ one: "b", several: ["y", "z"] }, out), out("/"), SHELL),
+      );
+      expect(all.length).toBe(3);
+      // The first part has the option that is there, not chosen; each late part its own, as its select's model says: of one value the first, of several all.
+      expect([marks(all[0]), marks(all[1]), marks(all[2])]).toEqual(["0", "010", "0111"]);
+      // What waits in a late part again stands in the same select.
+      const Deep = component(({ useData }) => {
+        const data = useData("deep", async () => "k", { late: true });
+        return () => <option value={data.value ?? ""}>{data.value ?? "…"}</option>;
+      });
+      const Outer = component(({ useData }) => {
+        const data = useData("outer-options", async () => "a", { late: true });
+        return () => data.match({
+          pending: () => <option value="">…</option>,
+          ready: (v) => [<option value={v}>{v}</option>, <Deep />],
+        });
+      });
+      const One = component<{ now: string }>(({ props, signal }) => {
+        const now = signal(props.now);
+        return () => (
+          <select model={now}>
+            <Outer />
+          </select>
+        );
+      });
+      const deep = await parts(
+        await pageResponse((out) => One({ now: "k" }, out), out("/"), SHELL),
+      );
+      expect(deep.map(marks)).toEqual(["0", "00", "1"]);
+    },
+  );
+
   it("pageText waits for all of it", async () => {
     const from = new Later();
     const work = pageText((out) => Loads({ from, late: true }, out), out("/"));
@@ -444,6 +504,21 @@ describe("what a page's script is given of a load", () => {
     const html = await (await pageResponse((out) => App({}, out), out("/"), SHELL)).text();
     expect(html.includes("<main><p>no</p><p>no</p></main>")).toBe(true);
     expect(html.split("[\"gone\"]=\"no\";").length).toBe(2);
+    // Its message is told when the render of any who asked had it to show, whichever of them came first.
+    const Quiet = component(({ useData }) => {
+      const data = useData("gone", async (): Promise<string> => {
+        throw new Error("no");
+      });
+      return () => <p>{data.value ?? "nothing"}</p>;
+    });
+    for (const quietFirst of [true, false]) {
+      const Mixed = component(
+        () => () => <main>{quietFirst ? [<Quiet />, <Fails />] : [<Fails />, <Quiet />]}</main>,
+      );
+      const mixed = await (await pageResponse((out) => Mixed({}, out), out("/"), SHELL)).text();
+      expect(mixed.split("[\"gone\"]=").length).toBe(2);
+      expect(mixed.split("[\"gone\"]=\"no\";").length).toBe(2);
+    }
   });
 
   // (What such a text is when it runs: packages/core/tests/script.test.mjs, and the common apps parcel and anykey.)
@@ -455,16 +530,10 @@ describe("what a page's script is given of a load", () => {
     expect(await scriptFor<string | undefined>("k", undefined)).toBe("__ui.data[\"k\"]=void 0;");
   });
   it("leaves every name a name, and no text ends the script", async () => {
-    const all: Record<string, string> = {};
-    for (const name of ["__proto__", "n\"__proto__"]) {
-      // (Not `all[name] = …`: that is no name where `__proto__` says what an object inherits from.)
-      Object.defineProperty(all, name, {
-        value: "</script>{\"__proto__\":",
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-    }
+    // (In brackets: written onto a plain record afterwards, `__proto__` is no name and is dropped, as in JavaScript.)
+    const names = ["__proto__", "n\"__proto__"];
+    const value = "</script>{\"__proto__\":";
+    const all: Record<string, string> = { [names[0]]: value, [names[1]]: value };
     const text = "\"\\u003c/script>{\\\"__proto__\\\":\"";
     expect(await scriptFor("k\"</script>", all)).toBe(
       `__ui.data["k\\"\\u003c/script>"]={["__proto__"]:${text},"n\\"__proto__":${text}};`,
