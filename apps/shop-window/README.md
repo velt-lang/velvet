@@ -40,12 +40,9 @@ pressed once a book is chosen. A press on a row chooses it too.
 
 ## What is whose
 
-- `src/routes.velt`, `src/catalogue.velt`, `src/shelf.velt`, `src/money.velt`: the shop's, letter for letter: its addresses, what a book
-  is and who has the books, the books themselves, and how a sum is written. They are copies of the files in `apps/shop/src`, as the two
-  apps can't share files yet (each is a package with packages of its own); a test fails when one differs. A window has no server to ask,
-  so its books are the shelf, in memory.
-- `src/basket.velt`: the shop's basket as it was when this app began, a store of `velvet/core`, which needed no change for a window. It
-  is the app's, so every window of it shows the same basket.
+- `shop/core` (`apps/shop-core`): the shop's addresses, what a book is and who has the books, the books themselves, how a sum is written,
+  and the basket. A package that this app and `apps/shop` both name: nothing of it is written twice. A window has no server to ask, so
+  its books are the shelf, in memory. The basket is the app's, so every window of it shows the same one.
 - `src/shop.velt`: the table of pages and who has the books. `src/frame.velt`: what stands around every page. `src/list.velt`,
   `src/book.velt`: the two pages. `src/emptying.velt`: the question. `src/look.velt`: styles and the button. These are the window's own:
   its tags, its styles, the names of its keys.
