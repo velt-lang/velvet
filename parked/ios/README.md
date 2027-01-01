@@ -13,6 +13,7 @@ Not part of the product. The system's side of `packages/platform/native/host.h` 
 | `host/field.h` | what the system asks of a field and can't wait for |
 | `host/system.m` | what `packages/platform/native/common` wants of a system: the loop, the user's wishes, clipboard, links, the settings' folder |
 | `sound/device.m` | the sound device, as it would lie in `packages/sound/native/ios` |
+| `sound/try.sh <folder>`, `sound/try.m` | a silent trial of it behind `packages/sound`, as an app of its own |
 | `play/` | the program behind it, and a tour that goes through all of it by itself |
 | `play.sh <library> <folder>` | makes `Play.app` with clang and codesign |
 
