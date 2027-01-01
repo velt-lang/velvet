@@ -1,0 +1,249 @@
+// core: components without tags in a target that keeps what it shows (src/stays/out.velt).
+
+import { describe, expect, it } from "velt/test";
+import { flush, liveNodes, signal } from "velvet/reactive";
+import { followed } from "velvet/reactive/frame/objects";
+import { component, Define, defineInjectable, Last, Out, ref } from "../src/lib";
+import type { Hook, Moment } from "../src/lib";
+import { Element, Fragment } from "../src/stays/jsx";
+import { nodes } from "../src/stays/node";
+import { component as own } from "../src/stays/component";
+import { StaysOut } from "../src/stays/out";
+import { texts } from "./texts";
+
+class TextOut extends StaysOut {
+  constructor() {
+    super(new Last(followed));
+  }
+  get follows(): (it: any) => any {
+    return followed;
+  }
+  override seen(moment: Moment, run: Hook): void {}
+}
+
+const out = new TextOut();
+
+/** What the target's JSX makes of a component of the core. */
+function tag<P>(
+  component: (props: P, out: Out) => void,
+  props: P,
+  key: string | null = null,
+): Element {
+  return out.taken(() => component(props, out), key);
+}
+
+describe("a component without tags in a target that stays", () => {
+  it("is set up once, gets the newest props, and ends from the inside out", () => {
+    const [before, live] = [liveNodes(), nodes.live];
+    const said: string[] = [];
+    const n = signal<f64>(1.0);
+    const Inner = component<{ n: f64 }>(({ props, onCreated, onUpdated, onUnmounted }) => {
+      said.push("setup");
+      onCreated(() => said.push("created"));
+      onUpdated(() => said.push("updated"));
+      onUnmounted(() => said.push("inner ends"));
+      return (out) => out.text(`n ${props.n}`);
+    });
+    const Outer = component<{ n: f64 }>(({ props, onUnmounted }) => {
+      onUnmounted(() => said.push("outer ends"));
+      return (out) => {
+        out.text("outer");
+        Inner({ n: props.n }, out);
+      };
+    });
+    const at = texts.show(() => tag(Outer, { n: n.value }));
+    expect(texts.text(at)).toBe("(outer (n 1))");
+    n.value = 2.0;
+    flush();
+    expect(texts.text(at)).toBe("(outer (n 2))");
+    expect(said).toEqual(["setup", "created", "updated"]);
+    said.length = 0;
+    texts.end(at);
+    expect(said).toEqual(["inner ends", "outer ends"]);
+    expect([liveNodes() - before, nodes.live - live]).toEqual([0, 0]);
+  });
+
+  it(
+    "takes the target's own elements as children and from slots, the newest, also one that comes later",
+    () => {
+      const n = signal<i64>(1);
+      const Word = own<{ word: string }>(({ props }) => () => props.word);
+      const List = component<Define.Slot<"row", f64> & Define.Slot<"head"> & Define.Slot<"default">>(
+        ({ slots }) => (out) => {
+          out.child(slots.head?.() ?? "no head");
+          out.child([1.0, 2.0].map((i) => slots.row?.(i)));
+          out.child(slots.default?.());
+        },
+      );
+      const at = texts.show(() => {
+        const now = n.value;
+        return now === 1
+          ? tag(List, { slots: { row: (i: f64) => Word({ word: `row ${i}` }) }, children: "end" })
+          : tag(List, {
+            slots: { head: () => "head", row: (i: f64) => Word({ word: `line ${i}` }) },
+            children: Word({ word: "word" }),
+          });
+      });
+      expect(texts.text(at)).toBe("(no head (row 1) (row 2) end)");
+      n.value = 2;
+      flush();
+      expect(texts.text(at)).toBe("(head (line 1) (line 2) (word))");
+      texts.end(at);
+    },
+  );
+
+  it("finds what is provided around it, through the target's own components", () => {
+    const depth = defineInjectable<f64>("depth", () => 0.0);
+    const Shows = component(({ inject }) => {
+      const at = inject(depth);
+      return (out) => out.text(`depth ${at}`);
+    });
+    const Between = own(({ slots }) => () => slots.default?.());
+    const Gives = component<Define.Slot<"default">>(({ provide, inject, slots }) => {
+      provide(depth, inject(depth) + 1.0);
+      return (out) => out.child(slots.default?.());
+    });
+    const at = texts.show(
+      () => [
+        tag(Gives, { children: Between({ children: tag(Gives, { children: tag(Shows, {}) }) }) }),
+        tag(Shows, {}),
+      ],
+    );
+    expect(texts.text(at)).toBe("((((depth 2)))) (depth 0)");
+    texts.end(at);
+  });
+
+  it(
+    "shows the fallback of its error scope, tells a ref what it exposes, and keeps its key",
+    () => {
+      const heard: string[] = [];
+      const Fails = component(
+        () => (out) => {
+          throw new Error("broken");
+        },
+      );
+      const Safe = component(({ errorScope }) => {
+        errorScope({
+          fallback: (e) => `sorry: ${e.message}`,
+          onError: (e) => heard.push(e.message),
+        });
+        return (out) => Fails({}, out);
+      });
+      const Gives = component<Define.Expose<{ size: f64 }>>(({ expose }) => {
+        expose({ size: 3.0 });
+        return (out) => out.text("gives");
+      });
+      const box = ref<{ size: f64 }>();
+      let key: string | null = null;
+      const at = texts.show(() => {
+        const e = tag(Gives, { ref: box }, "k");
+        key = typeof e === "object" && e !== null ? nodes.key[e.id] : null;
+        return Fragment([tag(Safe, {}), e], null);
+      });
+      flush();
+      expect(texts.text(at)).toBe("((sorry: broken)) (gives)");
+      expect(heard).toEqual(["broken"]);
+      expect([`${box.current?.size}`, key]).toEqual(["3", "k"]);
+      texts.end(at);
+      expect(box.current).toBe(null);
+    },
+  );
+
+  it(
+    "renders again for what it follows: its signals, an object changed in place, a computed value, and hears of it by effects",
+    () => {
+      const said: string[] = [];
+      let act: () => void = () => {};
+      const Form = component(({ signal, computed, effect, watch, onUpdated }) => {
+        const n = signal(1);
+        const form = signal({ name: "Ada", tags: ["a"] });
+        const twice = computed(() => n.value * 2);
+        effect((onCleanup) => {
+          said.push(`effect ${n.value}`);
+          onCleanup(() => said.push("cleaned"));
+        });
+        watch(
+          () => form.name,
+          (now, before) => {
+            said.push(`${before} to ${now}`);
+          },
+        );
+        onUpdated(() => said.push("updated"));
+        act = () => {
+          n.value += 1;
+          form.name = "Eve";
+          form.tags.push("b");
+        };
+        return (out) => out.text(`${n.value} ${twice.value} ${form.name} ${form.tags.join("")}`);
+      });
+      const at = texts.show(() => tag(Form, {}));
+      expect(texts.text(at)).toBe("(1 2 Ada a)");
+      act();
+      flush();
+      expect(texts.text(at)).toBe("(2 4 Eve ab)");
+      expect(said).toEqual(["effect 1", "cleaned", "effect 2", "Ada to Eve", "updated"]);
+      said.length = 0;
+      texts.end(at);
+      expect(said).toEqual(["cleaned"]);
+    },
+  );
+
+  it("writes a model where its parent keeps it: a signal, and a field of an object", () => {
+    let type: (text: string) => void = () => {};
+    const Field = component<Define.Model<string>>(({ props }) => {
+      type = (text) => {
+        props.model.value = text;
+      };
+      return (out) => out.text(props.model.value);
+    });
+    const Form = component<{ whole: bool }>(({ props, signal }) => {
+      const form = signal({ name: "Ada" });
+      const name = signal("Bo");
+      return (out) => {
+        if (props.whole) {
+          Field({ model: name }, out);
+          out.text(name.value);
+        } else {
+          Field({ model: () => form.name }, out);
+          out.text(form.name);
+        }
+      };
+    });
+    for (const [whole, first] of [
+      [true, "Bo"],
+      [false, "Ada"],
+    ] as [bool, string][]) {
+      const at = texts.show(() => tag(Form, { whole }));
+      expect(texts.text(at)).toBe(`((${first}) ${first})`);
+      type("new");
+      flush();
+      expect(texts.text(at)).toBe("((new) new)");
+      texts.end(at);
+    }
+  });
+
+  it(
+    "has one store for all windows, that ends with the target and not with who asked first",
+    () => {
+      const count = defineInjectable("count", ({ signal, computed }) => {
+        const n = signal(1);
+        return { n, twice: computed(() => n.value * 2) };
+      });
+      let add: () => void = () => {};
+      const Shows = component(({ inject }) => {
+        const store = inject(count);
+        add = () => {
+          store.n.value += 1;
+        };
+        return (out) => out.text(`${store.twice.value}`);
+      });
+      const first = texts.show(() => tag(Shows, {}));
+      const second = texts.show(() => tag(Shows, {}));
+      texts.end(first);
+      add();
+      flush();
+      expect(texts.text(second)).toBe("(4)");
+      texts.end(second);
+    },
+  );
+});
