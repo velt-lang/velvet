@@ -89,7 +89,7 @@ static void try(void) {
   vsnd_start_output(m, VSND_SILENT, 0);
   double t = until(m, 1);
   step("the device takes the sound after s", t >= 0 && atomic_load(&taken) > 0, t);
-  // (A second output ends: the session stays the first one's, which the count of the first rest says.)
+  // (A second output ends while the rate is measured: the session stays the first one's.)
   vsnd_start_output(second, VSND_SILENT, 0);
   step("a second output has a device too", until(second, 1) >= 0, 0);
   vsnd_stop_output(second);
@@ -97,6 +97,7 @@ static void try(void) {
   usleep(3000000);
   const double rate = (double)(vsnd_time(m) - frames) / ((double)(vsnd_now() - from) / 1e9);
   step("frames a second, of 48000", rate > 47000 && rate < 49000, rate);
+  step("the second output is gone, and the session is still the first one's", !vsnd_heard(second) && atomic_load(&given) == 0, atomic_load(&given));
   step("heard so many s later", vsnd_latency(m) > 0 && vsnd_latency(m) < 0.5, vsnd_latency(m));
   step("the session's rate", AVAudioSession.sharedInstance.sampleRate > 0, AVAudioSession.sharedInstance.sampleRate);
 
