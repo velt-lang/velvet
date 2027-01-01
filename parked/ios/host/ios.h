@@ -39,6 +39,9 @@ int32_t host_edit(int32_t key, int32_t mods); // the VUI_EDIT_… that a key mea
 - (void)again; // the view has another size: the system says soon what the keyboard covers now, and if not it is worked out
 @end
 
-extern PhoneView *host_view; // app.m's; nil: there is none (yet)
+// --- app.m
+// A fault, in one line, for whoever looks for one: never what the user typed, nor a link. From any thread, also right before the app ends.
+void host_fault(const char *line);
+extern PhoneView *host_view; // nil: there is none (yet)
 
 #endif

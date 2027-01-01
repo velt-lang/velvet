@@ -9,13 +9,14 @@ frameworks=(-framework UIKit -framework QuartzCore -framework Metal -framework F
 cc=(xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -O2 -g -Wall -Wextra -Wno-unused-parameter)
 objects=()
 for f in "$here"/host/{copy.c,app.m,view.m,text.m,keyboard.m,keys.m} "$here"/play/{play.c,tour.m} \
-  "$gpu"/{wgpu,limits,layouts,states,passes,idle,wgsl}.c "$gpu"/none/*.c "$gpu/mac/metal.m" "$gpu/phone/handle.c"; do
+  "$gpu"/{wgpu,limits,layouts,states,passes,idle,reads,wgsl}.c "$gpu"/none/*.c "$gpu/mac/metal.m" "$gpu/phone/handle.c"; do
   o=$2/objects/$(basename "$f").o
   "${cc[@]}" -c "$f" -o "$o"
   objects+=("$o")
 done
 "${cc[@]}" "${objects[@]}" "$library" "${frameworks[@]}" -o "$app/play"
 cp "$here/play/Info.plist" "$app/Info.plist"
-plutil -lint -s "$app/Info.plist"
+cp "$here/play/PrivacyInfo.xcprivacy" "$app/PrivacyInfo.xcprivacy"
+plutil -lint -s "$app/Info.plist" "$app/PrivacyInfo.xcprivacy"
 codesign --force --sign - "$app"
 du -sh "$app"

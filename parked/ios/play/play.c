@@ -59,8 +59,10 @@ static void say(const char *form, ...) {
 }
 void play_say(const char *line) { say("%s", line); }
 
+void host_fault(const char *line);
 static void must(const void *made, const char *what) {
   if (made) return;
+  host_fault(vgpu_error());
   say("FAILED %s: %s", what, vgpu_error());
   abort();
 }
