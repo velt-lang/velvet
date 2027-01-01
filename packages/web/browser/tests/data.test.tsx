@@ -408,6 +408,7 @@ test("a field beside late data keeps what is typed, the focus and the caret when
   const Search = component(({ signal, useData }) => {
     text = signal("");
     const data = useData("late", outside.ask, { late: true });
+    useData(null, outside.ask);
     return () => <section><input model={text} /><b>{data.value ?? "waits"}</b></section>;
   });
   root.innerHTML = '<!--7--><section><input value=""><b>waits</b></section><!--/7-->';
