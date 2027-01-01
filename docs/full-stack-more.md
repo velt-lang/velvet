@@ -5,7 +5,7 @@ shelf's, [`apps/shelf`](../apps/shelf).
 
 ## 5. Before others may reach it
 
-*After this step you know what the app of step 4 holds against, and what it still needs before a stranger gets its address.*
+*After this step you know what the app of step 4 already withstands, and what it still needs before a stranger gets its address.*
 
 What it has, because the pieces have it:
 
@@ -20,8 +20,8 @@ What it has, because the pieces have it:
 What it lacks, and where the shelf shows it:
 
 - **A brake.** Nothing slows somebody who tries a thousand passwords. In the shelf it is one line where the app is made,
-  `middleware: [brakeOn("people/sign-in", BRAKE, isKnown)]`, and a file, [`brake.velt`](../apps/shelf/src/server/brake.velt): a try is counted before
-  the password is looked at, by where it comes from and by the name; a few are free, then each doubles a wait.
+  `middleware: [brakeOn("people/sign-in", BRAKE, isKnown)]`, and a file of the shelf's own, which no package has, so copy it as you did
+  `passwords.velt`: [`brake.velt`](../apps/shelf/src/server/brake.velt). A try is counted before the password is looked at, by where it comes from and by the name; a few are free, then each doubles a wait.
 - **Work.** A password costs a core for a moment: [`gate.velt`](../apps/shelf/src/server/gate.velt) compares a few at one time and tells the rest
   to come again.
 - **An end for a session** that nobody signed out of, and a number of them for each person: [`store.velt`](../apps/shelf/src/server/store.velt).
@@ -58,6 +58,7 @@ is, and a form is sent with `send` and says what is wrong in the same words as o
 
 ## 8. What comes
 
-- **A database.** What is kept is lost at each start. `src/store.velt` is the one file that changes; its test stays as it is.
+- **A database.** What is kept is lost at each start. `src/store.velt` is the one file that changes; the test of the answers stays as it is, and one
+  that makes a `new Store()` needs an empty database each time.
 - **Passwords from Velt's std,** `hashPassword` and `verifyPassword` of `velt/crypto`: `passwords.velt` goes, one import changes.
 - **A page to join,** so that nobody's password stands in `BOOKS_PEOPLE`.
