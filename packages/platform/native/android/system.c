@@ -24,11 +24,11 @@ int vui_system_load(JNIEnv *e) {
          (copy = (*e)->GetStaticMethodID(e, asks, "copy", "(Ljava/lang/String;)V")) &&
          (paste = (*e)->GetStaticMethodID(e, asks, "paste", "()Ljava/lang/String;"));
 }
-// Java threw something: it goes into the log, and what was asked has no answer.
+// Java threw something: what was asked has no answer. Its own words go into no log, as an address or a text of the user's can be in them.
 static int threw(JNIEnv *e) {
   if (!(*e)->ExceptionCheck(e)) return 0;
-  (*e)->ExceptionDescribe(e);
   (*e)->ExceptionClear(e);
+  vui_host_fault("velvet: Java refused what was asked of it");
   return 1;
 }
 void vui_system_begin(JNIEnv *e) {

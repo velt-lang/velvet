@@ -1,7 +1,6 @@
 // velvet/platform (internal), Android: what our C asks of the system (system.c). On the first thread, but for `folder`.
 package velvet.host;
 
-import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -34,7 +33,7 @@ final class Asks {
     try {
       app.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
       return true;
-    } catch (ActivityNotFoundException | SecurityException e) {
+    } catch (RuntimeException e) { // (nobody opens it, or it may not go out; what Java says of it has the address in it)
       return false;
     }
   }
