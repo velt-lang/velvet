@@ -1,7 +1,23 @@
 // rpc (internal): `ask`, the way of a call to its function: right here, or over the network.
 
 import { readTrusted, write } from "velvet/core/wire";
+import type { CookieKeeper } from "./connect";
 import { HERE } from "./here";
+import { jarAfter } from "./jar";
+import { carry, read } from "./network";
+import type { Address } from "./network";
+
+/** What `connectTo` has said, and the cookies since. */
+class Server {
+  address: Address | null = null;
+  jar: string = "";
+  keeper: CookieKeeper | null = null;
+  /** This program is a server itself. It has many people's calls, and one jar would hand the session of one to the next: it has none. */
+  serves: bool = false;
+}
+
+/** One for a program. (Behind a lock, and read out of it first: calls may come from several threads.) */
+export const SERVER = shared(new Mutex<Server>(new Server()));
 
 /**
  * - Inside of `ServerApp.within` or of a call that is being answered: the function runs here, through all that a call from outside goes through. When the app's
@@ -13,8 +29,72 @@ import { HERE } from "./here";
  */
 export async function ask<I, O>(name: string, input: I, signal: AbortSignal | null): Promise<O> {
   const here = HERE.getStore();
-  if (here === undefined) {
-    throw new Error("stub: lane rpc");
+  const sent = write<I>(input);
+  if (here !== undefined) {
+    return readTrusted<O>(await here.call(name, sent, signal));
   }
-  return readTrusted<O>(await here.call(name, write<I>(input), signal));
+  const [address, jar] = SERVER.with(
+    (now): [Address | null, string] => [now.address, now.serves ? "" : now.jar],
+  );
+  if (address === null) {
+    throw new Error(
+      `"${name}" was called, and nothing says where its server is: connectTo({ url }) at the start of the program; or, on a server, app.within(…)`,
+    );
+  }
+  const back = await carry(address, name, sent, jar, signal, (url, init) => fetch(url, init));
+  if (back.given.length > 0) {
+    keep(address, back.given);
+  }
+  return read(() => readTrusted<O>(back.text));
+}
+
+/** Into the jar of now, if the program still asks the server that gave them. When another answer has put something into it meanwhile, once more. */
+function keep(from: Address, given: string[]): void {
+  if (SERVER.with((now): bool => now.serves)) {
+    return;
+  }
+  let [kept, left]: [bool, string[]] = [false, []];
+  while (!kept) {
+    const was = SERVER.with((now): string => now.jar);
+    const [jar, over] = jarAfter(was, given);
+    const others = SERVER.with((now): bool => {
+      if (now.address?.origin !== from.origin) {
+        return true;
+      }
+      if (now.jar === was) {
+        now.jar = jar;
+        kept = true;
+      }
+      return false;
+    });
+    if (others) {
+      return;
+    }
+    left = over;
+  }
+  if (left.length > 0) {
+    console.error(
+      `a cookie of ${from.origin} doesn't fit into what goes along with a call: ${left.join(", ")}`,
+    );
+  }
+  store();
+}
+
+/** What the jar has now goes to the keeper; and once more, when it has something else by then: of two answers at once the older one's mustn't be the last that is written. */
+function store(): void {
+  for (;;) {
+    const [jar, keeper] = SERVER.with(
+      (now): [string, CookieKeeper | null] => [now.jar, now.keeper],
+    );
+    try {
+      keeper?.write(jar === "" ? null : jar);
+    } catch (e) {
+      // (The function has run, and its answer is here: whoever called it gets it.)
+      console.error(`connectTo: the cookies couldn't be kept for the next start: ${e}`);
+      return;
+    }
+    if (SERVER.with((now): bool => now.jar === jar)) {
+      return;
+    }
+  }
 }

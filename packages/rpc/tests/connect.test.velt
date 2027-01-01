@@ -1,0 +1,143 @@
+// velvet/rpc/connect through a real socket: what goes over the line, and the cookies between two calls.
+
+import { listen } from "velt/net";
+import type { TcpListener, TcpStream } from "velt/net";
+import { describe, expect, it } from "velt/test";
+import { connectTo } from "../src/connect";
+import { lines } from "./asked";
+
+/** What the program's place for secrets was given. */
+class Kept {
+  all: string[] = [];
+}
+
+/** One request as it came: the head, an empty line and the body. */
+async function heard(line: TcpStream): Promise<string> {
+  let text = "";
+  for (;;) {
+    const cut = text.indexOf("\r\n\r\n");
+    if (cut >= 0) {
+      const said = /content-length: *(\d+)/i.exec(text);
+      if (text.length - cut - 4 >= parseInt(said?.[1] ?? "0")) {
+        return text;
+      }
+    }
+    const more = await line.readString();
+    if (more === "") {
+      return text;
+    }
+    text += more;
+  }
+}
+
+describe("connectTo", () => {
+  it("sends a call to its server, keeps its cookies, and sends them along", async () => {
+    const answers = [
+      "set-cookie: __Host-session=a.b.c; Path=/; Max-Age=60; HttpOnly; Secure\r\n",
+      "set-cookie: __Host-session=; Path=/; Max-Age=0\r\n",
+      "",
+    ];
+    const server = await listen("127.0.0.1:0");
+    const asked: string[] = [];
+    const serve = async (): Promise<void> => {
+      for (const head of answers) {
+        const line = await server.accept();
+        asked.push((await heard(line)).toLowerCase());
+        const body = '{"v":"ann"}';
+        await line.write(
+          `HTTP/1.1 200 OK\r\nx-velvet-rpc: 1\r\n${head}content-length: ${body.length}\r\nconnection: close\r\n\r\n${body}`,
+        );
+        line.close();
+      }
+    };
+    const served = serve();
+    const kept = shared(new Mutex<Kept>(new Kept()));
+    connectTo({
+      url: `http://127.0.0.1:${server.port}`,
+      version: "7",
+      cookies: {
+        read: () => "theme=dark",
+        write: (text) => {
+          kept.with((k) => {
+            k.all.push(text ?? "nothing");
+          });
+        },
+      },
+    });
+    for (let i = 0; i < 3; i++) {
+      expect(await lines.me()).toBe("ann");
+    }
+    await served;
+    server.close();
+    expect(asked[0].startsWith("post /rpc/me http/1.1\r\n")).toBe(true);
+    expect(asked[0]).toContain("\r\nx-velvet-rpc: 7\r\n");
+    expect(asked[0].endsWith("\r\n\r\n{}")).toBe(true);
+    const cookie = (text: string): string => /\r\ncookie: ([^\r]*)/.exec(text)?.[1] ?? "none";
+    expect(asked.map(cookie).join(" | ")).toBe(
+      "theme=dark | theme=dark; __host-session=a.b.c | theme=dark",
+    );
+    expect(kept.with((k): string => k.all.join(" | "))).toBe(
+      "theme=dark; __Host-session=a.b.c | theme=dark",
+    );
+    // Nobody is there any more.
+    await expect(lines.me()).rejects.toThrow("The server can't be reached");
+  });
+
+  it(
+    "keeps nothing of a server that isn't asked any more, and gives the next one nothing of it",
+    async () => {
+      const [first, second] = [await listen("127.0.0.1:0"), await listen("127.0.0.1:0")];
+      const answers = async (
+        server: TcpListener,
+        head: string,
+        before: () => void,
+      ): Promise<string> => {
+        const line = await server.accept();
+        const asked = (await heard(line)).toLowerCase();
+        before();
+        await line.write(
+          `HTTP/1.1 200 OK\r\nx-velvet-rpc: 1\r\n${head}content-length: 9\r\nconnection: close\r\n\r\n{"v":"a"}`,
+        );
+        line.close();
+        return asked;
+      };
+      connectTo({ url: `http://127.0.0.1:${first.port}` });
+      // While its answer is on the way, the program turns to the other one.
+      const one = answers(first, "set-cookie: session=of-the-first\r\n", () => {
+        connectTo({ url: `http://127.0.0.1:${second.port}` });
+      });
+      expect(await lines.me()).toBe("a");
+      await one;
+      const two = answers(second, "", () => {});
+      await lines.me();
+      expect((await two).includes("cookie")).toBe(false);
+      first.close();
+      second.close();
+    },
+  );
+
+  it("gives the answer also when the cookies can't be kept", async () => {
+    const server = await listen("127.0.0.1:0");
+    connectTo({
+      url: `http://127.0.0.1:${server.port}`,
+      cookies: {
+        read: () => null,
+        write: (_) => {
+          throw new Error("the keyring is locked");
+        },
+      },
+    });
+    const serve = async (): Promise<void> => {
+      const line = await server.accept();
+      await heard(line);
+      await line.write(
+        'HTTP/1.1 200 OK\r\nx-velvet-rpc: 1\r\nset-cookie: a=1\r\ncontent-length: 9\r\nconnection: close\r\n\r\n{"v":"a"}',
+      );
+      line.close();
+    };
+    const served = serve();
+    expect(await lines.me()).toBe("a");
+    await served;
+    server.close();
+  });
+});
