@@ -3,16 +3,17 @@
 **Goal.** An app's pages by their address, for every target from one file of routes: layouts that stay standing, links that can't be wrong, back and forward.
 Whoever comes to a page by a link, by its address or by back sees the same.
 
-**Folder:** `packages/router`, its page's half in `packages/router/browser` (TypeScript). What has tags lies in the targets' packages, and these files are yours, the rest of the packages isn't: `packages/web/src/router.velt` (`Link` and
-`RouterProvider`, written once for a page and a server), `src/history/page.velt` and `src/history/server.velt` (the one thing that differs), `src/page/router.velt`, `browser/router.ts`, and `packages/web-ssr/src/router.velt`. **Uses** `velvet/core` alone. **Check:** `scripts/quick.sh router`,
+**Folder:** `packages/router`, its page's half in `packages/router/browser` (TypeScript), and `packages/web-router`: what has tags, `Link` and `RouterProvider` for a page and a server (`src/lib.velt`), where the addresses are
+kept (`src/history`, the one thing that differs), and a provider for a page or a server alone (`src/page.velt`, `src/ssr.velt`). It is a package of its own so that a page without a router takes none of it in: `velvet/web` and `velvet/web/ssr` don't name it. Its half in a page's
+script is `packages/web/browser/router.ts`. **Uses** `velvet/core` alone. **Check:** `scripts/quick.sh router`,
 and `common/types/check.sh` for the types.
 
 ## What is there
 
 The types, with bodies that throw `stub: lane router`: `route.velt` (a path's params as types, query fields, `Place`), `pages.velt` (the table), `router.velt` (`Router`; how a change goes stands
 above it), `history.velt`, `view.velt`. What the page has as a stub is in `browser/router.ts`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
-Which import for what: `velvet/router` for routes, tables and `inject(router)`; `velvet/web/router` for a file that a page and a server share, the usual one, with a table `Pages<Html>`; `velvet/web/page/router` and
-`velvet/web/ssr/router` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. Pieces 1 and 2 are done, with 26 tests and
+Which import for what: `velvet/router` for routes, tables and `inject(router)`; `velvet/web/router` for a file that a page and a server share, the usual one, with a table `Pages<Html>`; `velvet/web/router/page` and
+`velvet/web/router/ssr` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. Pieces 1 and 2 are done, with 26 tests and
 25 breaks: `path.ts` (a route's path taken apart, an address read), `field.ts` (the query), `route.ts`, `entry.ts` and `table.ts` (which line has an address), `resolve.ts` (its `Place`), `history.ts`.
 **A `.ts` file in `src` is one source for both halves:** Velt compiles it, and `tsc` and the page's bundler read the same file. So it says `number` and `boolean`, has no `i64`, no `Out`, and nothing of Velt's own. `browser/tests.mjs` runs the package's tests on the page's half.
 Only `pages.velt` is written twice (`browser/pages.ts`), as a page's types have no `Out`. All else is a stub.
