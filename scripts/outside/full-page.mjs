@@ -96,7 +96,7 @@ async function signingIn(plain, said) {
   must(page.text.includes('action="/rpc/people/sign-in?from=%2Fsign-in" method="post"'), `the form for signing in: ${page.text}`);
   for (const [name, password] of [["ann", "a guess"], ["nobody", "a guess"]]) {
     const wrong = await plain.ask("/rpc/people/sign-in?from=%2Fsign-in", { name, password }, "/sign-in");
-    must(wrong.status === 403 && wrong.text.includes("The name or the password isn&#39;t right.") || wrong.status === 403 && wrong.text.includes("The name or the password isn't right."), `${name} with a wrong password: ${wrong.status} ${wrong.text}`);
+    must(wrong.status === 403 && /The name or the password isn(&#39;|')t right\./.test(wrong.text), `${name} with a wrong password: ${wrong.status} ${wrong.text}`);
     must(wrong.text.includes(`value="${name}"`) && !wrong.text.includes("a guess") && plain.cookies.size === 0, `the page after a wrong password has the password or a cookie: ${wrong.text}`);
   }
   const right = await plain.ask("/rpc/people/sign-in?from=%2Fsign-in", { name: "ann", password: PASSWORD }, "/sign-in");
@@ -119,9 +119,28 @@ async function signingOut(plain, said) {
   said.push("signed out, and a kept copy of the cookie opens nothing");
 }
 
-const PASSWORD = "correct-horse-battery";
+/** From step 4 on a book is its owner's: ben, signed in, sends by hand what his page doesn't offer; then ann takes her book away. */
+async function ownThings(plain, said) {
+  const ben = new Plain();
+  const entered = await ben.ask("/rpc/people/sign-in?from=%2Fsign-in", { name: "ben", password: BENS }, "/sign-in");
+  must(entered.status === 303, `ben signing in: ${entered.status}`);
+  const his = await ben.ask("/");
+  must(his.text.includes(">Emma</a> 1815, ann") && !his.text.includes('action="/rpc/books/remove'), `ben's page: ${his.text}`);
+  // (Her book, and one that isn't there: the same answer.)
+  for (const book of ["1", "99"]) {
+    const refused = await ben.ask("/rpc/books/remove", { book });
+    must(refused.status === 403, `ben taking away book ${book} by hand: ${refused.status}`);
+  }
+  const hers = await plain.ask("/");
+  must(hers.text.includes(">Emma</a>") && hers.text.includes('action="/rpc/books/remove'), `ann's page after ben tried: ${hers.text}`);
+  const taken = await plain.ask("/rpc/books/remove", { book: "1" });
+  must(taken.status === 303 && !(await plain.ask("/")).text.includes(">Emma</a>"), `ann taking her own book away: ${taken.status}`);
+  said.push("a book says whose it is; somebody else can't take it away by hand, its owner can");
+}
+
+const PASSWORD = "correct-horse-battery", BENS = "bens-own-words";
 const said = [];
-const server = spawn(program, [], { cwd: app, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, BOOKS_PEOPLE: `ann:${PASSWORD}` } });
+const server = spawn(program, [], { cwd: app, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, BOOKS_PEOPLE: `ann:${PASSWORD} ben:${BENS}` } });
 try {
   await new Promise((done, failed) => {
     createInterface({ input: server.stdout }).once("line", done);
@@ -132,6 +151,7 @@ try {
   const plain = new Plain();
   if (step >= 3) await signingIn(plain, said);
   await formByItself(plain, said);
+  if (step >= 4) await ownThings(plain, said);
   if (step >= 3) await signingOut(plain, said);
   await withBrowser(app, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
     const errors = [];
