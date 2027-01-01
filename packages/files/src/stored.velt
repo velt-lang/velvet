@@ -17,8 +17,8 @@ const NOTE: i64 = 65535;
 /** In a place for four bytes: the number is larger and stands elsewhere, as the large kind of zip file has it. */
 const ELSEWHERE: i64 = 0xffffffff;
 
-/** `from`: where its bytes begin. `why`: why they aren't read, "" when they are. */
-type Entry = { size: i64; from: i64; why: string };
+/** `head`: where what stands before its bytes begins. `why`: why they aren't read, "" when they are. */
+type Entry = { size: i64; head: i64; why: string };
 
 function number(bytes: readonly u8[], at: i64, count: i64): i64 {
   let n: i64 = 0;
@@ -39,12 +39,15 @@ function named(bytes: u8[]): string | null {
 }
 
 /**
- * All is read and looked at when it is made, and nothing of it changes after: the list, and the few bytes before each thing. So any
- * thread may ask it.
+ * The list is read when it is made, and nothing of it changes after: so any thread may ask it, and to make one costs two reads, however
+ * many things there are (an app asks for its files at each use). The few bytes before a thing are read when that thing is asked for.
  */
 export class Stored implements Files {
   readonly place: string;
   readonly #path: string;
+  readonly #read: ReadNow;
+  /** Where the list begins: all things lie before it. */
+  readonly #list: i64;
   readonly #all: Map<string, Entry> = new Map<string, Entry>();
 
   /**
@@ -52,7 +55,7 @@ export class Stored implements Files {
    * when it is no such file, a damaged one, or one of the large kind (more than 4 GB, or 65,535 things).
    */
   constructor(path: string, under: string, length: i64, read: ReadNow) {
-    [this.place, this.#path] = [`${path}, ${under}`, path];
+    [this.place, this.#path, this.#read] = [`${path}, ${under}`, path, read];
     const damaged = (what: string): Error => new Error(`files: ${path} is damaged: ${what}`);
     const large = (): Error => new Error(
       `files: ${path} is a zip file of the large kind, which isn't read`,
@@ -84,6 +87,7 @@ export class Stored implements Files {
     if (at + size > back + end) {
       throw damaged("its list doesn't lie before its end");
     }
+    this.#list = at;
     const list = read(at, size);
     let line: i64 = 0;
     for (let i: i64 = 0; i < count; i++) {
@@ -117,11 +121,7 @@ export class Stored implements Files {
           (number(list, line + 8, 2) & 1) !== 0
             ? "locked with a password"
             : number(list, line + 10, 2) !== 0 || stored !== is ? "packed smaller" : "";
-        this.#all.set(name, {
-          size: is,
-          from: why === "" ? this.#begins(name, head, is, length, read) : -1,
-          why,
-        });
+        this.#all.set(name, { size: is, head, why });
       }
       line = next;
     }
@@ -129,13 +129,13 @@ export class Stored implements Files {
 
   /**
    * Where the bytes of a thing begin, by what stands before them: its own lengths, not the list's, as what aligns a thing in the file is
-   * written there alone. Throws where that says otherwise than the list, or the bytes would lie past the file's end.
+   * written there alone. Throws where that says otherwise than the list, or the bytes would reach into the list.
    */
-  #begins(name: string, head: i64, size: i64, length: i64, read: ReadNow): i64 {
+  #begins(name: string, head: i64, size: i64): i64 {
     const wrong = (what: string): Error => new Error(
       `files: ${this.#path} is damaged where ${quoted(name)} begins: ${what}`,
     );
-    const before = read(head, BEFORE);
+    const before = this.#read(head, BEFORE);
     if ((before.length as i64) < BEFORE || number(before, 0, 4) !== BEFORE_SIGN) {
       throw wrong("nothing of a thing stands there");
     }
@@ -147,8 +147,8 @@ export class Stored implements Files {
       throw wrong("it says otherwise than the list");
     }
     const from = head + BEFORE + number(before, 26, 2) + number(before, 28, 2);
-    if (from + size > length) {
-      throw wrong("its bytes would lie past the file's end");
+    if (from + size > this.#list) {
+      throw wrong("its bytes would reach past where things lie");
     }
     return from;
   }
@@ -158,6 +158,7 @@ export class Stored implements Files {
     return this.#all.size;
   }
 
+  /** Throws when it is packed smaller or locked, or what stands before its bytes says otherwise than the list. */
   at(name: string): Piece | null {
     const n = nameOf(name);
     const entry = this.#all.get(n);
@@ -169,7 +170,12 @@ export class Stored implements Files {
         `files: ${quoted(n)} is ${entry.why} in ${this.#path}, which isn't read: it has to lie there as it is`,
       );
     }
-    return { name: n, size: entry.size, path: this.#path, from: entry.from };
+    return {
+      name: n,
+      size: entry.size,
+      path: this.#path,
+      from: this.#begins(n, entry.head, entry.size),
+    };
   }
 
   async look(name: string): Promise<Piece | null> {
