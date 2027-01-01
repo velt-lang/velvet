@@ -87,5 +87,7 @@ for p in "$@"; do
       step "core: the types' promises" types ;;
   esac
 done
+# (All packages at once: it takes two seconds, and a place that went has to leave the list in the same change.)
+step "no new any" scripts/any.pl
 echo "$([ $bad = 0 ] && echo green || echo RED): $* in $((SECONDS-begun))s"
 exit $bad

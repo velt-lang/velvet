@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# scripts/any-test.sh [file]: what any.pl refuses and what it lets be, in a small repository of its own.
+# `file`: another any.pl to look at.
+set -uo pipefail
+cd "$(dirname "$0")/.."; check=$PWD/scripts/any.pl
+[ $# = 0 ] || check=$(cd "$(dirname "$1")" && pwd)/${1##*/}
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+cd "$work" && mkdir -p scripts packages/{core,kit}/{src/deep,tests,bench} packages/web/browser/tests || exit 1
+bad=0
+L=scripts/any-places.txt
+# <name> <what the one line it prints has, '' for nothing at all> <the list> <file> <its text>
+is() {
+  printf '%s' "$3" > $L; printf '%s\n' "$5" > "$4"
+  perl "$check" . > out.log 2>&1; local got=$?
+  if { [ -z "$2" ] && [ $got = 0 ] && [ ! -s out.log ]; } || { [ -n "$2" ] && [ $got = 1 ] && [ "$(wc -l < out.log)" -eq 1 ] && grep -qF -- "$2" out.log; }; then echo "ok   $1"
+  else echo "FAIL $1: exit $got"; cat out.log; bad=1; fi
+  rm "$4"
+}
+# <name> <what --places prints> <text>
+places() {
+  printf '%s\n' "$3" > $F
+  local got; got=$(perl "$check" --places . 2>&1 | sed "s|^$F:||" | tr '\n' ';')
+  if [ "$got" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: $got"; bad=1; fi
+  rm $F
+}
+F=packages/core/src/a.velt
+is "a new one is refused, with its line" "$F: 1 \`any\`, and none is allowed (lines 2)" '' $F $'const a = 1;\nfunction f(x: any): void {}'
+is "what to do is said" 'Give the type or a type parameter' '' $F 'let x: any = 1;'
+is "one more than the list has is refused" "$F: 2 \`any\`, $L allows 1 (lines 1, 2)" "$F 1"$'\n' $F $'let x: any = 1;\nconst y = x as any;'
+is "as many as the list has are let be" '' "$F 2"$'\n' $F $'let x: any = 1;\nconst y = x as any;'
+is "with a why" '' "# The list."$'\n\n'"$F 1: a prop of an app"$'\n' $F 'let x: any = 1;'
+is "fewer have to be written down" "$F: 1 \`any\` now, $L says 2: well done, now write 1 there" "$F 2"$'\n' $F 'let x: any = 1;'
+is "a file without any leaves the list" "$F: no \`any\` left, or no such file: take its line out" "$F 2"$'\n' $F 'let x: i64 = 1;'
+is "a file that has gone leaves the list" 'packages/core/src/gone.velt: no `any` left, or no such file' $'packages/core/src/gone.velt 1\n' $F 'let x: i64 = 1;'
+is "a line that is none is told of" "$L:1: not \"<file> <number>\"" $'what is this\n' $F 'let x: i64 = 1;'
+is "a file that stands twice is told of" "$L:2: $F stands twice" "$F 1"$'\n'"$F 1"$'\n' $F 'let x: any = 1;'
+is "in a folder below, and in any package" 'packages/kit/src/deep/a.tsx: 1 `any`' '' packages/kit/src/deep/a.tsx 'const a = <p title={t as any}>any text, or not any</p>;'
+is "in the page's script" 'packages/web/browser/a.ts: 1 `any`' '' packages/web/browser/a.ts 'export const f = (x: any): void => {};'
+is "a comment and a text are let be" '' '' $F $'// x: any\nconst s = "as any" + \'any[]\' + `any ${s} any`; /* y as\nany */'
+is "code inside a text is not" "$F: 1 \`any\`" '' $F 'const s = `a ${(x as any).name} b`;'
+is "unknown is let be" '' '' $F 'function f(x: unknown, y: Map<string, unknown>): unknown[] { return []; }'
+is "a name is let be" '' '' $F $'const ok = list.any((x) => x) || this.#any || o.any; const o = { any: 1 };\nfunction any(x: i64): bool { return any(x); }'
+is "a variable of that name is let be" '' '' $F $'let any = false;\nany = f() || any;\nif (!any && (any ? 1 : 0) > 0) { return any; }'
+is "a type beside such a variable is not" "$F: 2 \`any\`, and none is allowed (lines 2, 3)" '' $F $'let any = false;\nconst x: any = any;\nconst y = any as any;'
+is "a test is let be" '' '' packages/core/tests/a.velt 'let x: any = 1;'
+is "a bench is let be" '' '' packages/core/bench/a.velt 'let x: any = 1;'
+is "the page's tests are let be" '' '' packages/web/browser/tests/a.ts 'let x: any = 1;'
+is "a file of types alone is let be" '' '' packages/web/browser/a.d.ts 'export type A = any;'
+: > $L
+places "a cast" '1: as;' 'const y = x as any;'
+places "what holds some" '1: holds;1: holds;2: holds;2: holds;3: holds;' $'let a: any[] = [], b: Map<string, any>;\nconst c = new Set<any>(), d: Record<any, i64>;\ntype S = Signal<any>;'
+places "all others are a type" '1: type;1: type;2: type;3: type;3: type;' $'function f(x: any): any {}\ntype A = i64 | any;\nconst [a, b]: [any, any] = c;'
+# --write brings the list up to date and keeps what a person wrote.
+printf '%s\n' "# The list." "$F 3: a prop of an app" "packages/core/src/gone.velt 1" > $L
+printf '%s\n' 'let x: any = 1;' > $F; printf '%s\n' 'let y = x as any as any[];' > packages/kit/src/b.velt
+perl "$check" --write . && perl "$check" . > out.log 2>&1
+if [ $? = 0 ] && [ "$(tr '\n' ';' < $L)" = "# The list.;$F 1: a prop of an app;packages/kit/src/b.velt 2;" ]; then echo "ok   the list is written anew, with each why"
+else echo "FAIL the list is written anew, with each why"; cat $L out.log; bad=1; fi
+exit $bad
