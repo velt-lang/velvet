@@ -46,7 +46,7 @@ const Home = component(({ onMounted, onUnmounted }) => {
 const Book = component<PageProps<typeof book>>(({ props, useData, inject, onMounted, onUnmounted }) => {
   const r = inject(router);
   const { id } = props.params;
-  const found = useData(`book ${id}`, () => ask(`book ${id}`));
+  const found = useData(`book-${id}`, () => ask(`book-${id}`));
   say(`book ${id}`);
   onMounted(() => say(`book ${id} mounted`));
   onUnmounted(() => say(`book ${id} gone`));
@@ -59,7 +59,7 @@ const Book = component<PageProps<typeof book>>(({ props, useData, inject, onMoun
 const Note = component(({ signal, inject }) => {
   const r = inject(router);
   const text = signal("");
-  r.beforeLeave(() => text.value !== "", async () => (await ask("leave?")) === "yes");
+  r.beforeLeave(() => text.value !== "", async () => (await ask("leave")) === "yes");
   return () => <label id="page">Note<input id="text" model={text} /></label>;
 });
 
