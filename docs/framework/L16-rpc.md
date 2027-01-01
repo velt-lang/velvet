@@ -43,6 +43,7 @@ and a window, against the same small server.
 - Lines, answers and the app are constants that all threads read. So every field of theirs is `readonly`; the table by name is filled once, in the constructor of `ServerApp`, and never after; and a line's `route` and `action` are read when
   the server starts, as `handle` does. `useForm` reads the `action` once for each form of a page, in the setup, which on a server runs for every request; never for each field.
 - `X-Forwarded-For` is written by whoever sends: only the last `proxies` names of it are ours. Without `proxies` it isn't read at all.
+- What several requests share, a count for a brake on signing in, is made with `shared(…)`: requests run on several threads.
 - An error's text is a leak: the stack, a file's path, a query. Look at the whole answer in the test, headers too.
 - `Origin: null` is somebody else's, and `https://books.example.evil.example` begins like ours. Whole origins are compared.
 - An answer that was given isn't kept anywhere between: `Cache-Control: no-store`.
