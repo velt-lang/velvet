@@ -401,6 +401,9 @@ void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, do
                                int64_t to);
 // What is typed there: a VUI_KIND_…, and VUI_FIELD_… as bits. Said before text input is turned on, and it stays until it is said anew.
 void vui_window_set_text_kind(vui_window *w, int32_t kind, int32_t flags);
+// Brings a keyboard on the screen back that the user sent away ("back", its own key): the user tapped what they type into, also where that
+// had the focus already, or went on to another field. No effect while text input is off, and where one doesn't type on the screen.
+void vui_window_ask_keyboard(vui_window *w);
 // What is covered now, as VUI_COVERED has it: top, right, bottom, left, the keyboard. For the first picture; then the events tell.
 void vui_window_covered(vui_window *w, double all[5]);
 // Whether the window would go back somewhere, as from a dialog or a second page; not at first. The system asks before the user has
@@ -504,6 +507,7 @@ void vui_test_variant(const char *name);
 void vui_test_types_on_screen(int32_t on);
 int32_t vui_test_takes_back(vui_window *w);
 int32_t vui_test_text_kind(vui_window *w);
+int32_t vui_test_asked_keyboard(vui_window *w); // 1: asked for since the last call
 // Tests: the shape the pointer would have over the content, by CSS's name.
 const char *vui_test_cursor(vui_window *w);
 // Whether the window takes a press at x, y in the content, as `vui_window_set_solid` was told.

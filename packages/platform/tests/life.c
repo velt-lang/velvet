@@ -133,6 +133,19 @@ static void by_name(void) {
   set(VUI_LIFE_TYPES, 0);
   set(VUI_LIFE_TYPES, 1);
   OK(vui_life_wants(&life) & VUI_WANTS_KEYBOARD);
+  // A tap on what has the text input already brings it back, also while it is still on its way down.
+  keys(300, 0);
+  back(VUI_TOUCH_END);
+  OK(!(vui_life_wants(&life) & VUI_WANTS_KEYBOARD));
+  set(VUI_LIFE_ASKS_KEYBOARD, 0);
+  OK(vui_life_wants(&life) & VUI_WANTS_KEYBOARD);
+  keys(0, 0.2);
+  OK(vui_life_wants(&life) & VUI_WANTS_KEYBOARD);
+  // (Without a text input it brings nothing.)
+  set(VUI_LIFE_TYPES, 0);
+  set(VUI_LIFE_ASKS_KEYBOARD, 0);
+  OK(!(vui_life_wants(&life) & VUI_WANTS_KEYBOARD));
+  set(VUI_LIFE_TYPES, 1);
   // The user sends it away by its own key. With a finger on the way "back" it goes when that is done, not when it is broken off.
   keys(300, 0);
   keys(0, 0);

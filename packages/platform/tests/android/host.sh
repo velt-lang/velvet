@@ -31,15 +31,25 @@ quiet() {
   sleep 8
   if say | sed '1,/^paused 1/d' | grep -q pictures; then echo "FAIL $1"; failed=1; else echo "ok   $1"; fi
 }
-# A camera in the glass is played where the system can, so that there is an edge. (It looks again when the display changes: hence the pixels a point.)
+# A camera in the glass is played where the system can, so that there is an edge. (Turned, it lies at the left; at the top the system
+# may keep a bar of its own, or none.)
+# (It is played so:) (It looks again when the display changes: hence the pixels a point.)
 camera=$("$adb" shell cmd overlay list | tr -d '\r' | sed -n 's/^\[.\] \(.*cutout\.emulation.*\)/\1/p' | head -1)
-[ -z "$camera" ] || "$adb" shell "cmd overlay enable --user 0 $camera; wm density 320; wm density reset"
+# (On a fresh device the overlay comes some seconds after the word: waited for until the display itself has a cutout.)
+if [ -n "$camera" ]; then
+  "$adb" shell "cmd overlay enable --user 0 $camera; wm density 320; wm density reset"
+  until=$((SECONDS + ${DEADLINE:-40}))
+  until "$adb" shell dumpsys display | tr -d '\r' | grep -qE 'DisplayCutout\{insets=Rect\([0-9, -]*[1-9]'; do
+    [ $SECONDS -lt $until ] || { echo "FAIL the played camera doesn't come"; failed=1; break; }
+    sleep 0.3
+  done
+fi
 "$adb" shell "am force-stop $app; settings put system accelerometer_rotation 0; settings put system user_rotation 0" >/dev/null
 step "begins once, with its size" 'begin.*focus 1.*size 3[0-9.]* x [78]|begin.*size 3[0-9.]* x [78].*focus 1' -- am start -n $main
 step "a finger, where it goes down and where it is lifted" 'finger 0: 1 at 1.*finger 0: 3 at 2' -- input swipe 300 600 600 1200 300
 step "turned: another size, the same app" 'size [78][0-9.]* x 3' 'begin|paused|no surface' -- settings put system user_rotation 1
 once "turned"
-[ -z "$camera" ] || if say | grep -q 'covered 0.0 0.0 0.0 [1-9]'; then echo "ok   the camera's edge turns along"; else echo "FAIL the camera's edge"; failed=1; fi
+[ -z "$camera" ] || if say | grep -Eq 'covered [0-9.]+ 0.0 0.0 [1-9]'; then echo "ok   the camera's edge turns along"; else echo "FAIL the camera's edge"; failed=1; fi
 step "turned back" 'size 3[0-9.]* x [78]' 'begin|paused' -- settings put system user_rotation 0
 once "turned back"
 step "behind: it pauses" 'focus 0.*paused 1' 'begin' -- input keyevent HOME
@@ -49,6 +59,8 @@ step "an address while it runs" 'a link of 19 bytes' 'begin' -- am start -a andr
 step "short of memory" 'short of memory' -- am send-trim-memory $app RUNNING_CRITICAL
 step "dark colours: no new activity" 'dark 1' 'begin|paused' -- cmd uimode night yes
 step "and light ones" 'dark 0' 'begin|paused' -- cmd uimode night no
+step "larger text: no new activity" 'text 1.30 times' 'begin|paused' -- settings put system font_scale 1.3
+step "and the usual" 'text 1.00 times' 'begin|paused' -- settings put system font_scale 1.0
 step "another number of pixels a point" 'size .* at 2.000' 'begin|paused' -- wm density 320
 step "as before" 'size .* at 2.750' 'begin|paused' -- wm density reset
 step "the activity made anew: the same app goes on" 'paused 1.*paused 0.*focus 1' 'begin' -- \
@@ -66,21 +78,31 @@ if "$adb" shell ime list -s | grep -q velvet.keyboard; then
   step "and then it stands" 'typed 2 bytes.*: 4 in all.*before the caret 4' -- "$(keys finish)"
   step "the delete key takes one letter" 'in place of 3 to 4: 3 in all' -- "$(keys key --ei a 67)"
   step "Return" 'edit 80' -- "$(keys key --ei a 66)"
-  # A password: the keyboard is told so and reads nothing; what it says late to the field before reaches nobody.
+  # A password: the keyboard is told so and reads nothing; what it says late to the field before reaches nobody. (What the keyboard
+  # gets for an answer is the system's own matter, which wraps the connection: that nothing is typed is what counts.)
   step "a word before the password" 'typed 2 bytes' -- "$(keys commit --es text no); $(keys hold)"
   step "a password is told to the keyboard" 'keyboard: a field, password true, learns false' -- input keyevent KEYCODE_P
-  step "what was meant for the field before goes nowhere" 'keyboard: commit false' 'typed' -- "$(keys commit --es text late --ez late true)"
-  step "nor what it composed for it" 'keyboard: compose false' 'composed' -- "$(keys compose --es text late --ez late true)"
+  step "what was meant for the field before goes nowhere" 'keyboard: commit ' 'typed [0-9]' -- "$(keys commit --es text late --ez late true)"
+  step "nor what it composed for it" 'keyboard: compose ' 'composed [0-9]' -- "$(keys compose --es text late --ez late true)"
   step "typed into the password: the keyboard reads nothing of it" 'typed 3 bytes .*: 3 in all.*before the caret 0' -- "$(keys commit --es text abc)"
   step "two of its letters back" 'typed 0 bytes in place of 1 to 3: 1 in all' -- "$(keys delete --ei a 2)"
   step "a face of two units goes whole, counted in units" 'typed 0 bytes in place of 1 to 3: 1 in all' -- "$(keys commit --es text 😀); $(keys delete --ei a 1)"
   step "and counted in code points" 'typed 0 bytes in place of 0 to 3: 0 in all' -- "$(keys commit --es text 😀); $(keys points --ei a 2)"
   step "no password any more" 'keyboard: a field, password false, learns true' -- input keyevent KEYCODE_P
   step "back takes the keyboard first" 'keyboard 0' 'back' -- input keyevent BACK
+  step "a tap on what is typed into brings it again" 'keyboard [1-9]' -- input tap 300 600
+  step "and back takes it once more" 'keyboard 0' 'back' -- input keyevent BACK
 else
   echo "     (without keyboard/: typing and the keyboard's height are not tried)"
   step "a finger away from the middle" 'finger 0: 3' -- "input keyevent KEYCODE_K; input tap 300 600"
 fi
+# A screen reader: asking for the screen's tree makes the system listen, and the app's own nodes are in it, by Android's names for them.
+dump() { "$adb" shell "uiautomator dump /sdcard/velvet-dump.xml >/dev/null 2>&1; cat /sdcard/velvet-dump.xml; rm -f /sdcard/velvet-dump.xml" | tr -d '\r'; }
+step "somebody listens: the app is asked for what is heard" 'heard 1' -- "uiautomator dump /sdcard/velvet-dump.xml; rm -f /sdcard/velvet-dump.xml"
+heard=$(dump)
+for wanted in 'text="A triangle"[^>]*class="android.widget.TextView"' 'class="android.widget.Button"[^>]*content-desc="Centre"[^>]*clickable="true"'; do
+  if echo "$heard" | grep -Eq "$wanted"; then echo "ok   a reader finds: $wanted"; else echo "FAIL a reader finds no $wanted"; failed=1; fi
+done
 step "back, when the app wants it" 'back 3, 1.00' 'paused' -- input keyevent BACK
 step "the app ends itself" 'a key: 1.*end' -- input keyevent KEYCODE_Q
 until=$((SECONDS + 20)); while "$adb" shell pidof $app >/dev/null && [ $SECONDS -lt $until ]; do sleep 0.3; done
