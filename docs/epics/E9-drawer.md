@@ -1,6 +1,6 @@
 # E9: Drawer, a panel that comes in from an edge (a plan)
 
-**Folder:** `packages/kit` (`src/drawer.velt`), on `velvet/native`'s `Dialog` and `Pull`. **Status:** a plan; nothing is built.
+**Folder:** `packages/kit` (`src/drawer.velt`), on `velvet/native`'s `Dialog` and `Pull`. **Status:** a plan, agreed by the owner with `variant`; nothing is built.
 **Stands on:** what a phone leaves free (`AppWindow.free`), `adapt` (`useWindow().narrow`, `.touch`), and `Pull`, the one class that follows a
 finger (E42, `packages/native/src/pull.velt`).
 
@@ -38,12 +38,28 @@ turned, only the popup's place and style change, nothing in it is made anew, and
 | Prop of `Root` | What | When not said |
 |---|---|---|
 | `model`, `defaultOpen`, `onOpenChange` | open or not | closed |
-| `side` | `"left"`, `"right"`, `"bottom"`: says the form firmly | `"left"` in a wide window, `"bottom"` in a narrow one |
+| `variant` | the form: `"auto"`, `"side"`, `"sheet"` (below) | `"auto"` |
+| `side` | for a panel at the side: `"left"` or `"right"` | `"left"` |
 | `stops` | for a sheet: how much of the free height it may take, each a share: `[0.5, 1.0]` is half, then all | one stop: as high as what is in it, 0.9 at most |
 | `model:stop`, `defaultStop` | which stop it is at | the first |
 | `modal` | nothing else can be used, and a shade lies over it | true |
 | `dismissible` | a press beside it, Escape, "back" and a throw downwards close it | true |
 | `onClose` | `(why)`: "escape", "outside", "back", "thrown", "closed" | |
+
+### Both forms, and the app may choose (`variant`)
+
+Decided by the owner (1 January): one component with both forms, chosen by `variant`.
+
+- **`"auto"`**, which is what one gets without saying anything: a panel at the side in a wide window, a sheet from the bottom in a narrow
+  one.
+- **`"side"`** and **`"sheet"`** hold at every width: a sheet on a computer too, a panel at the side on a phone too. On a phone the panel is
+  never wider than the window less 56 points, so that a strip of the page stays to be seen and pressed, and a swipe towards its own edge
+  closes it.
+- An app says it once for all its drawers in `ThemeProvider`'s `adapt`, like any other default of the kit; the prop on a `Drawer` wins.
+- Turning a phone, or making a window narrow, changes the form under `"auto"` alone. What is in the drawer and whether it is open stay, in
+  all three.
+- The slots and the words are the same for all three. What belongs to one form (`stops` of a sheet, the `side` of a panel) is passed over
+  in the other, without an error.
 
 An app whose own difference is larger than the form writes a plain `win.narrow ? <A /> : <B />`; there is no component with a slot for each
 system.
@@ -64,11 +80,12 @@ It is one `Pull` along the height of what is free: 0 is closed, 1 is all of it, 
 - **Covered edges:** its ground goes to the glass's lower edge, its content keeps inside of what is covered.
 - **Less motion:** it follows the finger, and is at its stop at once; opened by code it is there at once.
 
-## The panel, in a wide window
+## The panel at the side
 
-As wide as what is in it, between 280 and 400 points, 85 % of the window at most; it glides in from its side, with the shade. It doesn't
-follow a finger in the first step: in a wide window a finger opens and closes it by its buttons and by the shade. (A tablet's swipe from the
-edge is the router's gesture for "back", and the two would meet there.)
+As wide as what is in it, between 280 and 400 points, 85 % of the window at most, and on a phone the window less 56 points at most; it
+glides in from its side, with the shade. Under a finger it is one `Pull` across its own width: a swipe that begins on the panel and goes
+towards its edge takes it along and closes it. It is not opened by a swipe from the window's edge: that is the router's gesture for "back",
+and the two would meet there.
 
 ## Keys, focus, "back", a reader
 
@@ -94,13 +111,13 @@ From their documentation, not their source.
 
 | Step | What | Shows |
 |---|---|---|
-| 1 | `Drawer` as a panel at a side and as a sheet at the bottom, chosen by `narrow`, opened and closed by buttons, keys, the shade and "back"; no finger follows yet | tests on a stage and with `PhoneStage`: the form, the focus, that turning keeps what was typed |
-| 2 | The sheet follows a finger by `Pull`: the bar, stops, throwing, the shade with it, the keyboard's length | played touches with `PhoneStage`; nothing drawn twice |
+| 1 | `Drawer` as a panel at a side and as a sheet at the bottom, chosen by `variant` (under `"auto"` by `narrow`), opened and closed by buttons, keys, the shade and "back"; no finger follows yet | tests on a stage and with `PhoneStage`: the form, the focus, that turning keeps what was typed |
+| 2 | The sheet follows a finger by `Pull`: the bar, stops, throwing, the shade with it, the keyboard's length; the panel's swipe to its edge | played touches with `PhoneStage`; nothing drawn twice |
 | 3 | Scrolling that hands over to the pull, and back | a long list in a sheet |
-| 4 | The gallery's page, pictures of both forms, light and dark; measured with `apps/gallery/tools/fingers.velt` | a try on a phone |
+| 4 | The gallery's page, two pictures of each form (a wide window and a phone), light and dark; measured with `apps/gallery/tools/fingers.velt` | a try on a phone |
 
 ## Open
 
-1. The name: `Drawer` for both forms, or `Sheet` too as a second name for `side="bottom"`?
+1. (Settled: one name, `Drawer`, and `variant` for the form.)
 2. Should a `Select`'s list and a `Menu` become a sheet in a narrow window by the same way? The plan says: later, and each by itself.
 3. A panel that stays open beside the page and takes room (not modal, not over it) is a `Split`, not a drawer: agreed?
