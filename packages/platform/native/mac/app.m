@@ -40,6 +40,7 @@ double vui_now(void) { return CACurrentMediaTime(); }
 
 int32_t vui_main_modifier(void) { return 8; }
 int32_t vui_draws_title_buttons(void) { return 1; }
+int32_t vui_leads_back(void) { return 0; }
 
 @interface VuiAppDelegate : NSObject <NSApplicationDelegate>
 @end
