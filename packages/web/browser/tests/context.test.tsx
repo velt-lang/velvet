@@ -95,6 +95,14 @@ test("an onError that fails itself doesn't take the fallback away", async (root)
   same([html(root), unheard.splice(0)], ["<b>sorry</b>", ["also"]]);
 });
 
+/** What listens to the document from now on. */
+function listening(): Set<unknown> {
+  const all = new Set<unknown>(), { addEventListener: add, removeEventListener: remove } = Document.prototype;
+  document.addEventListener = (...given: Parameters<typeof add>) => { all.add(given[1]); add.apply(document, given); };
+  document.removeEventListener = (...given: Parameters<typeof remove>) => { all.delete(given[1]); remove.apply(document, given); };
+  return all;
+}
+
 /** Makes the page say it is hidden, or seen again. */
 function hidden(is: boolean): void {
   Object.defineProperty(document, "hidden", { value: is, configurable: true });
@@ -109,7 +117,7 @@ test("sleep and wake: once each time, in their order, and never after the end", 
     onWake(() => said.push("wake"));
     return () => <p />;
   });
-  const end = await shown(App, root);
+  const all = listening(), before = all.size, end = await shown(App, root);
   hidden(true);
   same(said, ["sleep 1", "sleep 2"]);
   hidden(false);
@@ -117,7 +125,7 @@ test("sleep and wake: once each time, in their order, and never after the end", 
   end();
   hidden(true);
   hidden(false);
-  same(said.length, 3);
+  same([said.length, all.size - before], [3, 0]);
 });
 
 test("an error in onSleep goes to the scope, and the others hear of it all the same", async (root) => {

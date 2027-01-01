@@ -2,15 +2,15 @@
 
 import { begun } from "./cx";
 import { onError, told } from "./scopes";
-import { owned, Owner } from "./owner";
-import { Part, removeNodes, Self, type N, type R } from "./part";
+import { owned, Owner, taking } from "./owner";
+import { Part, removeNodes, Self, type N } from "./part";
 import { part } from "./place-part";
-import { Cursor } from "./renderer";
-import { page as renderer } from "./nodes";
-import { taking } from "./sent";
+import { Cursor } from "./cursor";
 import { build, readerNow, Effect, Signal, unread } from "./signal";
 
 export class Begun extends Self {
+  /** (For apps alone: what is shown.) */
+  declare readonly __part: true;
   private own: Owner;
   private aside: Node | null = null;
   private inner: Part | null = null;
@@ -31,14 +31,14 @@ export class Begun extends Self {
     };
     this.own.onEnd(() => {});
     onError(this.own, (e) => this.fail(e));
-    if (taking) {
+    if (taking !== null) {
       // The server's elements are there: made when it is written, over them.
       this.is.value = true;
       return;
     }
     this.aside = document.createDocumentFragment();
     try {
-      this.inner = this.make(new Cursor(renderer, this.aside, null, false));
+      this.inner = this.make(new Cursor(this.aside, null, false));
     } catch (error) {
       this.fail(error);
     }
