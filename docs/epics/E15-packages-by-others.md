@@ -202,7 +202,7 @@ native: {
 ```
 
 ```ts
-// Proposed camera/needs.velt
+// Proposed camera/src/app.needs.velt
 export const needs = { permissions: { camera: "optional" } };
 ```
 
@@ -282,7 +282,7 @@ export async function tap(): Promise<u8[]> {
 }
 ```
 
-Put bytes in `src/assets/`. List them in `needs.velt` as data, e.g. `files: ["sounds/tap.wav"]`.
+Put bytes in `src/assets/`. List them in `app.needs.velt` as data, e.g. `files: ["sounds/tap.wav"]`.
 Verify the published archive includes both. Supplying omitted files needs a coming Velt.
 Resolve direct and indirect dependencies for the target. Copy only declared files. `velt pack --plan` lists origins, destinations, sizes and digests.
 Inline paths need no files.
