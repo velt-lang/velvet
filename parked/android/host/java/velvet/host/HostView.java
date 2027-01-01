@@ -1,0 +1,170 @@
+// velvet/platform (internal), Android: the view that our C draws into, and through which fingers, keys and text come.
+package velvet.host;
+
+import android.content.Context;
+import android.graphics.PixelFormat;
+import android.view.Display;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
+
+final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
+  private final VelvetActivity activity;
+  private final Edges edges;
+  private final Fingers fingers = new Fingers();
+  private final Typing typing = new Typing(this);
+  private Surface surface; // null: there is none
+  private int width, height;
+  private boolean keyboardUp;
+
+  HostView(VelvetActivity a) {
+    super(a);
+    activity = a;
+    edges = new Edges(this);
+    setFocusable(true);
+    setFocusableInTouchMode(true);
+    setDefaultFocusHighlightEnabled(false);
+    getHolder().setFormat(PixelFormat.RGBA_8888);
+    getHolder().addCallback(this);
+  }
+
+  boolean current() {
+    return Host.has(activity);
+  }
+
+  boolean hasSurface() {
+    return surface != null;
+  }
+
+  double scale() {
+    return getResources().getDisplayMetrics().density;
+  }
+
+  // The surface as it is now: its size and what covers it in one call, so that turning is one layout.
+  void again() {
+    if (surface == null || !current()) return;
+    double s = scale();
+    Host.next(Native.surface(0, surface, width / s, height / s, s, edges.top / s, edges.right / s, edges.bottom / s,
+        edges.left / s));
+  }
+
+  @Override
+  public void surfaceCreated(SurfaceHolder holder) {} // `surfaceChanged` always follows, with the size
+
+  @Override
+  public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+    surface = holder.getSurface();
+    width = w;
+    height = h;
+    edges.read(getRootWindowInsets());
+    again();
+  }
+
+  @Override
+  public void surfaceRedrawNeeded(SurfaceHolder holder) {
+    picture(System.nanoTime());
+  }
+
+  @Override
+  public void surfaceDestroyed(SurfaceHolder holder) {
+    letGo();
+  }
+
+  void letGo() {
+    if (surface == null) return;
+    surface = null;
+    if (!current()) return;
+    Host.stopFrames();
+    Host.next(Native.surface(0, null, 0, 0, 0, 0, 0, 0, 0));
+  }
+
+  void picture(long nanos) {
+    if (surface == null || !current()) return;
+    Display d = getDisplay();
+    double rate = d == null ? 60 : d.getRefreshRate();
+    Host.next(Native.picture(0, nanos / 1e9, 1 / rate));
+  }
+
+  @Override
+  public WindowInsets onApplyWindowInsets(WindowInsets all) {
+    if (edges.read(all)) again();
+    return all;
+  }
+
+  @Override
+  public boolean onTouchEvent(MotionEvent e) {
+    if (!current()) return false;
+    int n = fingers.read(e, scale());
+    if (n > 0) Host.next(Native.fingers(0, fingers.all, n));
+    if (e.getActionMasked() == MotionEvent.ACTION_UP) performClick();
+    return true;
+  }
+
+  @Override
+  public boolean performClick() { // (For those who press by other means than a finger; the app has its own.)
+    return super.performClick();
+  }
+
+  @Override
+  public boolean onKeyDown(int code, KeyEvent e) {
+    return key(code, e, e.getRepeatCount() > 0 ? 2 : 1) || super.onKeyDown(code, e);
+  }
+
+  @Override
+  public boolean onKeyUp(int code, KeyEvent e) {
+    return key(code, e, 0) || super.onKeyUp(code, e);
+  }
+
+  // What is no key of a keyboard (louder, "back") stays the system's.
+  private boolean key(int code, KeyEvent e, int action) {
+    if (!current() || e.isSystem()) return false;
+    int key = Keys.of(code), typed = action == 0 ? 0 : e.getUnicodeChar();
+    boolean text = typed >= 32 && typed != 127 && (typed & android.view.KeyCharacterMap.COMBINING_ACCENT) == 0;
+    if (key < 0 && !text) return false;
+    Host.next(Native.key(0, key, action, Keys.mods(e.getMetaState()), code, text ? new String(Character.toChars(typed)) : null));
+    return true;
+  }
+
+  // --- The keyboard on the screen.
+
+  void keyboard(boolean up, boolean textChanged) {
+    if (textChanged) typing.changed(getContext().getSystemService(InputMethodManager.class));
+    if (up == keyboardUp) return;
+    keyboardUp = up;
+    show();
+  }
+
+  // (A window without the input can't show one: asked again when it has it.)
+  void focused() {
+    if (keyboardUp) show();
+  }
+
+  private void show() {
+    InputMethodManager all = getContext().getSystemService(InputMethodManager.class);
+    if (!keyboardUp) {
+      all.hideSoftInputFromWindow(getWindowToken(), 0);
+      all.restartInput(this);
+      return;
+    }
+    requestFocus();
+    typing.fresh();
+    all.restartInput(this);
+    if (hasWindowFocus()) all.showSoftInput(this, 0);
+  }
+
+  @Override
+  public boolean onCheckIsTextEditor() {
+    return keyboardUp;
+  }
+
+  @Override
+  public InputConnection onCreateInputConnection(EditorInfo info) {
+    return keyboardUp ? typing.begin(info) : null;
+  }
+}
