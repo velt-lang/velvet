@@ -2,6 +2,7 @@
 // only what was there up to 1.1: what is asked of 1.2 and 1.3 stays empty. So wgpu hides the card (version 0.0 of the conformance test), or finds that
 // no buffer may have a byte. Here such a card says 1.1, as it is: linked with --wrap=dlsym, so that packages/gpu/native knows nothing of it. A phone needs none of it.
 #include <dlfcn.h>
+#include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
 
@@ -42,3 +43,8 @@ void *__wrap_dlsym(void *library, const char *name) {
   real = (PFN_vkGetInstanceProcAddr)f;
   return (void *)find;
 }
+
+#ifdef NO_CARD
+// An app of Velt's asks for no card by its environment (velvet/gpu), and an app on Android is given none.
+__attribute__((constructor)) static void no_card(void) { setenv("VELVET_GPU", "none", 1); }
+#endif
