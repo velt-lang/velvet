@@ -43,6 +43,7 @@ export class Issues {
 // A field that a press leaves says what is wrong with it only when that press is over. The press moves the focus before it is released, and a
 // message that came at once would move the button away from under it: the press would miss. Left by the keyboard, a field speaks at once.
 let pressing = false;
+// (What waits holds its form until the press ends, and writes to it then once more, also when the form has gone meanwhile: nobody reads that.)
 let waiting: (() => void)[] = [];
 let hearing = false;
 const over = () => {
@@ -51,21 +52,29 @@ const over = () => {
   waiting = [];
   for (const run of all) run();
 };
-/** Once for all forms of a page, at the first one. */
+type Hears = { addEventListener(name: string, heard: (event: { button?: number }) => void, first: boolean): void };
+/** Once for all forms of a page, at the first one. Never taken away: a setup's context says nothing of a form that has gone. */
 const hear = () => {
-  const page = (globalThis as { document?: { addEventListener(name: string, heard: () => void, first: boolean): void } }).document;
+  const page = (globalThis as { document?: Hears }).document;
   if (hearing || !page) return;
   hearing = true;
-  const begun = () => {
+  // (The main button alone: another one's release may go to a menu, and is never heard.)
+  const begun = (event: { button?: number }) => {
+    if (event?.button) return;
     over();
     pressing = true;
   };
   // (One task later: the click that belongs to the release has been handed out by then.)
-  const ended = () => setTimeout(over);
+  const ended = () => {
+    if (pressing) setTimeout(over);
+  };
   // A finger's tap is over as a pointer before the focus moves: the mouse's events that follow it are the press then.
   for (const name of ["pointerdown", "mousedown"]) page.addEventListener(name, begun, true);
   for (const name of ["pointerup", "mouseup", "click"]) page.addEventListener(name, ended, true);
-  page.addEventListener("pointercancel", over, true);
+  // A press whose release the page never hears (a dialog took it, another window came forward) is over with the next key, and when the window
+  // loses the focus: or a field left by the keyboard afterwards would say nothing.
+  for (const name of ["pointercancel", "keydown"]) page.addEventListener(name, over, true);
+  (globalThis as Partial<Hears>).addEventListener?.("blur", over, false);
 };
 
 const NO_FIELDS = "this form has no fields: useForm was given no `first` values";

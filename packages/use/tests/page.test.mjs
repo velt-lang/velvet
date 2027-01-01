@@ -194,11 +194,13 @@ test("a field that holds no value of its type says so, keeps the text, and nothi
 
 /** A document's stand-in, which hears as one does; `fire` is what a browser does. The form's page half finds it at the first form after it is there. */
 const heard = new Map();
-const fire = (name) => { for (const run of heard.get(name) ?? []) run(); };
+const fire = (name, event = { button: 0 }) => { for (const run of heard.get(name) ?? []) run(event); };
 const nextTask = () => new Promise((done) => setTimeout(done));
 
 test("a field that a press leaves speaks when the press is over, and one left by the keyboard at once", async () => {
   globalThis.document = { addEventListener: (name, run, first) => { assert.equal(first, true); heard.set(name, [...(heard.get(name) ?? []), run]); } };
+  // (The window's own: what an element hears of a blur doesn't come by here.)
+  globalThis.addEventListener = (name, run, first) => { assert.deepEqual([name, first], ["blur", false]); heard.set("window blur", [run]); };
   const it = taker();
   const adding = made(it);
   // By the keyboard: no press is under way.
@@ -248,7 +250,29 @@ test("a field that a press leaves speaks when the press is over, and one left by
   fire("pointerdown");
   assert.equal(adding.touched("title"), true);
   fire("pointercancel");
+  adding.reset();
+  // A press whose release is never heard ends with the next key, and when the window loses the focus: the keyboard's way stays at once.
+  for (const end of ["keydown", "window blur"]) {
+    fire("pointerdown");
+    fire(end);
+    adding.field("title").onBlur();
+    assert.equal(adding.touched("title"), true, end);
+    adding.reset();
+  }
+  // Another button than the main one is no press: its release may never come.
+  fire("pointerdown", { button: 2 });
+  fire("mousedown", { button: 2 });
+  adding.field("title").onBlur();
+  assert.equal(adding.touched("title"), true);
+  // A release with no press under way asks for nothing.
+  const timers = globalThis.setTimeout;
+  let asked = 0;
+  globalThis.setTimeout = (...all) => { asked += 1; return timers(...all); };
+  for (const name of ["pointerup", "mouseup", "click"]) fire(name);
+  globalThis.setTimeout = timers;
+  assert.equal(asked, 0);
   delete globalThis.document;
+  delete globalThis.addEventListener;
 });
 
 test("a field that somebody was at before the script came says what is wrong, and nothing else changes", () => {
