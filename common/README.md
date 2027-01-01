@@ -91,5 +91,8 @@ which a page that a server began doesn't ask again; with `*` when only the last 
 
 `node common/page/run.mjs <script> [app …]` runs them in Chromium with the browser's own events, four ways: `fresh`, in an empty page;
 `takeover`, a server wrote the page and the script makes it alive, without making one element anew; `early`, the same, but the first typing and
-ticking is done before the script is there; `answered`, as `early`, and what the outside answers next comes before the script too. A call of
+ticking is done before the script is there; `answered`, as `early`, and what the outside answers next comes before the script too. And a fifth
+for an app with a form, `plain`: **without the script.** Its steps stand in `<app>.plain`, in the same form: the browser sends the form by itself and
+the server answers with a page, which is the tree that the step names, in whatever document the browser is by then; a second `start` brings the script,
+which has to take over what stands there, what was wrong with the form too, without making one element anew. What an app says isn't looked at there. A call of
 a server function (`/rpc/…`) goes to the server's program as the browser sent it, in every one of them, and that forgets what it kept before each run.
