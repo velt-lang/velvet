@@ -10,6 +10,10 @@ type Parcel = {
   grams: bigint;
   seal: Uint8Array;
   note?: string;
+  notes: (string | undefined)[];
+  // By any name.
+  plain: Record<string, string>;
+  named: Record<string, Map<string, Set<bigint>>>;
 };
 
 const parcel = async (): Promise<Parcel> => ({
@@ -19,11 +23,14 @@ const parcel = async (): Promise<Parcel> => ({
   counts: new Map([["seen", [new Date(0), new Date(1000)]]]),
   grams: BigInt("12345678901234567890"),
   seal: new Uint8Array([1, 255]),
+  notes: [undefined, "<!--"],
+  plain: Object.fromEntries([["__proto__", "x"], ["b\"__proto__", "{\"__proto__\":"]]),
+  named: Object.fromEntries(["__proto__", "a\"__proto__"].map((name) => [name, new Map([[name, new Set([BigInt(7)])]])])),
 });
 
 /** Two of them ask for the same. */
 const Label = component<{ of: string }>(({ props, signal, useData }) => {
-  const sent = useData(() => "parcel", parcel);
+  const sent = useData(() => "__proto__", parcel);
   const open = signal(false);
   return () => (
     <section id={props.of}>
@@ -36,6 +43,9 @@ const Label = component<{ of: string }>(({ props, signal, useData }) => {
             <li>{p.tags.has("heavy") ? "heavy" : "light"} {p.tags.size}</li>
             <li>{`${p.grams + BigInt(1)}`}</li>
             <li>{p.seal[1]}</li>
+            <li>{Object.keys(p.named).map((name) => `${name} ${p.named[name].get(name)?.has(BigInt(7)) ?? "none"}`).join()}</li>
+            <li>{p.notes.map((n) => n ?? "none").join()}</li>
+            <li>{Object.keys(p.plain).map((name) => `${name}: ${p.plain[name]}`).join(", ")}</li>
             {open.value && <li>{(p.counts.get("seen") ?? []).map((at) => `${at.getTime()}`).join(" ")} {p.note ?? "no note"}</li>}
           </ul>
         ),

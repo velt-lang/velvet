@@ -19,8 +19,11 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `begun` | a page begun before it is shown, given up, failed |
 | `samekey` | a key that is worked out again and is the same: its load goes on |
 | `parcel` | a load with dates, a Set, a Map, bytes and a big number in it |
+| `anykey` | loads under keys that are names of every object, or have quotes in them |
 | `named` | the slot between the tags, given by name too |
 | `life` | an app is started, ended and started again |
+| `shared` | a signal is a signal, whoever made it: a component, its parent or the store |
+| `gone` | what a cleanup reads of a computed value whose source is gone |
 | `foreign` | text that others wrote, in every place it can stand |
 | `comments` | a component that uses itself, three deep and deeper; one comes in between two others |
 

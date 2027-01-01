@@ -78,7 +78,7 @@ test("a load that throws at once has failed", async (root) => {
 });
 
 /** What a server's scripts write. */
-interface Sent { data: Record<string, { v?: unknown; s?: unknown }>; wait?: Record<string, number>; late?: (id: number | string) => void }
+interface Sent { data: Record<string, unknown>; wait?: Record<string, number>; late?: (id: number | string) => void }
 const page = (globalThis as unknown as { __ui: Sent }).__ui;
 
 test("what the server loaded isn't asked for again, by none of those that wanted it", async (root) => {
@@ -87,7 +87,7 @@ test("what the server loaded isn't asked for again, by none of those that wanted
     const data = useData(["book", 7], outside.ask);
     return () => <i>{data.match({ ready: (v): Child => v })}</i>;
   });
-  page.data['["book",7]'] = { v: "Kindred" };
+  page.data['["book",7]'] = "Kindred";
   root.innerHTML = "<p><i>Kindred</i><i>Kindred</i></p>";
   hydrate(component(() => () => <p><One /><One /></p>), root);
   await settled();
@@ -124,7 +124,7 @@ test("a load whose answer never came asks for itself once the page is read to it
   page.late = () => {};
   root.innerHTML = "<p>pending -, pending -</p>";
   hydrate(component(() => () => <Waits keys={["a", "b"]} outside={outside} seen={[]} />), root);
-  page.data.a = { v: "A" };
+  page.data.a = "A";
   page.late("");
   await settled();
   same([root.textContent, outside.asked.length], ["ready A, pending -", 0]);
@@ -148,7 +148,7 @@ test("an answer that is asked for anew before the server's came isn't kept for l
   root.innerHTML = "<p>pending -</p>";
   hydrate(component(() => () => <Waits keys={["a"]} outside={outside} seen={seen} />), root);
   seen[0].refresh();
-  page.data.a = { v: "old" };
+  page.data.a = "old";
   page.late("");
   same([outside.asked.length, Object.keys(page.data)], [1, []]);
   through();
@@ -184,7 +184,7 @@ test("late content is taken over with all that is begun in it", async (root) => 
   const through = writing();
   hydrate(App, root);
   await settled();
-  page.data.late = { v: "here" };
+  page.data.late = "here";
   page.late("7");
   const b = root.querySelector("b");
   await settled();
@@ -192,21 +192,6 @@ test("late content is taken over with all that is begun in it", async (root) => 
   same([outside.asked.length, root.querySelectorAll("b").length, root.querySelector("b") === b, root.textContent], [0, 1, true, "herebegun"]);
   delete page.wait;
   delete page.late;
-});
-
-test("what the server loaded is for both that want it what it was there", async (root) => {
-  interface Seen { at: Date; by: Set<string>; on: Map<string, Date>; note?: string | undefined }
-  const got: Seen[] = [];
-  const One = component(({ useData }) => {
-    const data = useData("seen", (): Promise<Seen> => Promise.reject(new Error("asked")));
-    return () => <i>{data.match({ ready: (v): Child => { got.push(v); return [...v.by].join(); } })}</i>;
-  });
-  page.data.seen = { v: { at: "1970-01-01T00:00:00.005Z", by: ["a", "b"], on: [["x", "1970-01-01T00:00:00.006Z"]], note: null }, s: [["o", "at", "d", "by", ["s", 0], "on", ["m", 0, "d"], "note", ["u", 0]]] };
-  root.innerHTML = "<p><i>a,b</i><i>a,b</i></p>";
-  hydrate(component(() => () => <p><One /><One /></p>), root);
-  await settled();
-  same(html(root), "<p><i>a,b</i><i>a,b</i></p>");
-  same(got.map((v) => [v.at.getTime(), v.by.has("b"), v.on.get("x")?.getTime(), v.note === undefined]), [[5, true, 6, true], [5, true, 6, true]]);
 });
 
 for (const whole of [false, true]) test(`late content beside a load that is there, the context ${whole ? "whole" : "taken apart"}`, async (root) => {
@@ -218,7 +203,7 @@ for (const whole of [false, true]) test(`late content beside a load that is ther
   };
   const App = whole ? component((cx) => body((key, load, options) => cx.useData(key, load, options))) : component(({ useData }) => body(useData));
   root.innerHTML = "<!--7--><i>waits</i><!--/7-->";
-  page.data.there = { v: "T" };
+  page.data.there = "T";
   page.wait = { late: 1 };
   page.late = () => {
     root.querySelector("i")!.remove();
@@ -227,7 +212,7 @@ for (const whole of [false, true]) test(`late content beside a load that is ther
   const through = writing();
   hydrate(App, root);
   await settled();
-  page.data.late = { v: "L" };
+  page.data.late = "L";
   page.late("7");
   await settled();
   through();

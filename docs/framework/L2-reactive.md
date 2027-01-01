@@ -13,7 +13,8 @@ at `packages/web/browser/signal.ts` first.
 
 **One graph for both.** An effect of the frame is one more kind of node (`TURN`) in the same tables, and `flush` runs it: by its depth (`src/turns.velt`), before the
 views, and after a view around it that waits. So a window's view may read a signal of the frame, and a component of the core may stand in a window. Tests of the two
-together: `tests/turns.velt`. A signal and a computed value belong to nobody, they last as long as something holds them; an effect ends with its owner. A target
+together: `tests/turns.velt`. A signal and a computed value belong to nobody, they last as long as something holds them; an effect ends with its owner. (So a computed value that is kept
+outside its maker may be worked out after the maker is gone; and a cleanup that reads one is told of what is there by then: `common/apps/gone.tsx`.) A target
 that keeps its components apart from the effect that renders, as the page does, makes that effect in an owner of its own inside the component's: so it runs after the
 component's effects and before those of the components in it. A window's components are made in their render and stay, and an effect ends all that it made before it
 runs again: so a window's render is a `View`, which reads the frame's signals too.

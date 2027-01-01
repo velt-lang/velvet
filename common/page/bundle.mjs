@@ -4,9 +4,7 @@
 import { createRequire } from "node:module";
 import { gzipSync } from "node:zlib";
 import { readFileSync } from "node:fs";
-import { fileURLToPath, pathToFileURL } from "node:url";
-
-const wire = fileURLToPath(new URL("../../packages/core/browser/wire.ts", import.meta.url));
+import { pathToFileURL } from "node:url";
 
 /** `contents`, which imports from `folder`, with the framework's half for a page in `ui`, as the file `outfile`. Gives its size in bytes, and with gzip. */
 export async function bundle({ contents, folder, ui, outfile }) {
@@ -15,7 +13,7 @@ export async function bundle({ contents, folder, ui, outfile }) {
   await build({
     stdin: { contents, resolveDir: folder, loader: "ts" }, outfile, bundle: true, minify: !process.env.PLAIN, format: "iife", target: "es2022", charset: "utf8",
     logLevel: "warning", define: { __DEV__: "false" }, plugins: [blocks],
-    alias: { "ui/jsx": `${ui}/jsx.ts`, "ui/begun": `${ui}/begun.ts`, velvet: `${ui}/lib.ts`, "velvet/core": `${ui}/lib.ts`, "velvet/web/page": `${ui}/lib.ts`, "velvet/core/wire": wire },
+    alias: { "ui/jsx": `${ui}/jsx.ts`, "ui/begun": `${ui}/begun.ts`, velvet: `${ui}/lib.ts`, "velvet/core": `${ui}/lib.ts`, "velvet/web/page": `${ui}/lib.ts` },
   });
   const js = readFileSync(outfile);
   return { bytes: js.length, gzip: gzipSync(js, { level: 9 }).length };

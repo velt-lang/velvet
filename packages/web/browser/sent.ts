@@ -1,12 +1,10 @@
 // What the server's page brought: the values it loaded, those it still sends, and the late content that comes with them.
 
-import { taken } from "velvet/core/wire";
 import { takeover, taking } from "./owner";
 
 /** What the server's inline scripts write to. */
 interface Page {
-  /** Each as `velvet/core/wire` writes it, with its shape. */
-  data: Record<string, { v?: unknown; s?: unknown }>;
+  data: Record<string, unknown>;
   /** The keys that are still on their way. */
   wait?: Record<string, number>;
   /** Loads that failed on the server, with what may be said of it. */
@@ -33,8 +31,8 @@ function forget(key: string): void {
 /** What the server has for `key`: its value, or why it failed; null: nothing. It is there for the takeover it was sent for, and later for the first who asks. */
 export function sent(key: string): { value?: unknown; error?: Error } | null {
   const { data, failed = {} } = page;
-  const it = Object.hasOwn(failed, key) ? { error: new Error(String(failed[key])) } : Object.hasOwn(data, key) ? { value: taken(data[key]) } : null;
-  // (Two components may have asked for the same. What `taken` has made of a value it leaves as it is the second time.)
+  const it = Object.hasOwn(failed, key) ? { error: new Error(String(failed[key])) } : Object.hasOwn(data, key) ? { value: data[key] } : null;
+  // (Two components may have asked for the same.)
   if (it) {
     if (taking) taking.push(() => forget(key));
     else forget(key);

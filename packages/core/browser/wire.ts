@@ -26,12 +26,7 @@ export function readTrusted(text: string): unknown {
   if (typeof all !== "object" || all === null || Array.isArray(all)) {
     throw new WireError("", "this is no answer of the app's server");
   }
-  return taken(all);
-}
-
-/** The value in what `writeShaped` wrote, which is JSON no more: what stands in a page's script. It is changed where it is. */
-export function taken(all: { v?: unknown; s?: unknown }): unknown {
-  return all.s === undefined ? all.v : made(1, all.v, all.s as Shape[]);
+  return all.s === undefined ? all.v : made(1, all.v, all.s);
 }
 
 function fits(shape: Shape, value: unknown): boolean {
