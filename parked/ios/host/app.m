@@ -18,7 +18,7 @@ static void perform(void *info) {
 }
 
 // (stderr is read only by who starts the app by cable; the system's log is there for everybody, so nothing of the user's is in a line.)
-void host_fault(const char *line) {
+void vui_host_fault(const char *line) {
   fprintf(stderr, "%s\n", line);
   os_log_error(OS_LOG_DEFAULT, "%{public}s", line);
 }
