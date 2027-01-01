@@ -75,6 +75,7 @@ for p in "$@"; do
       step "native: the program of the common apps" program native native/main.velt native &&
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
     use) step "use: a page's form" use_page ;;
+    native-router) step "native-router: the two halves of its page" node --test --test-reporter=dot packages/native-router/tests/halves.test.mjs ;;
     rpc)
       step "rpc: a page's calls" rpc_page
       step "rpc: the types' promises" rpc_types ;;
