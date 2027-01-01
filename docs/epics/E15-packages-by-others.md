@@ -297,7 +297,8 @@ says so: a package that asks for its own files has them, or was packed wrongly.
 | In development: `velt run`, `velt dev`, `velt test` | The folder of each package stands in the record that `velt install` leaves in the app's `target/velt`, for a registry's, a repository's and a folder's alike. It is read once, when a package first asks |
 | Windows, Linux, a Mac, packed | `package-assets`, `../share/package-assets`, `../Resources/package-assets`, from the program on |
 | A page | Beside the page, in the list `assets.json`, as the app's own; each is fetched when it is read |
-| iOS and Android | The bundle's resources and the package's assets, read by the host as bytes: later |
+| Android | In the `.apk`, in `package-assets/<name>/` at its root, as they are: each is read as a part of that one file. Written and tried with made-up files; no device has seen it |
+| iOS | The bundle's resources: later |
 
 **Not by the source file's own place** (`import.meta.dirname`), though Velt has it: a program that asks for it holds a folder of the machine that built it,
 and the packer refuses such a program.
