@@ -1,0 +1,296 @@
+// native (internal): `MadeAnew`, for `velt dev`: a component whose functions still run old code after a swap is made anew, with its state.
+//
+// A swap puts new code into the functions there are. One that captures something else now can't take it: it goes on with its old code
+// until whatever made it makes it again. Of a component that is its setup, which runs only once. So here the setup runs again.
+//
+// What stays:
+// - Its signals: the setup is given those it had, by their order. Only when there are as many as before, each made for the same kind of
+//   value; else nobody can tell which is which, and all begin anew.
+// - Its elements, and the components in it with all they have. Not when its signals began anew, or when it provides something
+//   that isn't one of them: those further in would go on with the old one.
+// What ends, with the old code: its effects, its cleanups run. What it gave away and doesn't take back there, to a timer or a list of
+// the app's, nobody finds here: `velt dev` sees that old code is still in use, and starts the program again.
+
+import { NONE } from "velvet/layout";
+import { Made, onCleanup, scope, Setup, View, Watch, watched } from "velvet/reactive";
+import { outdated, swaps } from "velt/dev";
+import { cycles } from "velt/mem";
+import { typeOf } from "velt/reflect";
+import { Render } from "./component";
+import { elements } from "./element";
+import { Instance, renderer, shown } from "./render";
+import { standAround } from "./setups";
+
+/** What kind of value `v` is: `number i64`, `class  Color`. */
+function kindOf(v: any): string {
+  const t = typeOf(v);
+  return `${t.kind} ${t.repr} ${t.name}`;
+}
+
+/** What kind of signal `one` is, which was made for `first`. */
+function describe(one: any, first: any): string {
+  if (typeOf(one).kind !== "proxy") {
+    return `${kindOf(one)} of ${kindOf(first)}`;
+  }
+  // (An object signal: each field for itself.)
+  const fields = first as Record<string, any>;
+  return Object.keys(first as object)
+    .map((k) => `${k}: ${kindOf(fields[k])}`)
+    .join();
+}
+
+/** Who says whether a function runs old code. */
+export type Old = { setup: (fn: Setup) => bool; made: (fn: Made) => bool };
+
+/** One run of a component's setup, and what it made. */
+class Run implements Watch {
+  readonly instance: Instance;
+  /** What was made, and by what. */
+  readonly #functions: Made[] = [];
+  #setup: Setup | null = null;
+  readonly signals: any[] = [];
+  readonly #kinds: string[] = [];
+  /** The run before, whose signals it is given. */
+  #before: Run | null;
+  /** Who heard before this began. */
+  readonly #outer: Watch | null;
+  /** The signals of the run before were as many, and of the same kinds. */
+  #same: bool = true;
+  /** It provided what isn't one of its signals. */
+  #provides: bool = false;
+  constructor(instance: Instance, before: Run | null) {
+    this.instance = instance;
+    this.#before = before;
+    this.#outer = watched(this);
+  }
+
+  made(fn: Made): void {
+    this.#functions.push(fn);
+  }
+
+  setup(fn: Setup): void {
+    this.#setup = fn;
+  }
+
+  /** It has a function of which `old` says so. */
+  some(old: Old): bool {
+    const setup = this.#setup;
+    return (setup !== null && old.setup(setup)) || this.#functions.some((fn) => old.made(fn));
+  }
+
+  signal(one: any, first: any): any {
+    const [at, kind, before] = [this.signals.length, describe(one, first), this.#before];
+    let gives: any = one;
+    if (before !== null) {
+      this.#same = this.#same && at < before.signals.length && before.#kinds[at] === kind;
+      gives = this.#same ? before.signals[at] : one;
+    }
+    this.signals.push(gives);
+    this.#kinds.push(kind);
+    return gives;
+  }
+
+  provided(value: any): void {
+    this.#provides = this.#provides || !this.signals.some((s) => s === value);
+  }
+
+  end(render: Render | null): void {
+    const _ = watched(this.#outer);
+    if (render !== null) {
+      this.#functions.push(render);
+    }
+    const before = this.#before;
+    this.#same = this.#same && (before === null || before.signals.length === this.signals.length);
+    // (Nothing holds the old functions any more.)
+    this.#before = null;
+  }
+
+  /** The signals it was given are the right ones (or it was given none). */
+  get same(): bool {
+    return this.#same;
+  }
+
+  /** Those further in found nothing in it that is another one now. */
+  get closed(): bool {
+    return !this.#provides;
+  }
+}
+
+/** The view of the component that `id`, a component's element, is in. */
+function viewAround(id: i32): View | null {
+  let n = elements.tree.parent[id];
+  while (n !== NONE && shown.instance[n] === null) {
+    n = elements.tree.parent[n];
+  }
+  return n === NONE ? null : shown.instance[n]?.view ?? null;
+}
+
+/** Stands around every setup from when it is made until `end`. Before the first component, or it knows nothing of that. */
+export class MadeAnew {
+  /** By the component's element. */
+  readonly #all: Map<i32, Run> = new Map<i32, Run>();
+  /** Those whose setup threw, and who show nothing since: new code may be what they need. */
+  #failed: Instance[] = [];
+  /** Those whose setup runs, the innermost last; null: an app's root, which has none. */
+  readonly #running: (Run | null)[] = [];
+  /** The component that is made anew: its element, whose signals its next setup is given, and what it showed. */
+  #element: i32 = NONE;
+  #before: Run | null = null;
+  #held: View | null = null;
+  /** What `velt dev` had counted when all were last looked at. */
+  #seen: number = swaps();
+
+  constructor() {
+    standAround({
+      begin: (element) => {
+        this.#begin(element);
+      },
+      end: (render) => {
+        this.#end(render);
+      },
+      fits: (element) => this.#all.get(element)?.same ?? true,
+      shows: (element, view) => {
+        this.#shows(element, view);
+      },
+    });
+  }
+
+  end(): void {
+    standAround(null);
+    this.#all.clear();
+    this.#failed = [];
+  }
+
+  /** There may be new code: not while a component runs. All are asked before the first is made anew. */
+  swapped(): void {
+    const [now, seen] = [swaps(), this.#seen];
+    if (now === seen) {
+      return;
+    }
+    if (this.mend({ setup: (fn) => outdated(fn, seen), made: (fn) => outdated(fn, seen) })) {
+      // What the old ones held only among themselves goes too, or `velt dev` takes it for old code that is in use.
+      const _ = cycles.collect();
+    }
+    this.#seen = now;
+  }
+
+  /** Makes those anew of whose functions `old` says so. True: there were some. */
+  mend(old: Old): bool {
+    const all: Run[] = [];
+    for (const one of this.#all.values()) {
+      if (one.some(old)) {
+        all.push(one);
+      }
+    }
+    const failed = this.#failed;
+    this.#failed = [];
+    for (const one of all) {
+      this.#again(one.instance, one);
+    }
+    for (const instance of failed) {
+      this.#again(instance, null);
+    }
+    return all.length > 0 || failed.length > 0;
+  }
+
+  #again(old: Instance, before: Run | null): void {
+    const id = old.element;
+    const around = viewAround(id);
+    // (It may have ended with one that was made anew before it.)
+    if (shown.instance[id] !== old || around === null || !around.active) {
+      return;
+    }
+    around.within(() => {
+      // What it shows is held by this meanwhile, as all that the old one made ends.
+      const parking = scope();
+      const held = parking.run(() => new View(() => {}));
+      const view = old.view;
+      if (view !== null) {
+        held.takeOver(view);
+      }
+      let next = this.#instead(old, around);
+      this.#start(next, before, held, around);
+      if (next.view === null && !(this.#all.get(id)?.same ?? true)) {
+        next = this.#instead(next, around);
+        this.#start(next, null, held, around);
+      }
+      if (next.view === null && shown.instance[id] === next) {
+        renderer.bring(held, id, null);
+      }
+      parking.dispose();
+    });
+  }
+
+  /** `old` ends; what stands in its place hasn't begun yet. */
+  #instead(old: Instance, around: View): Instance {
+    const next = old.again();
+    const failed = old.scope.end();
+    old.forget();
+    if (failed !== null) {
+      around.fail(failed);
+    }
+    shown.instance[next.element] = next;
+    return next;
+  }
+
+  #start(next: Instance, before: Run | null, held: View, around: View): void {
+    [this.#element, this.#before, this.#held] = [next.element, before, held];
+    try {
+      next.start();
+    } catch (e) {
+      const also = next.scope.end();
+      around.fail(e);
+      if (also !== null) {
+        around.fail(also);
+      }
+    } finally {
+      this.#element = NONE;
+      this.#before = null;
+      this.#held = null;
+    }
+  }
+
+  #begin(element: i32): void {
+    const instance = shown.instance[element];
+    if (instance === null || elements.tree.parent[element] === NONE) {
+      this.#running.push(null);
+      return;
+    }
+    // (The first of its cleanups, so the last that runs.)
+    onCleanup(() => {
+      if (this.#all.get(element)?.instance === instance) {
+        this.#all.delete(element);
+      }
+    });
+    const one = new Run(instance, element === this.#element ? this.#before : null);
+    this.#all.set(element, one);
+    this.#running.push(one);
+  }
+
+  #end(render: Render | null): void {
+    const one = this.#running.pop() ?? null;
+    if (one === null) {
+      return;
+    }
+    one.end(render);
+    if (render === null) {
+      this.#failed.push(one.instance);
+    }
+  }
+
+  #shows(element: i32, view: View): void {
+    const held = this.#held;
+    if (held === null || element !== this.#element) {
+      return;
+    }
+    view.takeOver(held);
+    if (this.#before === null || !(this.#all.get(element)?.closed ?? false)) {
+      renderer.bring(view, element, null);
+    }
+  }
+}
+
+/** Is it `velt dev` that runs this program? */
+export function underDev(): bool {
+  return process.env.VELT_DEV_SOCKET !== undefined;
+}
