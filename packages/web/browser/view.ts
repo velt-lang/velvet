@@ -5,8 +5,14 @@ export interface Model<T> {
   peek(): T;
 }
 
-/** `get` for the input, `set` for the signal. */
-export function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B> {
+/** What says when a field is to write what was typed into its model: nothing or 0 at each key, `WHEN_LEFT` when it is left, else so many ms after the last key. */
+export interface Later {
+  wait?: number;
+}
+export const WHEN_LEFT = -1;
+
+/** A view of one that writes later writes later too. */
+function seen<A, B>(of: Model<A> & Later, get: (a: A) => B, set: (b: B, old: A) => A, wait = of.wait): Model<B> & Later {
   return {
     get value() {
       return get(of.value);
@@ -16,8 +22,18 @@ export function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) =
       of.value = set(b, of.peek());
     },
     peek: () => get(of.peek()),
+    wait,
   };
 }
+
+/** `get` for the input, `set` for the signal. */
+export const view = <A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B> => seen(of, get, set);
+
+const same = <T>(x: T): T => x;
+/** What is typed reaches the value when the field is left, or at Enter, not at each key. */
+export const whenLeft = <T>(of: Model<T>): Model<T> => seen(of, same, same, WHEN_LEFT);
+/** What is typed reaches the value `ms` after the last key, and at once when the field is left. */
+export const debounce = <T>(of: Model<T>, ms: number): Model<T> => seen(of, same, same, ms);
 
 export const trimmed = (of: Model<string>): Model<string> => view(of, (s) => s, (s) => s.trim());
 

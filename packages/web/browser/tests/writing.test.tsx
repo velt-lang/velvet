@@ -1,6 +1,6 @@
 // web: a field with a `model` while somebody writes in it: what the program may change then, and what it may not.
 
-import { Signal, view } from "velvet/core";
+import { debounce, numeric, Signal, trimmed, view, whenLeft } from "velvet/core";
 import { component } from "velvet/web/page";
 import { same, settled, shown, test } from "./kit";
 
@@ -55,5 +55,94 @@ test("a field that went by itself is no longer the program's: nothing of its mod
   gone.value = "typed into nothing";
   gone.dispatchEvent(new Event("input"));
   same(text.peek(), "Grace");
+  end();
+});
+
+/** Waits until `is` holds, and not for ever. */
+async function until(is: () => boolean, what: string): Promise<void> {
+  for (const end = Date.now() + 2000; !is();) {
+    if (Date.now() > end) throw new Error(`waited in vain: ${what}`);
+    await new Promise((done) => setTimeout(done, 2));
+  }
+}
+function keyed(input: HTMLInputElement, text: string): void {
+  input.value = text;
+  input.dispatchEvent(new Event("input"));
+}
+const left = (input: HTMLInputElement): boolean => input.dispatchEvent(new Event("change"));
+
+test("whenLeft: what is typed reaches the value when the field is left, through a view on either side of it", async (root) => {
+  const a = new Signal("Ada"), b = new Signal("Ada"), n = new Signal(1);
+  let sets = 0;
+  const counted = view(a, (s) => s, (s) => { sets++; return s; });
+  const end = await shown(component(() => () => (
+    <p>
+      <input model={whenLeft(trimmed(a))} /><input model={trimmed(whenLeft(b))} /><input model={numeric(whenLeft(n))} />
+      <input model={whenLeft(counted)} />
+    </p>
+  )), root);
+  const [one, two, three, four] = root.querySelectorAll("input");
+  keyed(one, " Grace ");
+  keyed(two, " Grace ");
+  keyed(three, "2");
+  await settled();
+  same([a.peek(), b.peek(), n.peek(), one.value], ["Ada", "Ada", 1, " Grace "]);
+  left(one);
+  left(two);
+  left(three);
+  same([a.peek(), b.peek(), n.peek()], ["Grace", "Grace", 2]);
+  // Left without a key since: nothing is written again.
+  keyed(four, "x");
+  left(four);
+  left(four);
+  same(sets, 1);
+  end();
+});
+
+test("debounce: once, some time after the last key; at once when the field is left; and when it goes", async (root) => {
+  const query = new Signal(""), there = new Signal(true);
+  let writes = 0;
+  const end = await shown(component(({ effect }) => {
+    effect(() => { query.value; writes++; });
+    return () => <p>{there.value && <input model={debounce(query, 60)} />}</p>;
+  }), root);
+  const input = root.querySelector("input")!, after = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+  // (Timers run in the order in which they are due, however late: what is asked at 40 comes before what is due at 60, and that before what is asked at 70.)
+  const second = after(40), between = after(70);
+  keyed(input, "v");
+  keyed(input, "ve");
+  same([query.peek(), writes], ["", 1]);
+  await second;
+  keyed(input, "vel");
+  await between;
+  // The time counts from the last key.
+  same([query.peek(), writes], ["", 1]);
+  await until(() => query.peek() === "vel", "the value after the last key");
+  await settled();
+  same(writes, 2);
+  keyed(input, "velt");
+  left(input);
+  same(query.peek(), "velt");
+  // What still waited when the field was left doesn't come a second time.
+  query.value = "other";
+  await after(90);
+  same(query.peek(), "other");
+  keyed(input, "last");
+  there.value = false;
+  await settled();
+  same(query.peek(), "last");
+  end();
+});
+
+test("a model that a later render gives says anew when the field writes", async (root) => {
+  const text = new Signal("a"), slow = new Signal(true);
+  const end = await shown(component(() => () => <input model={slow.value ? whenLeft(text) : text} />), root);
+  const input = root.querySelector("input")!;
+  keyed(input, "b");
+  same(text.peek(), "a");
+  slow.value = false;
+  await settled();
+  keyed(input, "c");
+  same(text.peek(), "c");
   end();
 });

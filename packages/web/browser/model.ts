@@ -3,7 +3,7 @@
 import { effect, owned, owner, Owner } from "./owner";
 import { Bound, type Model } from "./props";
 import { unread } from "./signal";
-import { decimal } from "./view";
+import { decimal, type Later } from "./view";
 
 declare const __DEV__: boolean;
 
@@ -60,14 +60,38 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     el.addEventListener(name, run, true);
     by.onEnd(() => el.removeEventListener(name, run, true));
   };
-  on(box || one || select ? "change" : "input", take);
+  // What was typed is taken at each key, or later where the model says so (view.ts): then at the latest when the field is left, or goes.
+  let wait = (of as Later).wait, waits = false, timer = 0;
+  // (A timer that is still on its way finds nothing that waits.)
+  const now = (): void => {
+    if (waits) take();
+    waits = false;
+  };
+  const typed = (): void => {
+    waits = true;
+    clearTimeout(timer);
+    if (!wait) now();
+    else if (wait > 0) timer = setTimeout(now, wait);
+  };
+  if (box || one || select) on("change", take);
+  else {
+    on("input", typed);
+    on("change", now);
+    by.onEnd(now);
+  }
   on("compositionstart", () => { composing = true; });
-  // (What was composed is what somebody wrote last: it counts, and then it is shown as the program sees it.)
-  on("compositionend", () => { composing = false; take(); put(); });
+  // (What was composed is what somebody wrote last: it counts, and then it is shown as the program sees it, unless it still waits to be taken.)
+  on("compositionend", () => { composing = false; typed(); if (!waits) put(); });
   // What is no number is forgotten when the field is left.
   on("blur", () => {
     const now = unread(() => model.value);
     if (!box && !one && typeof now === "number" && el.value !== String(now)) el.value = String(now);
   });
-  return Object.assign(model, { end: () => by.end() });
+  return Object.assign(model, {
+    end: () => by.end(),
+    give(next: Model): void {
+      wait = (next as Later).wait;
+      Bound.prototype.give.call(model, next);
+    },
+  });
 }
