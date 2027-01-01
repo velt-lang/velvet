@@ -330,17 +330,19 @@ A page draws path data itself: its half is one picture, in the colour of the tex
 
 **`scripts/outside/outlines-web/src/lib.velt`**
 ```tsx
-export const Icon = component<IconProps>(({ props }) => () => (
-  <svg
-    viewBox={`0 0 ${props.outline.box} ${props.outline.box}`}
-    width={props.size}
-    height={props.size}
-    fill="currentColor"
-    aria-hidden="true"
-  >
-    <path d={props.outline.d} />
-  </svg>
-));
+export const Icon = component<IconProps>(
+  ({ props }) => () => (
+    <svg
+      viewBox={`0 0 ${props.outline.box} ${props.outline.box}`}
+      width={props.size}
+      height={props.size}
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d={props.outline.d} />
+    </svg>
+  ),
+);
 ```
 
 A window's scene has boxes, texts and pictures, and no filled path. So the window's half makes a picture: the shared package reads the
