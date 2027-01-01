@@ -117,12 +117,14 @@ way.page = (page, program) => {
     at = next;
     return true;
   };
+  /** The program is at the right place and has another number for it: it hears that one, and nothing else. */
+  const renumbered = () => program.tell("came", at, place(), 2, had);
   const settle = () => {
     if (owed === null) return;
     if (!write(owed.to, owed.push)) return void (retry = setTimeout(settle, AGAIN));
     owed = null;
-    // (Several places that were refused are one now: the program hears its number, and nothing else.)
-    program.tell("came", at, place(), 2, had);
+    // (Several places that were refused are one now.)
+    renumbered();
   };
   /** Steps that the program asked for and that haven't come, and the wait for them. */
   let [asked, late] = [0, 0];
@@ -159,9 +161,8 @@ way.page = (page, program) => {
         owed = { to, push: !instead };
         retry = setTimeout(settle, AGAIN);
       } else if (believed !== at) {
-        // The program wrote this from where it believed it was; a step of the browser's had come between, which it hadn't heard of yet:
-        // it is told where it is, as of a new place.
-        program.tell("came", at, place(), 1, had);
+        // (The program wrote this from where it believed it was; a step of the browser's had come between, which it hadn't heard of yet.)
+        renumbered();
       }
     },
     go(by) {
