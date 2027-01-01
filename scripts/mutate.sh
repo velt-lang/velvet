@@ -102,10 +102,10 @@ one() {
   cd "$d/$dir" || return
   if [ "$is" != left ]; then
     "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test > "$d/log" 2>&1
-    is=$(verdict "$d/log" "$WORK/$pkg.known" "$WORK/$pkg.unbuilt")
+    is=$(verdict "$d/log" "$WORK/${pkg//\//.}.known" "$WORK/${pkg//\//.}.unbuilt")
     if [ "$is" = none ]; then
       "$ROOT/scripts/limit.pl" "${LIMIT:-90}" velt test > "$d/log" 2>&1
-      is=$(verdict "$d/log" "$WORK/$pkg.known" "$WORK/$pkg.unbuilt")
+      is=$(verdict "$d/log" "$WORK/${pkg//\//.}.known" "$WORK/${pkg//\//.}.unbuilt")
     fi
   fi
   [ "$is" = noticed ] || touch "$WORK/bad"
@@ -120,7 +120,7 @@ one() {
     noticed)
       echo "ok    $what is noticed$by"
       if [ -z "$test" ] || [ -n "$by" ]; then
-        by=$(noticer "$d/log" "$dir" "$WORK/$pkg.known")
+        by=$(noticer "$d/log" "$dir" "$WORK/${pkg//\//.}.known")
         [ -n "$by" ] && [ "$by" != "$test" ] && echo "LINE  $mark$file | $(bars "$from") | $(bars "$to") | $by"
       fi ;;
   esac
@@ -151,21 +151,21 @@ elsewhere() {
 for d in "$@"; do
   [ -f "$d/mutations.txt" ] || continue
   name=$(sed -n 's/^  name: "\(.*\)",/\1/p' "$d/package.velt")
-  log=$WORK/$name.log
+  flat=${name//\//.} log=$WORK/$flat.log # (a name may have a / in it)
   (cd "$d" && "$ROOT/scripts/limit.pl" "${LIMIT:-60}" velt test) > "$log" 2>&1
   if grep -q 'limit: killed' "$log" || ! grep -q '^ok ' "$log"; then
     echo "BROKEN $name: none of its tests pass before any change, or not in time" >&2; touch "$WORK/bad"; continue
   fi
   grep 'limit: left running' "$log" | sed "s#^limit:#LEFT  $name: unchanged,#" >&2 && touch "$WORK/bad"
-  failed "$log" > "$WORK/$name.known"
-  short "$log" | grep ' (build failed)$' > "$WORK/$name.unbuilt"
-  sed "s#^#KNOWN $name: fails unchanged: #" "$WORK/$name.known" "$WORK/$name.unbuilt" >&2
-  elsewhere "$d" | sed "s#.*#$d/& |#" > "$WORK/$name.elsewhere"
-  grep -v '^#' "$d/mutations.txt" | grep -vE "^[^|]*/native/($others)/|^@($others) " | grep . | leave "$WORK/$name.elsewhere" > "$WORK/$name.lines"
-  field < "$WORK/$name.lines" | sort -u | while IFS= read -r test; do
+  failed "$log" > "$WORK/$flat.known"
+  short "$log" | grep ' (build failed)$' > "$WORK/$flat.unbuilt"
+  sed "s#^#KNOWN $name: fails unchanged: #" "$WORK/$flat.known" "$WORK/$flat.unbuilt" >&2
+  elsewhere "$d" | sed "s#.*#$d/& |#" > "$WORK/$flat.elsewhere"
+  grep -v '^#' "$d/mutations.txt" | grep -vE "^[^|]*/native/($others)/|^@($others) " | grep . | leave "$WORK/$flat.elsewhere" > "$WORK/$flat.lines"
+  field < "$WORK/$flat.lines" | sort -u | while IFS= read -r test; do
     [ -e "$(passes "$test").log" ] || printf '%s\0' "$test"
   done | xargs -0 -n 1 -P "${JOBS:-3}" bash -c '[ $# = 0 ] || unbroken "$1"' _
-  sed "s#^#$name|${d%/}|#" "$WORK/$name.lines"
+  sed "s#^#$name|${d%/}|#" "$WORK/$flat.lines"
 done | cat -n | sed 's/^ *\([0-9]*\)	/\1|/' | tr '\n' '\0' | xargs -0 -n 1 -P "${JOBS:-3}" bash -c '[ $# = 0 ] || { one "$1"; drop "${1%%|*}"; }' _
 stray
 [ ! -e "$WORK/bad" ]
