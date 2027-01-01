@@ -3,6 +3,9 @@
 Components without a look, for every target. Each has its state and what the keys do; what is shown is the app's, by slots. Their files have no
 tag (`jsxImportSource` is `velvet/core`), so the same component stands in a window, in a page and in a server's HTML.
 
+Each is used in a real page with its keys, a mouse and a finger by `scripts/web/headless.mjs` (`scripts/quick.sh headless`), and its page,
+`scripts/web/headless/page.tsx`, has them all, written as below.
+
 **`velvet/kit` doesn't stand on these classes, on purpose.** Its Tabs and seven more controls stand on `velvet/native`'s own `Choice`, which goes
 by the order of the elements in the window, asks the window which of them can be used, moves the focus, and renders only the two options that
 change. `TabsList` would take over some thirty of its lines and be fed all that at every key. What keeps the two the same is one table of keys,

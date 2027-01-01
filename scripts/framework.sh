@@ -13,6 +13,7 @@ step() {
   if [ $code = 0 ]; then echo "ok   $name"; else echo "RED  $name"; bad=1; grep -vE '^(ok|running|skipped) ' <<< "$out" | head -40 | cut -c1-300 | sed 's/^/     /'; fi
 }
 page_breaks() { scripts/quick.sh tools && COMMON_NODE=$PWD/target/common/node node common/breaks.mjs target/common; }
+headless_breaks() { COMMON_NODE=$PWD/target/common/node node scripts/web/headless.mjs --breaks; }
 ours=(); for p in reactive core use router rpc session headless web-html web web-ssr web-router native-router; do [ -d "packages/$p" ] && ours+=("packages/$p"); done
 step format velt fmt "${ours[@]}" common apps/shop apps/shop-window apps/shelf --check
 step "no cast to a function type" scripts/function-casts.pl
@@ -33,7 +34,7 @@ step "the shop in a window" scripts/dev.sh test shop-window
 [ ! -d apps/shelf ] || step "the shelf, in a browser without scripts" scripts/web/shelf-walk.sh
 for what in "$@"; do
   case $what in
-    --breaks) step "the common apps can fail" page_breaks; step "the packages' tests can fail" scripts/mutate.sh packages/core packages/router packages/web-ssr ;;
+    --breaks) step "the common apps can fail" page_breaks; step "headless in a page can fail" headless_breaks; step "the packages' tests can fail" scripts/mutate.sh packages/core packages/router packages/web-ssr ;;
     --budgets) step "what it costs" scripts/budgets.sh; tail -n 40 "$log" | grep -E '^(ok|RED|LEFT)' | sed 's/^/     /' ;;
     *) echo "framework.sh: what is $what?"; exit 2 ;;
   esac
