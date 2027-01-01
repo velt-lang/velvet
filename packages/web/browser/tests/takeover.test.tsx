@@ -1,7 +1,7 @@
 // web: the page isn't what the app would write: a browser's extension or a translator has been at it, or the server knew something else. It is mended, what fits
 // is kept, one line says so, and nothing is thrown.
 
-import { type Child, type Define, hydrate } from "velvet/core";
+import { type Child, type Define, hydrate, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
 import { said } from "../cursor";
 import { html, press, same, settled, shown, test } from "./kit";
@@ -95,16 +95,24 @@ test("takeover: what was typed and opened before the script came counts, and isn
   same([root.querySelector("details")!.open, root.querySelector("textarea")!.value, root.querySelector("i")!.textContent], [true, "typed", "typed"]);
 });
 
-test("a model given to a component may be another one in the next render", async (root) => {
+test("a model may be another one in the next render, on a component and on an input", async (root) => {
   const Field = component<Define.Model<string>>(({ props }) => () => <input model={props.model} title={props.model.value} />);
+  let b!: Signal<string>;
   const Box = component(({ signal }) => {
-    const a = signal("a"), b = signal("b"), first = signal(true);
-    return () => <p><Field model={first.value ? a : b} /><button onClick={() => { first.value = false; }} /></p>;
+    const a = signal("a"), first = signal(true);
+    b = signal("b");
+    return () => <p><Field model={first.value ? a : b} /><input model={first.value ? a : () => b.value} /><button onClick={() => { first.value = false; }} /></p>;
   });
   await shown(Box, root);
+  const [one, two] = root.querySelectorAll("input"), seen = () => [one.title, one.value, two.value];
+  same(seen(), ["a", "a", "a"]);
   press(root);
   await settled();
-  same([root.querySelector("input")!.title, root.querySelector("input")!.value], ["b", "b"]);
+  same(seen(), ["b", "b", "b"]);
+  two.value = "typed";
+  two.dispatchEvent(new Event("input"));
+  await settled();
+  same([b.value, seen()], ["typed", ["typed", "typed", "typed"]]);
 });
 
 test("takeover of the page's own body leaves what follows the app", async (root) => {

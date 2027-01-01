@@ -1,15 +1,24 @@
 // The props that a component sees, and the model among them.
 
-import { placeOf, readerNow, track, type Effect, type Place, type Readers } from "./signal";
+import { placeOf, readerNow, Signal, track, type Effect, type Place, type Readers } from "./signal";
 
-/** `model={() => state.name}`, or one that is passed on, as something with a value. */
+export type Model = Place | (() => unknown);
+/** What `model` is given, `() => state.name` or a signal, as one place with a value: the same as long as its component or its input is there. */
 export class Bound implements Place {
-  constructor(public of: Place | (() => unknown)) {}
+  private of: Signal<Model>;
+  constructor(of: Model) {
+    this.of = new Signal(of);
+  }
+  /** What the next render gives in its place. */
+  give(of: Model): void {
+    this.of.value = of;
+  }
   get value(): any {
-    return typeof this.of === "function" ? this.of() : this.of.value;
+    const of = this.of.value;
+    return typeof of === "function" ? of() : of.value;
   }
   set value(v: any) {
-    const place = typeof this.of === "function" ? placeOf(this.of) : this.of;
+    const of = this.of.peek(), place = typeof of === "function" ? placeOf(of) : of;
     if (place === null) throw new Error("model: its function reads nothing that can be written");
     place.value = v;
   }
@@ -57,7 +66,6 @@ export const spread = (v: any): object => (v instanceof Props ? v.$now : v);
 export function bound(given: Record<string, unknown>, old?: Record<string, unknown>): Record<string, unknown> {
   const { model } = given as { model?: any }, was = old?.model;
   if (model === undefined) return given;
-  // (A function that is written anew in each render reads the same place, or another: asked each time.)
-  if (was instanceof Bound) was.of = model;
+  if (was instanceof Bound) was.give(model);
   return { ...given, model: was instanceof Bound ? was : new Bound(model) };
 }

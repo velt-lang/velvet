@@ -8,10 +8,11 @@
 // element]. For each hole its kind: 0 anything that JSX shows, 1 a text, 2 an attribute, 3 a handler, 4 a `model`, 5 a `style`, 6 a spread. What does the last
 // three is given to the templates that have one, by its kind, so that a page without any has nothing of them in its script:
 //
-//     template(["input", {}, [["model", 0], ["...", 1]], []], [4, 6], { 4: model, 6: attributes })
+//     template(["input", {}, [["...", 0], ["model", 1]], []], [6, 4], { 4: model, 6: attributes })
 //
 // A tag with a spread has one hole of kind 6 for all of its attributes but `key`, `model` and handlers, an object in the order of the source, so that what
-// stands later wins: `<a title="x" {...others} href={to}>` gives `{ "title": "x", ...others, "href": to }`. A `style` is of kind 5 only when its value is an
+// stands later wins: `<a title="x" {...others} href={to}>` gives `{ "title": "x", ...others, "href": to }`. It is the
+// first of the tag's holes, so that an input has its `type` and its `value` before its `model` is bound. A `style` is of kind 5 only when its value is an
 // expression; a text is a fixed attribute as any.
 
 export { block, template } from "./block";

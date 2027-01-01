@@ -185,7 +185,7 @@ export class BlockPart extends Part {
   private attr(i: number, el: N, found: boolean): void {
     const v = this.values[i], kind = this.t.kinds[i];
     if (kind === HANDLER) el.addEventListener(this.t.names[i].slice(2).toLowerCase(), (this.holes[i] = new Handler(v as any)));
-    else if (kind === MODEL) this.t.more[kind](el, v, found);
+    else if (kind === MODEL) this.holes[i] = this.t.more[kind](el, v, found);
     else {
       this.holes[i] = el;
       if (found ? kind === ATTR && wrong(el, this.t.names[i], v) : v != null && v !== false) this.set(i, v, undefined);
@@ -209,7 +209,8 @@ export class BlockPart extends Part {
       const kind = kinds[i];
       if (kind <= TEXT) this.holes[i] = patched(this.holes[i], v);
       else if (kind === HANDLER) this.holes[i].f = v;
-      else if (kind !== MODEL) this.set(i, v, old[i]);
+      else if (kind === MODEL) this.holes[i].give(v);
+      else this.set(i, v, old[i]);
     }
     return true;
   }
