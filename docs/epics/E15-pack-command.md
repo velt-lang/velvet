@@ -27,6 +27,20 @@ app. It uses
 Velt's library and `velvet/app`'s own modules alone, no other package:
 a tool's own dependencies don't come along with a package.
 
+**Until the packages say their notices themselves** the program that is
+started is `packages/app/tools/velvet-pack.velt`, beside the package's
+other small programs, with `tools/repository-notices.velt`: the licences
+are still read from this repository's own folders, and a published
+package's `src/` may not know those (`scripts/layers.pl`). Everything
+else is under `src/tools/pack/` already; `packing.velt` there is the
+steps in their order, on a machine that is handed in, so that a test
+gives its own. When the notices come from the packages, the program
+moves to `src/tools/pack.velt` and the two files in `tools/` go.
+
+`velvet-pack.velt` is the one place in Velvet's Velt code that asks
+which system it runs on: a packer is about systems, and `velt pack` with
+nothing named means this one. All below it takes the system as a value.
+
 (The earlier page put it into `velvet/native`. `velvet/app` already
 holds the reader, the plan and each system's writers, and an app that
 packs has it written down.)
