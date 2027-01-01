@@ -295,28 +295,8 @@ export const users = defineAccess<Person>(async ({ request, last }) => {
 });
 ```
 
-The store keeps, for each name, what `hashPassword` made of the password, and the sessions; a session that is taken out of it is over, whoever still
-has its cookie:
-
-**`scripts/outside/full/3/src/store.velt`**
-```tsx
-  /** A new session for somebody: its id, which is chance and what the cookie holds. */
-  begin(name: string): string {
-    const id = hexEncode(randomBytes(16));
-    this.#rows.with((rows) => {
-      rows.sessions.push(id);
-      rows.signed.push(name);
-    });
-    return id;
-  }
-  /** Whose session it is; null: it has ended, or never was. */
-  who(session: string): Person | null {
-    const name = this.#rows.with((rows): string | null => {
-      const at = rows.sessions.indexOf(session);
-      return at < 0 ? null : rows.signed[at];
-    });
-    return name === null ? null : { name };
-```
+The store keeps, for each name, what `hashPassword` made of the password, and the sessions (`begin`, `who`, `end`, as plain as its books); a session
+that is taken out of it is over, whoever still has its cookie.
 
 A password is never kept, and never compared by `===`. Until Velt's own `hashPassword` and `verifyPassword` are in your version, copy
 [`passwords.velt`](../scripts/outside/full/3/src/passwords.velt) into `src`: the same two names, a salt for each password, and a comparison that
@@ -383,30 +363,14 @@ the next one; that comes with asking. Signing out is a form without fields: its 
 
 **`scripts/outside/full/3/src/pages.velt`**
 ```tsx
-const Frame = component<LayoutProps>((c) => {
-  // Who is signed in is asked of the server like any other data: the server writes it into the page, a page's script has it from there.
   const me = c.useData("me", () => people.me());
-  return () => (
-    <main>
-      <nav>
-        <Link id="home" to={home.to()}>
-          All books
-        </Link>
-        {(me.value ?? "") === "" ? (
-          <Link id="to-sign-in" to={signIn.to()}>
-            Sign in
-          </Link>
-        ) : (
+```
+
+**`scripts/outside/full/3/src/pages.velt`**
+```tsx
           <form id="sign-out" action={people.signOut.action} method="post">
             <span id="who">{me.value}</span> <button>Sign out</button>
           </form>
-        )}
-      </nav>
-      {c.slots.default?.()}
-      <Count />
-    </main>
-  );
-});
 ```
 
 The page for signing in is one more `route` and one more `page`, with a form written as the one for a book. When it went well the browser is led to
@@ -426,20 +390,90 @@ The server's program is given both lists of answers, `[...bookAnswers, ...people
 BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct-horse-battery" velt run src/server.velt
 ```
 
-In a test somebody is signed in by `as`, without a cookie:
-
-**`scripts/outside/full/3/tests/store.test.velt`**
-```tsx
-  it("lets only who is signed in add a book", async () => {
-    const kept = new Store();
-    const stranger = new TestAsker(bookAnswers).give(store, kept);
-    await expect(stranger.run(() => books.add({ title: "Emma", year: 1815 }))).rejects.toThrow();
-    expect(kept.all().length).toBe(0);
-  });
-```
+In a test somebody is signed in without a cookie: `new TestAsker(bookAnswers).as(users, { name: "ann" })`.
 
 What this step leaves open, on purpose, until step 5: nothing slows somebody down who tries a thousand passwords.
 
 More: [`defineSession`](../packages/session/src/session.velt), [`defineAccess`](../packages/session/src/access.velt); what the shelf does beyond
 this, a session that gets too old and a brake: [`apps/shelf/README.md`](../apps/shelf/README.md).
+
+
+## 4. Each person's own things
+
+*After this step a book says whose it is, and only who added it can take it away, whatever anybody sends by hand.*
+
+A book gets an owner, `owner: string` in its type, and there is one more line, a form for taking a book away:
+
+**`scripts/outside/full/4/src/books.velt`**
+```tsx
+  remove: serverForm<{ book: number }, void>("books/remove"),
+```
+
+Whose a book is comes from `who`, the person that `authorize` found, and never from a field: a form says what somebody wants, not who they are.
+
+**`scripts/outside/full/4/src/answers.velt`**
+```tsx
+    // `who`: the one that `authorize` found. The book is theirs, whatever was sent: no field of a form says whose something is.
+    handler: async ({ input, who, inject }) => {
+      const title = input.title.trim();
+      const id = inject(store).add(title, input.year, who.name);
+      return { id, title, year: input.year, owner: who.name };
+    },
+```
+
+`authorize` says who may call a function at all. `allows` says it for what was sent: this book, by this person. It runs before the function, with the
+input already read into its type, and a no is a 403. A book that isn't there is refused with the same answer as somebody else's, so nobody learns
+which numbers there are.
+
+**`scripts/outside/full/4/src/answers.velt`**
+```tsx
+  remove: handleForm(books.remove, {
+    authorize: users.signedIn,
+    // Who is signed in may call it; `allows` says for WHICH book: only their own. A book that isn't there is nobody's, and the answer is the
+    // same 403: nobody learns which numbers there are.
+    allows: ({ input, who, inject }) => inject(store).one(input.book)?.owner === who.name,
+    handler: async ({ input, inject }) => {
+      inject(store).remove(input.book);
+    },
+    invalidates: () => ["books"],
+    next: () => "/",
+  }),
+```
+
+The page shows the button to the owner alone. That is comfort and no more: the page is not where it is decided. As many forms as books can't all
+be the one `useForm` of the page, so these are written out: the line says where it is sent, and which book is meant is a hidden field.
+
+**`scripts/outside/full/4/src/pages.velt`**
+```tsx
+            {/* Shown to its owner alone, for comfort: whether somebody may is said on the server. Which book is meant is a hidden field. */}
+            {one.owner === me.value && (
+              <form action={books.remove.action} method="post">
+                <input type="hidden" name="book" value={`${one.id}`} /> <button>Take away</button>
+              </form>
+            )}
+```
+
+The test is the one that matters most in an app where people have things: somebody else, signed in, asks for what isn't theirs.
+
+**`scripts/outside/full/4/tests/store.test.velt`**
+```tsx
+  it("lets only who added a book take it away, and gives its number to no other", async () => {
+    const kept = new Store();
+    const ann = new TestAsker(bookAnswers).give(store, kept).as(users, { name: "ann" });
+    const ben = new TestAsker(bookAnswers).give(store, kept).as(users, { name: "ben" });
+    const hers = await ann.run(() => books.add({ title: "Kindred", year: 1979 }));
+    expect(hers.owner).toBe("ann");
+    // (One that isn't there is refused with the same words.)
+    for (const book of [hers.id, 7]) {
+      await expect(ben.run(() => books.remove({ book }))).rejects.toThrow();
+    }
+    expect(kept.all().length).toBe(1);
+    await ann.run(() => books.remove({ book: hers.id }));
+    expect(kept.all().length).toBe(0);
+    expect((await ben.run(() => books.add({ title: "Dune", year: 1965 }))).id).toBe(2);
+  });
+```
+
+More: `allows` in [`handleForm`](../packages/rpc/src/handle.velt); lending, and what only an owner may, in
+[`apps/shelf/src/server/answers.velt`](../apps/shelf/src/server/answers.velt).
 
