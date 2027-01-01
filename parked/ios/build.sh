@@ -12,7 +12,7 @@ cc=(xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -O2 
 if [ "$what" = colour ]; then
   "${cc[@]}" -I"$wgpu/include" "$here/colour/main.m" "$wgpu/lib/libwgpu_native.a" "${frameworks[@]}" -o "$app/colour"
 else
-  "${cc[@]}" "$here/own/main.m" "$native"/{wgpu,wgsl}.c "$native"/none/*.c "$native/mac/metal.m" "${frameworks[@]}" -o "$app/own"
+  "${cc[@]}" "$here/own/main.m" "$native"/{wgpu,wgsl}.c "$native"/none/*.c "$native/mac/metal.m" "$native/phone/handle.c" "${frameworks[@]}" -o "$app/own"
   mkdir -p "$app/Frameworks"
   cp "$wgpu/lib/libwgpu_native.dylib" "$app/Frameworks/"
   codesign --force --sign - "$app/Frameworks/libwgpu_native.dylib"
