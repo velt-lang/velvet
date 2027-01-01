@@ -151,13 +151,19 @@ export class Form {
         if (typeof value !== "string" || value === "") {
           throw this.#wrong(DEV ? `its param "${text}" is empty` : "6");
         }
-        const pieces = piecesOf(kind, value as string);
-        if (pieces === null) {
-          throw this.#wrong(
-            DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "7",
-          );
+        // (One part is most params: no list is made for it.)
+        let written = "";
+        if (kind === "one") {
+          written = encodeURIComponent(value as string);
+        } else {
+          const pieces = piecesOf(kind, value as string);
+          if (pieces === null) {
+            throw this.#wrong(
+              DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "7",
+            );
+          }
+          written = pieces.map(encodeURIComponent).join("/");
         }
-        const written = pieces.map(encodeURIComponent).join("/");
         path += `/${written}`;
         // ("." and "..", a backslash, a control character: no browser leaves them as they are. Asked of the path as far as it is written: what is fixed in it
         // was asked when the route was made. A param that the encoding left as it was, without a dot, is letters, digits and signs that nobody reads
