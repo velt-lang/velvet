@@ -16,7 +16,8 @@ export const blocks = {
     build.onLoad({ filter: /\.tsx$/ }, (args) => ({ contents: transform(args.path, readFileSync(args.path, "utf8")), loader: "ts" }));
     // A file of an app or of a package that is no `.tsx` may still hand a context on and load through it.
     build.onLoad({ filter: /\.ts$/ }, (args) => {
-      if (args.path.startsWith(HERE)) return undefined;
+      // (The page's half itself, the files beside this one, takes it in by its own imports.)
+      if (args.path.slice(0, args.path.lastIndexOf("/") + 1) === HERE) return undefined;
       const text = readFileSync(args.path, "utf8");
       return text.includes("useData") ? { contents: withData(text), loader: "ts" } : undefined;
     });
