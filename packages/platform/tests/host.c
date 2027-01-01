@@ -600,6 +600,20 @@ int main(void) {
   dark = 1;
   vui_host_wishes();
   IS("[26 1;]");
+  // Larger text: told once, held in its bounds, and nothing when it is the same.
+  text_scale = 1.3;
+  vui_host_wishes();
+  IS("[40 0;]");
+  OK(vui_text_scale() == 1.3);
+  vui_host_wishes();
+  IS("[]");
+  text_scale = 9;
+  vui_host_wishes();
+  OK(vui_text_scale() == 3.5);
+  IS("[40 0;]");
+  text_scale = 1;
+  vui_host_wishes();
+  IS("[40 0;]");
   vui_host_memory();
   IS("[35 0;]");
 

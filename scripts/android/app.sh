@@ -2,7 +2,7 @@
 # scripts/android/app.sh <SDK> <Velt> <app> <folder> [<shown name>]: one of our apps (`hello`: apps/hello) as <folder>/<app>.apk, from nothing but
 # this checkout. Needs a coming Velt: <Velt> is the folder of one that makes archives for Android (bin/velt, lib/targets/aarch64-linux-android).
 # <SDK> has platforms/android-36, build-tools and ndk/29.0.14206865. And a JDK (17 or later), rustup, python3, a C compiler, curl, zip.
-# VELT_DOES: what this Velt does by itself already, of "numbers c crate" (tree.py).
+# ID: another id than the app says, to put a try where an earlier one of that id is. VELT_DOES: what this Velt does by itself already, of "numbers c crate" (tree.py).
 # For a phone (arm64); ONLY=x86_64-linux-android for an emulator. All that is made lies in <folder>, and is used again the next time.
 set -euo pipefail
 [ $# -ge 4 ] && [ -x "$2/bin/velt" ] || { echo "usage: app.sh <SDK> <Velt's folder> <app> <folder> [<shown name>]" >&2; exit 2; }
@@ -38,10 +38,14 @@ step "the .apk"
 id=velvet.$app icon='' config=$tree/apps/$app/app.config.velt
 said() { [ ! -f "$config" ] || sed -n "s/^ *$1: \"\([^\"]*\)\",\{0,1\}\$/\1/p" "$config" | head -1; }
 [ -z "$(said id)" ] || id=$(said id)
+id=${ID:-$id}
 [ -z "$(said title)" ] || label=$(said title)
 [ -z "$(said icon)" ] || icon=$tree/apps/$app/$(said icon)
 [ -z "$icon" ] || [ -f "$icon" ] || { echo "app.sh: $config names an icon that isn't there: $icon" >&2; exit 1; }
-sed -e "s/@id@/$id/" -e "s/@label@/$label/" -e "s/@library@/$app/" -e "s|@icon@|${icon:+ android:icon=\"@mipmap/icon\"}|" "$here/AndroidManifest.xml" > "$out/AndroidManifest.xml"
+# A name as XML has it in an attribute, and then as sed takes it for a replacement. (A first @ or ? would name a thing of Android's.)
+named() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/"/\&quot;/g' -e "s/'/\\\\'/g" -e 's/^[@?]/\\&/' | sed -e 's/[\\&|]/\\&/g'; }
+sed -e "s|@id@|$id|" -e "s|@library@|$app|" -e "s|@icon@|${icon:+ android:icon=\"@mipmap/icon\"}|" -e "s|@label@|$(named "$label")|" \
+  "$here/AndroidManifest.xml" > "$out/AndroidManifest.xml"
 "$here/pack.sh" "$sdk" "$out/AndroidManifest.xml" "$library" "$out/$app.apk" "$tree/apps/$app/assets" "$icon"
 "$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)/aapt2" dump badging "$out/$app.apk" | grep -E "^(package|application:|uses-permission|native-code)"
 step "ready: $out/$app.apk"

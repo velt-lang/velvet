@@ -51,6 +51,8 @@ step "an address while it runs" 'a link of 19 bytes' 'begin' -- am start -a andr
 step "short of memory" 'short of memory' -- am send-trim-memory $app RUNNING_CRITICAL
 step "dark colours: no new activity" 'dark 1' 'begin|paused' -- cmd uimode night yes
 step "and light ones" 'dark 0' 'begin|paused' -- cmd uimode night no
+step "larger text: no new activity" 'text 1.30 times' 'begin|paused' -- settings put system font_scale 1.3
+step "and the usual" 'text 1.00 times' 'begin|paused' -- settings put system font_scale 1.0
 step "another number of pixels a point" 'size .* at 2.000' 'begin|paused' -- wm density 320
 step "as before" 'size .* at 2.750' 'begin|paused' -- wm density reset
 step "the activity made anew: the same app goes on" 'paused 1.*paused 0.*focus 1' 'begin' -- \

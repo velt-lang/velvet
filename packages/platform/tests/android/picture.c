@@ -250,6 +250,7 @@ static void hear(const vui_event *e) {
       break;
     case VUI_ASK: asked(e); break;
     case VUI_DARK: SAY("dark %d", e->a); break;
+    case VUI_TEXT_SCALE: SAY("text %.2f times", e->x); break;
     case VUI_LESS_MOTION: SAY("less motion %d", e->a); break;
     default: break;
   }
@@ -266,7 +267,8 @@ int32_t velt_start(void (*wake)(void *context), void *context) {
 }
 int64_t velt_run_ready(void) {
   if (window) return -1;
-  SAY("begin, settings in a folder: %d, dark %d, less motion %d", vui_settings_folder() != NULL, vui_dark(), vui_less_motion());
+  SAY("begin, settings in a folder: %d, dark %d, less motion %d, text %.2f times", vui_settings_folder() != NULL, vui_dark(), vui_less_motion(),
+      vui_text_scale());
   if (vui_begin() || !(window = vui_window_open("Picture", NAN, NAN, 400, 800, 0, 0))) {
     SAY("no window");
     return -1;
