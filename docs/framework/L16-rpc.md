@@ -26,14 +26,14 @@ those that say `lane forms` are L17's.
    has `browser/ask.ts`. An answer that isn't the app's, a redirect too, is `Unreachable`; nothing is sent a second time by itself. `invalidates`: the server writes each key beside the answer as the text that `refreshLoads` takes (`"k"`; a list as
    its JSON, none for null), and the caller gives them to it once the answer is read and before whoever called goes on. A program that is a server too refreshes nothing, and a call in place doesn't either. The page's
    version comes from the server that wrote it (`__ui.version`, a `Shell`'s `version` in `velvet/web/ssr`).
-6. **`TestAsker`: done** (`testing.velt`). Left: a page in the README for whoever writes functions.
+6. **`TestAsker`: done** (`testing.velt`). Whoever writes functions reads `packages/rpc/README.md`: keep it true when something here changes.
 
 **Common apps:** `calls`: a list, a change that has it asked for again, an error that was meant for the caller and one that wasn't, a stranger who may not. Its lines are
 `common/apps/lines.ts`, the answers `common/server/answers.velt`; another app's functions go into the same two. A page has it in every way it runs: `common/page/run.mjs` gives each request for `/rpc/…` to the
 server's program, which answers it with `app.answer` and writes its pages inside of `app.within`. **Left:** the same steps in a window, whose server has to be reached over the network.
 
 **Budget:** a page that calls pays for `call`, the reader and the errors: 2 KB, `calls script KB` in `common/budgets.txt`, measured as what `common/bench/called.tsx` weighs more than the same app with its
-functions in it (1.54 KB at first). A call without anything to do on the server costs less than a small page: not measured yet. Reading what was sent is the largest single part of a small call (`packages/rpc/bench/answer.velt`), a third of it: it makes a tree of the whole JSON and
+functions in it (1.54 KB at first). A call without anything to do on the server costs less than a small page: not measured yet, as a program with pages and functions in it has no release build with the pinned compiler (`docs/framework/red.txt`). Reading what was sent is the largest single part of a small call (`packages/rpc/bench/answer.velt`), a third of it: it makes a tree of the whole JSON and
 then the things out of the tree, and a list's or an object's names are looked up in it one by one. To be looked at when the lane is through: reading straight into the things needs a reader of JSON that std doesn't give outside yet.
 
 ## Traps
