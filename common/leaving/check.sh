@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # common/leaving/check.sh [rounds] [readers of each kind]: builds the server of main.velt and sends it readers that leave (run.mjs), on one worker and on four.
-# Needs Velt's own packages beside the compiler (scripts/framework-toolchain.sh). A minute.
+# Needs Velt's own packages beside the compiler (scripts/framework-toolchain.sh). Two minutes.
 # That it can fail: with `this.out.leave();` taken out of `Parts.return` (packages/web-ssr/src/render.velt) the runs "heard by the body" are red, with a third of
 # the loads still under way; the runs by the request's sign stay green, as that way is enough by itself.
 set -uo pipefail

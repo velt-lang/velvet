@@ -14,6 +14,8 @@ if (!program) {
 /** So long something may take that should come at once. */
 const PATIENCE = 15000;
 const server = spawn(program, [], { stdio: ["ignore", "pipe", "inherit"] });
+// (Also when something here throws, as a question that gets no answer does: nobody else would end it.)
+process.on("exit", () => server.kill());
 const port = await new Promise((done, failed) => {
   createInterface({ input: server.stdout }).once("line", (line) => done(Number(line)));
   server.once("exit", () => failed(new Error("the server ended before it said its port")));
@@ -37,6 +39,11 @@ async function until(is) {
   }
 }
 
+/** How often the late part of a reader that stays says its line. */
+const LINES = 40;
+/** Whether all of such a page has come: the late part whole, its script, and the end of an answer that comes in pieces. */
+const isWhole = (text) => text.split("line of the late part. ").length > LINES && text.includes("__ui.late(") && text.endsWith("\r\n0\r\n\r\n");
+
 /** A reader by a socket of its own. `reads`: what it does with what comes, given the socket and all that has come; it ends the reader by destroying the socket. */
 function reader(path, reads) {
   return new Promise((done) => {
@@ -51,7 +58,7 @@ function reader(path, reads) {
 }
 const kinds = {
   /** Stays to the end. */
-  stays: (n) => reader(`/page?who=stays${n}&long=40`, () => {}),
+  stays: (n) => reader(`/page?who=stays${n}&long=${LINES}`, () => {}),
   /** Leaves as soon as the first of the page has come, while a part that never comes by itself is waited for. */
   leaves: (n) => reader(`/page?who=leaves${n}&hangs=1&long=40`, (socket, got) => { if (got.includes("<h1>")) socket.destroy(); }),
   /** Leaves before anything has come. */
@@ -73,7 +80,7 @@ for (let round = 1; round <= Number(rounds); round++) {
   const all = [];
   for (let n = 0; n < Number(each); n++) for (const kind of Object.keys(kinds)) all.push(kinds[kind](n).then((got) => [kind, got]));
   const got = await Promise.all(all);
-  const whole = got.filter(([kind, text]) => kind === "stays" && text.includes("line of the late part. ") && text.includes("__ui.late(")).length;
+  const whole = got.filter(([kind, text]) => kind === "stays" && isWhole(text)).length;
   if (kinds.stays && whole !== Number(each)) red(`round ${round}: ${whole} of ${each} readers that stayed got their whole page`);
   const now = await until((c) => c.open === 0);
   if (now.open !== 0) red(`round ${round}: ${now.open} loads are still under way after their readers have gone (${now.begun} were begun)`);
