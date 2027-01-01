@@ -53,9 +53,9 @@ export class AsyncState<T> {
     return this.now.value.error;
   }
 
-  /** Nothing is asked that has no answer yet. */
+  /** Nothing is asked that has no answer yet, or nobody wants one any more. */
   get there(): boolean {
-    return this.now.peek().is !== "pending";
+    return this.key === "" || this.now.peek().is !== "pending";
   }
 
   /** Run again when the key may be another one. */
@@ -138,7 +138,11 @@ export class Loads {
     const data = new AsyncState<T>(key, load, () => unseen?.look());
     if (!late) unseen?.load(() => data.there);
     if (data.state !== "idle") this.all.push(data);
-    own.onEnd(() => data.end());
+    own.onEnd(() => {
+      data.end();
+      // (What is begun waits for it no longer: its component has failed, or went.)
+      unseen?.look();
+    });
     if (typeof key === "function") cx.effect(() => data.follow());
     return data;
   }
