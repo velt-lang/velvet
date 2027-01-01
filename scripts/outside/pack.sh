@@ -27,24 +27,31 @@ for name in reactive core threads wasm app gpu layout a11y platform text scene n
   (cd "$to"; step "install-$name" velt install; step "publish-$name" velt publish)
 done
 echo "ok   Velvet's packages are published"
+# One of somebody else's that brings a file, and nothing but that.
+chimes=$top/publish/chimes; mkdir -p "$chimes/src/assets/sounds"; echo ding > "$chimes/src/assets/sounds/tap.txt"; echo no > "$chimes/src/assets/.draft"
+echo 'export const NAME = "acme/chimes";' > "$chimes/src/lib.velt"; echo "The chimes' licence" > "$chimes/LICENSE"
+printf '%s\n' 'import type { Package } from "velt/package";' 'export const pkg: Package = { name: "acme/chimes", version: "1.0.0" };' > "$chimes/package.velt"
+(cd "$chimes"; step publish-chimes velt publish)
 
 app=$top/hello; mkdir "$app"
 (cd "$root/apps/hello" && git ls-files -z -- package.velt app.config.velt icon.png src | tar --null -T - -cf -) | tar -xf - -C "$app"
 # (The type of app.config.velt and the command are all it has of velvet/app: no package for its tests.)
 perl -0pi -e 's/  devDependencies: \{.*?\},\n/  devDependencies: { "velvet\/app": "^'"$version"'" },\n/s' "$app/package.velt"
+perl -0pi -e 's/\n  dependencies: \{/\n  dependencies: { "acme\/chimes": "^1.0.0",/' "$app/package.velt"
 echo "mine alone" > "$app/notes.txt"; mkdir "$app/assets"; echo level > "$app/assets/one.level"; echo no > "$app/assets/.hidden"
 cd "$app"
 step install velt install
 step plan velt pack --plan
 is "the plan is whole, with the app's folder as the project" grep -q "^project  $app$" "$top/said/plan.txt"
+is "and says what a package brings" grep -q "^files    1 file, 5 bytes, from hello -> acme/chimes$" "$top/said/plan.txt"
 step pack env -C "$app/src" velt pack
 archive=$app/target/linux/store/Hello-0.1.0-linux-x86_64.tar.gz
 is "velt pack makes the archive, started from a folder below" [ -f "$archive" ]
 mkdir "$top/out"; tar -xzf "$archive" -C "$top/out"; made=$top/out/Hello-0.1.0-linux-x86_64
 (cd "$made" && find . -type f | sort | tr '\n' ' ') > "$top/said/files.txt"
-is "with the app's files and no other" grep -qx './bin/hello ./install.sh ./share/LICENCES.txt ./share/assets/one.level ./share/hello.desktop ./share/hello.png ./share/velvet-variant ' "$top/said/files.txt"
+is "with the app's files and no other" grep -qx './bin/hello ./install.sh ./share/LICENCES.txt ./share/assets/one.level ./share/hello.desktop ./share/hello.png ./share/package-assets/acme.chimes/sounds/tap.txt ./share/velvet-variant ' "$top/said/files.txt"
 grep -A1 '^=\{80\}$' "$made/share/LICENCES.txt" | grep -v '^[=-]' | tr '\n' '|' > "$top/said/licences.txt" || true
-is "each licence is in it once: $(cat "$top/said/licences.txt")" grep -qx "Velvet|Velt|wgpu-native|Wayland's protocols|" "$top/said/licences.txt"
+is "each licence is in it once: $(cat "$top/said/licences.txt")" grep -qx "Velvet|Velt|wgpu-native|Wayland's protocols|acme/chimes, LICENSE|" "$top/said/licences.txt"
 cp "$archive" "$top/first.tar.gz"
 step again velt tool velvet/app pack linux
 is "velt tool velvet/app pack makes the same, byte for byte" cmp "$archive" "$top/first.tar.gz"
