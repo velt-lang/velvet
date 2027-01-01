@@ -98,7 +98,7 @@ fingers (reach, how fast a drag turns, the button's place) go into `Feel`.
 | 2 | The picture of the controls | golden pictures: at rest, a stick held, a button down, nothing while `touch` doesn't hold |
 | 3 | Lamplight mapped and drawn; the lock | a played run in `apps/game/tests`: the robot walks, turns and jumps by `sendTouchForTest` alone, then a key is pressed and the controls are gone |
 | 4 | In a browser ([E33](E33-web.md)): on a computer, then by fingers on a tablet | the page; what the browser's own gestures take (zoom by two fingers, the edge's "back") is found here |
-| 5 | As an app on a tablet and two phones ([E24](E24-phones.md)): sound, behind and back, quality by the settings ([E29](E29-graphics-settings.md)), heat after ten minutes | pictures a second, best and median, for each device |
+| 5 | As an app on a tablet and two phones ([E24](E24-phones.md)): sound, behind and back, quality by the settings ([E29](E29-graphics-settings.md)), heat after ten minutes | pictures a second, best and median, for each device; and with the controls in a pass of their own (`draw`) against in the game's last pass (`drawIn`): a phone's card brings the whole picture in again for each further pass |
 
 Steps 1 to 3 need no device. 4 and 5 are asked for before they begin.
 
