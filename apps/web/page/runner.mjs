@@ -75,7 +75,7 @@ import("./velt_web.mjs").then(async ({ loadVelt, Deferred }) => {
   let rt;
   const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
   const [made, page] = [{}, { canvas }];
-  for (const name of ["typing", "heard", "platform", "input", "text", "kept", "files", "media", "mixer", "sound"]) {
+  for (const name of ["typing", "heard", "platform", "input", "text", "kept", "way", "files", "media", "mixer", "sound"]) {
     const { default: make } = await import(`./${name}.mjs`);
     await make.ready?.(host);
     const [toProgram, toPage] = ends();

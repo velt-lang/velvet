@@ -37,7 +37,7 @@ packs() {
   # (A library of ours that asks for another one, and that one asks for $3 and holds the text $4.)
   program "$work/velt_c_near.dll" velt_c_far.dll ""; program "$work/velt_c_far.dll" "${3:-d3d12.dll}" "${4:-}"
   env PATH="$work/tools:$PATH" SYSTEMROOT="$work/windows" HOME=/home/somebody root="$work/root" source="$work/source" built="$work/one.exe" \
-    out="$work/out" app=one name=one version=1.2.3 about="Ett litet, för två" title=One category=music opens= \
+    out="$work/out" app=one name=one version=1.2.3 about="Ett litet, för två" title=One category=music opens= written="${written:-}" \
     bash "$work/root/scripts/package/win.sh" > "$work/said" 2>&1
   code=$?
 }
@@ -56,6 +56,10 @@ good() {
   is "it has the icon in each size" 0 '^icon 16x16$'; is "also the largest" 0 '^icon 256x256$'
   is "it says its version" 0 '^FileVersion: 1\.2\.3$'; is "and what it is, in any letters" 0 '^Comments: Ett litet, för två$'
   is "it still finds its libraries" 0 '^needs kernel32\.dll$'
+  # With an app.config.velt the name of its copy lies beside the program, as its plan wrote it.
+  mkdir -p "$work/written"; echo staging > "$work/written/velvet-variant"
+  written=$work/written packs KERNEL32.dll ""; cp "$work/out/One-1.2.3-windows-x64/velvet-variant" "$work/said" 2> /dev/null || : > "$work/said"
+  is "one with its plan's files has the name of its copy" 0 '^staging$'
 }
 refused() {
   packs VCRUNTIME140.dll ""; is "one that needs Visual Studio's library isn't packed" 1 'may not have: vcruntime140.dll'
@@ -100,6 +104,7 @@ without libraries win.sh 'take "$file"' ':'
 without libraries win.sh 'take "$built"' ':'
 without libraries win.sh '[ -f "$file" ]' 'true'
 without good win.sh 'licences "$made' ': "$made'
+without good win.sh 'cp "$written/velvet-variant" "$made/"' ':'
 without refused common.sh 'lc <$f>' '<$f>'
 without refused common.sh ' && index($all, $wide) < 0' ''
 without refused common.sh 'exit(index(' 'exit 5; exit(index('

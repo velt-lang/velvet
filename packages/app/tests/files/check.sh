@@ -19,6 +19,10 @@ is "by itself" VELVET_VARIANT= dev
 is "with the environment's" VELVET_VARIANT=staging staging
 echo store > "$work/velvet-variant"
 is "with the packer's file, whatever the environment says" VELVET_VARIANT=staging store
+# As a packed app on Linux has it: the packer's file among the app's files, and the program started from another folder.
+mkdir -p "$work/packed/bin" "$work/packed/share"; cp "$work/program" "$work/packed/bin/"; echo staging > "$work/packed/share/velvet-variant"
+got=$(cd / && VELVET_VARIANT=dev "$work/packed/bin/program" 2>&1)
+[ "$got" = staging ] || { echo "appVariant() of a packed app, started elsewhere: $got, and not staging"; bad=1; }
 # (1 alone says that none of them is there: 0 found one, and anything else couldn't read the program.)
 grep -qE "read as data|Check the spelling|Nothing stops it" "$work/program"; found=$?
 [ $found = 1 ] || { echo "an app's program has the reader or the plan in it, or can't be searched (grep: $found)"; bad=1; }

@@ -42,7 +42,7 @@ typingHost.page = (page, program) => {
   // (With letters under 16 px a phone zooms in on it.)
   field.style.cssText = "position: absolute; left: 0; top: 0; width: 1px; height: 20px; margin: 0; padding: 0; border: 0; outline: 0; opacity: 0; " +
     "color: transparent; background: transparent; caret-color: transparent; resize: none; overflow: hidden; white-space: pre; font-size: 16px; pointer-events: none";
-  canvas.after(field);
+  (page.around ?? canvas).after(field);
 
   let [tell, typing, byFinger] = [() => {}, false, false];
   /** How often something was typed. */
