@@ -5,7 +5,7 @@ import { Field, readQuery, writeQuery } from "./field";
 import type { QueryOf, SomeOf } from "./field";
 import { ownPath } from "velvet/core";
 import { DEV } from "velvet/core/target";
-import { Form } from "./path";
+import { Form } from "#form";
 
 /**
  * The names in a path's text: "/shelves/:shelf/books/:id" has "shelf" and "id"; "/files/:path*" takes all the rest as `path`. As many as four:

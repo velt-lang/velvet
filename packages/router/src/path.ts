@@ -8,139 +8,61 @@ export type Part = { readonly kind: "fixed" | "one" | "rest"; readonly text: str
 
 const PARAM = /^:([A-Za-z_][A-Za-z0-9_]*)(\*?)$/;
 
-/** A route's path. It is made once, when the program starts, and never changes. */
-export class Form {
-  readonly path: string;
-  readonly parts: readonly Part[];
-  /**
-   * The order of a table: in the same place what is fixed comes before a param, and a param before the rest. Two with the same one have the same
-   * addresses.
-   */
-  readonly order: string;
-
-  /** Throws for what no route's path may be. */
-  constructor(path: string) {
-    this.path = path;
-    // (The numbers, for a page's script that is released, which has no long texts: docs/epics/E38-router.md.)
-    const why = (what: string): Error => new Error(`route: "${path}" ${what}`);
-    if (/[?#%]/.test(path) || ownPath(path.replaceAll(" ", "%20")) === null) {
-      throw why(
-        !DEV
-          ? "1"
-          : path.startsWith("/") && !path.startsWith("//")
-            ? "has something in it that no path has; it is written as one reads it, without a query"
-            : "has to begin with one \"/\"",
-      );
-    }
-    const parts: Part[] = [];
-    for (const part of path === "/" ? [] : path.slice(1).split("/")) {
-      if (part === "") {
-        throw why(DEV ? "has an empty part, or a \"/\" at its end" : "2");
-      }
-      if (parts.at(-1)?.kind === "rest") {
-        throw why(DEV ? "has something after what takes all the rest" : "3");
-      }
-      const param = PARAM.exec(part);
-      if (param === null) {
-        if (/[:*]/.test(part)) {
-          throw why(
-            !DEV
-              ? "4"
-              : part.startsWith(":")
-                ? `has a param whose name can't be: "${part}"`
-                : "has a pattern that isn't known: \":name\" is a whole part, \":name*\" all the rest",
-          );
-        }
-        parts.push({ kind: "fixed", text: part });
-        continue;
-      }
-      const name = param[1];
-      if (parts.some((p) => p.kind !== "fixed" && p.text === name)) {
-        throw why(DEV ? `has two params "${name}"` : "5");
-      }
-      parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name });
-    }
-    this.parts = parts;
-    this.order = parts
-      .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
-      .join("/");
+/** The parts of a route's path; throws for what none may be. (One rule for both halves of `#form`.) */
+export function partsOf(path: string): Part[] {
+  // (The numbers, for a page's script that is released, which has no long texts: docs/epics/E38-router.md.)
+  const why = (what: string): Error => new Error(`route: "${path}" ${what}`);
+  if (/[?#%]/.test(path) || ownPath(path.replaceAll(" ", "%20")) === null) {
+    throw why(
+      !DEV
+        ? "1"
+        : path.startsWith("/") && !path.startsWith("//")
+          ? "has something in it that no path has; it is written as one reads it, without a query"
+          : "has to begin with one \"/\"",
+    );
   }
-
-  /** Whether each part of `outer` stands here in the same place, a param under the same name. */
-  begins(outer: Form): boolean {
-    return outer.parts.length <= this.parts.length &&
-      outer.parts.every(
-        ({ kind, text }, i) => this.parts[i].kind === kind && this.parts[i].text === text,
-      );
-  }
-
-  /**
-   * The params that these parts of an address say; null when they aren't of this path, also for params that no address is written for. `more`: there may be
-   * some after it.
-   */
-  read(of: readonly string[], more: boolean): Record<string, string> | null {
-    const { parts } = this;
-    if (!more && of.length > parts.length && parts.at(-1)?.kind !== "rest") {
-      return null;
+  const parts: Part[] = [];
+  for (const part of path === "/" ? [] : path.slice(1).split("/")) {
+    if (part === "") {
+      throw why(DEV ? "has an empty part, or a \"/\" at its end" : "2");
     }
-    // (A loop of its own, without an object: a server asks many lines of the table that don't fit.)
-    for (let i: number = 0; i < parts.length; i++) {
-      if (i >= of.length || parts[i].kind === "fixed" && parts[i].text !== of[i]) {
-        return null;
-      }
+    if (parts.at(-1)?.kind === "rest") {
+      throw why(DEV ? "has something after what takes all the rest" : "3");
     }
-    const found: Record<string, string> = {};
-    for (let i: number = 0; i < parts.length; i++) {
-      const { kind, text } = parts[i];
-      if (kind !== "fixed") {
-        const value = kind === "rest" ? of.slice(i).join("/") : of[i];
-        if (piecesOf(kind, value) === null) {
-          return null;
-        }
-        found[text] = value;
-      }
-    }
-    return found;
-  }
-
-  /** The path for these params, encoded. Throws where another address, or none, would come of it. */
-  write(params: any): string {
-    const parts: string[] = [];
-    for (const { kind, text } of this.parts) {
-      if (kind === "fixed") {
-        parts.push(encodeURIComponent(text));
-        continue;
-      }
-      // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
-      const value: any = (params ?? {})[text];
-      if (typeof value !== "string" || value === "") {
-        throw this.#wrong(DEV ? `its param "${text}" is empty` : "6");
-      }
-      const pieces = piecesOf(kind, value as string);
-      if (pieces === null) {
-        throw this.#wrong(
-          DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "7",
+    const param = PARAM.exec(part);
+    if (param === null) {
+      if (/[:*]/.test(part)) {
+        throw why(
+          !DEV
+            ? "4"
+            : part.startsWith(":")
+              ? `has a param whose name can't be: "${part}"`
+              : "has a pattern that isn't known: \":name\" is a whole part, \":name*\" all the rest",
         );
       }
-      parts.push(...pieces.map((p) => encodeURIComponent(p)));
+      parts.push({ kind: "fixed", text: part });
+      continue;
     }
-    const path = `/${parts.join("/")}`;
-    // ("." and "..", a backslash, a control character: no browser leaves them as they are.)
-    if (ownPath(path) === null) {
-      throw this.#wrong(DEV ? "no address can have these params" : "8");
+    const name = param[1];
+    if (parts.some((p) => p.kind !== "fixed" && p.text === name)) {
+      throw why(DEV ? `has two params "${name}"` : "5");
     }
-    return path;
+    parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name });
   }
-
-  #wrong(what: string): RangeError {
-    return new RangeError(`route "${this.path}": ${what}`);
-  }
+  return parts;
 }
 
 /** A param as parts of a path; null: none can have it. One rule for reading and for writing, or an address would be read that `to` can't write. */
-function piecesOf(kind: string, value: string): string[] | null {
+export function piecesOf(kind: string, value: string): string[] | null {
   const pieces = kind === "rest" ? value.split("/") : [value];
   return pieces.includes("") ? null : pieces;
+}
+
+/** The order of a table's lines, as `Form.order` says it. */
+export function orderOf(parts: readonly Part[]): string {
+  return parts
+    .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
+    .join("/");
 }
 
 /** What may stand nowhere in an address, after the "?" neither: it is sent on in a header, `Location`. */

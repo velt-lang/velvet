@@ -28,6 +28,8 @@ const files = {
     b.onResolve({ filter: /^velvet\/core$/ }, () => ({ path: core }));
     b.onResolve({ filter: /^velvet\/core\/target$/ }, () => ({ path: resolve(core, "../dev.ts") }));
     b.onResolve({ filter: /^\.\.\/src\/lib$/ }, () => ({ path: `${here}index.ts` }));
+    // (The page's half of a name that the package has in two: package.velt, `imports`.)
+    b.onResolve({ filter: /^#form$/ }, () => ({ path: resolve(here, "../src/form-page.ts") }));
     // (What a guard finds stores with is a page's own; nothing in these tests asks for one.)
     b.onResolve({ filter: /^\.\/finds$/ }, () => ({ path: "finds", namespace: "page" }));
     b.onLoad({ filter: /.*/, namespace: "page" }, () => ({ contents: "export const storesOf = () => null;" }));

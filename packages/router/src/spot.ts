@@ -14,12 +14,7 @@ export class Level {
   readonly #said: string;
 
   constructor(line: Line | null, all: Record<string, string>) {
-    const own: Record<string, string> = {};
-    for (const { kind, text } of line?.route?.form.parts ?? []) {
-      if (kind !== "fixed") {
-        own[text] = all[text];
-      }
-    }
+    const own = line?.route?.form.own(all) ?? {};
     this.line = line;
     this.params = own;
     this.#said = JSON.stringify(own);
