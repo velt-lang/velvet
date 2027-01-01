@@ -380,7 +380,7 @@ int64_t vgpu_memory(void) {
   return device ? vgpu_os_memory(w.DeviceGetNativeMetalDevice(device)) : 0;
 }
 
-enum { FORMATS = VGPU_FORMAT_DEPTH24_STENCIL8 + 1, SHAPES = VGPU_SHAPE_CUBE + 1, BLENDS = VGPU_BLEND_MULTIPLY + 1,
+enum { FORMATS = VGPU_FORMAT_DEPTH24_STENCIL8 + 1, SHAPES = VGPU_SHAPE_CUBE + 1, BLENDS = VGPU_BLEND_ADD_MAX + 1,
        COMPARES = VGPU_COMPARE_NEVER + 1, STENCILS = VGPU_STENCIL_DECREMENT_WRAP + 1, CULLS = VGPU_CULL_FRONT + 1 };
 static WGPUTextureFormat format_of(int32_t f) { return vgpu_formats[f].format; }
 
