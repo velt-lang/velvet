@@ -6,7 +6,13 @@ import { component } from "velvet/web/ssr";
 /** What the page's script is handed. */
 type Parcel = { text: string; list: string[]; named: Record<string, string> };
 
-const Head = component<{ text: string }>(({ props, response }) => {
+const Head = component<{ text: string; nonce: string }>(({ props, response, out }) => {
+  // (With a nonce the page is read under a policy that lets only scripts with it run: main.velt.)
+  if (props.nonce !== "") {
+    response.nonce = props.nonce;
+  }
+  // (What code without an `out` hands to the page's script: under a key and as a text that are somebody else's.)
+  out.last.carry(props.text, props.text);
   response.title = props.text;
   response.meta("description", props.text);
   response.meta(props.text, "named");
@@ -78,6 +84,10 @@ const Fields = component<{ text: string }>(({ props, signal }) => {
           <option id="grouped" value="grouped">grouped</option>
         </optgroup>
       </select>
+      <select id="texts-for-values" model={text}>
+        <option id="first" value="zzz first">first</option>
+        <option id="bare">{props.text}</option>
+      </select>
     </section>
   );
 });
@@ -119,15 +129,136 @@ const Fails = component<{ text: string }>(({ props, useData, errorScope }) => {
   return () => <p id="fails">{data.match({ pending: () => "", ready: (v) => v })}</p>;
 });
 
-export const Places = component<{ text: string }>(({ props }) => () => (
+/**
+ * An id and a form's name of somebody else, as a heading's anchor is: a browser finds such an element by that name on the window, and a form or a
+ * picture by it on the document, before what these have themselves. (Last in the page, so that every other place is still found by its id.)
+ */
+const Anchors = component<{ text: string }>(({ props }) => () => (
+  <div id="anchors">
+    <h2 id={props.text}>-</h2>
+    <form name={props.text} />
+  </div>
+));
+
+/**
+ * A style and a script whose tags have a spread, so that the server writes their children by the tags' own rule: the text whole, the text in two pieces, and
+ * in a script that runs, where a worked-out text is left out.
+ */
+const Raw = component<{ text: string }>(({ props }) => {
+  const none: Record<string, string> = {};
+  const half = Math.floor(props.text.length / 2);
+  return () => (
+    <>
+      <style {...none}>{props.text}</style>
+      <style {...none}>
+        {props.text.slice(0, half)}
+        {props.text.slice(half)}
+      </style>
+      <script {...none}>{props.text}</script>
+    </>
+  );
+});
+
+/** Once as they are, and once inside a picture that a parent wrote: there a browser reads a style as markup. */
+const Raws = component<{ text: string }>(({ props }) => () => (
+  <div id="raws">
+    <Raw text={props.text} />
+    <svg viewBox="0 0 1 1">
+      <Raw text={props.text} />
+    </svg>
+  </div>
+));
+
+/** Data in a script of a JSON type, as a page hands it to somebody's script; in a picture a browser reads it as markup. And a style whose tag has no spread. */
+const Json = component<{ text: string }>(({ props }) => {
+  const json = JSON.stringify({ a: props.text, b: [props.text] });
+  return () => (
+    <div id="data">
+      <script id="json" type="application/json">{json}</script>
+      <script id="linked" type="application/ld+json">{json}</script>
+      <svg viewBox="0 0 1 1">
+        <script id="drawn-json" type="application/json">{json}</script>
+      </svg>
+      <style id="css">{props.text}</style>
+      <script id="code">{props.text}</script>
+    </div>
+  );
+});
+
+/** An option that comes when its select is written already. */
+const LateOption = component<{ text: string }>(({ props, useData }) => {
+  const data = useData(
+    () => ["option", props.text],
+    async (): Promise<string> => {
+      await sleep(1);
+      return props.text;
+    },
+    { late: true },
+  );
+  return () => data.match({
+    pending: () => "",
+    ready: (v) => <option id="late-option">{v}</option>,
+  });
+});
+
+/** An error before anything of the page is sent. */
+const Early = component<{ text: string }>(({ props, useData, errorScope }) => {
+  errorScope({ fallback: (e) => <p id="early">{e.message}</p> });
+  const data = useData(
+    () => ["early", props.text],
+    async (): Promise<string> => {
+      await sleep(1);
+      throw new Error(props.text);
+    },
+  );
+  return () => <p>{data.match({ pending: () => "", ready: (v) => v })}</p>;
+});
+
+/** Addresses on other tags than a link, names that mean something of their own in a spread, and selects that are finished later. */
+const More = component<{ text: string }>(({ props, signal }) => {
+  const text = signal(props.text);
+  const several = signal([props.text, "b"]);
+  const special: Record<string, string> = {
+    html: props.text,
+    model: props.text,
+    style: props.text,
+    title: "fine",
+  };
+  return () => (
+    <section id="more">
+      <iframe id="frame" src={props.text} />
+      <object id="object" data={props.text} />
+      <svg viewBox="0 0 1 1">
+        <a id="drawn-link" href={props.text}>
+          <text>-</text>
+        </a>
+      </svg>
+      <p id="special" {...special} />
+      <select id="with-late" model={text}>
+        <LateOption text={props.text} />
+      </select>
+      <select id="multiple" multiple model={several}>
+        <option id="one" value={props.text}>one</option>
+        <option id="two" value="b">two</option>
+      </select>
+      <Early text={props.text} />
+    </section>
+  );
+});
+
+export const Places = component<{ text: string; nonce: string }>(({ props }) => () => (
   <main id="places">
-    <Head text={props.text} />
+    <Head text={props.text} nonce={props.nonce} />
     <Texts text={props.text} />
     <Attributes text={props.text} />
     <Fields text={props.text} />
     <Needed text={props.text} />
     <Late text={props.text} />
     <Fails text={props.text} />
+    <More text={props.text} />
     <p id="last">last</p>
+    <Json text={props.text} />
+    <Raws text={props.text} />
+    <Anchors text={props.text} />
   </main>
 ));

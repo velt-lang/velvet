@@ -1,0 +1,214 @@
+// velvet/web/ssr: a text as the child of a <script> or a <style>, which a browser doesn't read as HTML: data is written in the tag's own way, and what would run is
+// left out.
+
+import { describe, expect, it } from "velt/test";
+import { DATA, NONE, rawKind, rawText, RUNS, STYLE } from "velvet/web/html/raw";
+import { component, pageText, ServerOut } from "../src/lib";
+import { writeRaw } from "../src/raw-text";
+import { told } from "../src/said";
+import type { Child } from "velvet/core";
+
+const out = (): ServerOut => new ServerOut(new Request("http://x/"), new AbortController().signal);
+const LD = "<script type=\"application/ld+json\">";
+
+/** What one child of a tag is written as. */
+function written(tag: string, open: string, fixed: bool, child: Child): string {
+  const o = out();
+  writeRaw(o, tag, open, fixed, child);
+  return o.take();
+}
+
+describe("the kind of a tag's children", () => {
+  it("is data for a script of a JSON type, as a browser compares types", () => {
+    for (const type of [
+      "application/json",
+      "application/ld+json",
+      "Application/LD+JSON",
+      " application/ld+json ; charset=utf-8",
+      "application/manifest+json",
+    ]) {
+      expect(rawKind("script", type, true)).toBe(DATA);
+    }
+  });
+  it(
+    "is a script that runs for every other type, for none, and whenever the tag isn't all constants",
+    () => {
+      for (const type of [
+        "",
+        "module",
+        "text/javascript",
+        "importmap",
+        "speculationrules",
+        "text/plain",
+        "json",
+        "application/jsonx",
+      ]) {
+        expect(rawKind("script", type, true)).toBe(RUNS);
+      }
+      expect(rawKind("script", null, true)).toBe(RUNS);
+      expect(rawKind("script", "application/json", false)).toBe(RUNS);
+    },
+  );
+  it("is a style's for a style, and nothing for any other tag", () => {
+    expect(rawKind("style", null, true)).toBe(STYLE);
+    expect(rawKind("style", null, false)).toBe(STYLE);
+    expect(rawKind("p", "application/json", true)).toBe(NONE);
+    expect(rawKind("title", null, true)).toBe(NONE);
+  });
+});
+
+describe("a text as the tag reads it", () => {
+  it("of data has no < that could end the script or begin a comment, and is the same value", () => {
+    const text = JSON.stringify({ a: "</script><!-- <b> & \" ]]>" });
+    const safe = rawText(DATA, text);
+    expect(safe.includes("<")).toBe(false);
+    expect(safe).toBe("{\"a\":\"\\u003c/script>\\u003c!-- \\u003cb> \\u0026 \\\" ]]>\"}");
+    expect(JSON.stringify(JSON.parse(safe))).toBe(text);
+  });
+  it("of a style has no < that could begin a tag, where a style is read as markup too", () => {
+    expect(rawText(STYLE, "a>b{color:red}")).toBe("a>b{color:red}");
+    expect(rawText(STYLE, "</style><img src=x onerror=a()>")).toBe(
+      "\\3c /style>\\3c img src=x onerror=a()>",
+    );
+    expect(rawText(STYLE, "</STYLE><!--<?x<IMG>")).toBe("\\3c /STYLE>\\3c !--\\3c ?x\\3c IMG>");
+    // What CSS needs a < for stays, but for a range without a blank.
+    expect(rawText(STYLE, "@media (width < 600px) and (400px <= width){}")).toBe(
+      "@media (width < 600px) and (400px <= width){}",
+    );
+    expect(rawText(STYLE, "@media (400px<width){}")).toBe("@media (400px\\3c width){}");
+    // The last sign of a text: the next child may begin with a letter.
+    expect(rawText(STYLE, "a<")).toBe("a\\3c ");
+  });
+});
+
+describe("a child of such a tag", () => {
+  it("is written as data where the tag's type says so", () => {
+    expect(written("script", LD, true, "{\"a\":\"<b>&\"}")).toBe("{\"a\":\"\\u003cb>\\u0026\"}");
+    expect(written("script", "<script id=\"d\" type=\"application/json\">", true, "[1]")).toBe(
+      "[1]",
+    );
+    expect(written("script", LD, true, 7)).toBe("7");
+    expect(written("script", LD, true, ["[", "1", "]"])).toBe("[1]");
+    expect(written("script", LD, true, null)).toBe("");
+  });
+  it("is written as a style's text", () => {
+    expect(written("style", "<style>", true, "a>b{}</style>")).toBe("a>b{}\\3c /style>");
+    expect(written("style", "<style media=\"print\">", false, "p{}")).toBe("p{}");
+  });
+  it("is left out of a script that runs, also a text without any sign, and the log is told", () => {
+    const before = told().length;
+    for (const open of ["<script>", "<script type=\"module\">", "<script type=\"importmap\">"]) {
+      expect(written("script", open, true, "alert(1)")).toBe("");
+    }
+    // (A type that a program worked out, or a spread: the tag isn't all constants.)
+    expect(written("script", LD, false, "{}")).toBe("");
+    expect(written("script", "<script>", true, 1)).toBe("");
+    expect(told().slice(before)).toEqual([
+      "velvet/web/ssr: <script> was left out: a text in a script that runs: a server can't tell one of the source from one that a program worked out, and writes neither; a fixed script belongs in the shell's head, data in a script of a JSON type",
+    ]);
+  });
+  it("that is no text is left out of data and of a style too", async () => {
+    const before = told().length;
+    const B = component(() => () => <b>x</b>);
+    const Page = component<{ more: Record<string, string> }>(
+      ({ props }) => () => (
+        <main>
+          <style {...props.more}>
+            {"p{}"}
+            <b>x</b>
+            <B />
+          </style>
+        </main>
+      ),
+    );
+    expect(await pageText((out) => Page({ more: { media: "print" } }, out), out())).toBe(
+      "<main><style media=\"print\">p{}</style></main>",
+    );
+    expect(told().slice(before)).toEqual([
+      "velvet/web/ssr: <style> was left out: an element, where only a text can stand",
+    ]);
+  });
+});
+
+describe("a tag with a spread", () => {
+  const Page = component<{ more: Record<string, string>; css: string; code: string }>(
+    ({ props }) => () => (
+      <svg>
+        <style {...props.more}>{props.css}</style>
+        <script {...props.more}>{props.code}</script>
+      </svg>
+    ),
+  );
+  it(
+    "has a style's text made harmless for a picture too, and a script's left out whatever its type",
+    async () => {
+      const html = await pageText(
+        (out) => Page(
+          {
+            more: { type: "application/ld+json" },
+            css: "a>b{}<img src=x onerror=a()>",
+            code: "{\"a\":1}",
+          },
+          out,
+        ),
+        out(),
+      );
+      expect(html).toBe(
+        "<svg><style type=\"application/ld+json\">a>b{}\\3c img src=x onerror=a()></style><script type=\"application/ld+json\"></script></svg>",
+      );
+    },
+  );
+});
+
+// (Needs a Velt that hands such children to `jsxWriteRaw`.)
+describe("a tag without a spread, as JSX writes it", () => {
+  const JSON_TEXT = JSON.stringify({ a: "</script><!-- &quot; <b>" });
+  const Page = component<{ text: string; id: string }>(
+    ({ props }) => () => (
+      <main>
+        <script type="application/json">{props.text}</script>
+        <script id={props.id} type="application/ld+json">
+          {props.text}
+        </script>
+        <svg>
+          <script type="application/json">{props.text}</script>
+        </svg>
+      </main>
+    ),
+  );
+  it(
+    "has data that is the same value, whatever else the tag has, and in a picture too",
+    async () => {
+      const html = await pageText((out) => Page({ text: JSON_TEXT, id: "d" }, out), out());
+      const safe = "{\"a\":\"\\u003c/script>\\u003c!-- \\u0026quot; \\u003cb>\"}";
+      expect(html).toBe(
+        `<main><script type="application/json">${safe}</script><script id="d" type="application/ld+json">${safe}</script><svg><script type="application/json">${safe}</script></svg></main>`,
+      );
+      expect(JSON.stringify(JSON.parse(safe))).toBe(JSON_TEXT);
+    },
+  );
+  it("has a style's text as CSS", async () => {
+    const Styled = component<{ css: string }>(({ props }) => () => <style>{props.css}</style>);
+    expect(await pageText((out) => Styled({ css: "a>b{content:\"&\"}</style>" }, out), out())).toBe(
+      "<style>a>b{content:\"&\"}\\3c /style></style>",
+    );
+  });
+  it("writes nothing that a program worked out into a script that runs", async () => {
+    const Code = component<{ code: string; type: string }>(
+      ({ props }) => () => (
+        <p>
+          <script>{props.code}</script>
+          <script type="module">{props.code}</script>
+          <script type={props.type}>{props.code}</script>
+        </p>
+      ),
+    );
+    const html = await pageText(
+      (out) => Code({ code: "alert(1)", type: "application/json" }, out),
+      out(),
+    );
+    expect(html).toBe(
+      "<p><script></script><script type=\"module\"></script><script type=\"application/json\"></script></p>",
+    );
+  });
+});
