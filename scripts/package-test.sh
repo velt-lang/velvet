@@ -9,7 +9,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tools" "$work/out" "$work/root/scripts" "$work/source/scripts/wgpu-native" "$work/source/packages/gpu" "$work/source/apps/one" \
   "$work/source/packages/platform/native/linux/protocols" "$work/source/packages/sound/native/common/dr_libs"
 cp -R scripts/package "$work/root/scripts/"; cp packages/gpu/LICENCE-wgpu-native.txt "$work/source/packages/gpu/"
-echo '  allowNative: ["velvet-sound"],' > "$work/source/apps/one/package.velt"
+echo '  allowNative: ["velvet/sound"],' > "$work/source/apps/one/package.velt"
 cp apps/hello/icon.png LICENSE-MIT LICENSE-APACHE "$work/source/"; mv "$work/source/icon.png" "$work/source/apps/one/"
 printf '/*\n * notice\n */\n' > "$work/source/packages/platform/native/linux/protocols/some.c"
 echo "public domain" > "$work/source/packages/sound/native/common/dr_libs/LICENSE"

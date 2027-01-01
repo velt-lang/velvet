@@ -52,7 +52,7 @@ export async function openDevice(patience = 10000, least = false) {
   return device;
 }
 
-/** What package.velt's `hostModules` names (velvet-platform's platform.mjs says what `host` is). `copied`: as for `gpuHost`. */
+/** What package.velt's `hostModules` names (velvet/platform's platform.mjs says what `host` is). `copied`: as for `gpuHost`. */
 export default function gpu(host) {
   const made = gpuHost(host.device, host.memory, { copied: host.copied, canvas: host.canvas, drawn: () => host.drawn?.() });
   let number = 0;

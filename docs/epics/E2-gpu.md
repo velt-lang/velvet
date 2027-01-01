@@ -18,7 +18,7 @@ is taken or thrown away.
 
 ## What one shader may have
 
-WebGPU promises every shader 16 textures and 8 storage buffers. velvet-gpu asks the card for up to 64 and 16, and for no more than
+WebGPU promises every shader 16 textures and 8 storage buffers. velvet/gpu asks the card for up to 64 and 16, and for no more than
 it has: Intel's UHD 630 has 102 textures on Linux, Apple's M4 128, others far more. `mostTextures()` says how many there are. What must
 run on every card stays within 16, or has another way there; `leastGpuForTest` makes the card there is such a one. A group has 96
 bindings at most.

@@ -5,7 +5,7 @@ import re
 # `autoCloseBefore` of a language that says none.
 CLOSE_BEFORE = ';:.,=}])> \n\t'
 
-# What `config_of` and `kinds_of` find and velvet-code has no field for yet. To have one in the packs take its name out of here.
+# What `config_of` and `kinds_of` find and velvet/code has no field for yet. To have one in the packs take its name out of here.
 NOT_YET = {'indentation', 'enter', 'folding', 'word', 'coloured', 'kinds'}
 
 MARKDOWN = 'text.html.markdown'
