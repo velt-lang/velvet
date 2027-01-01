@@ -38,7 +38,6 @@ function heard(readers: Map<unknown, Readers | null>, key: unknown): void {
 class Followed implements ProxyHandler<any> {
   private readers = new Map<unknown, Readers | null>();
 
-
   get(it: any, key: PropertyKey, self: any): unknown {
     if (key === RAW) return it;
     const v = Reflect.get(it, key, self);
@@ -92,7 +91,7 @@ class FollowedKeys implements ProxyHandler<any> {
     for (const k of keys) tell(this.readers.get(k) ?? null);
   }
 
-  get(it: Map<any, any> & Set<any>, name: PropertyKey): unknown {
+  get(it: Map<any, any> & Set<any>, name: PropertyKey): any {
     switch (name) {
       case RAW: return it;
       case "size": heard(this.readers, KEYS); return it.size;
@@ -113,20 +112,16 @@ class FollowedKeys implements ProxyHandler<any> {
         if (had) this.told(raw(k), KEYS);
         return had;
       };
-      case "clear": return () => {
-        if (it.size === 0) return;
-        const keys = [...it.keys()];
-        it.clear();
-        this.told(...keys, KEYS);
-      };
-      case "forEach": return (f: (v: unknown, k: unknown, all: unknown) => void) => { heard(this.readers, KEYS); it.forEach((v: unknown, k: unknown) => f(followed(v), followed(k), state(it))); };
+      case "clear": return () => { for (const k of [...it.keys()]) this.get(it, "delete")(k); };
+      case "forEach": return (f: (v: unknown, k: unknown, all: unknown) => void) => { for (const [k, v] of this.get(it, "entries")()) f(v, k, state(it)); };
       default: {
         const v = Reflect.get(it, name, it);
         if (typeof v !== "function") return v;
-        // `keys`, `values`, `entries`, `for (… of …)`.
         return (...args: unknown[]) => {
           heard(this.readers, KEYS);
-          return v.apply(it, args).map((x: unknown) => (Array.isArray(x) && name !== "values" && name !== "keys" ? x.map(followed) : followed(x)));
+          const all = v.apply(it, args);
+          // `keys`, `values`, `entries`, `for (… of …)`; what else there is gives no iterator: `isSubsetOf`, `union`.
+          return typeof all?.next !== "function" ? all : all.map((x: unknown) => (Array.isArray(x) && name !== "values" && name !== "keys" ? x.map(followed) : followed(x)));
         };
       }
     }
