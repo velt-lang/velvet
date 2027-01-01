@@ -77,7 +77,10 @@ test("takeover: what the app knows nothing of stays: an element that is left emp
 test("takeover: an attribute that the app doesn't give goes", async (root) => {
   const Box = component(() => () => <input disabled={false} title={null as unknown as string} />);
   root.innerHTML = '<input disabled title="x">';
+  const { warn } = console;
+  console.warn = () => {};
   hydrate(Box, root);
+  console.warn = warn;
   await settled();
   same(html(root), "<input>");
 });
@@ -113,6 +116,36 @@ test("a model may be another one in the next render, on a component and on an in
   two.dispatchEvent(new Event("input"));
   await settled();
   same([b.value, seen()], ["typed", ["typed", "typed", "typed"]]);
+});
+
+test("takeover: a model out of a spread is bound, and what was typed before counts", async (root) => {
+  let text!: Signal<string>;
+  const Box = component(({ signal }) => {
+    text = signal("a");
+    return () => <p><input {...{ title: "t", model: text }} /></p>;
+  });
+  root.innerHTML = '<p><input title="t" value="a"></p>';
+  const input = root.querySelector("input")!;
+  input.value = "typed";
+  hydrate(Box, root);
+  await settled();
+  same([text.peek(), input.value, root.querySelector("input") === input], ["typed", "typed", true]);
+  text.value = "b";
+  await settled();
+  same(input.value, "b");
+});
+
+test("takeover: an element that is missing in front of late content leaves that alone", async (root) => {
+  const Late = component(({ useData }) => {
+    const data = useData("gone", async () => "x", { late: true });
+    return () => <i>{data.match({ pending: () => "waits", ready: (v) => v })}</i>;
+  });
+  root.innerHTML = "<section><!--7--><i>waits</i><!--/7--><b>end</b></section>";
+  const [i, b] = ["i", "b"].map((x) => root.querySelector(x)), { warn } = console;
+  console.warn = () => {};
+  hydrate(component(() => () => <section><b>new</b><Late /><b>end</b></section>), root);
+  console.warn = warn;
+  same([root.querySelector("i") === i, root.querySelector("b:last-child") === b, root.textContent], [true, true, "newwaitsend"]);
 });
 
 test("takeover of the page's own body leaves what follows the app", async (root) => {
