@@ -1,6 +1,6 @@
 // web: shelf-walk.mjs <the built program of apps/shelf> [a folder with its files and the page's script]: starts it and walks through it in a browser.
 // Without the folder the browser's scripts are off, so every step is a form that the browser sends by itself: signing in, a book added, a wrong one, finding,
-// lending, taking back, signing out. With it the page has its script (shelf-walk-scripted.mjs). Started by shelf-walk.sh.
+// lending, taking back, signing out; $SHELF_FILES may name the folder with the stylesheet then. With it the page has its script (shelf-walk-scripted.mjs). Started by shelf-walk.sh.
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
@@ -106,7 +106,7 @@ const port = await freePort();
 const at = `http://localhost:${port}`;
 const server = spawn(program, [], {
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, SHELF_PORT: String(port), SHELF_KNOWN: at, SHELF_PEOPLE: "ann:anns-secret ben:bens-secret", SHELF_FILES: files ?? fileURLToPath(new URL("../../apps/shelf/public", import.meta.url)), VELT_THREADS: process.env.WORKERS ?? "4" },
+  env: { ...process.env, SHELF_PORT: String(port), SHELF_KNOWN: at, SHELF_PEOPLE: "ann:anns-secret ben:bens-secret", SHELF_FILES: files ?? process.env.SHELF_FILES ?? fileURLToPath(new URL("../../apps/shelf/public", import.meta.url)), VELT_THREADS: process.env.WORKERS ?? "4" },
 });
 let failed = null;
 try {

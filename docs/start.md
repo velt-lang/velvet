@@ -401,3 +401,17 @@ What this window doesn't do: call the server. `books.all()` is the same line for
 
 [A whole app](full-stack.md) begins where step 4 ended: a form whose rules are written once and that works before the script is there, a store that a
 test asks, signing in, and things that only their owner may take away.
+
+## To another machine
+
+`velt pack web` makes one archive for a machine with Linux of an app whose server writes its pages: the program, its files, the licences, and
+`START.txt`, which says what the server has to be given there. The command comes with Velt's next compiler, as the one that builds a page's script does;
+it needs `velvet/app` under `devDependencies`, and an `app.config.velt` beside `package.velt` with a title and an id. `apps/shelf` has both, and its
+README.md says how it is packed until then.
+
+**A file in `public/` can be read by everybody.** What is the server's alone goes into `assets/`: nobody is handed a file from there unless the program
+does it. Both folders lie beside `package.velt`, and nothing else beside it goes along: no `.env`, no database, no folder of data. A key, a password or a
+database's address is read by the server from its environment as it starts; `web.environment` in `app.config.velt` names each of them, in words and never with its
+value, and `START.txt` is made of that.
+
+Later: pages that are written once, while packing, and need no server.

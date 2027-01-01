@@ -73,7 +73,7 @@ import("./velt_web.mjs").then(async ({ loadVelt, Deferred }) => {
   const gpuResponse = await fetch("./gpu.mjs");
   const gpuModule = gpuResponse.ok ? await import("./gpu.mjs") : null;
   let rt;
-  const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
+  const host = { canvas, home: new URL("./", import.meta.url).href, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
   const [made, page] = [{}, { canvas }];
   // Only what the program calls is there, as on a page that `velt build --host` makes. (A program that can't be had says so further down.)
   const called = await fetch("./program.wasm").then((answer) => WebAssembly.compileStreaming(answer))

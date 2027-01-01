@@ -9,8 +9,11 @@ const NO_START = "This app couldn't start. Load the page again; if that doesn't 
 const FAULT = "This app has stopped because of a fault. Load the page again to start it anew.";
 const ENDED = "This app has ended. Load the page again to start it anew.";
 
-/** The size of program.wasm, unpacked, which scripts/web/page-folder.mjs puts here; 0: not known. */
+/** The size of program.wasm, unpacked, which the packer puts here (or scripts/web/page-folder.mjs); 0: not known. */
 const SIZE = 0;
+
+/** The folder with all that belongs to this build. It need not be the page's own, and the page's address changes as an app goes on. */
+const home = new URL("./", import.meta.url).href;
 
 const canvas = document.querySelector("#app");
 const says = document.querySelector("#says");
@@ -65,8 +68,8 @@ async function start() {
     host.drawn = () => {};
   };
   // (`velvetHost`: what a test wants to be otherwise.)
-  const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0, drawn, ...globalThis.velvetHost };
-  const code = fetch("./program.wasm").then((answer) => {
+  const host = { canvas, home, Deferred, memory: () => rt.memory, starts: [], surface: () => 0, drawn, ...globalThis.velvetHost };
+  const code = fetch(`${home}program.wasm`).then((answer) => {
     if (!answer.ok) throw new Error(`program.wasm: HTTP ${answer.status}`);
     return compiled(answer);
   });

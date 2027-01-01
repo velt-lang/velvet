@@ -1,12 +1,13 @@
 // router (internal): `inBase`, an address of a whole site as one of the app, which may lie under a folder of it: "/shop".
 
 /**
- * An address as a program writes it. A browser codes letters beyond A to Z and blanks, "/b%C3%B6cker"; a stroke, "?" and "#" that are coded stay
+ * An address as a program writes it. A browser codes letters beyond A to Z and blanks, "/b%C3%B6cker"; a stroke, "?", "#" and "%" that are coded stay
  * so, and what is no such code stays as it is. So the address that a program hears is the one it wrote, and a base is found coded or not.
  */
 export function written(address: string): string {
   try {
-    return decodeURI(address);
+    // (A "%25" is one letter of an id, "100%": read here, it would begin a code of its own for who reads the id.)
+    return decodeURI(address.replaceAll("%25", "%2525"));
   } catch {
     return address;
   }
