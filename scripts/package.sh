@@ -2,9 +2,11 @@
 # scripts/package.sh <app>: makes what somebody without Velt and without this repository can start, for the system it runs on:
 # target/package/<Title>-<version>-<system> and its archives. <app> is a folder of apps/. Nothing is uploaded. The plan:
 # docs/epics/E15-packaging.md.
-# It takes Rust, for the graphics library (docs/wgpu-native.md). It packs the current commit, not what is only in the checkout, and builds it in one fixed folder outside anybody's home.
-# VELVET_PACKAGE_TOOLCHAIN (velvet) must have Velt's own linker, as on
-# Linux the system's makes a program for that system and newer ones only; VELVET_PACKAGE_LINKER=system takes that one all the same.
+# It takes Rust, for the graphics library (docs/wgpu-native.md).
+# Linux: packages/app's own program packs it (docs/epics/E15-pack-command.md), the checkout as it stands. The Velt must have its own
+# linker, as the system's makes a program for that system and newer ones only: $VELVET_PACKAGE_TOOLCHAIN names one that has.
+# The others: it packs the current commit, not what is only in the checkout, and builds it in one fixed folder outside anybody's
+# home. VELVET_PACKAGE_LINKER=system takes the system's linker.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd); cd "$root"
 [ $# = 1 ] && { [ -f "apps/$1/app.config.velt" ] || [ -f "apps/$1/app.txt" ]; } || {
@@ -16,13 +18,32 @@ app=$1
 # $VELVET_VARIANT_PACKED: which copy of the app is packed, store when none is named. Another copy lands in a folder of its own.
 variant=${VELVET_VARIANT_PACKED:-store}
 case "$(uname -s)" in
-  Linux) system=linux work=/tmp/velvet-package exe= ;;
+  Linux) system=linux ;;
   # The system's linker, as Velt's own can't link a large program for a Mac yet (velt #4905).
   Darwin) system=mac work=/tmp/velvet-package exe= VELVET_PACKAGE_LINKER=${VELVET_PACKAGE_LINKER:-system}
     export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
   MINGW*|MSYS*) system=win work=/c/velvet-package exe=.exe ;; # (Git Bash's /tmp is in the user's own folder)
   *) echo "package: not on this system yet" >&2; exit 1 ;;
 esac
+if [ $system = linux ]; then
+  [ -f "apps/$app/app.config.velt" ] || { echo "package: apps/$app has no app.config.velt, and on Linux only that is read" >&2; exit 1; }
+  [ -z "$(git status --porcelain)" ] || echo "package: what isn't committed goes along too"
+  source scripts/env.sh
+  export VELT_TOOLCHAIN=${VELVET_PACKAGE_TOOLCHAIN:-$VELT_TOOLCHAIN}
+  velt install > /dev/null
+  said=$(cd "apps/$app"; velt run ../../packages/app/tools/velvet-pack.velt -- linux --variant "$variant")
+  archive=$(sed -n 's/^Made //p' <<< "$said")
+  [ -n "$archive" ] && [ -f "apps/$app/$archive" ] || { echo "package: the packer named no archive: $said" >&2; exit 1; }
+  # (The store's copy where it always was; another one apart, so that none is taken for it.)
+  out=$root/target/package
+  [ "$variant" = store ] || out=$out/$variant
+  mkdir -p "$out"
+  cp "apps/$app/$archive" "$out/"
+  archive=$out/${archive##*/}
+  [ -n "${VELVET_NO_APPIMAGE:-}" ] || scripts/package/appimage.sh "$archive"
+  du -sh "${archive%.tar.gz}".*
+  exit
+fi
 [ -z "$(git status --porcelain)" ] || echo "package: what isn't committed doesn't go along"
 
 # (Not by mkdir -m: Git Bash makes the folder and then says that it may not give it rights.)

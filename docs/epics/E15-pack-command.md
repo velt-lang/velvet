@@ -77,12 +77,13 @@ out of this part: it fetches a start program, and a pack fetches nothing.
 
 ## The scripts afterwards
 
-`scripts/package.sh` keeps its name and its use in this repository and
-becomes a few lines: go to `apps/<app>`, run the program, which until
+**Done for Linux.** `scripts/package.sh` keeps its name and its use in this repository and
+becomes a few lines there: go to `apps/<app>`, run the program, which until
 Velt starts a package's commands is `velt run <velvet/app>/src/tools/pack.velt --`.
-`scripts/package/linux.sh` and the Linux half of `common.sh` go when the
-program's output equals theirs for Hello and Hearth: the same list of
-entries, each file's bytes, the same rights. `try-linux.sh` stays as it
+`scripts/package/linux.sh` is gone: the program's output equalled its
+for Hello and Hearth, the same list of entries, each file's bytes, the
+same rights. Its AppImage is made of the packed archive by
+`appimage.sh`. `common.sh` stays for the Mac's and Windows' scripts. `try-linux.sh` stays as it
 is; it is the proof on a clean system and takes only the archive.
 
 `git archive` and the fixed build folder go too. The program packs the
