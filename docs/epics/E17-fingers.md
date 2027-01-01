@@ -48,15 +48,15 @@ nothing and needs no picture to work: it is tested with events alone, and a game
 
     input.map("move", [wasd(), arrows(), stick("left"), dpad(), touchStick("left")]);
     input.map("look", [mouseMove(0.002), stick("right", { perSecond: 2.4 }), touchDrag("right", 0.006)], "picture");
-    input.map("jump", [key(Key.Space), padButton(PadButton.South), touchButton("bottomRight", 84.0, 96.0)]);
-    input.map("pause", [key(Key.Escape), padButton(PadButton.Start), touchButton("topRight", 38.0, 38.0, 22.0)], "menu");
+    input.map("jump", [key(Key.Space), padButton(PadButton.South), touchButton("bottomRight", 84.0, 96.0, { drags: true })]);
+    input.map("pause", [key(Key.Escape), padButton(PadButton.Start), touchButton("topRight", 38.0, 38.0, { radius: 22.0 })], "menu");
     input.map("resume", [mouseButton(0), touchArea("all")], "menu");
 
 | Binding | What it gives |
 |---|---|
 | `touchStick(side, { reach, deadZone })` | A direction, as `stick`: from where the first finger landed in that half to where it is, `reach` points (56) being all the way. A finger that goes further pulls the middle along. |
 | `touchDrag(side, scale)` | A way to go in this step, as `mouseMove`: how far the fingers of that half went, times `scale`. |
-| `touchButton(corner, x, y, radius)` | Pressed while a finger is down that began on it: a round of `radius` points (36) whose middle is `x`, `y` from the free edges of that corner. |
+| `touchButton(corner, x, y, { radius, drags })` | Pressed while a finger is down that began on it: a round of `radius` points (36) whose middle is `x`, `y` from the free edges of that corner. With `drags`, what its finger goes outside the round counts for the `touchDrag` of its half: one thumb jumps and looks. |
 | `touchArea(side)` | Pressed while a finger is down that began in that half and on no button: a tap anywhere. |
 
 `side` is "left", "right" or "all". All four are plain data as the others, so a player's choice is still kept as JSON.
@@ -77,7 +77,7 @@ nothing and needs no picture to work: it is tested with events alone, and a game
 `velvet/scene3d/game` stays without a GPU: it gives the places. A small class draws them over a picture, as `Notice` does
 (`thumbs.draw(target, scale, input.thumbs())`): rounds of the 2D renderer, a stick that is only seen while it is held, a button that is
 lighter while down and fades when nothing was touched for a while. Its symbols are given by the game, by the action's name.
-**Where it lives is the open point 1.**
+It is a package of its own (point 1 below).
 
 ## Lamplight
 
@@ -89,7 +89,7 @@ fingers (reach, how fast a drag turns, the button's place) go into `Feel`.
 
 | # | What | Seen by |
 |---|---|---|
-| 1 | The four bindings, `fit`, `touch`, `thumbs()` in `packages/game` | played tests of events alone: a thumb lands, pulls, is followed, lets go; two thumbs at once; a button under a sliding finger; cancel; a key turns `touch` off; covered edges move the corners. Each with its break in `mutations.txt` |
+| 1 | The four bindings, `fit`, `touch`, `thumbs()` in `packages/game` | played tests of events alone: a thumb lands, pulls, is followed, lets go; two thumbs at once; a button under a sliding finger; a button whose thumb drags on; cancel; a key turns `touch` off; covered edges move the corners. Each with its break in `mutations.txt` |
 | 2 | The picture of the controls | golden pictures: at rest, a stick held, a button down, nothing while `touch` doesn't hold |
 | 3 | Lamplight mapped and drawn; the lock | a played run in `apps/game/tests`: the robot walks, turns and jumps by `sendTouchForTest` alone, then a key is pressed and the controls are gone |
 | 4 | In a browser ([E33](E33-web.md)): on a computer, then by fingers on a tablet | the page; what the browser's own gestures take (zoom by two fingers, the edge's "back") is found here |
@@ -99,9 +99,8 @@ Steps 1 to 3 need no device. 4 and 5 are asked for before they begin.
 
 ## Open points
 
-1. **Where the picture lives.** Proposed: a package of its own beside the game's (`packages/thumbs`, `velvet/scene3d/game/thumbs`, standing on
-   `game`, `scene` and `gpu`), so that `game` keeps needing only `math` and `platform`. The other way is a folder of `devtools`, beside
-   `Notice`, but a shipped game shouldn't need the tools.
+1. **Where the picture lives** (decided): a package of its own beside the game's (`packages/thumbs`, `velvet/scene3d/game/thumbs`, standing on
+   `game`, `scene` and `gpu`), so that `game` keeps needing only `math` and `platform`, and a shipped game doesn't need the tools.
 2. **Left-handed players** and places the player moves: the bindings are data, so a page of settings can write others; none is built here.
 3. **Haptics** on a press (Apple advises it): the platform has none yet. Not in this plan.
 4. **Two fingers in the looking half** both turn the camera (their ways add up). A pinch there means nothing in Lamplight.
