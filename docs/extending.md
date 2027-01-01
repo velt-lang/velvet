@@ -9,7 +9,7 @@ write a tag?** A tag belongs to one target (`<span>` to a page and a server, `<v
 | B. For one target | `velvet/web`, `velvet/web/page` or `velvet/native` | that target's | there alone; elsewhere it is an error while one types |
 | C. One thing, a half for each target | each half its target's | each half its own | the app names the half: `icons/web`, `icons/native` |
 
-What a package asks of the system, with C of its own, is built as kind C: [D](#d-something-the-system-knows-with-c-of-its-own).
+A package with native code of its own, in the language C, is built as the third kind: [part D](#d-something-the-system-knows-with-c-of-its-own).
 
 Every piece of code here is a file of `scripts/outside`, which `scripts/outside-test.sh --packages` publishes to a folder, installs by version and
 runs; `scripts/outside/guide.pl` fails when this page and those files differ.
@@ -449,6 +449,27 @@ export const pkg: Package = {
 };
 ```
 
+**`scripts/outside/machine-native/native/about.h`**
+```c
+// machine/native: what its Velt asks of C.
+#ifndef MACHINE_ABOUT_H
+#define MACHINE_ABOUT_H
+
+// How much memory the computer has, in GB; 0: the system didn't say.
+double machine_about_gigabytes(void);
+
+#endif
+```
+
+**`scripts/outside/machine-native/native/bytes.h`**
+```c
+// machine/native: what each system's own file gives to the shared one.
+#include <stdint.h>
+
+// Bytes of memory; 0: the system didn't say.
+int64_t machine_about_bytes(void);
+```
+
 **`scripts/outside/machine-native/native/about.c`**
 ```c
 #include "about.h"
@@ -468,8 +489,11 @@ int64_t machine_about_bytes(void) {
 }
 ```
 
-Its Velt declares the function, and is the only file that is `unsafe`. A window in a browser has no C, so there another file with the same exports
-stands in, chosen by `imports` in the manifest above:
+In `machine-native` the manifest stands at the top, `about.h`, `about.c` and `bytes.h` in `native`, each system's `bytes.c` in `native/linux`, `native/mac` and
+`native/win`, and the Velt files in `src`.
+
+Its Velt declares the function, and is the only file that is `unsafe`. The declaration is compared with the header: one that says `f32` for the C's
+`double` is an error that names the right type. A window in a browser has no C, so there another file with the same exports stands in, chosen by `imports` in the manifest above:
 
 **`scripts/outside/machine-native/src/asked.velt`**
 ```ts
@@ -488,6 +512,19 @@ export function memory(): number | null {
 /** A window in a browser: there is no C of ours to ask, and the browser doesn't say. */
 export function memory(): number | null {
   return null;
+}
+```
+
+What an app imports puts the two together, and is the same wherever the window is:
+
+**`scripts/outside/machine-native/src/lib.velt`**
+```ts
+import { memory } from "#asked";
+import type { Machine } from "machine";
+
+/** What the system says of the computer that the window is on. */
+export function machine(): Machine {
+  return { processors: navigator.hardwareConcurrency, memory: memory() };
 }
 ```
 
@@ -517,13 +554,40 @@ export const AboutMachine = component<{ ask: () => Machine }>(({ props, signal, 
 });
 ```
 
+(`words` makes the sentence; `null` is "nothing is known". All the files are in `scripts/outside/machine`, `machine-web` and `machine-native`.)
+
+An app takes the shared component and hands it the half of its target: `machine` itself, not what it gives. In a window:
+
+**`scripts/outside/app/src/machine-window.velt`**
+```tsx
+import { AboutMachine, words } from "machine";
+import { machine } from "machine/native";
+```
+
+```tsx
+  const stage = new Stage(320.0, 40.0, 1.0, () => <view><AboutMachine ask={machine} /></view>);
+```
+
+On a page, which a server may have written, the same with the other half:
+
+**`scripts/outside/app/src/page.velt`**
+```tsx
+import { AboutMachine } from "machine";
+import { machine } from "machine/web";
+```
+
+```tsx
+      <p id="machine"><AboutMachine ask={machine} /></p>
+```
+
 In a window it stands in a `<view>`, not in a `<text>`, which takes text and other `<text>`s and no component.
 
 What to know before you publish one:
 
 - **One machine is enough.** `velt publish` builds the C for each of the `targets`, whichever of them you sit at, and who uses the package on one of
   them needs no C compiler. This one is published for a Mac, Linux and Windows from Linux. It is C that needs the system's ordinary headers alone. That
-  it builds doesn't say that it works: run it on each.
+  it builds doesn't say that it works: this one was run on Linux alone. Running yours on each is on you, by hand or with a service that has machines of
+  all three.
 - **Who uses it has to allow it**, by name: `allowNative: ["machine/native"]` in the app. Without that the install stops and says so. An app for the web
   names `machine/web` alone and allows nothing.
 - **`targets` are the systems you build for, not the only ones it runs on.** For any other the C is built from your sources, which are published too, when an
@@ -532,7 +596,6 @@ What to know before you publish one:
   neither the install nor `velt check` tells. Say in your README which systems there are.
 - **A page's two files.** `machine/web` names its page's and its server's file by the condition `browser`, as Velvet's own packages do. Velt warns that
   this one is never chosen, and takes the server's: the page's script, which has it, isn't built by Velt yet.
-- The C library's name is everybody's: take one that no other package would.
 
 ## What an app's author writes
 
