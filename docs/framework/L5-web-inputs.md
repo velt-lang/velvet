@@ -73,7 +73,7 @@ the components in it does); the script may grow by 1 KB with gzip, and by nothin
   what is missing (a default policy of the page's own); it makes no policy itself.
 - **Where.** On ordinary tags of HTML. Not on `script`, `style`, `textarea`, `title`, `template`, `noscript`, `iframe`, `select`, nor on a tag without an end
   (`img`, `br`, …): the types have no `html` there, and a tag that gets one all the same is refused when it is written. Not beside children (refused when
-  a page's script is built, and when a server writes it; one out of a spread beside children is left out on both halves, and the children stand), and
+  a page's script is built, and when a server writes it; one out of a spread beside children is left out on both halves, a made one or a text, and the children stand), and
   not beside a `model` (a select, the one tag that could hold both, has none; the two lists of tags are compared by the page's tests).
 - **A spread.** Out of a spread it is the same rule: what `trustedHtml` made is HTML; another object, as a request's JSON may bring
   one, is left out and the page stands (a server tells its log once, a development build of the page says why); and a text is an attribute like any other, escaped, which means nothing to a browser.
@@ -83,7 +83,8 @@ the components in it does); the script may grow by 1 KB with gzip, and by nothin
 
 The places: `packages/web-html/src/trusted.velt` (the type), `packages/web-ssr/src/raw.velt` and `out.velt` (`attribute`, `finish`),
 `packages/web/browser/trusted.ts`, `transform.mjs` (kind 16) and `style.ts` (a spread). Tests: `packages/web-ssr/tests/trusted.test.velt`,
-`packages/web/browser/tests/trusted.test.tsx` and `trusted.dev.tsx`, the common app `raw`.
+`packages/web/browser/tests/trusted.test.tsx` and `trusted.dev.tsx`, the common apps `raw` and `rawlate` (in a place that waits for late data:
+what came late with a server's page is taken over as it stands).
 
 ## Traps
 

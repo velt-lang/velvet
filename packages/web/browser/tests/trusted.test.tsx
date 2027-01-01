@@ -173,6 +173,10 @@ test("a tag with children takes no html out of its spread: the children stand, a
   more.value = { html: trustedHtml("<b>other</b>") };
   await settled();
   same(html(root), "<article><i>kid</i></article>");
+  // A text under that name too: beside children it is no attribute either, as on a server.
+  more.value = { html: "<b>", title: "u" };
+  await settled();
+  same(html(root), '<article title="u"><i>kid</i></article>');
   end();
 });
 
