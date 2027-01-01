@@ -51,6 +51,8 @@
 
 @interface VuiView (Text) <NSTextInputClient>
 - (void)edit:(int32_t)what into:(NSMutableData *)events;
+// The caret as a system's own input puts it: `from` and `to` in the program's text, `to` where the caret is drawn.
+- (void)selectFrom:(int64_t)from to:(int64_t)to;
 @end
 
 @interface VuiView (Edits) <NSMenuItemValidation>

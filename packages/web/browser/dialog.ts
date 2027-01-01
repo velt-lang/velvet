@@ -23,6 +23,9 @@ export function modalDialog(el: HTMLDialogElement, open: unknown): { give(open: 
     if (now) unseen === null ? queueMicrotask(show) : unseen.mounted(show);
     else if (el.open) el.close();
   };
+  // A browser tells of a closing a task after `close()`. When the program has opened the dialog again by then, that word is stale: handed to an
+  // `onClose` that sets `open` false, it would close what was just opened. (On the way down: before the tag's own listeners.)
+  el.addEventListener("close", (event) => { if (wanted && el.open) event.stopImmediatePropagation(); }, true);
   give(open);
   // (Closed and not only taken away: that is what gives the focus back.)
   return { give, end: () => { ended = true; if (el.open) el.close(); } };

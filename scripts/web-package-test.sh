@@ -26,7 +26,11 @@ cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
 # (The version of all packages stands there, and each of them only says so.)
 perl -0pe 's|\bmembers: \[[^\]]*\]|members: ["packages/*"]|' "$here/velt.workspace.velt" > "$tmp/velt.workspace.velt"
 if [ "${WEB_BROWSER_TEST:-0}" = 1 ]; then
-  cp "$here/scripts/web/$package-"*.velt "$tmp/packages/$package/tests/"
+  # (Those of this package: native-router-way.test.velt is native-router's, and not native's.)
+  for file in "$here/scripts/web/$package-"*.velt; do
+    rest=${file##*/}; rest=${rest#"$package-"}
+    [ -d "$here/packages/$package-${rest%%-*}" ] || cp "$file" "$tmp/packages/$package/tests/"
+  done
   # (Files of an app, for tests that read some; or else what lies in folders beside the package's tests.)
   app="$here/scripts/web/$package-app"
   if [ ! -d "$app" ]; then

@@ -1,6 +1,6 @@
 # E26: levels as data files
 
-**Status:** steps 1 to 4 are built (`packages/levels`, and Lamplight's garden in `apps/game/levels`), the rest is a plan; what was tried
+**Status:** steps 1 to 4 are built (`packages/levels`, and Lamplight's garden in `apps/game/assets/levels`), the rest is a plan; what was tried
 is told where it counts. Decided: levels are data files, code says only how things behave, and pages and small scenes stay in code
 (`E23-editor.md`).
 

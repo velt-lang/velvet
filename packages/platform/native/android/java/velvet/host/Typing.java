@@ -68,14 +68,21 @@ final class Typing {
     return (flags & Native.FIELD_SECRET) != 0;
   }
 
+  private boolean bare() {
+    return (flags & Native.FIELD_BARE) != 0;
+  }
+
   // A secret is a password to the keyboard whatever else it is: that alone keeps it from learning and suggesting it. (A secret that is
   // made now, FIELD_FRESH, is nothing else to a keyboard of Android's.)
+  // What has no text of its own (FIELD_BARE) is told as a password that is seen, where it takes letters: the one kind that a keyboard
+  // neither suggests for nor holds a word back of. Digits come one by one anyway.
   private int type() {
     boolean digits = kind == Native.KIND_NUMBER || kind == Native.KIND_CODE || kind == Native.KIND_DECIMAL;
     if (secret() && (digits || kind == Native.KIND_PHONE)) return InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD;
     if (secret()) return InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
     if (digits) return InputType.TYPE_CLASS_NUMBER | (kind == Native.KIND_DECIMAL ? InputType.TYPE_NUMBER_FLAG_DECIMAL : 0);
     if (kind == Native.KIND_PHONE) return InputType.TYPE_CLASS_PHONE;
+    if (bare()) return InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
     int type = InputType.TYPE_CLASS_TEXT | ((flags & Native.FIELD_LINES) != 0 ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0);
     if (kind == Native.KIND_MAIL) return type | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS;
     if (kind == Native.KIND_ADDRESS) return type | InputType.TYPE_TEXT_VARIATION_URI;
@@ -97,7 +104,7 @@ final class Typing {
     if (secret()) info.imeOptions |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
     info.initialSelStart = Selection.getSelectionStart(text);
     info.initialSelEnd = Selection.getSelectionEnd(text);
-    return new Connection(secret(), field);
+    return new Connection(secret() || bare(), field);
   }
 
   // Each change is made in our text first, as the keyboard may ask for it at once, and then told. In a secret field it is told only:

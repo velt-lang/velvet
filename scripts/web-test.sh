@@ -15,7 +15,7 @@ if [ "${VELVET_NO_WASM:-0}" = 1 ]; then rm "$tmp/program.wasm"; fi
 [ -f "$tmp/velt_web.mjs" ] || { echo "web-test: the compiler wrote no velt_web.mjs beside the module" >&2; exit 2; }
 cp "$here/apps/web/page/index.html" "$tmp/index.html"
 cp "$here/apps/web/page/runner.mjs" "$tmp/runner.mjs"
-cp "$here/packages/platform/src/web/"*.mjs "$here/packages/text/src/web/"*.mjs "$here/packages/native/src/web/"*.mjs \
+cp "$here/packages/platform/src/web/"*.mjs "$here/packages/text/src/web/"*.mjs "$here/packages/native/src/web/"*.mjs "$here/packages/native-router/src/web/"*.mjs \
   "$here/packages/files/src/web/"*.mjs "$here/packages/media/src/web/"*.mjs "$here/packages/sound/src/web/"*.mjs "$tmp/"
 # ($VELVET_WEB_ASSETS: the folder of an app, whose files the page has.)
 [ -z "${VELVET_WEB_ASSETS:-}" ] || node "$here/scripts/web/page-folder.mjs" "$VELVET_WEB_ASSETS" - "$tmp" $([ ! -f "$VELVET_WEB_ASSETS/installed.json" ] || echo "$VELVET_WEB_ASSETS/installed.json")
