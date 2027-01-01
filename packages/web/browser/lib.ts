@@ -15,7 +15,7 @@ export { Ref, ref } from "./ref";
 export { replace } from "./replace";
 export { Computed, Signal } from "./signal";
 export { defineInjectable, Injectable } from "./stores";
-export { numberOrNull, numeric, trimmed, view } from "./view";
+export { debounce, numberOrNull, numeric, trimmed, view, whenLeft } from "./view";
 
 /** `setup` runs once for each place the component stands in; the function it gives runs again when something it read changes. */
 export function component(setup: (cx: Context) => () => unknown): any {

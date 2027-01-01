@@ -92,6 +92,10 @@ export declare function replace<T extends object>(state: T, next: T): void;
 export declare function onCleanup(run: () => void): void;
 export declare function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B>;
 export declare function trimmed(of: Model<string>): Model<string>;
+/** What is typed reaches the value when the field is left, or at Enter, not at each key: `model={whenLeft(name)}`. */
+export declare function whenLeft<T>(of: Model<T>): Model<T>;
+/** What is typed reaches the value `ms` milliseconds after the last key, and at once when the field is left: `model={debounce(query, 300)}`. */
+export declare function debounce<T>(of: Model<T>, ms: number): Model<T>;
 export declare function numeric(of: Model<number>): Model<string>;
 /** A number that may be missing: an empty field is null. */
 export declare function numberOrNull(of: Model<number | null>): Model<string>;

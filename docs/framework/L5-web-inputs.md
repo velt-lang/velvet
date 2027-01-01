@@ -17,7 +17,13 @@ that doesn't change what the app itself put there. `portal.ts`: content whose pl
 
 1. **All kinds** (there; the common app `kinds`, and `browser/tests/kinds.test.tsx`): `select multiple`, `date`, `time`, `range`, `color`; `file` and
    `contenteditable` left alone.
-2. **Views of a value:** `trimmed`, `numeric` and one's own (`view`) are in the core's types. New: later (`lazy`, on leaving the field) and `debounce`.
+2. **Views of a value:** `trimmed`, `numeric` and one's own (`view`) are in the core's types. Later (there, `browser/tests/writing.test.tsx`):
+   `whenLeft(name)`, when the field is left or at Enter, and `debounce(query, 300)`, so long after the last key, at once when the field is left, and
+   when it goes. (Not `lazy`: pages that are loaded when visited want that word.) A view carries the mark (`wait`), a view of it or on it hands it on,
+   and the field keeps the time. While typed text waits, the field is its writer's: what the program writes meanwhile is shown only if it is still the
+   value afterwards. What waits is taken at Enter's key (before the key's own handlers), before a later render gives another model, and when the field
+   goes, also when the whole page ends: an effect on that signal then runs once more. `debounce(x, 0)` is at each key, and what is no time throws.
+   Left: a common app for it, once the core has the two names on every target.
 3. **A form:** what is wrong and since when it is said (touched, tried), the whole form's state, sending once however often one presses, what a server answers
    beside each field. As a store of its own over signals, with nothing in the core. Propose its types before you write it.
 4. **Portal** as a component; on a server it writes nothing. **Dialog:** the element `<dialog>` first; focus goes in, stays in, and comes back.
