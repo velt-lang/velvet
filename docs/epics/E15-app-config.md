@@ -78,22 +78,28 @@ string to its own choices. On a phone the launcher supplies no development
 shell. The packer writes the selected name into the program as a constant.
 It is available before a window exists. No file to find at run time.
 
-These are proposed Velvet commands, illustrated from the app's folder.
+Use `velt dev` to run the app and `velt build` to build it. Velvet adds
+only two operations, provisionally called `config` (print the result)
+and `pack` (make the archive). Choose a variant by name for any of them.
+Print the choice and final id before doing anything.
 
-```sh
-velvet config --target ios --variant staging
-velvet run --variant dev
-velvet build --variant staging
-velvet pack --variant store
-```
+| Without a choice | Copy |
+|---|---|
+| Local run or build | `dev` if declared, otherwise the base. Stop before installing if the id would replace the store copy. Require an explicit choice then. |
+| Packing or inspecting a package | `store`, the base with any `store` changes. Pass that same choice to the build. |
 
-All four take the same name. Omit it for `store`, the base with the
-optional `store` changes. Print the choice before doing anything. An
-unknown name lists the choices and stops. A debug build can use the store
+This keeps a forgotten option from replacing somebody's installed app.
+An unknown name lists the choices and stops. A debug build can use the store
 identity. A release build can carry the test badge. Neither chooses a
 signing key. Keep each result under `target/<system>/<variant>/` and
 refuse to pack a binary made for another choice. Leave the existing
 [E15](E15-packaging.md) command as a way to pack the default copy.
+
+**Open with Velt.** How does someone with Velvet only as a package invoke
+its two operations, and how does the selected name reach `velt dev` and
+`velt build`? A build constant or a small generated module could carry it.
+Either must be an input to the build, so changing only the variant changes
+what the program reads. The command spelling is still open.
 
 ## What comes with a package
 
@@ -112,7 +118,7 @@ The camera can be absent. The package must report that taking a picture
 is unavailable. A scanner which cannot work without a camera would say
 `"required"`. Neither supplies the words shown to the person.
 
-A shortened printout of `velvet config --target ios --variant staging`
+A shortened printout for iOS with the staging variant
 would read as follows. The full form gives the origin of every value,
 including defaults, removals and any names it replaced.
 
