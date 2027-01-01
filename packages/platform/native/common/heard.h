@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HEARD_VERSION 3
+#define HEARD_VERSION 4
 
 // Then `nodes` nodes, whole ones, new or changed; then `gone` ids, int64_t each. `root` and `focus` may be 0: none.
 // `number`: which update it is, 1, 2 and so on, after 2147483647 comes 1 again. The program counts, not the adapter.
@@ -81,7 +81,11 @@ enum {
   // or its name on the web (Space, Enter, Escape, Backspace, PageUp, F1). They are the keys of this system: Meta is Command
   // on a Mac. How a reader wants them written is the adapter's: `heard_keys`.
   HEARD_KEYS = 1 << 24,
-  HEARD_LAST = HEARD_KEYS
+  // text: the program's own words, in the user's language, for those of its states that a system may have no sign of its own for
+  // (required, invalid, busy, read only, mixed), as it wants them said; several with ", " between. An adapter whose system has a
+  // sign for each takes no notice of it.
+  HEARD_STATES_TEXT = 1 << 25,
+  HEARD_LAST = HEARD_STATES_TEXT
 };
 
 // The bits of `can`: what may be asked of it, with VUI_ASK.
@@ -140,7 +144,8 @@ static inline size_t heard_text_size(const char *at) { return (4 + (size_t) * (c
 // Where a part begins, or NULL when the node has none.
 static inline const char *heard_part(const heard_node *n, uint32_t part) {
   if (!(n->parts & part)) return NULL;
-  const uint32_t texts = HEARD_LABEL | HEARD_DESCRIPTION | HEARD_PLACEHOLDER | HEARD_VALUE_TEXT | HEARD_TEXT | HEARD_KEYS;
+  const uint32_t texts =
+      HEARD_LABEL | HEARD_DESCRIPTION | HEARD_PLACEHOLDER | HEARD_VALUE_TEXT | HEARD_TEXT | HEARD_KEYS | HEARD_STATES_TEXT;
   const uint32_t ids = HEARD_CHILDREN | HEARD_LABELLED_BY | HEARD_DESCRIBED_BY;
   const uint32_t small = HEARD_LETTERS | HEARD_WORDS | HEARD_LINES | HEARD_TOPS | HEARD_PLACES;
   const char *at = (const char *)(n + 1);

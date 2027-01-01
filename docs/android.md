@@ -35,6 +35,8 @@ steps are written for a phone of 393 points' width at 2.75 pixels a point (1080 
 `tests/android/keyboard/pack.sh`, install that too, and choose it (`ime enable` and `ime set`). Without the computer's help (no KVM) an emulator starts with
 `ANDROID_I_WANT_MY_TCG=yes` and `-accel off` in some five minutes, and ends with the first device on Vulkan: `NO_CARD=1` for `library.sh` makes the app without a
 card there, and all but the pixels is tried.
+`tests/android/reader/reader.sh` is a screen reader for tries: with `apps/hello` in the emulator it presses and focuses the nodes themselves, as TalkBack
+does for its user, and no finger is in it.
 
 Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault, turning, the keyboard, "back", away and back again.
 
