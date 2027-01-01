@@ -164,7 +164,6 @@ export class Effect implements Reader {
   state: State = CLEAN;
   waits = false;
   private ended = false;
-  private runs = false;
   /** How often it had its turn in the flush of now. */
   private times = 0;
   private flush = 0;
@@ -179,11 +178,13 @@ export class Effect implements Reader {
     if (this.ended) return;
     forget(this);
     this.state = CLEAN;
-    this.runs = true;
     try {
       reading(this, this.run);
     } finally {
-      this.runs = false;
+      // Something it read was changed while it ran, by itself: that doesn't run it again. But a computed value made of it is brought up to date now: one that
+      // stays behind tells nobody of the next change.
+      if (this.state !== CLEAN) for (const s of this.sources ?? []) s.of?.refresh();
+      this.state = CLEAN;
       // It may have ended in the middle, and read more after that.
       if (this.ended) forget(this);
     }
@@ -200,10 +201,8 @@ export class Effect implements Reader {
   }
 
   stale(how: State): void {
-    // What it writes itself doesn't run it again.
-    if (this.ended || this.runs) return;
     if (how > this.state) this.state = how;
-    if (this.waits) return;
+    if (this.ended || this.waits) return;
     this.waits = true;
     later(this);
   }
