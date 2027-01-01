@@ -58,16 +58,19 @@ export function transform(path, text) {
   const value = (a) => (a.initializer === undefined ? "true" : ts.isJsxExpression(a.initializer) ? source(a.initializer.expression) : JSON.stringify(decode(a.initializer.text)));
 
   function host(n, holes, kinds) {
-    const fixed = {}, live = [];
+    const fixed = {}, live = [], all = [], spreads = attributes(n).some((a) => ts.isJsxSpreadAttribute(a));
     for (const a of attributes(n)) {
       if (ts.isJsxSpreadAttribute(a)) {
-        live.push(["...", holes.length]);
-        kinds.push(SPREAD);
-        holes.push(source(a.expression));
+        all.push(`..._s(${source(a.expression)})`);
         continue;
       }
       const name = a.name.getText(file);
       if (name === "key") continue;
+      // Beside a spread what comes later wins, so they are one object.
+      if (spreads && name !== "model" && !/^on[A-Z]/.test(name)) {
+        all.push(`${JSON.stringify(name)}: ${value(a)}`);
+        continue;
+      }
       if (a.initializer === undefined) fixed[name] = "";
       else if (ts.isStringLiteral(a.initializer)) fixed[name] = decode(a.initializer.text);
       else {
@@ -75,6 +78,11 @@ export function transform(path, text) {
         kinds.push(name === "model" ? MODEL : name === "style" ? STYLE : /^on[A-Z]/.test(name) ? HANDLER : ATTR);
         holes.push(value(a));
       }
+    }
+    if (spreads) {
+      live.push(["...", holes.length]);
+      kinds.push(SPREAD);
+      holes.push(`{ ${all.join(", ")} }`);
     }
     return [parts(n).tagName.getText(file), fixed, live, ts.isJsxSelfClosingElement(n) ? [] : children(n, holes, kinds)];
   }
