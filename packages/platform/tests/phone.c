@@ -78,8 +78,14 @@ int main(void) {
   IS(!*vui_app_variant() && vui_app_variant_wrong());
 
   // An app's own error: to nobody where nobody asked for it, as on a desktop; else to the one who did, and never a NULL.
-  vui_failed("nobody hears");
+  vui_failed("Error: before anybody");
+  vui_failed("Error: and a second");
+  IS(!*fell);
   vui_fails_by(falls);
+  IS(!strcmp(fell, "Error: before anybody")); // (the first is the cause)
+  *fell = 0;
+  vui_fails_by(falls); // and it is told once
+  IS(!*fell);
   vui_failed("Error: it fell");
   IS(!strcmp(fell, "Error: it fell"));
   vui_failed(NULL);

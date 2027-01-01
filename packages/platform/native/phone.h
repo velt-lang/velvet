@@ -17,7 +17,8 @@ void vui_told_links(vui_window *w);
 // (`vui_is_variant_name`) is none, and `vui_app_variant_wrong` says so.
 void vui_told_variant(const char *name);
 
-// Who is told when the app's own code failed (`vui_failed`): the host of a phone, once as it begins. None: nobody, as on a desktop.
+// Who is told when the app's own code failed (`vui_failed`): the host of a phone, once as it begins, and at once of a failure from before
+// it began. None: nobody, as on a desktop.
 void vui_fails_by(void (*tell)(const char *message));
 
 int vui_is_paused(const vui_window *w);
