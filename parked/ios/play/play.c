@@ -14,7 +14,7 @@
 #include "../../../packages/platform/native/vui.h"
 #include "../host/copy.h"
 
-play_state play;
+play_state play = {.front = VUI_HOST_SEEN}; // what holds until it is told
 static copy text = {.composed = {-1, -1}}; // without what is being composed
 static char *composing, *shown; // UTF-8; `shown`: both together
 static vui_window *window;

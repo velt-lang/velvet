@@ -45,7 +45,8 @@ SIMCTL_CHILD_PLAY_TOUR=1 SIMCTL_CHILD_PLAY_SAYS=/tmp/says.txt xcrun simctl launc
 The notices say where the keyboard will stand and how long it takes, in one go, before it moves. The guide has the end as early, but no
 time, and must be laid out to be read. What it can do beyond that, to follow a finger that pulls the keyboard down, needs a scroll view
 of UIKit's. Two things cost care: while a phone turns, the system says "gone" and a tenth of a second later "there", so after a new size a
-"gone" waits 0.25 s; and an iPad's floating or split keyboard covers nothing. The tour holds each height against the guide's.
+"gone" waits 0.25 s; and an iPad's floating or split keyboard covers nothing. The tour holds each height against the
+guide's, but not in an iPad's window that the app itself made smaller: there the guide kept to the old size, and the notices' place was right (seen in a picture).
 
 ## Typing: what is there, and what the rest takes
 

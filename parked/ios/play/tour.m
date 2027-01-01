@@ -57,6 +57,7 @@ static PhoneText *t;
 static long mark;
 static double since;
 static int failures;
+static double stood; // the keyboard, before the window was made smaller
 // How far what was told is from what UIKit's guide says.
 static double guide_gap_now(void) { return fabs((v.bounds.size.height - CGRectGetMinY(v.keyboardLayoutGuide.layoutFrame)) - play.keyboard); }
 // The script takes a picture, and then says so by a file.
@@ -114,11 +115,13 @@ static const step *steps(size_t *count) {
   // (iPadOS 26 and later let no app turn the screen; there the window gets another size, with no notice of the keyboard's.)
   const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
   if (pad) {
-    STEP("a smaller window", play.heights = 0; v.window.frame = CGRectMake(0, 0, 600, v.window.bounds.size.height - 100), play.width == 600);
+    STEP("a smaller window", play.heights = 0; stood = play.keyboard; v.window.frame = CGRectMake(0, 0, 600, v.window.bounds.size.height - 100), play.width == 600);
   } else {
     STEP("turned, with the keyboard", play.heights = 0; turn(UIInterfaceOrientationMaskLandscapeRight), play.width > play.height);
   }
-  STEP("the keyboard's new height is the guide's", , play.keyboard > 0 && play.heights > 0 && guide_gap_now() < 1);
+  // (The guide isn't told of such a window: it keeps to what was. The window's lower edge went up by 100, the keyboard stands where it stood.)
+  if (pad) STEP("the keyboard covers as much less", , fabs(stood - 100 - play.keyboard) < 1);
+  else STEP("the keyboard's new height is the guide's", , play.keyboard > 0 && play.heights > 0 && guide_gap_now() < 1);
   STEP("and was told once", since = CACurrentMediaTime(), CACurrentMediaTime() - since > 0.5 && play.heights == 1);
   STEP("SHOT turned", , pictured());
   STEP("the keyboard goes", play_focus(0); woken(), play.keyboard == 0 && !t.isFirstResponder);
