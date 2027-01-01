@@ -13,7 +13,7 @@ classes `Owner`, two functions `effect`, `untrack`, `onCleanup` and `flush`, and
 | a cleanup | `onCleanup`: an error where nothing owns it | `onCleanup`: nothing happens where nothing would ever end it |
 | an owner | `Owner`, `owner()`: `run<T>` gives a value, and throws once it has ended | `Owner`, `owner()`, `root()`: `within`, which runs also after the end, and `end()` |
 | a scope | `scope()`, `ownScope()`: `run`, `dispose()`, `end()` gives the error | (an `Owner`) |
-| an effect | `effect`: a node of the kind EFFECT, run after the frame's, in the order they were told | `effect`: a TURN with its depth, parents first; one without end is stopped alone |
+| an effect | `effect`: was a node of the kind EFFECT, run after the frame's, the last to read first; now the frame's (step 3) | `effect`: a TURN with its depth, parents first; one without end is stopped alone |
 | the flush | `flush()` says how many ran, `batch`, `onSchedule` | `flush()`, `clock` |
 
 Both sets work on one graph already, so nothing here changes what a program can do. It is a matter of one code for one thing, and of what an app's file may be given.
@@ -38,6 +38,11 @@ Less is double than the table looks. Both sets are a few lines each over the sam
    what `docs/framework/README.md` promises every target. But apps and `velvet/native` are written against the old order. If the order is wanted: the old `effect`
    made a TURN, all of `velvet/native`, `velvet/kit` and `heapcount` run, the rows counted. Green and not dearer: it goes in, with the order said in the docs. Red or
    dearer: it stays two kinds, and this page says which test or figure decided it.
+   **Done: one kind.** `velvet/native`, `velvet/kit`, the router, the window's common apps and the editor ran without a changed line. In `velvet/reactive`'s own
+   tests eight lines changed, each judged: five only name the error (`flush: effects change each other without end`); where an effect pushes to a list that another
+   shows, the one that shows runs once where it ran twice; and after an endless loop two things are different. A view beside the loop has its turn in the same
+   flush, where the old kind parked the whole flush. And an effect beside the loop that ran as often as the loop did (100 times) is stopped with it: it shows the
+   next change of what it reads, not the loop's last value. The old kind's row in the flush, its waves and what it parked are gone with their breaks.
 4. **`flush`, `batch`, `onSchedule`** stay as they are: they are the window's clock, and the framework's `clock` is written over them already.
 
 The files of `src/frame` don't move: they are the package's form where they lie, and a move would only turn every pull request of the other lanes over.
