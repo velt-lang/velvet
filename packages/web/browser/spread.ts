@@ -50,7 +50,7 @@ function setModel(el: HTMLInputElement, model: unknown, found: boolean): void {
 const STYLE = "style: a spread holds a style as an object, and no script of this page writes the word `style`: it is left out. Write style={…} on the tag, or the name where the object is made";
 
 type Made = { into(el: HTMLElement, now: unknown, found: boolean): void };
-const into = (v: unknown): boolean => typeof v === "object" && v !== null && typeof (v as Made).into === "function";
+const into = (v: unknown): boolean => typeof (v as Made | null)?.into === "function";
 
 /** `found`: a server wrote all of it, and only handlers and a `model` are still to be bound. */
 export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = false): void {
@@ -69,9 +69,9 @@ export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = f
   // (What a server wrote stays as it is, a style too that the page has no code for; a development build says that no later change of it will show.)
   else if (__DEV__ && !more.style && typeof now.style === "object" && now.style !== null) console.warn(STYLE);
   // An `html` out of a spread: only what `trustedHtml` made is one, and that brings what writes it (trusted.ts); a text is an attribute as any, above.
-  const made = into(now.html) ? now.html : old.html;
-  if (into(made)) (made as Made).into(el, now.html, found);
-  else if (__DEV__ && typeof now.html === "object" && now.html !== null) throw new Error("html: only what trustedHtml(…) made is written as HTML, and this is another object");
+  const made = [now.html, old.html].find(into);
+  (made as Made | undefined)?.into(el, now.html, found);
+  if (__DEV__ && !made && typeof now.html === "object" && now.html !== null) throw new Error("html: only what trustedHtml(…) made is written as HTML, and this is another object");
   setHandlers(el, now);
   // (After the others: what an input is, its `type` says.)
   setModel(el as HTMLInputElement, now.model, found);
