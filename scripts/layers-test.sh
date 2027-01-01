@@ -10,11 +10,11 @@ bad=0
 cat > docs/layers.md <<'PAGE'
 | # | Layer | Packages | May use |
 |---|---|---|---|
-| 1 | Ground | `math` `scene3d/ways`; later `core` | 1 |
+| 1 | Ground | `math` `3d/ways`; later `core` | 1 |
 | 2 | System | `gpu` `platform` | 1, 2 |
 | 3 | Pictures | `scene` | 1 to 3, not `platform` |
 | 4a | Pages | `native` | 1 to 3, 4a |
-| 4b | Games | `scene3d/game` | 1 to 3, 4b |
+| 4b | Games | `3d/game` | 1 to 3, 4b |
 | 4c | Side by side | `left` `right` | 1, `left` also `right` |
 | 5 | Apps | `apps/` | all |
 | T | For tests | `golden` | 1 to 4a, T |
@@ -25,11 +25,11 @@ W='"workspace"'
 # Everything as it should be; each case changes one thing of it.
 fresh() {
   rm -rf packages apps
-  package packages/math velvet/math ""; package packages/ways velvet/scene3d/ways "\"velvet/math\": $W"
+  package packages/math velvet/math ""; package packages/ways velvet/3d/ways "\"velvet/math\": $W"
   package packages/gpu velvet/gpu ""; package packages/platform velvet/platform ""; package packages/golden velvet/golden ""
   package packages/scene velvet/scene "\"velvet/gpu\": $W" 'allowNative: ["velvet/gpu"],'
   package packages/native velvet/native "\"velvet/scene\": $W" 'allowNative: ["velvet/gpu"],'
-  package packages/game velvet/scene3d/game "\"velvet/math\": $W"; package apps/hello hello "\"velvet/native\": $W" "devDependencies: { \"velvet/golden\": $W },"
+  package packages/game velvet/3d/game "\"velvet/math\": $W"; package apps/hello hello "\"velvet/native\": $W" "devDependencies: { \"velvet/golden\": $W },"
   echo 'void f(void);' > packages/gpu/src/gpu.c
   echo 'import { Vec } from "velvet/math";' | tee packages/ways/src/lib.velt > packages/game/src/lib.velt
   echo 'import { Gpu } from "velvet/gpu/device";' > packages/scene/src/lib.velt
@@ -49,7 +49,7 @@ is() {
 }
 fresh
 is "all in its place passes" 0 ''
-package packages/ways velvet/scene3d/ways "\"velvet/math\": $W, \"velvet/gpu\": $W"; echo 'import { G } from "velvet/gpu";' >> packages/ways/src/lib.velt
+package packages/ways velvet/3d/ways "\"velvet/math\": $W, \"velvet/gpu\": $W"; echo 'import { G } from "velvet/gpu";' >> packages/ways/src/lib.velt
 is "a dependency upward is refused" 1 'packages/ways \(row 1\) uses velvet/gpu \(row 2\)'
 echo 'import { G } from "velvet/math/more";' > packages/scene/src/shared.ts
 is "an import in a .ts of src counts" 1 'packages/scene uses velvet/math, and its package.velt'
@@ -61,33 +61,33 @@ printf '%s\n' 'import {' '  G,' '} from "velvet/math/more";' > packages/scene/sr
 is "an import over several lines counts" 1 'packages/scene uses velvet/math, and its package.velt'
 printf '%s\n' "const its = \"it's\"; const more = await import(\"velvet/math/more\"); const too = \"it's\";" > packages/scene/src/shared.ts
 is "one that is asked for inside a line counts, also between two apostrophes of other texts" 1 'packages/scene uses velvet/math, and its package.velt'
-package packages/ways velvet/scene3d/ways "\"velvet/math\": $W, \"velvet/gpu\": $W"; echo 'import { G } from "velvet/gpu";' >> packages/ways/src/lib.velt
+package packages/ways velvet/3d/ways "\"velvet/math\": $W, \"velvet/gpu\": $W"; echo 'import { G } from "velvet/gpu";' >> packages/ways/src/lib.velt
 listed 'upward packages/ways velvet/gpu: a reason'
 is "a listed one is let be" 0 ''
 listed 'upward packages/ways velvet/gpu: a reason'
 is "one that is gone has to leave the list" 1 'is no fault any more'
 listed 'upward packages/ways velvet/gpu'
 is "a line without a reason is refused" 1 'not "<rule>'
-package packages/game velvet/scene3d/game "\"velvet/math\": $W, \"velvet/native\": $W"; echo 'import { E } from "velvet/native";' >> packages/game/src/lib.velt
+package packages/game velvet/3d/game "\"velvet/math\": $W, \"velvet/native\": $W"; echo 'import { E } from "velvet/native";' >> packages/game/src/lib.velt
 is "a game that uses a page is refused" 1 'packages/game \(row 4b\) uses velvet/native \(row 4a\)'
 package packages/scene velvet/scene "\"velvet/gpu\": $W, \"velvet/platform\": $W"; echo 'import { W } from "velvet/platform";' >> packages/scene/src/lib.velt
 is "so is what a row leaves out by name" 1 'packages/scene \(row 3\) uses velvet/platform'
-package packages/math velvet/math "\"velvet/scene3d/ways\": $W"; echo 'import { W } from "velvet/scene3d/ways";' > packages/math/src/lib.velt
-is "a circle is refused" 1 'a circle: velvet/math > velvet/scene3d/ways > velvet/math'
-package packages/game velvet/scene3d/game "\"velvet/math\": $W, \"velvet/gpu\": $W"; printf '%s\n' '// import { G } from "velvet/gpu";' 'const t = `import { G } from "velvet/gpu";`;' >> packages/game/src/lib.velt
+package packages/math velvet/math "\"velvet/3d/ways\": $W"; echo 'import { W } from "velvet/3d/ways";' > packages/math/src/lib.velt
+is "a circle is refused" 1 'a circle: velvet/3d/ways > velvet/math > velvet/3d/ways'
+package packages/game velvet/3d/game "\"velvet/math\": $W, \"velvet/gpu\": $W"; printf '%s\n' '// import { G } from "velvet/gpu";' 'const t = `import { G } from "velvet/gpu";`;' >> packages/game/src/lib.velt
 is "what is named and only in a comment or a text is refused" 1 'packages/game names velvet/gpu and doesn'
 package packages/left velvet/left ""; echo > packages/left/src/lib.velt; package packages/right velvet/right "\"velvet/left\": $W"; echo 'import { L } from "velvet/left";' > packages/right/src/lib.velt
 is "one that may use its neighbour isn't used by it" 1 'packages/right \(row 4c\) uses velvet/left \(row 4c\)'
-page() { package packages/game velvet/scene3d/game "\"velvet/math\": $W, \"velvet/scene3d/ways\": $W"; package packages/ways velvet/scene3d/ways "\"velvet/math\": $W" 'host: {},'; }
+page() { package packages/game velvet/3d/game "\"velvet/math\": $W, \"velvet/3d/ways\": $W"; package packages/ways velvet/3d/ways "\"velvet/math\": $W" 'host: {},'; }
 page
 is "a page for velt build --host is named and used by nobody" 0 ''
-page; echo 'import { V } from "velvet/scene3d/ways";' >> packages/game/src/lib.velt
-is "one that is imported is refused" 1 'packages/game imports velvet/scene3d/ways, which is a page'
+page; echo 'import { V } from "velvet/3d/ways";' >> packages/game/src/lib.velt
+is "one that is imported is refused" 1 'packages/game imports velvet/3d/ways, which is a page'
 echo 'import { G } from "velvet/gpu";' >> packages/game/src/lib.velt
 is "so is what is used and not named" 1 "packages/game uses velvet/gpu, and its package.velt doesn't name it"
 { printf 'const t = `'; printf 'a\\n%.0s' {1..70000}; printf '`;\nimport { G } from "velvet/gpu";\n'; } >> packages/game/src/lib.velt
 is "also behind a very long text" 1 "packages/game uses velvet/gpu, and its package.velt doesn't name it"
-echo 'import { V } from "velvet/scene3d/ways";' >> packages/ways/src/lib.velt
+echo 'import { V } from "velvet/3d/ways";' >> packages/ways/src/lib.velt
 is "a package may use itself by its name" 0 ''
 package packages/scene velvet/scene "\"velvet/gpu\": $W, \"velvet/math\": $W"; echo 'import { V } from "velvet/math";' > packages/scene/tests/a.test.velt
 is "what only tests use is refused where it ships" 1 'packages/scene: only tests, benches or tools use velvet/math'
@@ -95,7 +95,7 @@ package packages/scene velvet/scene "\"velvet/gpu\": $W" "devDependencies: { \"v
 is "and is right among what tests need" 0 ''
 package packages/scene velvet/scene "\"velvet/gpu\": $W, \"velvet/golden\": $W"; echo 'import { g } from "velvet/golden";' >> packages/scene/src/lib.velt
 is "a package for tests in what ships is refused" 1 'packages/scene: src uses velvet/golden'
-package packages/game velvet/scene3d/game "\"velvet/math\": $W" 'allowNative: ["velvet/math"],'
+package packages/game velvet/3d/game "\"velvet/math\": $W" 'allowNative: ["velvet/math"],'
 is "allowNative for one without C is refused" 1 'allowNative names velvet/math'
 echo 'const at = `${root}/apps/hello/files`;' >> packages/game/src/lib.velt
 is "a folder of the repository in src is refused" 1 'packages/game/src/lib.velt knows a folder'
@@ -111,7 +111,7 @@ echo 'const file = `../../apps/hello/levels/${name}`;' > packages/game/tests/a.t
 is "a package's test that reads an app's file is refused" 1 'packages/game/tests/a.test.velt reads what lies in another'
 echo 'import { main } from "../../../apps/hello/src/main";' > packages/game/tests/a.test.velt
 is "so is one that imports it" 1 'packages/game/tests/a.test.velt reads what lies in another'
-package packages/game velvet/scene3d/game "\"velvet/math\": $W" "devDependencies: { hello: $W },"; echo 'import { main } from "hello/main";' > packages/game/tests/a.test.velt
+package packages/game velvet/3d/game "\"velvet/math\": $W" "devDependencies: { hello: $W },"; echo 'import { main } from "hello/main";' > packages/game/tests/a.test.velt
 is "and one that names it" 1 'packages/game uses hello, which is an app'
 echo 'import { cut } from "../../scene/tests/cut";' > packages/game/tests/a.test.velt
 is "the tests of two packages may share a file" 0 ''

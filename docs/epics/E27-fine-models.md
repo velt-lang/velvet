@@ -1,6 +1,6 @@
 # E27: fine models
 
-**Folders:** `packages/fine` (new: preparing), then files of its own in `packages/scene3d` (drawing). **Goal:** a model of millions of
+**Folders:** `packages/fine` (new: preparing), then files of its own in `packages/3d` (drawing). **Goal:** a model of millions of
 triangles, and a scene of many such, drawn at a cost that follows the pixels of the picture and not the triangles of the model: no
 visible popping, no cracks, and memory that follows what is seen. **Done when:** the bench's scenes of 1, 10 and 100 million triangles
 cost nearly the same on each card, and an app without such a model costs what it cost before.
@@ -112,7 +112,7 @@ the Mac, NVIDIA and Intel, and the better one is built.
 
 | A card without | gets |
 |---|---|
-| compute or storage in the vertex stage | nothing changes: scene3d needs both already |
+| compute or storage in the vertex stage | nothing changes: velvet/3d needs both already |
 | clocks, 64-bit atomics | the same picture; only step 4 is off |
 | enough memory | a lower limit: coarser, never broken |
 | speed in 2b's second pass | 2b without the look at what is hidden |

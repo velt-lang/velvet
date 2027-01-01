@@ -1,0 +1,377 @@
+// 3d: `Graphics.aim`: the 3D picture is as large as there is time for, by `Renderer.shown`; it holds the pictures a second that are chosen, and
+// time that isn't the game's makes nothing smaller. With a screen, a clock and a card of the test's own.
+
+import { describe, expect, it } from "velt/test";
+import { Format, hasGpu, takeGpuTimes, Texture, TextureUse } from "velvet/gpu";
+import { Camera, Graphics, GraphicsStart, GraphicsValues, Renderer, World } from "../src/lib";
+
+/** What a picture takes the card, in ms, by the size it is drawn at. */
+type Card = (size: f64) => f64;
+
+/** A renderer before a screen of so many pictures a second, that draws as `Graphics.every` says. */
+class Game {
+  readonly graphics: Graphics;
+  readonly renderer: Renderer;
+  readonly #told: { ms: f64 };
+  card: Card;
+  rate: f64;
+
+  constructor(start: GraphicsStart, card: Card, rate: f64 = 60.0, graphics?: Graphics) {
+    const told = { ms: 0.0 };
+    [this.#told, this.card, this.rate] = [told, card, rate];
+    this.graphics = graphics ?? new Graphics(start);
+    this.renderer = new Renderer({ graphics: this.graphics, card: () => told.ms });
+  }
+
+  get size(): f64 {
+    return this.renderer.given.size as f64;
+  }
+
+  /** Plays for so many seconds; gives the sizes it had, each once as it came. */
+  go(seconds: f64): f64[] {
+    const sizes: f64[] = [];
+    const interval = 1.0 / this.rate;
+    for (let now = 0.0; now < seconds;) {
+      const every = this.graphics.every(interval) as f64;
+      const ms = this.card(this.size);
+      const beats = Math.max(Math.ceil(ms / 1000.0 / interval - 1.0e-9), every);
+      // (A card that rests runs slower: it takes nearly all the time there is.)
+      this.#told.ms = Math.max(ms, beats * interval * 950.0);
+      now += beats * interval;
+      const before = this.size;
+      this.renderer.shown(beats * interval, interval);
+      if (this.size !== before) {
+        sizes.push(this.size);
+      }
+    }
+    return sizes;
+  }
+}
+
+/** Takes `full` ms at full size, and a fifth of that whatever the size. */
+function costs(full: f64): Card {
+  return (size) => full * (0.2 + 0.8 * size * size);
+}
+
+const FULL: GraphicsValues = new Graphics().now;
+
+/** Three levels with a least size each, and a setting of the game's own. */
+function levelled(): Graphics {
+  return new Graphics({
+    levels: { quick: { ...FULL, mirrors: "low" }, medium: { ...FULL, mirrors: "low" }, fine: FULL },
+    autos: { quick: { from: 0.37, start: 0.5 }, medium: { from: 0.5 }, fine: { from: 0.7 } },
+    own: [
+      {
+        name: "game.trees",
+        values: ["none", "some"],
+        levels: { quick: "none", medium: "some", fine: "some" },
+      },
+    ],
+  });
+}
+
+describe("the size by itself", () => {
+  it("gets smaller until its pictures come in time, and larger when there is time again", () => {
+    const game = new Game({}, costs(30.0));
+    expect([game.graphics.now.size === "auto", game.size === 1.0]).toEqual([true, true]);
+    const _ = game.go(30.0);
+    const small = game.size;
+    expect(small < 0.75 && small >= 0.6 ? "" : `${small}`).toBe("");
+    game.card = costs(8.0);
+    const _ = game.go(200.0);
+    expect(game.size).toBe(1.0);
+  });
+
+  it("stays where it begins for a game that never says that a picture was shown", () => {
+    const renderer = new Renderer({ graphics: new Graphics({ auto: { start: 0.73 } }) });
+    expect(renderer.given.size === 0.73).toBe(true);
+  });
+
+  it(
+    "is over when one is chosen by hand, which stays though pictures are late; and begins anew",
+    () => {
+      const game = new Game({ auto: { start: 0.81 } }, costs(60.0));
+      const _ = game.go(10.0);
+      expect(game.size).toBe(0.6);
+      game.graphics.set({ size: 0.9 });
+      // (Without a card nobody draws: the choice is taken as before a picture.)
+      game.renderer.shown(0.0, 1.0 / 60.0);
+      follow(game);
+      expect(game.go(20.0)).toEqual([]);
+      expect(game.size).toBe(0.9);
+      game.graphics.set({ size: null });
+      follow(game);
+      expect(game.size).toBe(0.81);
+    },
+  );
+
+  it(
+    "moves as far as the level lets it, and goes on from where it is within the same bounds",
+    () => {
+      const game = new Game(
+        {
+          level: "quick",
+          levels: { quick: FULL, fine: { ...FULL, bloom: false }, other: FULL },
+          auto: { from: 0.6, start: 0.6 },
+          autos: { quick: { from: 0.37, start: 0.5 } },
+        },
+        costs(120.0),
+      );
+      const _ = game.go(10.0);
+      expect(game.size).toBe(0.37);
+      game.graphics.level = "fine";
+      follow(game);
+      const _ = game.go(5.0);
+      expect(game.size).toBe(0.6);
+      game.card = costs(1.0);
+      const _ = game.go(60.0);
+      game.graphics.level = "other";
+      follow(game);
+      expect(game.size).toBe(1.0);
+    },
+  );
+
+  it("is no smaller than at the level that has what was set by hand above one's own", () => {
+    const g = levelled();
+    const least = (): f64 => g.auto.from ?? 0.0;
+    expect(least()).toBe(0.37);
+    // What is less than the level has, or as much, or a size, changes nothing.
+    g.set({ bloom: false, mirrors: "low", size: 1.0 });
+    expect(least()).toBe(0.37);
+    g.choose("game.trees", "some");
+    expect(least()).toBe(0.5);
+    g.set({ mirrors: "high" });
+    expect([least() === 0.7, g.auto.start === 0.5]).toEqual([true, true]);
+    g.set({ mirrors: null });
+    expect(least()).toBe(0.5);
+    // More than any level has: as the last one.
+    g.set({ detail: 2.0 });
+    expect(least()).toBe(0.7);
+    g.level = "quick";
+    expect(least()).toBe(0.37);
+    // And never smaller than at one's own.
+    g.level = "fine";
+    g.choose("game.trees", "none");
+    expect(least()).toBe(0.7);
+  });
+
+  it("goes on from where it is when another choice moves the least", () => {
+    const game = new Game({}, costs(120.0), 60.0, levelled());
+    const _ = game.go(10.0);
+    expect(game.size).toBe(0.37);
+    game.graphics.choose("game.trees", "some");
+    follow(game);
+    expect(game.size).toBe(0.5);
+    const _ = game.go(10.0);
+    expect(game.size).toBe(0.5);
+    // Back again it may be smaller, but isn't at once.
+    game.graphics.choose("game.trees", "none");
+    follow(game);
+    expect(game.size).toBe(0.5);
+    const _ = game.go(10.0);
+    expect(game.size).toBe(0.37);
+  });
+
+  it("says when it is too much for the card, also at a size that was chosen", () => {
+    const game = new Game({}, costs(120.0));
+    const _ = game.go(10.0);
+    expect([game.size === 0.6, game.renderer.tooMuch]).toEqual([true, true]);
+    game.graphics.set({ size: 1.0 });
+    follow(game);
+    game.card = costs(12.0);
+    const _ = game.go(5.0);
+    expect(game.renderer.tooMuch).toBe(false);
+    game.card = costs(30.0);
+    const _ = game.go(5.0);
+    expect([game.size === 1.0, game.renderer.tooMuch]).toEqual([true, true]);
+    // One that was the least is free again when the level says.
+    game.card = costs(12.0);
+    game.graphics.set({ size: 0.6 });
+    follow(game);
+    expect(game.go(5.0)).toEqual([]);
+    game.graphics.set({ size: null });
+    follow(game);
+    expect([game.size === 1.0, game.go(5.0).length]).toEqual([true, 0]);
+  });
+
+  it("is each renderer's own", () => {
+    const graphics = new Graphics();
+    const [one, two] = [
+      new Renderer({ graphics, card: () => 40.0 }),
+      new Renderer({ graphics, card: () => 40.0 }),
+    ];
+    for (let i = 0; i < 300; i++) {
+      one.shown(3.0 / 60.0, 1.0 / 60.0);
+      two.shown(1.0 / 60.0, 1.0 / 60.0);
+    }
+    expect([one.given.size === 0.6, two.given.size === 1.0]).toEqual([true, true]);
+  });
+});
+
+/** Has the renderer take what is chosen, as before a picture. */
+function follow(game: Game): void {
+  if (hasGpu()) {
+    const target = Texture.create(8, 8, Format.Bgra8, TextureUse.Target);
+    game.renderer.render(new World(), new Camera(), target);
+    target.dispose();
+  }
+}
+
+describe("the aim", () => {
+  it("is 60 at first, and one's own choice that no level takes back", () => {
+    const g = new Graphics();
+    expect([g.aim === 60.0, g.settings.find((s) => s.name === "aim")!.values.length]).toEqual([
+      true,
+      3,
+    ]);
+    g.choose("aim", "screen");
+    g.level = "low";
+    expect(g.aim === "screen").toBe(true);
+    const again = new Graphics();
+    again.restore(Graphics.read(JSON.stringify(g.kept)));
+    expect([again.aim === "screen", again.level === "low"]).toEqual([true, true]);
+    for (const aim of ["fast", 3.0, true] as (string | f64 | bool)[]) {
+      again.restore({ level: "high", hand: {}, aim });
+      expect(again.aim === "screen").toBe(true);
+      expect(() => again.choose("aim", aim)).toThrow("10 to 1000");
+    }
+    again.choose("aim", null);
+    expect(again.aim === 60.0).toBe(true);
+  });
+
+  it(
+    "says how many of the screen's pictures are drawn: a whole part, and never fewer than wished",
+    () => {
+      const g = new Graphics();
+      const of = (aim: f64 | "screen", rates: f64[]): string => {
+        g.aim = aim;
+        return rates.map((r) => `${g.every(1.0 / r)}`).join(" ");
+      };
+      expect(of(60.0, [59.94, 60.0, 75.0, 119.88, 120.0, 144.0, 165.0, 240.0, 50.0, 48.0])).toBe(
+        "1 1 1 2 2 2 2 4 1 1",
+      );
+      expect(of(30.0, [60.0, 120.0, 144.0, 50.0])).toBe("2 4 4 1");
+      expect(of("screen", [60.0, 144.0, 240.0])).toBe("1 1 1");
+      expect(g.every(0.0)).toBe(1);
+    },
+  );
+
+  it("of 60 on a screen of 120 lets the size be, as long as 60 are held", () => {
+    // 12 ms: too much for 120, and enough for 60.
+    const game = new Game({}, costs(12.0), 120.0);
+    expect(game.go(30.0)).toEqual([]);
+    game.graphics.aim = "screen";
+    const _ = game.go(30.0);
+    expect(game.size < 0.85 ? "" : `${game.size}`).toBe("");
+  });
+});
+
+describe("time that isn't the game's", () => {
+  /** A game that is in time, then something else for a while, and then two seconds as before. */
+  function after(what: (r: Renderer) => void): f64[] {
+    // (Whoever asked the card would hear that it is too slow: so nobody may ask.)
+    const renderer = new Renderer({ graphics: new Graphics(), card: () => 90.0 });
+    const sizes: f64[] = [];
+    const play = (): void => {
+      for (let i = 0; i < 180; i++) {
+        renderer.shown(1.0 / 60.0, 1.0 / 60.0);
+        sizes.push(renderer.given.size as f64);
+      }
+    };
+    play();
+    for (let i = 0; i < 5; i++) {
+      what(renderer);
+      sizes.push(renderer.given.size as f64);
+    }
+    play();
+    return [...new Set(sizes)];
+  }
+
+  it("makes nothing smaller: a window that nobody sees, for a minute", () => {
+    // (It hears four times a second that it could draw.)
+    expect(
+      after((r) => {
+        for (let i = 0; i < 48; i++) {
+          r.shown(0.25, 0.25);
+        }
+      }),
+    ).toEqual([1.0]);
+  });
+
+  it("nor larger, as nobody saw that they were in time", () => {
+    const renderer = new Renderer({
+      graphics: new Graphics({ auto: { start: 0.6 } }),
+      card: () => 1.0,
+    });
+    for (let i = 0; i < 240; i++) {
+      renderer.shown(0.25, 0.25);
+    }
+    expect(renderer.given.size === 0.6).toBe(true);
+  });
+
+  it("nor a level that is loaded, again and again", () => {
+    expect(after((r) => r.shown(3.0, 1.0 / 60.0))).toEqual([1.0]);
+  });
+
+  it("nor a machine that was asleep", () => {
+    expect(after((r) => r.shown(28800.0, 1.0 / 60.0))).toEqual([1.0]);
+  });
+
+  it("nor shaders that are made", () => {
+    if (!hasGpu()) {
+      console.log("skipped (no GPU) nor shaders that are made");
+      return;
+    }
+    const graphics = new Graphics({ smoothing: "off" });
+    const renderer = new Renderer({ graphics, card: () => 90.0 });
+    const target = Texture.create(8, 8, Format.Bgra8, TextureUse.Target);
+    const [world, camera] = [new World(), new Camera()];
+    renderer.render(world, camera, target);
+    for (let i = 0; i < 180; i++) {
+      renderer.shown(1.0 / 60.0, 1.0 / 60.0);
+    }
+    graphics.set({ smoothing: "samples" });
+    renderer.render(world, camera, target);
+    expect(renderer.waits).toBe(true);
+    for (let i = 0; i < 60; i++) {
+      renderer.shown(4.0 / 60.0, 1.0 / 60.0);
+    }
+    expect(renderer.given.size === 1.0).toBe(true);
+    renderer.dispose();
+    target.dispose();
+  });
+});
+
+describe("a size that moves, on the card", () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU) a size that moves, on the card");
+    return;
+  }
+
+  it(
+    "makes few textures anew in a minute of up and down, and lets go of the card's clock",
+    async () => {
+      const game = new Game({ auto: { from: 0.37 } }, costs(30.0));
+      const { renderer, graphics } = game;
+      const target = Texture.create(200, 120, Format.Bgra8, TextureUse.Target);
+      const [world, camera] = [new World(), new Camera()];
+      graphics.set({ smoothing: "off" });
+      let sizes = 0.0;
+      for (let second = 0; second < 60; second++) {
+        // (Every ten seconds something heavy comes or goes.)
+        game.card = costs(second / 10 % 2 === 0 ? 40.0 : 12.0);
+        const had = game.go(1.0);
+        sizes += had.length;
+        renderer.render(world, camera, target);
+        await sleep(0);
+      }
+      // Smoothing arrived though the size moved by itself.
+      expect([renderer.waits, renderer.given.smoothing === "off"]).toEqual([false, true]);
+      expect(sizes > 3.0 && sizes < 40.0 ? "" : `${sizes} sizes`).toBe("");
+      expect(renderer.stagesMade <= 24 ? "" : `${renderer.stagesMade} times`).toBe("");
+      renderer.dispose();
+      expect(takeGpuTimes().length).toBe(0);
+      target.dispose();
+    },
+  );
+});
