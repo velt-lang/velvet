@@ -6,17 +6,18 @@ import { test } from "node:test";
 
 const { buildSync } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
 const entry = new URL("../browser/lib.ts", import.meta.url).pathname;
-const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, write: false, format: "esm", target: "es2022" });
+const alias = { "velvet/core/wire": new URL("../../core/browser/wire.ts", import.meta.url).pathname };
+const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, alias, write: false, format: "esm", target: "es2022" });
 const { serverFn, serverForm, ServerFnError, InputError, OutOfDate, Unreachable } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`
 );
 
 let sent = null;
-/** What the server answers from here on. */
-function answers(status, text, more = {}) {
+/** What the server answers from here on; with `signed` false it is somebody else who does. */
+function answers(status, text, signed = true) {
   globalThis.fetch = async (url, init) => {
     sent = { url, ...init };
-    return new Response(text, { status, ...more });
+    return new Response(text, { status, headers: signed ? { "x-velvet-rpc": "1" } : {} });
   };
 }
 const fails = async (call, kind, more) => {
@@ -40,7 +41,7 @@ test("a call goes to where the page came from, as no other site could send it", 
   const [book] = await all();
   assert.deepEqual(book, { id: 1, at: new Date(0) });
   assert.deepEqual([sent.url, sent.method, sent.body], ["/rpc/books/all", "POST", "{}"]);
-  assert.deepEqual([sent.credentials, sent.redirect], ["same-origin", "error"]);
+  assert.deepEqual([sent.credentials, sent.redirect], ["same-origin", "manual"]);
   assert.deepEqual(sent.headers, { "content-type": "application/json", "x-velvet-rpc": "" });
   answers(200, "{}");
   assert.equal(await add({ title: "Emma", at: new Date(0) }), undefined);
@@ -70,11 +71,23 @@ test("an error is the one that the server threw", async () => {
   await fails(add({}), ServerFnError, { code: "old" });
 });
 
-test("what something else answers is no answer of the app's", async () => {
-  for (const [status, text] of [[200, "<html>"], [200, ""], [502, "Bad Gateway"], [500, '{"error":"x"}'], [404, "{"]]) {
-    answers(status, text);
-    await fails(all(), Unreachable, { message: `Something else than the app's server answered, with status ${status}.` });
+const strange = async (status, text, signed) => {
+  answers(status, text, signed);
+  await fails(all(), Unreachable, { message: `Something else than the app's server answered, with status ${status}.` });
+};
+
+test("what something else answers is no answer of the app's, whatever it says", async () => {
+  const error = '{"e":{"kind":"","says":"x","code":"","issues":[]}}';
+  for (const [status, text] of [[200, "<html>"], [200, '{"message":"down"}'], [200, "{}"], [200, '{"v":1}'], [204, null], [500, error], [502, "Bad Gateway"]]) {
+    await strange(status, text, false);
   }
+});
+
+test("an answer that is broken is none, and an error is one only with an error's status", async () => {
+  for (const [status, text] of [[200, ""], [200, '{"v":'], [200, "[1]"], [500, '{"error":"x"}'], [500, '{"e":"boom"}'], [400, '{"e":{"kind":"input"}}'], [404, "{"]]) {
+    await strange(status, text, true);
+  }
+  await strange(307, '{"e":{"kind":"","says":"x","code":"","issues":[]}}', true);
 });
 
 test("no network is unreachable, and whoever gave up has their own word", async () => {
