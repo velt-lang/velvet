@@ -67,6 +67,8 @@ struct vgpu_surface {
   void *handle;
   int32_t generation, format, vsync, latency, clear; // of `vgpu_surface_configure`; generation 0: not yet
   int32_t stuck; // a frame of a lost device is left in it
+  vgpu_phone *phone; // or NULL: `surface` is NULL while its own is, and until the next frame after it went
+  int32_t number;    // of the phone's that `surface` was made for
   vgpu_surface *before, *after; // in `surfaces`
 };
 
@@ -772,11 +774,6 @@ int32_t vgpu_read_done(vgpu_read *r) {
 }
 // Not by wgpu's own waiting poll: that one holds a lock every submit needs, and for a command buffer the GPU
 // gave up on it waits for ever.
-int32_t vgpu_read_wait(vgpu_read *r) {
-  int32_t done;
-  while (!(done = vgpu_read_done(r))) vgpu_os_nap();
-  return done;
-}
 int32_t vgpu_read_take(vgpu_read *r, void *into, uint64_t size) {
   if (vgpu_read_done(r) <= 0) return 1;
   const uint8_t *p = w.BufferGetConstMappedRange(r->staging, 0, r->size);
@@ -788,13 +785,6 @@ int32_t vgpu_read_take(vgpu_read *r, void *into, uint64_t size) {
     }
   }
   w.BufferUnmap(r->staging);
-  return 0;
-}
-int32_t vgpu_read_take_halves(vgpu_read *r, float *into, uint64_t count) {
-  // Read into the second half of `into` and widened from the front: no value is written before it is read.
-  _Float16 *half = (_Float16 *)into + count;
-  if (vgpu_read_take(r, half, count * sizeof *half)) return 1;
-  for (uint64_t i = 0; i < count; i++) into[i] = (float)half[i];
   return 0;
 }
 void vgpu_read_free(vgpu_read *r) {
@@ -1161,20 +1151,30 @@ static WGPUSurface surface_of(void *handle) {
 static int32_t *ghost_of(void *handle) {
   return (uintptr_t)handle & 1 ? (int32_t *)(void *)((char *)handle - 1) : NULL;
 }
+// A phone takes the window's surface away, or the app goes behind another, where iOS refuses what is drawn. What was recorded is
+// sent, as not only the frame may be in it, and the GPU done with it: then nothing uses the surface. The next frame has a new one.
+static void going(void *of) {
+  vgpu_surface *s = of;
+  vgpu_pass_end(), vgpu_compute_end();
+  vgpu_wait();
+  frame_end(s, current(s));
+  if (s->surface) surface_release(s);
+  s->surface = NULL;
+}
 vgpu_surface *vgpu_surface_new(void *handle) {
   const int32_t *shown = no_gpu ? NULL : ghost_of(handle);
-  WGPUSurface s = shown ? NULL : surface_of(handle);
-  if (!s && !shown) return NULL;
+  vgpu_phone *phone = shown ? NULL : vgpu_os_phone(handle);
+  WGPUSurface s = shown || phone ? NULL : surface_of(handle);
+  if (!s && !shown && !phone) return NULL;
   vgpu_surface *out = calloc(1, sizeof *out);
-  out->frame.borrowed = 1;
-  out->surface = s;
-  out->shown = shown;
-  out->handle = handle;
-  out->after = surfaces;
+  *out = (vgpu_surface){.surface = s, .shown = shown, .phone = phone, .frame = {.borrowed = 1}, .handle = handle, .after = surfaces};
+  if (phone && phone->going) phone->going(phone->of); // the window's until now: it hears no more
+  if (phone) phone->of = out, phone->going = going;
   if (surfaces) surfaces->before = out;
   surfaces = out;
   return out;
 }
+static void *window_of(const vgpu_surface *s) { return s->phone ? s->phone->surface : s->handle; } // as the system knows it
 static int current(vgpu_surface *s) { return !lost && s->generation == generation; }
 // Forgets the frame that was acquired. `release`: if it wasn't shown, wgpu gives it back undrawn then, and
 // ends the process if it can't: a frame of a lost device is left alone. Views of the frame go with it, whoever still
@@ -1222,15 +1222,17 @@ static int offers(WGPUSurface s, WGPUCompositeAlphaMode mode) {
 }
 static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                            int32_t latency, int32_t clear) {
-  if (!s->surface || (s->generation && s->generation != generation)) {
-    // It still has the lost device, and perhaps a frame of it.
-    if (s->surface && vgpu_os_one_surface()) {
+  int another = s->phone && s->phone->number != s->number;
+  if (!s->surface || another || (s->generation && s->generation != generation)) {
+    // It still has the lost device, and perhaps a frame of it; or it is of a window that is gone.
+    if (s->surface && (another || vgpu_os_one_surface())) {
       surface_release(s);
       s->surface = NULL;
     }
-    WGPUSurface fresh = surface_of(s->handle);
+    WGPUSurface fresh = surface_of(window_of(s));
     if (!fresh) return 1;
     s->surface = fresh;
+    if (s->phone) s->number = s->phone->number;
     s->stuck = 0; // the other one has the frame, and stays as it is
   }
   WGPUCompositeAlphaMode alpha = clear ? vgpu_os_clear() : WGPUCompositeAlphaMode_Auto;
@@ -1242,7 +1244,7 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
     // Its images were made with an alpha, or without: on Windows wgpu only sizes the ones there are.
     surface_release(s);
     s->generation = 0; // until all of this went well
-    s->surface = surface_of(s->handle);
+    s->surface = surface_of(window_of(s));
     if (!s->surface) return 1;
   }
   WGPUSurfaceConfigurationExtras extras = {
@@ -1254,16 +1256,16 @@ static int32_t size_window(vgpu_surface *s, int32_t width, int32_t height, int32
                                 .presentMode = vsync ? WGPUPresentMode_Fifo : WGPUPresentMode_Immediate};
   catcher e;
   catch_errors(&e);
-  if (!no_gpu) vgpu_os_sizing(s->handle, width, height);
+  if (!no_gpu) vgpu_os_sizing(window_of(s), width, height);
   w.SurfaceConfigure(s->surface, &c);
   if (caught(&e)) return 1;
-  if (!no_gpu) vgpu_os_configured(s->handle);
+  if (!no_gpu) vgpu_os_configured(window_of(s));
   return 0;
 }
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                                int32_t latency, int32_t clear) {
   if (taken()) return 1;
-  if (s->stuck && !vgpu_os_second_surface(driver_name)) {
+  if (s->stuck && !(s->phone && s->phone->number != s->number) && !vgpu_os_second_surface(driver_name)) {
     fail_text("the window keeps the last frame of the GPU that went away: open another", NULL);
     return 1;
   }
@@ -1274,15 +1276,17 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
     fail_text("no surface of this size", size);
     return 1;
   }
-  if (!s->shown && !no_gpu) {
+  int none = s->phone && !s->phone->surface; // the size is kept for the one that comes
+  if (!s->shown && !no_gpu && !none) {
     char why[256] = "";
-    if (!vgpu_os_presentable(s->handle, why, sizeof why)) {
+    if (!vgpu_os_presentable(window_of(s), why, sizeof why)) {
       fail_text("nothing can be shown in this window", why);
       return 1;
     }
   }
   frame_end(s, current(s));
-  if (s->shown ? size_ghost(s, width, height, format) : size_window(s, width, height, format, vsync, latency, clear)) return 1;
+  if (s->shown ? size_ghost(s, width, height, format)
+               : !none && size_window(s, width, height, format, vsync, latency, clear)) return 1;
   s->generation = generation;
   s->frame.width = width;
   s->frame.height = height;
@@ -1306,7 +1310,10 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
     s->frame.view = s->frame.target = w.TextureCreateView(s->ghost, NULL);
     return &s->frame;
   }
-  if (!no_gpu && !vgpu_os_visible(s->handle)) return NULL;
+  if (s->phone && !s->phone->surface) return NULL;
+  if (!no_gpu && !vgpu_os_visible(window_of(s))) return NULL;
+  if (s->phone && (!s->surface || s->number != s->phone->number) &&
+      vgpu_surface_configure(s, s->frame.width, s->frame.height, s->format, s->vsync, s->latency, s->clear)) return NULL;
   for (int again = 0; again < 2; again++) {
     WGPUSurfaceTexture t = {0};
     w.SurfaceGetCurrentTexture(s->surface, &t);
@@ -1329,6 +1336,7 @@ void vgpu_surface_present(vgpu_surface *s) {
   frame_end(s, !s->shown && current(s) && w.SurfacePresent(s->surface) == WGPUStatus_Success);
 }
 void vgpu_surface_free(vgpu_surface *s) {
+  if (s->phone && s->phone->of == s) s->phone->going = NULL;
   frame_end(s, current(s));
   if (s->before) s->before->after = s->after;
   else surfaces = s->after;
@@ -1525,20 +1533,12 @@ void vgpu_pass_begin_targets(const vgpu_pass_desc *p, const vgpu_pass_target *ta
                                 .depthStencilAttachment = p->depth ? &depth : NULL};
   pass = w.CommandEncoderBeginRenderPass(recording(), &d);
 }
-void vgpu_pass_begin(const vgpu_pass_desc *p) {
-  vgpu_pass_target t = {p->color, p->resolve, p->clear, 0, p->r, p->g, p->b, p->a};
-  vgpu_pass_begin_targets(p, &t, p->color ? 1 : 0);
-}
 void vgpu_pass_pipeline(vgpu_pipeline *p) {
   if (pass && !spoils(p->render)) w.RenderPassEncoderSetPipeline(pass, p->render);
 }
 void vgpu_pass_bind(int32_t group, vgpu_bindings *b) {
   if (!pass || spoils(b->group)) return;
   w.RenderPassEncoderSetBindGroup(pass, (uint32_t)group, b->group, 0, NULL);
-}
-void vgpu_pass_scissor(int32_t x, int32_t y, int32_t width, int32_t height) {
-  if (!pass) return;
-  w.RenderPassEncoderSetScissorRect(pass, (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height);
 }
 void vgpu_pass_index(vgpu_buffer *b, int32_t wide) {
   if (!pass || spoils(b->buffer)) return;

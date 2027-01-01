@@ -1,80 +1,25 @@
 // rpc: `createServerApp`, what a server does with the calls that come to it.
 
-import type { Last } from "velvet/core";
+import { utf8Length } from "velt/encoding";
+import { Last } from "velvet/core";
 import type { Asker } from "velvet/session";
+import { longer, textOf, tooLong } from "./body";
+import { InputError, OutOfDate, ServerFnError } from "./errors";
 import type { Issue } from "./errors";
+import { callerOf, fromWhere, misnamed, OURS } from "./from";
 import type { Handled } from "./handle";
+import { Here, HERE } from "./here";
+import type { AnswerOptions, ServerAppOptions } from "./options";
+import { BARE, MistakeOfOurs, otherVersion, runCall } from "./run";
+import type { Ended } from "./run";
+import { tell } from "./told";
 
-/** Writes the page of a request: for a form that was sent without a script and had something wrong, the page it was on, with what was wrong in it. */
-export type Page = (request: Request) => Promise<Response>;
-
-/** One call, for what stands before all functions. */
-export type Called = {
-  readonly request: Request;
-  readonly last: Last;
-  /** "books/add" */
-  readonly name: string;
-  /** The caller's address, by `AnswerOptions.from` and `proxies`; "" when it isn't known, and for a call from a page that is being written. */
-  readonly from: string;
-};
-
-/** How a call ended: 200, or the status of what was thrown. Only the function's end makes one, so a middleware can't forget to let it go on. */
-export class Went {
-  readonly status: number;
-
-  private constructor(status: number) {
-    this.status = status;
-  }
+class Told {
+  already: bool = false;
 }
 
-/**
- * Stands around each function: before `go()` nobody has looked at who asks or at what was sent, after it one knows how it ended. To refuse is to throw.
- *
- *     const brake: Middleware = async (call, go) => {
- *       if (call.name !== "users/sign-in") { return await go(); }
- *       // Counted before and not after: a thousand sent at the same moment would all pass before the first has ended.
- *       if (tries.count(call.from) > 5) { throw new ServerFnError(429, "Wait a minute."); }
- *       const went = await go();
- *       if (went.status < 400) { tries.forget(call.from); }
- *       return went;
- *     };
- */
-export type Middleware = (call: Called, go: () => Promise<Went>) => Promise<Went>;
-
-/** What a server knows of a request beside it. */
-export type AnswerOptions = {
-  /** The address at the other end of the line, for `middleware` that counts: `info.remoteAddr.hostname` of the server's handler. */
-  from?: string;
-  page?: Page;
-};
-
-export type ServerAppOptions = {
-  /** All that may be called: `[...bookHandlers, ...userHandlers]`. What isn't here is there for nobody. The same name twice throws at once and is named. */
-  functions: Handled[];
-  /**
-   * Other sites whose pages may call as well, as "https://admin.example"; none if nothing is said. Their calls bring no cookie of ours. A window's or a
-   * phone's app needs no mention.
-   */
-  origins?: string[];
-  /** The address by which this server is known outside, when something stands before it that changes it: "https://books.example". */
-  known?: string;
-  /**
-   * Seconds that a function may take, then the caller gets 504 and `gone` is aborted; 30 if nothing is said. The function itself runs on until it looks at `gone`, and
-   * what it wrote stays. So no caller sends a call again by itself.
-   */
-  patience?: number;
-  /**
-   * Which version of the app this is; the caller says its own (`connectTo`, or the page has it from the server that wrote it). A call that doesn't fit and
-   * comes from another version is answered with `OutOfDate`, and not as if the caller had made a mistake. One that fits is served, however old.
-   */
-  version?: string;
-  /** How many servers of one's own stand before this one: so many names from the end of `X-Forwarded-For` count, and no more. None if nothing is said. */
-  proxies?: number;
-  /** Around each function, whoever calls it, the first outermost. For counting, or for refusing who asks too often. */
-  middleware?: Middleware[];
-  /** An error that wasn't meant for the caller; `id` is what the caller was told. Without it the server's error output has it. */
-  onError?: (error: Error, name: string, id: string) => void;
-};
+/** All addresses of functions begin so. */
+const AT = "/rpc/";
 
 /**
  *     const app = createServerApp({ functions: [...bookHandlers, ...userHandlers] });
@@ -82,32 +27,216 @@ export type ServerAppOptions = {
  */
 export class ServerApp {
   readonly options: ServerAppOptions;
+  /** Filled here and never after: all requests read it. */
+  readonly #functions: Map<string, Handled> = new Map<string, Handled>();
+  /** Whether the log has been told of `known`. */
+  readonly #told: shared<Mutex<Told>> = shared(new Mutex<Told>(new Told()));
 
   constructor(options: ServerAppOptions) {
-    const names = new Set<string>();
-    for (const { route } of options.functions) {
-      if (names.has(route.name)) {
-        throw new Error(`createServerApp: "${route.name}" is answered twice`);
+    const { patience = 1, proxies = 0 } = options;
+    // (Each of them would be a limit that isn't there: a timer of `NaN` seconds ends at once, or never.)
+    if (!Number.isFinite(patience) || patience <= 0) {
+      throw new Error(`createServerApp: patience can't be ${patience}: say seconds, more than 0`);
+    }
+    if (!Number.isSafeInteger(proxies) || proxies < 0) {
+      throw new Error(
+        `createServerApp: proxies can't be ${proxies}: say how many servers, 0 or more`,
+      );
+    }
+    for (const handled of options.functions) {
+      const { name } = handled.route;
+      if (this.#functions.has(name)) {
+        throw new Error(`createServerApp: "${name}" is answered twice`);
       }
-      names.add(route.name);
+      this.#functions.set(name, handled);
     }
     this.options = options;
+    if (options.known === undefined) {
+      console.error(
+        "createServerApp: say `known`, the address by which this server is known outside; without it every name that leads here is taken for the app's own",
+      );
+    }
   }
   /** The answer to a call; null when it is no address of ours (`/rpc/…`). */
-  answer(request: Request, options?: AnswerOptions): Promise<Response | null> {
-    throw new Error("stub: lane rpc");
+  async answer(request: Request, options?: AnswerOptions): Promise<Response | null> {
+    const { pathname, origin } = new URL(request.url);
+    if (!pathname.startsWith(AT)) {
+      return null;
+    }
+    const { headers, method } = request;
+    const from = fromWhere(headers, this.options.known ?? origin, this.options.origins ?? []);
+    const site = from === "bare" ? headers.get("origin") : null;
+    if (site !== null && method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: asked(site) });
+    }
+    if (from === "nobody") {
+      this.misnamed(headers, this.options.known ?? origin);
+      return refused(new ServerFnError(403, "This site may not call here."), site);
+    }
+    const version = headers.get(OURS);
+    const handled = method === "POST" ? this.find(pathname.slice(AT.length)) : null;
+    if (handled === null) {
+      const old = otherVersion(this.options, version);
+      return refused(
+        old ? new OutOfDate() : new ServerFnError(404, "There is no such function."),
+        site,
+      );
+    }
+    if (!/^application\/json *(;|$)/i.test(headers.get("content-type") ?? "")) {
+      return refused(new ServerFnError(415, "What is sent here is JSON."), site);
+    }
+    if (longer(headers, handled.largest)) {
+      return refused(tooLong(handled.largest), site);
+    }
+    const stop = new AbortController();
+    const last = new Last(null);
+    const asker: Asker = {
+      request: site === null ? request : withoutCookies(request),
+      last,
+      gone: AbortSignal.any([request.signal, stop.signal]),
+    };
+    const response = { status: 200, headers: plain(site) };
+    const ended = await HERE.run(
+      new Place(this, asker),
+      () => runCall(
+        this.options,
+        {
+          handled,
+          asker,
+          from: callerOf(headers, options?.from ?? "", this.options.proxies ?? 0),
+          version,
+          response,
+          sent: () => textOf(request, handled.largest, asker.gone),
+          shaped: true,
+        },
+        stop,
+        () => last.end(),
+      ),
+    );
+    // (Headers that the function had set before its error tell of something that didn't happen.)
+    return ended.error !== null
+      ? refused(ended.error, site)
+      : new Response(BARE.includes(ended.status) ? null : withKeys(ended), {
+        status: ended.status,
+        headers: response.headers,
+      });
   }
   /**
    * Whatever `run` does and waits for may call server functions, as the one who asks: a page's components, while the page is written.
    * They run right here, without a network, and one that the list doesn't have is an error that names it: `app.within(out, () => pageResponse(App, out, shell))`.
    */
   within<T>(asker: Asker, run: () => Promise<T>): Promise<T> {
-    throw new Error("stub: lane rpc");
+    return HERE.run(new Place(this, asker), run);
+  }
+  /** In the log and once: whoever runs the server has to know it, and nobody outside. */
+  private misnamed(headers: Headers, ours: string): void {
+    const says = misnamed(headers, ours);
+    if (says === null) {
+      return;
+    }
+    const first = this.#told.with((told: Told): bool => {
+      const was = told.already;
+      told.already = true;
+      return !was;
+    });
+    if (first) {
+      console.error(`createServerApp: ${says}`);
+    }
+  }
+  /** (This package only.) */
+  find(name: string): Handled | null {
+    return this.#functions.get(name) ?? null;
+  }
+}
+
+/** A request that is being answered, or its page written: what it calls runs here, as the one who sent it. */
+class Place extends Here {
+  readonly #app: ServerApp;
+  readonly #asker: Asker;
+
+  constructor(app: ServerApp, asker: Asker) {
+    super();
+    this.#app = app;
+    this.#asker = asker;
+  }
+  async call(name: string, sent: string, signal: AbortSignal | null): Promise<string> {
+    const handled = this.#app.find(name);
+    if (handled === null) {
+      throw new Error(`"${name}" isn't among the functions of createServerApp`);
+    }
+    const { request, last, gone } = this.#asker;
+    const stop = new AbortController();
+    const all = signal === null ? [gone, stop.signal] : [gone, stop.signal, signal];
+    const { text, error } = await runCall(
+      this.#app.options,
+      {
+        handled,
+        asker: { request, last, gone: AbortSignal.any(all) },
+        from: "",
+        version: null,
+        // (It leads nowhere: the page has an answer of its own.)
+        response: { status: 200, headers: new Headers() },
+        // (In place as well: what works while the page is written has to work from the page.)
+        sent: async () => {
+          if (utf8Length(sent) > handled.largest) {
+            throw tooLong(handled.largest);
+          }
+          return sent;
+        },
+        shaped: false,
+      },
+      stop,
+      () => {},
+    );
+    if (error !== null) {
+      throw error instanceof InputError ? new MistakeOfOurs(error.issues) : error;
+    }
+    return text;
   }
 }
 
 export function createServerApp(options: ServerAppOptions): ServerApp {
   return new ServerApp(options);
+}
+
+/** `site`: another one whose pages may read the answer. */
+function plain(site: string | null): Headers {
+  const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  if (site !== null) {
+    headers.set("access-control-allow-origin", site);
+    headers.set("vary", "Origin");
+  }
+  return headers;
+}
+
+/** What another site's browser wants to know before it sends a call. That cookies may come along is never said. */
+function asked(site: string): Headers {
+  const headers = plain(site);
+  headers.delete("content-type");
+  headers.set("access-control-allow-methods", "POST");
+  headers.set("access-control-allow-headers", `content-type, ${OURS}`);
+  return headers;
+}
+
+function refused(error: ServerFnError, site: string | null): Response {
+  return new Response(tell(error), { status: error.status, headers: plain(site) });
+}
+
+function withoutCookies(request: Request): Request {
+  const headers = new Headers(request.headers);
+  headers.delete("cookie");
+  return new Request(request.url, { method: request.method, headers });
+}
+
+/** The keys of what is another now stand beside the answer, as "k". */
+function withKeys({ text, anew }: Ended): string {
+  return anew.length === 0
+    ? text
+    : `${text.slice(0, -1)}${text === "{}" ? "" : ","}"k":${JSON.stringify(anew)}}`;
 }
 
 /** What was wrong with a form that a page has to show anew; the page's `useForm` finds it. */

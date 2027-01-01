@@ -16,6 +16,16 @@ const char *vgpu_os_why(void);
 WGPUInstanceBackend vgpu_os_backends(void);
 // A surface for a window's handle (the platform package's `vui_window_surface`); NULL: that is no window here.
 WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void *handle);
+// A phone's window, where a surface comes and goes while the handle stays: the struct that the platform package's
+// `vui_window_surface` gives there (host.h has it as vui_phone_surface). NULL: no such handle, as on every desktop. What else
+// is asked here of a phone's window gets its `surface` in place of the handle, and only while there is one.
+typedef struct {
+  void *surface;           // that there is now; NULL: none
+  int32_t number;          // another with each
+  void (*going)(void *of); // set here, called before it goes: it comes back when the GPU has nothing more to do with it
+  void *of;
+} vgpu_phone;
+vgpu_phone *vgpu_os_phone(void *handle);
 // The mode in which this system shows premultiplied colours over what is behind a window. Whether a window has it is asked
 // of its surface: wgpu ends the process for a mode that it hasn't got.
 WGPUCompositeAlphaMode vgpu_os_clear(void);

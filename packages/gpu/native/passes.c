@@ -1,13 +1,22 @@
-// What a pass is told in numbers alone: where it draws, how much, and how much is computed. Beginning and ending one, and what is
+// What a pass is told in numbers alone: where it draws, how much, and how much is computed. What begins and ends one, and what is
 // bound in it, is in wgpu.c.
 #include "gpu.h"
 
 #include "passes.h"
 
+void vgpu_pass_begin(const vgpu_pass_desc *p) {
+  vgpu_pass_target t = {p->color, p->resolve, p->clear, 0, p->r, p->g, p->b, p->a};
+  vgpu_pass_begin_targets(p, &t, p->color ? 1 : 0);
+}
 void vgpu_pass_viewport(double x, double y, double width, double height, double near, double far) {
   vgpu_opened o = vgpu_now();
   if (!o.pass) return;
   o.w->RenderPassEncoderSetViewport(o.pass, (float)x, (float)y, (float)width, (float)height, (float)near, (float)far);
+}
+void vgpu_pass_scissor(int32_t x, int32_t y, int32_t width, int32_t height) {
+  vgpu_opened o = vgpu_now();
+  if (!o.pass) return;
+  o.w->RenderPassEncoderSetScissorRect(o.pass, (uint32_t)x, (uint32_t)y, (uint32_t)width, (uint32_t)height);
 }
 void vgpu_pass_stencil(uint32_t reference) {
   vgpu_opened o = vgpu_now();
