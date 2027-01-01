@@ -13,6 +13,7 @@ int32_t vui_os_less_motion(void) { return 0; }
 static int32_t dark; // as the user wants it
 int32_t vui_os_dark(void) { return dark; }
 int32_t vui_os_accent(void) { return -1; }
+double vui_os_text_scale(void) { return 1; }
 void vui_os_pads_start(void) {}
 void vui_os_pads_stop(void) {}
 int32_t vui_os_pad_rumble(int32_t pad, double strong, double weak, double seconds) { return (void)pad, (void)strong, (void)weak, (void)seconds, 0; }
