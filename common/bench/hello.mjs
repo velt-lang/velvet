@@ -4,13 +4,14 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const [name, folder, work] = process.argv.slice(2).map((p, i) => (i === 0 ? p : resolve(p)));
 const manifest = (called, more) => `import type { Package } from "velt/package";\n\nexport const pkg: Package = { name: "${called}", version: "0.0.1", entry: "main.velt"${more} };\n`;
 // What the program needs beside the package itself, as for the common apps (common/run/gather.mjs).
-const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {}, root = new URL("../../", import.meta.url).pathname;
-const needs = { [name]: folder, ...Object.fromEntries(Object.entries(more.dependencies ?? {}).map(([n, path]) => [n, `${root}${path}`])) };
-const dependencies = Object.entries(needs).map(([n, path]) => `"${n}": { path: "${relative(`${work}/hello`, path)}" }`).join(", ");
+const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {}, root = fileURLToPath(new URL("../../", import.meta.url));
+const needs = { [name]: folder, ...Object.fromEntries(Object.entries(more.dependencies ?? {}).map(([n, path]) => [n, resolve(root, path)])) };
+const dependencies = Object.entries(needs).map(([n, path]) => `"${n}": { path: ${JSON.stringify(relative(`${work}/hello`, path))} }`).join(", ");
 const programs = {
   hello: [`, dependencies: { ${dependencies} }, jsx: { importSource: "${name}" }`,
     (n) => `import { component } from "${name}";\nimport { whole } from "./drive";\n\nconst App = component(() => () => <main><h1>Hello ${n}</h1></main>);\n\nasync function main() {\n  console.log(await whole(<App />));\n}\n`],
