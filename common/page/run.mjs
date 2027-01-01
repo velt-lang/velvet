@@ -62,6 +62,27 @@ const CHANGES = {
       t.replaceWith(outer);
     }
   },
+  // The same translator, which stays: every text that comes into the page later is taken out and put anew as well. `translations` counts them.
+  following: (app) => {
+    globalThis.translations = 0;
+    const put = (t) => {
+      if (!t.isConnected || t.data.trim() === "" || t.parentNode.localName === "font" || t.parentNode.closest("textarea, script, style, title, option")) return;
+      const [outer, inner] = [document.createElement("font"), document.createElement("font")];
+      inner.append(document.createTextNode(t.data));
+      outer.append(inner);
+      t.replaceWith(outer);
+      globalThis.translations++;
+    };
+    const all = (root) => {
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), texts = [];
+      while (walk.nextNode()) texts.push(walk.currentNode);
+      texts.forEach(put);
+    };
+    all(app);
+    new MutationObserver((records) => {
+      for (const { addedNodes } of records) for (const n of addedNodes) if (n.nodeType === 3) put(n); else if (n.nodeType === 1) all(n);
+    }).observe(app, { subtree: true, childList: true });
+  },
   // A translator that has translated.
   translated: (app) => {
     const walk = document.createTreeWalker(app, NodeFilter.SHOW_TEXT);
@@ -184,6 +205,13 @@ async function one(tab, ask, app, mode, all, heard, file) {
       }
     }
     if (step.deeds[0].verb === "kept" && !(await ask(`common.kept(${JSON.stringify(step.deeds[0].id)})`))) tell(step, ["    it is another element than the marked one"]);
+    if (mode === "changed" || mode === "later") {
+      // Whoever types into a field goes on typing there, whatever is made anew around it.
+      const [{ verb, id }] = step.deeds;
+      if (step.deeds.length === 1 && verb === "type" && !(await ask(`document.activeElement?.id === ${JSON.stringify(id)}`))) tell(step, [`    #${id} was typed into and has the focus no longer`]);
+      // A translator and the page don't go on at each other: nothing wrapped in what is wrapped, and no more texts taken than a page has.
+      if (await ask(`document.querySelector("font font font") !== null || (globalThis.translations ?? 0) > 5000`)) tell(step, ["    the page and what changes it go on at each other: it grows"]);
+    }
     // After a step that went wrong the next ones say little.
     if (wrong.length > 0) break;
     // (A page that is alive already, and then changed: what a translator does when somebody asks it to.)

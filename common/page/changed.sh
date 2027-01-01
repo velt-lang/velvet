@@ -8,7 +8,7 @@ cd "$(dirname "$0")/../.."; source scripts/env.sh
 work=$PWD/target/common; export COMMON_NODE=$work/node
 [ -e "$work/apps.js" ] && [ -x "$work/server.program" ] || { echo "changed.sh: run scripts/quick.sh web first: it makes the page's script and the server's program"; exit 2; }
 # (What only makes sense before the script: after it, a text that was translated or an element that was added is simply another page.)
-first="wrapped replaced translated marked added script bare spaced"; after="wrapped replaced marked script bare"
+first="wrapped replaced translated marked added script bare spaced"; after="wrapped replaced following marked script bare"
 bad=0
 for way in changed later; do
   kinds=$first; [ $way = changed ] || kinds=$after
