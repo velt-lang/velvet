@@ -3,6 +3,7 @@
 # copy, and runs the browser test it names: that must fail. $JOBS (2) at once, each for $LIMIT (15) seconds. Each of these tests runs unbroken
 # first, with the same limit: a program that doesn't end in time counts as "noticed", and where it is only slow that says nothing. The breaks
 # of a test that doesn't come through are left out, and named.
+# (A row may name its test by its path from the root, which says where it lies, or by its name alone.)
 set -uo pipefail
 [ "$#" -ge 1 ] || { echo "usage: scripts/web/mutate.sh <package> [text]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/../.." && pwd)
@@ -21,7 +22,7 @@ one() {
     my $n = () = $text =~ /\Q$old\E/g; die "STALE ($n times) $file: $old\n" if $n != 1;
     $text =~ s/\Q$old\E/$new/; open(my $out, ">", "$ARGV[0]/$file"); print $out $text;' "$copy" || return 1
   local said failed
-  if said=$(WEB_BROWSER_TEST=1 WEB_TEST_FILES="$test" "$copy/scripts/web-package-test.sh" "$package" 2>&1); then
+  if said=$(WEB_BROWSER_TEST=1 WEB_TEST_FILES="${test##*/}" "$copy/scripts/web-package-test.sh" "$package" 2>&1); then
     echo "MISSED $row"; return 1
   fi
   # (What doesn't build proves nothing.)
@@ -34,7 +35,7 @@ export -f one
 rows=$(grep -v '^#' "$here/scripts/web/$package-mutations.txt" | grep -F -- "${2:-}") || { echo "mutate: no such break" >&2; exit 2; }
 bad=0
 for test in $(sed 's/.*| //' <<<"$rows" | sort -u); do
-  said=$(WEB_BROWSER_TEST=1 WEB_TEST_FILES="$test" "$here/scripts/web-package-test.sh" "$package" 2>&1) && continue
+  said=$(WEB_BROWSER_TEST=1 WEB_TEST_FILES="${test##*/}" "$here/scripts/web-package-test.sh" "$package" 2>&1) && continue
   bad=1
   echo "KNOWN $test fails unbroken, with a limit of $LIMIT s: $(grep -E '^FAILED|deadline|error:' <<<"$said" | head -1 | cut -c1-150)"
   grep -F -- "| $test" <<<"$rows" | sed 's/^/UNTRIED /'

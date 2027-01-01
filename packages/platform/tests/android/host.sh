@@ -66,6 +66,16 @@ if "$adb" shell ime list -s | grep -q velvet.keyboard; then
   step "and then it stands" 'typed 2 bytes.*: 4 in all.*before the caret 4' -- "$(keys finish)"
   step "the delete key takes one letter" 'in place of 3 to 4: 3 in all' -- "$(keys key --ei a 67)"
   step "Return" 'edit 80' -- "$(keys key --ei a 66)"
+  # A password: the keyboard is told so and reads nothing; what it says late to the field before reaches nobody.
+  step "a word before the password" 'typed 2 bytes' -- "$(keys commit --es text no); $(keys hold)"
+  step "a password is told to the keyboard" 'keyboard: a field, password true, learns false' -- input keyevent KEYCODE_P
+  step "what was meant for the field before goes nowhere" 'keyboard: commit false' 'typed' -- "$(keys commit --es text late --ez late true)"
+  step "nor what it composed for it" 'keyboard: compose false' 'composed' -- "$(keys compose --es text late --ez late true)"
+  step "typed into the password: the keyboard reads nothing of it" 'typed 3 bytes .*: 3 in all.*before the caret 0' -- "$(keys commit --es text abc)"
+  step "two of its letters back" 'typed 0 bytes in place of 1 to 3: 1 in all' -- "$(keys delete --ei a 2)"
+  step "a face of two units goes whole, counted in units" 'typed 0 bytes in place of 1 to 3: 1 in all' -- "$(keys commit --es text 😀); $(keys delete --ei a 1)"
+  step "and counted in code points" 'typed 0 bytes in place of 0 to 3: 0 in all' -- "$(keys commit --es text 😀); $(keys points --ei a 2)"
+  step "no password any more" 'keyboard: a field, password false, learns true' -- input keyevent KEYCODE_P
   step "back takes the keyboard first" 'keyboard 0' 'back' -- input keyevent BACK
 else
   echo "     (without keyboard/: typing and the keyboard's height are not tried)"
