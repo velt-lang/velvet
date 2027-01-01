@@ -536,3 +536,31 @@ beside.leave = (why) => { if (why === "outside") { return false; } told?.hide();
 - [React Aria's `useTooltipTrigger`](https://react-aria.adobe.com/Tooltip/useTooltipTrigger) has a `delay`, closes on a press unless told
   otherwise, and keeps the state apart (`useTooltipTriggerState`). **Taken:** the state apart, and the press; its choice not to close is left out
   until somebody needs it.
+
+## Screens
+
+What stands around an app's pages: a bar with the title, the way back and the page's own buttons. It stands on `velvet/router`, and so in a module of its
+own, `velvet/headless/screens`: who has no router takes none in.
+
+```tsx
+const Shell = component<LayoutProps>(({ slots }) => () => (
+  <Screens slots={{
+    bar: (b) => <header>{b.canGoBack && <button onClick={() => b.back()}>Back</button>}<h1>{b.title}</h1>{b.actions}</header>,
+    default: () => slots.default?.(),
+  }} />
+));
+const all = pages([layout(Shell, [page(books, BooksPage, { title: "Books" }), page(book, BookPage, { title: "A book" })])]);
+```
+
+| | |
+|---|---|
+| slot `bar` | is given `title`, `canGoBack`, `back()`, `actions` (the page's buttons, or null) and `scrolled` (null where the page doesn't say) |
+| slot `frame` | is given `bar` and `pages` as they are made, and `state`; puts them together. Without it the bar stands before the pages |
+| `<ScreenActions>` | in a page: what is in it is shown in the bar over that page, for as long as it is the one that is seen |
+| `screenPage(c)` | in a page's setup, `c` its context: what the page says to its bar; for a target, which tells it `scrolls(top)` |
+| `state.covers(edges)`, `state.covered` | how much of each page lies under what floats over it: who shows the bar says it, the pages read it |
+
+- **`scrolled.down`** changes when the page is scrolled more than 8 points the other way, so a hand that rests makes no bar jump. `scrolled.top` changes
+  in each picture: for an effect or a style, and no render.
+- **A bar that is small while one scrolls down covers as much as when it is large.** Else the page would move with it, which is a scroll up again.
+- `velvet/kit/screens` is one design on this, for a window; the gallery's page "Screens" has another over the same table of pages.
