@@ -1,4 +1,4 @@
-// common: puts a program of the common apps together. usage: node gather.mjs <package> <its folder> <to> <main file, "server/main.velt">
+// common: puts a program of the common apps together. usage: [ONLY=<apps>] [LEFT_OUT=<apps>] node gather.mjs <package> <its folder> <to> <main file, "server/main.velt">
 // common/run/steps.velt and target.velt go with it, for a target written in Velt. The files are copied, since the package a file lies in says whose JSX it is; `velvet` becomes the target's name in the copies.
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -23,7 +23,10 @@ if (existsSync(own)) {
   more.velt = { ...more.velt, ...mine.velt };
   more.without = { ...more.without, ...mine.without };
 }
-const apps = readdirSync(`${common}apps`).filter((f) => /\.tsx?$/.test(f) && !(basename(f, ".tsx") in (more.without ?? {})));
+// $ONLY: the apps that the program has and no others, "calls,send"; $LEFT_OUT: those it hasn't. What an app writes is compared between such programs.
+const only = process.env.ONLY ? process.env.ONLY.split(",") : null;
+for (const left of process.env.LEFT_OUT ? process.env.LEFT_OUT.split(",") : []) more.without = { ...more.without, [left]: "left out" };
+const apps = readdirSync(`${common}apps`).filter((f) => /\.tsx?$/.test(f) && !(basename(f, ".tsx") in (more.without ?? {})) && (only === null || !f.endsWith(".tsx") || only.includes(basename(f, ".tsx"))));
 for (const f of apps) copy(`${common}apps/${f}`, `${to}/src/${f}`);
 for (const f of readdirSync(`${common}${dirname(main)}`)) if (/\.(velt|tsx)$/.test(f)) copy(`${common}${dirname(main)}/${f}`, `${to}/${f}`);
 for (const f of ["steps.velt", "target.velt"]) copy(`${common}run/${f}`, `${to}/${f}`);
