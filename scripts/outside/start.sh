@@ -58,12 +58,14 @@ cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src"
 # Each step of the page is an app by itself, in a folder of its own: installed by version, every file checked, and run.
 bad=0
 for n in $steps; do
-  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public
+  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests
   cd "$top/step$n"
   if grep -Eq 'registry:|path: |"workspace"' package.velt; then echo "start: step $n must use the registry alone"; exit 2; fi
   step "$n-install" install
   for file in src/*.velt; do step "$n-check-$(basename "$file" .velt)" check "$file" || bad=1; done
   [ "$bad" = 0 ] || exit 1
+  # (A step's own tests, where it has some.)
+  [ ! -d tests ] || step "$n-test" test || exit 1
   if [ "$guide$n" = start1 ]; then
     step 1-run run src/main.velt && grep -qF '<button id="count">Pressed 0 times</button>' "$top/said/1-run.txt" || { echo "FAIL start: step 1 didn't write its button" >&2; exit 1; }
     continue

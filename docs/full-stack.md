@@ -159,3 +159,91 @@ in it is worth copying: what is wrong with a field keeps its place when it says 
 
 More: [`useForm`](../packages/rpc/src/form.velt), [`handleForm`](../packages/rpc/src/handle.velt), and what a browser's own form may be trusted with
 in [E39](epics/E39-server-functions.md), "From where".
+
+## 2. What is kept
+
+*After this step what the app keeps is one file, which a test asks as the answers do; the answers are a few lines each.*
+
+What is kept had its place in the file of the answers. It gets a file of its own that knows nothing of a request: plain calls. It is the one file
+that changes when the books go into a database. Requests come on several threads, so what they share lies behind a lock; under the lock stand plain
+lists and loops, and a book is made of them outside it. `velvet/core` is one more line in `package.velt`. The shelf begins empty now.
+
+**`scripts/outside/full/2/src/store.velt`**
+```tsx
+import { defineInjectable } from "velvet/core";
+import type { Book } from "./books";
+
+class Rows {
+  titles: string[] = [];
+  years: number[] = [];
+}
+
+/** What the app keeps. Nothing here knows of a request: plain calls, which a test makes as the answers do. */
+export class Store {
+  // Requests come on several threads: what they share lies behind a lock. (Under it only plain lists and loops.)
+  readonly #rows: shared<Mutex<Rows>> = shared(new Mutex<Rows>(new Rows()));
+
+  /** The new book's number: its place on the shelf. */
+  add(title: string, year: number): number {
+    return this.#rows.with((rows): number => {
+      rows.years.push(year);
+      return rows.titles.push(title);
+    });
+  }
+  all(): Book[] {
+    const [titles, years] = this.#rows.with(
+      (rows): [string[], number[]] => [[...rows.titles], [...rows.years]],
+    );
+    return titles.map((title, at) => ({ id: at + 1, title, year: years[at] }));
+  }
+  one(id: number): Book | null {
+    return this.all().find((book) => book.id === id) ?? null;
+  }
+}
+
+/** The program's one. */
+const KEPT = new Store();
+
+/** As a request's functions find it: the program's own, or the one that a test gives in its place. */
+export const store = defineInjectable<Store>("store", (): Store => KEPT);
+```
+
+A function finds it with `inject`, which it is handed beside its `input`. What `inject` gives is the program's own store, or the one that a test has
+given in its place:
+
+**`scripts/outside/full/2/src/answers.velt`**
+```tsx
+  add: handleForm(books.add, {
+    authorize: everyone,
+    check: bookRules,
+    handler: async ({ input, inject }) => {
+      const title = input.title.trim();
+      return { id: inject(store).add(title, input.year), title, year: input.year };
+```
+
+A test asks the store by plain calls, and the answers as anybody on the network would, without a network: `TestAsker` runs them with all that a call
+goes through, who may, the types and the rules.
+
+**`scripts/outside/full/2/tests/store.test.velt`**
+```tsx
+describe("the answers", () => {
+  it("keep in the store that they are given, and ask the rules again", async () => {
+    const kept = new Store();
+    const asker = new TestAsker(bookAnswers).give(store, kept);
+    const made = await asker.run(() => books.add({ title: " Emma ", year: 1815 }));
+    expect(`${made.id} ${made.title}`).toBe("1 Emma");
+    expect(kept.all().length).toBe(1);
+    await expect(asker.run(() => books.add({ title: " ", year: 1815 }))).rejects.toThrow(
+      "Something in it isn't right",
+    );
+    expect(kept.all().length).toBe(1);
+  });
+```
+
+```sh
+velt test
+```
+
+More: [`TestAsker`](../packages/rpc/src/testing.velt); how the shelf keeps people, books and sessions behind one lock:
+[`apps/shelf/src/server/store.velt`](../apps/shelf/src/server/store.velt).
+
