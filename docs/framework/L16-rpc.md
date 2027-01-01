@@ -16,10 +16,10 @@ those that say `lane forms` are L17's.
 1. **What is written: done,** `velvet/core/wire` (`packages/core/src/wire`, of this lane, and it names nothing else of the core). `read<T>` for whatever anybody sent,
    `readTrusted<T>` for an answer of one's own server alone, which may be newer and have more fields; `write<T>`, and `writeShaped<T>` for a page; `copy` for an answer in place. `packages/core/browser/wire.ts` is a page's half. `tests/wire-cases.json` has the values that both sides read; wrong texts and their errors are in `tests/wire.test.velt`.
    What the types allow and a value can't be, throws a `WireError` with the field's name.
-2. **The server's way** (`src/app.velt`): the table in E39, "What happens to a call", in that order. A test for each line, and one that a stranger's bytes are read by nobody before `authorize`.
-   What `handle` gives reads what was sent itself, as only it knows the type: `Handled` gets the members for it.
-3. **Whose call it is:** `within` and `answer` run in an `AsyncLocalStorage`, which holds the asker, with its `gone`: a page that ends early stops the calls made in place. A constant of the module that is no variable (rule 8). Two pages written at once, each with a slow function, never see each other's user.
-   `answer` makes a `Last` and ends it, on every way out (rule 9).
+2. **The server's way: done but for forms.** `app.velt` is the way in over the network, `from.velt` and `body.velt` what it asks of a request, `run.velt` one call with its middleware, its time and its errors, `handle.velt` who may, the type,
+   `check`, `allows` and the handler, `told.velt` an error on its way. An answer is `{"v": …, "s": …, "k": …}`, `k` the keys that are another now; an error `{"e": …}`. The caller's version stands in the header `x-velvet-rpc`, which is the sign, too, that no form sent it.
+   A form that comes without a script gets 415 until L17 is there: `next` and `refill` are read by nobody yet.
+3. **Whose call it is: done.** `here.velt` has the asker in an `AsyncLocalStorage`; `within` and `answer` run in it. `answer` makes a `Last` and ends it when the function has really ended, which may be after the caller was told that it took too long.
 4. **`velvet/session`: done.** The cookie's text is in `signed.velt`: when it ends, what it holds (written by `velvet/core/wire`), and the signature of both with the cookie's whole name. Nothing of it is looked at before the signature is right.
    `People.of` finds a user once for a `Last`; `People.set` says who it is after signing in or out. In the server's way call `set` nowhere: only the app knows.
 5. **The call** (`src/ask.velt`): inside of `within`, or of a call that is being answered, the function runs in place, found by its name in the app's list, through the same checks; one that isn't there is an error that names it. The table
@@ -33,7 +33,8 @@ those that say `lane forms` are L17's.
 **Common apps:** a new one, `calls`: a list, a change that has it asked for again, an error that was meant for the caller and one that wasn't, a stranger who may not. The same steps for a page
 and a window, against the same small server.
 
-**Budget:** a page that calls pays for `call`, the reader and the errors: 2 KB. A call without anything to do on the server costs less than a small page. Both go into `common/budgets.txt` when they are first measured.
+**Budget:** a page that calls pays for `call`, the reader and the errors: 2 KB. A call without anything to do on the server costs less than a small page. Both go into `common/budgets.txt` when they are first measured. Reading what was sent is the largest single part of a small call (`packages/rpc/bench/answer.velt`), a third of it: it makes a tree of the whole JSON and
+then the things out of the tree, and a list's or an object's names are looked up in it one by one. To be looked at when the lane is through: reading straight into the things needs a reader of JSON that std doesn't give outside yet.
 
 ## Traps
 
