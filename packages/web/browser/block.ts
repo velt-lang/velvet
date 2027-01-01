@@ -4,13 +4,14 @@
 import { Handler } from "./handler";
 import { edge, Part, textOf, TextPart, type Key, type N, type R } from "./part";
 import { part, patched } from "./place-part";
-import { Bound } from "./props";
 import { Cursor, shape, type Shape } from "./renderer";
 
 /** An element of a template: tag ("" for a fragment), fixed attributes, holes in attributes, children. */
 type Spec = [tag: string, fixed: Record<string, string>, live: [name: string, hole: number][], children: (string | number | Spec)[]];
 
 const TEXT = 1, HANDLER = 3, MODEL = 4;
+
+type Bind = (el: any, model: any, found: boolean) => void;
 
 class Template {
   readonly still: Block;
@@ -20,7 +21,8 @@ class Template {
   /** For a hole without a text to stand for it: how many nodes are before it in its parent. */
   private before: number[] = [];
   readonly names: string[] = [];
-  constructor(readonly spec: Spec, readonly kinds: number[]) {
+  /** `bind`: how a `model` gets to its input, `found`: that was there and may have been used. Given where the template has one. */
+  constructor(readonly spec: Spec, readonly kinds: number[], readonly bind?: Bind) {
     this.still = new Block(this, [], undefined);
     this.name(spec);
   }
@@ -70,7 +72,7 @@ function child_(r: R, parent: N, i: number): N | null {
 export class Block {
   constructor(readonly t: Template, readonly values: unknown[], readonly key: Key) {}
 }
-export const template = (spec: Spec, kinds: number[]): Template => new Template(spec, kinds);
+export const template = (spec: Spec, kinds: number[], bind?: Bind): Template => new Template(spec, kinds, bind);
 export const block = (t: Template, values: unknown[], key?: Key): Block => new Block(t, values, key);
 
 export class BlockPart extends Part {
@@ -172,7 +174,7 @@ export class BlockPart extends Part {
   private attr(i: number, el: N, r: R, found: boolean): void {
     const v = this.values[i], kind = this.t.kinds[i];
     if (kind === HANDLER) r.listen(el, this.t.names[i], (this.holes[i] = new Handler(v as any)));
-    else if (kind === MODEL) r.model(el, new Bound(v as any), found);
+    else if (kind === MODEL) this.t.bind!(el, v, found);
     else {
       this.holes[i] = el;
       if (!found && v != null && v !== false) r.attr(el, this.t.names[i], v);

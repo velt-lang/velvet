@@ -1,11 +1,12 @@
 // The place of an error scope: what is in it, or the fallback; and what the server wrote for either.
 
-import { late } from "./data";
+import type { ErrorScope } from "./cx";
 import { owned, Owner, owner } from "./owner";
 import { Child, gone, Part, removeNodes, type N, type R } from "./part";
 import { part, patched } from "./place-part";
 import { Cursor, shape } from "./renderer";
 import { onError } from "./scopes";
+import { late } from "./sent";
 import { build } from "./signal";
 
 export class ErrorPart extends Part {
@@ -84,10 +85,15 @@ export class ErrorPart extends Part {
 
   private fallback(e: unknown, at: Cursor): Part {
     this.failed = true;
-    const error = e instanceof Error ? e : new Error(String(e));
+    const error = e instanceof Error ? e : new Error(String(e)), { onError: tell, fallback } = this.v.props as ErrorScope;
+    try {
+      tell?.(error);
+    } catch (also) {
+      reportError(also);
+    }
     // What fails in the fallback is for the scope further out.
     const own = (this.own = new Owner(this.own.outer));
-    return owned(own, () => part((this.v.props.fallback as any)?.(error, () => this.retry()), at));
+    return owned(own, () => part(fallback?.(error, () => this.retry()), at));
   }
 
   private swap(make: (at: Cursor) => Part): void {

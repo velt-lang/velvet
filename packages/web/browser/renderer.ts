@@ -1,4 +1,4 @@
-// What a renderer is: eleven functions on nodes only it knows. A page's are in nodes.ts.
+// What a renderer is: ten functions on nodes only it knows. A page's are in nodes.ts.
 
 /** The part of JSX that never changes. A text is a string; `tag` is "" for several nodes without one around them. */
 export interface Shape {
@@ -19,8 +19,6 @@ export interface Renderer<N> {
   attr(node: N, name: string, value: unknown): void;
   /** `to.handleEvent` for the event `name` as it is written, "onClick". */
   listen(node: N, name: string, to: { handleEvent(e: any): void }): void;
-  /** Two ways between an input and `model.value`; `found`: the node was there and may have been used. */
-  model(node: N, model: { value: any }, found: boolean): void;
   /** Puts `node`, new or from elsewhere in `parent`, before `before` (null: last). All of its nodes, when it is a shape without a tag. */
   put(parent: N, node: N, before: N | null): void;
   remove(parent: N, node: N): void;
