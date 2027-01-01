@@ -1,0 +1,83 @@
+// common: the apps' server functions over a real socket, for a target whose calls go over the network: a window. Its first line says the port it
+// listens at, on this machine alone. `POST /forget` has it forget what the apps before left behind. It speaks as much HTTP as a call needs: one
+// request for each connection. (Velt's own server takes its place when that package can be taken in.)
+
+import { utf8Length } from "velt/encoding";
+import { listen } from "velt/net";
+import type { TcpStream } from "velt/net";
+import type { ServerApp } from "velvet/rpc/server";
+import { forgetCalls, serverApp } from "./answers";
+
+/** One request as it came, whole: the head, an empty line and as much of a body as the head says. Null: whoever sent it went before its end. */
+async function heard(line: TcpStream): Promise<[string, string] | null> {
+  let text = "";
+  for (;;) {
+    const cut = text.indexOf("\r\n\r\n");
+    if (cut >= 0) {
+      const said = /\r\ncontent-length: *(\d+)/i.exec(text.slice(0, cut));
+      const body = text.slice(cut + 4);
+      if (utf8Length(body) >= parseInt(said?.[1] ?? "0")) {
+        return [text.slice(0, cut), body];
+      }
+    }
+    const more = await line.readString();
+    if (more === "") {
+      return null;
+    }
+    text += more;
+  }
+}
+
+async function answered(
+  app: ServerApp,
+  origin: string,
+  head: string,
+  body: string,
+): Promise<Response> {
+  const [first, ...rest] = head.split("\r\n");
+  const [method, path] = first.split(" ");
+  if (method === "POST" && path === "/forget") {
+    forgetCalls();
+    return new Response(null, { status: 204 });
+  }
+  const headers = new Headers();
+  for (const one of rest) {
+    const colon = one.indexOf(":");
+    headers.append(one.slice(0, colon), one.slice(colon + 1).trim());
+  }
+  const request =
+    method === "POST"
+      ? new Request(`${origin}${path}`, { method, headers, body })
+      : new Request(`${origin}${path}`, { method, headers });
+  return await app.answer(request) ?? new Response(null, { status: 404 });
+}
+
+async function serve(line: TcpStream, app: ServerApp, origin: string): Promise<void> {
+  try {
+    const came = await heard(line);
+    if (came !== null) {
+      const response = await answered(app, origin, came[0], came[1]);
+      const text = await response.text();
+      let head = `HTTP/1.1 ${response.status} -\r\n`;
+      response.headers.forEach((value, name) => {
+        head += `${name}: ${value}\r\n`;
+      });
+      await line.write(
+        `${head}content-length: ${utf8Length(text)}\r\nconnection: close\r\n\r\n${text}`,
+      );
+    }
+  } catch (e) {
+    console.error(`the apps' server: ${e}`);
+  }
+  line.close();
+}
+
+async function main() {
+  const server = await listen("127.0.0.1:0");
+  const origin = `http://127.0.0.1:${server.port}`;
+  const app = serverApp(origin);
+  console.log(server.port);
+  for (;;) {
+    void serve(await server.accept(), app, origin);
+  }
+}

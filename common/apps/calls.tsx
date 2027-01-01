@@ -14,9 +14,9 @@ function told(e: unknown): string {
 }
 
 export const App = component(({ signal, useData }) => {
-  const books = useData("books", () => calls.books());
+  const books = useData(() => "books", () => calls.books());
   // (Under another form of the same key: a change names one of them, and means both.)
-  const count = useData(["books"], async () => (await calls.books()).length);
+  const count = useData(() => JSON.stringify(["books"]), async () => (await calls.books()).length);
   const last = signal("nothing yet");
   const call = async (what: () => Promise<string>): Promise<void> => {
     try {
@@ -27,12 +27,33 @@ export const App = component(({ signal, useData }) => {
   };
   return () => (
     <main>
-      <p id="books">{books.match({ pending: () => "Loading", error: (e) => e.message, ready: (all) => all.join(", ") })}</p>
-      <p id="count">{count.match({ pending: () => "Loading", error: (e) => e.message, ready: (n) => `${n} in all` })}</p>
+      <p id="books">
+        {books.match({
+          pending: () => "Loading",
+          error: (e) => e.message,
+          ready: (all) => all.join(", "),
+        })}
+      </p>
+      <p id="count">
+        {count.match({
+          pending: () => "Loading",
+          error: (e) => e.message,
+          ready: (n) => `${n} in all`,
+        })}
+      </p>
       <p id="last">{last.value}</p>
-      <button id="add" onClick={() => call(async () => `number ${await calls.add({ title: "Emma" })}`)}>Add</button>
-      <button id="broken" onClick={() => call(() => calls.broken())}>Broken</button>
-      <button id="mine" onClick={() => call(() => calls.mine())}>Mine</button>
+      <button
+        id="add"
+        onClick={() => call(async () => `number ${await calls.add({ title: "Emma" })}`)}
+      >
+        Add
+      </button>
+      <button id="broken" onClick={() => call(() => calls.broken())}>
+        Broken
+      </button>
+      <button id="mine" onClick={() => call(() => calls.mine())}>
+        Mine
+      </button>
     </main>
   );
 });

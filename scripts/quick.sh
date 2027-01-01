@@ -71,8 +71,10 @@ for p in "$@"; do
       step "web-ssr: the program for many" program many server/many.velt server && step "web-ssr: many requests at once" many ;;
     native)
       # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
+      # (The apps' server over a socket is built with the server's packages, and runs beside the window's program.)
       step "native: the program of the common apps" program native native/main.velt native &&
-        step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
+        step "native: the apps' server" program listen server/listen.velt server &&
+        step "native: the common apps" node common/run/with-server.mjs "$work/listen.program" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
     rpc)
       step "rpc: a page's calls" rpc_page
       step "rpc: the types' promises" rpc_types ;;
