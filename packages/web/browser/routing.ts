@@ -1,7 +1,7 @@
 // web: velvet/web/router in a page. What goes from one place to the next is velvet/router's; here it gets the browser's history, what a page makes its
 // elements with, and the code for what is begun unseen, which no other page has.
 
-import { type Item, type Move, Moves, PageHalf, Router, router, RouterView } from "velvet/router/page";
+import { ASKED, baseOf, type Item, type Move, Moves, PageHalf, Router, router, RouterView } from "velvet/router/page";
 import type { History, Pages } from "velvet/router/page";
 import { BrowserHistory } from "./address";
 import { Arrival } from "./arrival";
@@ -9,6 +9,7 @@ import "./begun";
 import type { Context } from "./cx";
 import { child, Child, Part, type N } from "./part";
 import { part } from "./place-part";
+import { sent } from "./sent";
 import type { Cursor } from "./cursor";
 import { taking } from "./owner";
 
@@ -67,12 +68,13 @@ export const createRouter = (cx: Context, { pages, history }: { pages: Pages; hi
 
 const setup = (cx: Context) => {
   const { props, slots, effect, provide, onUnmounted } = cx;
-  const history = new BrowserHistory((props.base ?? "").replace(/\/+$/, "")), half = new Half();
+  const history = new BrowserHistory(baseOf(props.base)), half = new Half();
   const r = createRouter(cx, { pages: props.pages, history }, half), { moves } = r;
   const arrival = (half.arrival = new Arrival(history));
   half.title = () => r.title;
   // A server asked its guards before it wrote the page that is taken over now.
   moves.taken = taking !== null;
+  moves.refused = moves.taken && sent(ASKED)?.value === "missing";
   provide(router as any, r);
   effect(() => {
     const { title } = r;

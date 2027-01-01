@@ -56,6 +56,9 @@ const Inside = component(({ inject, out, effect, onUnmounted }) => {
   return () => seat.shows.value;
 });
 
+/** The key under which a server tells what its guards said. */
+export const ASKED = "velvet/router";
+
 export const RouterView = component(({ inject, out, effect, onUnmounted }) => {
   const r = inject(router), { moves } = r;
   const seat = (moves.root = new Seat(moves, r, 0, startedBy(out.begins())));

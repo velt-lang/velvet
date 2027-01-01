@@ -68,6 +68,10 @@ export class Moves {
   after: ((move: Move) => void)[] = [];
   /** A server has asked for the first page already, and wrote what is taken over now. */
   taken: boolean = false;
+  /** And its guard said that there is no such page. */
+  refused: boolean = false;
+  /** On a server: its guards have still to be asked (`ask`), and nothing may be shown before. */
+  asking: boolean = false;
   #ended: boolean = false;
   /** Whether the first page has been let in. */
   #open: boolean = false;
@@ -103,8 +107,14 @@ export class Moves {
     if (this.#open) {
       return true;
     }
+    if (!this.half.stays) {
+      return this.#openOnce();
+    }
     if (this.half.stays && this.#unheard === null) {
       this.#unheard = listened(this.history, this);
+    }
+    if (this.taken && this.refused) {
+      this.now.value = lostAt(this.all.table, this.history.address, null);
     }
     const first = this.now.peek();
     if (!this.taken && this.#asks(first, null)) {
@@ -113,6 +123,56 @@ export class Moves {
     }
     this.#show(first, "start", false);
     return true;
+  }
+
+  /** On a server: the answer says what comes of the address, before anything is written. */
+  #openOnce(): boolean {
+    const { now, all: { table }, history } = this;
+    const first = now.peek();
+    const isLost = first.found.kind === "missing";
+    if (!isLost && table.find(history.address).kind === "moved") {
+      history.answer(308, first.place.href);
+      return false;
+    }
+    if (this.#asks(first, null)) {
+      this.asking = true;
+      return false;
+    }
+    this.#answers();
+    return true;
+  }
+
+  /** Who may see the first page; what it gives is for the page's script: "missing", or nothing to say. */
+  async ask(): Promise<string> {
+    const first = this.now.peek();
+    const to = await this.#asked(first, null, "start", this.#turn);
+    if (to.place.href !== first.place.href) {
+      this.history.answer(303, to.place.href);
+      return "";
+    }
+    this.asking = false;
+    this.now.value = to;
+    this.#answers();
+    return to.found.kind === "missing" ? "missing" : "";
+  }
+
+  #answers(): void {
+    this.#open = true;
+    if (this.now.peek().found.kind === "missing") {
+      this.history.answer(404, null);
+    }
+    this.named();
+  }
+
+  /** A server's answer has the title of the page, whenever that one says it. */
+  named(): void {
+    if (!this.half.stays) {
+      const { title, usual } = this.now.peek();
+      const now = title.peek() ?? usual;
+      if (now !== "") {
+        this.history.named(now);
+      }
+    }
   }
 
   /** `still`: the page stays scrolled as it is. */

@@ -76,6 +76,7 @@ export class Router {
   }
   set title(title: string) {
     this.spot().title.value = title;
+    this.#moves.named();
   }
 
   /** Goes there; where one is already nothing happens. As a handler: `onClick={() => r.push(home.to())}`. An error in a guard is for the error scope around the pages. */
