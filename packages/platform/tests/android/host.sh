@@ -31,7 +31,9 @@ quiet() {
   sleep 8
   if say | sed '1,/^paused 1/d' | grep -q pictures; then echo "FAIL $1"; failed=1; else echo "ok   $1"; fi
 }
-# A camera in the glass is played where the system can, so that there is an edge. (It looks again when the display changes: hence the pixels a point.)
+# A camera in the glass is played where the system can, so that there is an edge. (Turned, it lies at the left; at the top the system
+# may keep a bar of its own, or none.)
+# (It is played so:) (It looks again when the display changes: hence the pixels a point.)
 camera=$("$adb" shell cmd overlay list | tr -d '\r' | sed -n 's/^\[.\] \(.*cutout\.emulation.*\)/\1/p' | head -1)
 [ -z "$camera" ] || "$adb" shell "cmd overlay enable --user 0 $camera; wm density 320; wm density reset"
 "$adb" shell "am force-stop $app; settings put system accelerometer_rotation 0; settings put system user_rotation 0" >/dev/null
@@ -39,7 +41,7 @@ step "begins once, with its size" 'begin.*focus 1.*size 3[0-9.]* x [78]|begin.*s
 step "a finger, where it goes down and where it is lifted" 'finger 0: 1 at 1.*finger 0: 3 at 2' -- input swipe 300 600 600 1200 300
 step "turned: another size, the same app" 'size [78][0-9.]* x 3' 'begin|paused|no surface' -- settings put system user_rotation 1
 once "turned"
-[ -z "$camera" ] || if say | grep -q 'covered 0.0 0.0 0.0 [1-9]'; then echo "ok   the camera's edge turns along"; else echo "FAIL the camera's edge"; failed=1; fi
+[ -z "$camera" ] || if say | grep -Eq 'covered [0-9.]+ 0.0 0.0 [1-9]'; then echo "ok   the camera's edge turns along"; else echo "FAIL the camera's edge"; failed=1; fi
 step "turned back" 'size 3[0-9.]* x [78]' 'begin|paused' -- settings put system user_rotation 0
 once "turned back"
 step "behind: it pauses" 'focus 0.*paused 1' 'begin' -- input keyevent HOME
@@ -66,11 +68,12 @@ if "$adb" shell ime list -s | grep -q velvet.keyboard; then
   step "and then it stands" 'typed 2 bytes.*: 4 in all.*before the caret 4' -- "$(keys finish)"
   step "the delete key takes one letter" 'in place of 3 to 4: 3 in all' -- "$(keys key --ei a 67)"
   step "Return" 'edit 80' -- "$(keys key --ei a 66)"
-  # A password: the keyboard is told so and reads nothing; what it says late to the field before reaches nobody.
+  # A password: the keyboard is told so and reads nothing; what it says late to the field before reaches nobody. (What the keyboard
+  # gets for an answer is the system's own matter, which wraps the connection: that nothing is typed is what counts.)
   step "a word before the password" 'typed 2 bytes' -- "$(keys commit --es text no); $(keys hold)"
   step "a password is told to the keyboard" 'keyboard: a field, password true, learns false' -- input keyevent KEYCODE_P
-  step "what was meant for the field before goes nowhere" 'keyboard: commit false' 'typed' -- "$(keys commit --es text late --ez late true)"
-  step "nor what it composed for it" 'keyboard: compose false' 'composed' -- "$(keys compose --es text late --ez late true)"
+  step "what was meant for the field before goes nowhere" 'keyboard: commit ' 'typed [0-9]' -- "$(keys commit --es text late --ez late true)"
+  step "nor what it composed for it" 'keyboard: compose ' 'composed [0-9]' -- "$(keys compose --es text late --ez late true)"
   step "typed into the password: the keyboard reads nothing of it" 'typed 3 bytes .*: 3 in all.*before the caret 0' -- "$(keys commit --es text abc)"
   step "two of its letters back" 'typed 0 bytes in place of 1 to 3: 1 in all' -- "$(keys delete --ei a 2)"
   step "a face of two units goes whole, counted in units" 'typed 0 bytes in place of 1 to 3: 1 in all' -- "$(keys commit --es text 😀); $(keys delete --ei a 1)"

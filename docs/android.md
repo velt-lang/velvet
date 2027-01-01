@@ -23,10 +23,14 @@ adb shell am start -n velvet.picture/velvet.host.VelvetActivity
 adb logcat -s velvet
 ```
 
+The host's own lines and a fault's message have the tag `velvet`. What an app of Velt's prints (`console.error`, `console.log`)
+has the package's name for its tag: `adb logcat -s velvet velvet.hello` shows both.
+
 It takes a JDK (17 or later), rustup, zip, and of Google's tools, whose licence has to be accepted: `platforms;android-36`,
 `build-tools;36.1.0`, `platform-tools`, `ndk;29.0.14206865`; to try it a phone, or `emulator` and a system image.
 
-**Tests.** No check runs them, as none has these tools: who changes something of the table runs `host.sh` on an emulator. First
+**Tests.** No check runs them, as none has these tools: who changes something of the table runs `host.sh` on an emulator. Its
+steps are written for a phone of 393 points' width at 2.75 pixels a point (1080 pixels), upright at first. First
 `tests/android/keyboard/pack.sh`, install that too, and choose it (`ime enable` and `ime set`). Without the computer's help (no KVM) an emulator starts with
 `ANDROID_I_WANT_MY_TCG=yes` and `-accel off` in some five minutes, and ends with the first device on Vulkan: `NO_CARD=1` for `library.sh` makes the app without a
 card there, and all but the pixels is tried.

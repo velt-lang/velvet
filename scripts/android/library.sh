@@ -4,7 +4,8 @@
 # packages/platform/native/phone/velt.h: packages/platform/tests/android/picture.c without one. An app of Velt's is a folder instead, with an
 # archive lib<app>.a in it for each processor (<folder>/arm64-v8a/libhello.a), which needs a coming Velt; the C of velvet/text and velvet/files is
 # linked with it then, and FreeType and HarfBuzz of $TEXT, the folder that text.sh made.
-# NO_CARD=1: with the gpu package's "none", which draws nothing, to try the host where an emulator has no Vulkan that works.
+# NO_CARD=1: with the gpu package's "none", which draws nothing, to try the host where an emulator has no Vulkan that works, of
+# either processor.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 [ $# = 3 ] || [ $# = 4 ] || { echo "usage: library.sh <NDK> <folder of graphics.sh> <folder> [<app.c> or <folder of archives>]" >&2; exit 2; }
@@ -26,7 +27,9 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   mkdir -p "$out/$name"
   more=(-Wl,--as-needed)
   [ -z "${NO_CARD:-}" ] || more+=(-DNO_CARD)
-  [ "$name" != x86_64 ] || more+=("$root/packages/platform/tests/android/emulator.c" -Wl,--wrap=dlsym)
+  # (The emulator's file: for its x86_64, and wherever there is to be no card, as it is the one that says so to the app and brings
+  # what the app prints into the log.)
+  [ "$name" != x86_64 ] && [ -z "${NO_CARD:-}" ] || more+=("$root/packages/platform/tests/android/emulator.c" -Wl,--wrap=dlsym)
   # (The lists of the two packages' package.velt, with Android's files in the place of Linux's.)
   ours=("$platform"/android/*.c "$platform"/common/*.c "$platform"/phone/*.c "$platform"/*.c "$platform/linux/file.c"
     "$gpu"/android/vulkan.c "$gpu"/phone/handle.c "$gpu"/{wgpu,limits,layouts,states,passes,idle,reads,window_format,wgsl}.c "$gpu"/none/*.c)
