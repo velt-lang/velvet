@@ -5,6 +5,7 @@
 // gives and all of Velvet's modules share:
 //
 //     canvas, memory()    the page's canvas, and the program's memory, asked anew each time, as a view of it dies when it grows
+//     home                the address of the folder with the app's files, with a "/" at its end
 //     Deferred            of Velt's glue (velt_web.mjs)
 //     starts              functions called with the runtime before the program starts
 //     surface()           the number by which the GPU's side knows the canvas (gpu's gpu.mjs)
@@ -25,7 +26,7 @@
 // The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
 // event (`turn`): so what it draws for a new size is on the screen with that size.
 
-const [RESIZE, CLOSE, FRAME, LESS_MOTION, CLIPBOARD, DARK] = [6, 8, 9, 20, 24, 26];
+const [RESIZE, CLOSE, FRAME, LESS_MOTION, CLIPBOARD, DARK, TEXT_SCALE] = [6, 8, 9, 20, 24, 26, 40];
 const PAGE = 65536;
 /** An event for the program: so many numbers, then its text. */
 const [FIELDS, TEXT] = [13, 104];
@@ -34,7 +35,19 @@ const LATE = 250;
 /** The clipboard's answer comes within this (ms), or there is none; and so long is a `paste` waited for after its key. */
 const [ANSWER, PASTE] = [2000, 100];
 const MOST = 64 << 20;
-const [DARKER, STILLER] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce"];
+/** A variant's name (native/vui.h: vui_is_variant_name). */
+const NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/** What the app said yes to (native/vui.h: vui_app_allows). */
+const NAMES = /^[A-Za-z ]{1,255}$/;
+/** (Coarse: what one points with first here is a finger, as on a tablet; with a mouse at it some browsers say it is fine.) */
+const [DARKER, STILLER, COARSE] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce", "pointer: coarse"];
+/**
+ * An element as wide as the text size that the person chose in the browser, or, on Android, in the system. Not the root's size: a page's own sheet
+ * sets that, and here nothing of a sheet wins over `!important` in the element. ("medium" is smaller with a font of one width.)
+ */
+const CHOSEN = { all: "initial", position: "fixed", visibility: "hidden", font: "medium serif", width: "calc(1em * env(preferred-text-scale, 1))", height: "1px" };
+/** That size where nobody chose one (px), and the least and the most that `vui_text_scale` says. */
+const [USUAL, LEAST, LARGEST] = [16, 0.5, 3.5];
 
 const mac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -49,7 +62,8 @@ function cannot(what) {
 /** The program's half. `start`: what the page's gave. */
 export default function platformHost(host, page, start) {
   const { Deferred } = host;
-  let { size: [width, height, scale], seen, dark, still } = start;
+  let { size: [width, height, scale], seen, dark, still, touched, times } = start;
+  const { variant, allows } = start;
   const queue = [];
   let [rt, window, windows] = [null, 0, 0];
   let [shown, resizing] = [false, false];
@@ -152,6 +166,8 @@ export default function platformHost(host, page, start) {
     },
     dark: (on) => say({ kind: DARK, a: (dark = on) }),
     still: (on) => say({ kind: LESS_MOTION, a: (still = on) }),
+    touched: (on) => void (touched = on),
+    times: (now) => say({ kind: TEXT_SCALE, x: (times = now) }),
   };
 
   const open = (title) => {
@@ -170,15 +186,26 @@ export default function platformHost(host, page, start) {
     page.tell("show", shown);
   };
 
+  // Behind the empty text, where nothing else is: the copy's name, and what the app said yes to, each in its own place. (Their letters are a byte each.)
+  const put = (after, text) => {
+    const to = imports.no_text() + after;
+    new Uint8Array(rt.memory.buffer, to, text.length + 1).set(new TextEncoder().encode(`${text}\0`));
+    return to;
+  };
   const imports = {
     woken: wait("woken"),
     settled: wait("settled"),
     next_event: next,
     no_text: () => (nothing ||= rt.memory.grow(1) * PAGE),
     cannot,
+    variant_wrong: () => (variant !== null && !NAME.test(variant) ? 1 : 0),
+    variant_text: () => (variant !== null && NAME.test(variant) ? put(1, variant) : 0),
+    allows_text: () => (NAMES.test(allows) ? put(100, allows) : 0),
     now: () => performance.now() / 1000,
     less_motion: () => still,
     dark: () => dark,
+    types_on_screen: () => touched,
+    text_scale: () => times,
     main_modifier: () => (mac() ? 8 : 2),
     window_open: (title) => (window === 0 ? open(title) : 0),
     window_close: close,
@@ -229,9 +256,17 @@ platformHost.page = (page, program) => {
   observer.observe(canvas);
   const density = () => wants(`resolution: ${devicePixelRatio}dppx`).addEventListener("change", () => (sized(), density()), { once: true });
   density();
-  for (const [what, name] of [[DARKER, "dark"], [STILLER, "still"]]) {
+  for (const [what, name] of [[DARKER, "dark"], [STILLER, "still"], [COARSE, "touched"]]) {
     wants(what).addEventListener("change", (e) => program.tell(name, e.matches ? 1 : 0));
   }
+  const chosen = document.createElement("div");
+  for (const [name, value] of Object.entries(CHOSEN)) chosen.style.setProperty(name, value, "important");
+  chosen.ariaHidden = "true";
+  document.documentElement.append(chosen);
+  const sizeOf = () => Math.min(Math.max((parseFloat(getComputedStyle(chosen).width) || USUAL) / USUAL, LEAST), LARGEST);
+  let times = sizeOf();
+  // (Not where it is the same: as it is looked at first, and past what is the most.)
+  new ResizeObserver(() => times !== (times = sizeOf()) && program.tell("times", times)).observe(chosen);
   document.addEventListener("visibilitychange", () => program.tell("seen", !document.hidden));
 
   // The clipboard. After the keys for it the browser gives the text by itself (`paste`), without asking the user; else it is asked.
@@ -307,5 +342,8 @@ platformHost.page = (page, program) => {
     paste: askClipboard,
     follow: (url) => location.assign(url),
   };
-  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER) };
+  // Which copy of the app this is, as the packer wrote it into the page.
+  const variant = document.querySelector('meta[name="velvet.variant"]')?.content ?? null;
+  const allows = document.querySelector('meta[name="velvet.allows"]')?.content ?? "";
+  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), touched: wish(COARSE), times, variant, allows };
 };

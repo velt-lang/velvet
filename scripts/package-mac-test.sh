@@ -11,6 +11,7 @@ mkdir -p "$work/tools" "$work/out" "$work/root/scripts" "$work/source/apps/one"
 mkdir -p "$work/source/scripts/wgpu-native" "$work/source/packages/gpu"; cp packages/gpu/LICENCE-wgpu-native.txt "$work/source/packages/gpu/"
 cp scripts/wgpu-native/source.sh "$work/source/scripts/wgpu-native/"
 cp -R scripts/package "$work/root/scripts/"
+mkdir -p "$work/root/packages/app/src/tools"; cp -R packages/app/src/tools/notices "$work/root/packages/app/src/tools/"
 echo '  allowNative: [],' > "$work/source/apps/one/package.velt"
 cp LICENSE-MIT LICENSE-APACHE "$work/source/"; cp apps/hello/icon.png "$work/source/apps/one/"
 export ASKED=$work/asked
@@ -55,6 +56,11 @@ all() {
   written=$work/written category=none packs 11.0 $lib ""; is "one with its plan's files is packed" 0 'macos-arm64.dmg'
   cp "$made/One & All.app/Contents/Info.plist" "$work/said"; is "with the plan's own Info.plist" 0 '^<plist>from the plan</plist>$'
   cp "$made/One & All.app/Contents/Resources/velvet-variant" "$work/said" 2> /dev/null || : > "$work/said"; is "and the name of its copy" 0 '^staging$'
+  cp "$ASKED" "$work/said"; is "signed without rights where its plan has none" 0 '^codesign --force -s - /.*All.app$'
+  echo '<plist>rights</plist>' > "$work/written/app.entitlements"
+  written=$work/written category=none packs 11.0 $lib "" "Developer ID"; cp "$ASKED" "$work/said"
+  is "and with the rights that its plan wrote" 0 '^codesign --force -s Developer ID --options runtime --timestamp --entitlements .*/written/app.entitlements .*All.app$'
+  rm "$work/written/app.entitlements"
   packs 14.0 $lib ""; is "one for newer systems isn't packed" 1 'needs macOS 14.0'
   packs 11.0 /opt/homebrew/lib/libzstd.1.dylib ""; is "nor one with a library that may be missing" 1 'may not have: /opt/homebrew/lib/libzstd.1.dylib'
   packs 11.0 $lib "at /home/somebody/one.velt"; is "nor one that names a home folder" 1 'folder of this machine'
@@ -76,6 +82,7 @@ without mac.sh 's/&/\&amp;/g; ' ''
 without mac.sh ' 512; do' '; do'
 without mac.sh 'how+=(--options runtime --timestamp)' ':'
 without mac.sh 'codesign "${how[@]}"' ': "${how[@]}"'
+without mac.sh 'how+=(--entitlements "$written/app.entitlements")' ':'
 without mac.sh 'ln -s /Applications' ': /Applications'
 without mac.sh 'cp "$written/Contents/Resources/velvet-variant" "$app_folder/Resources/"' ':'
 without mac.sh 'if [ -n "${written:-}" ]; then cp' 'if false; then cp'

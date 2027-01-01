@@ -21,15 +21,15 @@ code: no model, image or sound from elsewhere.
 
 | Part | How | From |
 |---|---|---|
-| The ground, 512 by 512 m | corners a metre apart in tiles of 64 m, and a third of that along the water; earth, needles, moss, grass, rock and the trodden way in one shader, uneven by one image of noise that the rocks read as well (`src/grain.velt`) | `velvet/scene3d`, `velvet/scene3d/materials` |
-| The wood | 8,600 trees of 4 forms, sown by rules: none on the way, few at the water | `velvet/scene3d/levels` (`sow`), `velvet/scene3d/plants` |
-| Ferns | 51,000 in patches, drawn as far as 35 to 60 m (`fine`: 75 to 110), with fewer triangles from 13 m on (`fine`: 25); farther off they are a colour of the ground | `velvet/scene3d/levels` (`sow`), `velvet/scene3d/plants` |
-| Rocks | 6 forms of 145,000 triangles, shown 2,900 times and more; made at the first start, then read | `velvet/scene3d/fine` |
-| Water | the stream is a sheet that falls with its banks and is lost in the pool, the pool a mirror with rings where one wades, where something falls in and where the stream does | `velvet/scene3d`, `velvet/scene3d/water` |
-| The raft and stones | at the far shore lies a raft that floats, carries whoever steps onto it and glides on when they come with a run; near the water F throws a stone | `velvet/scene3d/physics`, `velvet/scene3d/water` |
-| Walking | a body that climbs steps and slides along walls, a head that sways, keys, mouse and pad, and a pilot | `velvet/scene3d/physics`, `velvet/scene3d/game` |
-| Dawn | C plays the flight. C again gives the view back. The walker waits while the eye crosses the valley. Tab returns to the walk and opens settings. C has no effect there. | `velvet/scene3d/sequences` |
-| Light | one low sun with soft shadows, a sky, mist in the hollow | `velvet/scene3d` |
+| The ground, 512 by 512 m | corners a metre apart in tiles of 64 m, and a third of that along the water; earth, needles, moss, grass, rock and the trodden way in one shader, uneven by one image of noise that the rocks read as well (`src/grain.velt`) | `velvet/3d`, `velvet/3d/materials` |
+| The wood | 8,600 trees of 4 forms, sown by rules: none on the way, few at the water | `velvet/3d/levels` (`sow`), `velvet/3d/plants` |
+| Ferns | 51,000 in patches, drawn as far as 35 to 60 m (`fine`: 75 to 110), with fewer triangles from 13 m on (`fine`: 25); farther off they are a colour of the ground | `velvet/3d/levels` (`sow`), `velvet/3d/plants` |
+| Rocks | 6 forms of 145,000 triangles, shown 2,900 times and more; made at the first start, then read | `velvet/3d/fine` |
+| Water | the stream is a sheet that falls with its banks and is lost in the pool, the pool a mirror with rings where one wades, where something falls in and where the stream does | `velvet/3d`, `velvet/3d/water` |
+| The raft and stones | at the far shore lies a raft that floats, carries whoever steps onto it and glides on when they come with a run; near the water F throws a stone | `velvet/3d/physics`, `velvet/3d/water` |
+| Walking | a body that climbs steps and slides along walls, a head that sways, keys, mouse and pad, and a pilot | `velvet/3d/physics`, `velvet/3d/game` |
+| Dawn | C plays the flight. C again gives the view back. The walker waits while the eye crosses the valley. Tab returns to the walk and opens settings. C has no effect there. | `velvet/3d/sequences` |
+| Light | one low sun with soft shadows, a sky, mist in the hollow | `velvet/3d` |
 
 ## Four looks
 
@@ -48,6 +48,7 @@ No code asks for a system or a card.
 | Darker corners | no | no | yes | yes |
 | Edges of shadows | all as sharp | all as sharp | softer the farther from what throws them | as `fine` |
 | Shadows end at | 90 m | 130 m | 170 m | 240 m |
+| Their maps | 2 of 1024 | 4 of 1024 | 4 of 2048 | 4 of 2048 |
 | Trees have all twigs to, and are cards from | 14 m, 45 m | 19 m, 57 m | 25 m, 70 m | 40 m, 110 m |
 | Ferns end at | 35 to 60 m | 55 to 85 m | 75 to 110 m | 105 to 150 m |
 | The pool's mirror | 0.35 of the picture | 0.5 | 0.75 | 1 |

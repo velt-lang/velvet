@@ -33,7 +33,12 @@ test("the cases of the wire", () => {
   assert.ok(cases.filter((c) => c.length === 4).length > 20);
 });
 
-test("answers by chance", () => {
+// (A Node may read a name of one escaped character as a backslash, where a backslash was a name before: 24.11.1 does. Then JSON.parse, which the page's
+// reader is made of, gives another answer than the script, and the fault is neither's.)
+JSON.parse('{"a":1,"\\\\":2}');
+const misread = Object.keys(JSON.parse('{"a":1,"\\n":2}'))[1] !== "\n" && "this Node reads a name of one escaped character wrongly";
+
+test("answers by chance", { skip: misread }, () => {
   let now = 7;
   const below = (n) => Math.floor(((now = (now * 16807) % 2147483647) / 2147483647) * n);
   const PIECES = ["__proto__", "\"", "\\", "\":", "{", "}", ",", "[", "]", "(", ")", "</script>", "<!--", "\u2028", "\u2029", "\0", "${x}", "`", "'", "constructor", "é", "😀", "\n", ";bad=1//", "new Date(", "v", "s"];

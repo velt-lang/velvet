@@ -13,9 +13,7 @@ strip=$(ls "$sdk"/ndk/*/toolchains/llvm/prebuilt/*/bin/llvm-strip 2>/dev/null | 
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 
 # 1. The host: Java to classes, classes to Android's own form.
-mkdir "$work/classes" "$work/apk"
-javac -nowarn --release 17 -cp "$platform" -d "$work/classes" "$here"/../../packages/platform/native/android/java/velvet/host/*.java
-"$tools/d8" --release --min-api 29 --lib "$platform" --output "$work/apk" $(find "$work/classes" -name '*.class')
+"$here/classes.sh" "$sdk" "$work/apk"
 # 2. The manifest in Android's binary form, and the icon it names as @mipmap/icon, one picture for every screen. (The app's name in more
 # languages would be compiled and linked here too.)
 flat=()

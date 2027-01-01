@@ -40,7 +40,9 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
    console says where it began. Left: the component's name in that line, which the page doesn't
    know yet; a `style` as an object and the attributes out of a spread, which aren't compared.
 3. **Speed:** `scripts/budgets.sh page`. Far from the version by hand are a signal that every row reads, every tenth row and a swap.
-4. **Development builds:** a list without keys, a signal written in a render, a prop that setup took out and that changed, a link that was left out.
+4. **Development builds** (there) say: a list without keys; a value written in the render that shows it (the page shows the one of before); a prop that only the setup read and
+   that has another value now (one whose first value is meant is called `initial…` or `default…`, and a list or an object is another one only when a plain value in it is);
+   an address that was left out. Left: what only reading finds ([L6-reading.md](L6-reading.md)).
 5. **Sleep and wake:** they are there, by `visibilitychange`; left is what a page is told before it is frozen.
 6. **What is begun unseen** (`packages/core/src/begun.velt`, `begun.ts`) stays behind an import of its own, `velvet/web/begun`: the page's half of the router
    imports it, so an app with the router never writes it, and a page without one doesn't have its code. New there: loads that are given up are aborted.

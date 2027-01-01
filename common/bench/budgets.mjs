@@ -10,7 +10,8 @@ for (const line of readFileSync(new URL("../budgets.txt", import.meta.url), "utf
   const [what, most, aim, unit] = line.split(" | "), got = seen[what];
   if (got === undefined) continue;
   delete seen[what];
-  const [ours, hand] = got;
+  // (What it is compared with is the same by hand, or what the third one says.)
+  const [ours, hand, than = "by hand"] = got;
   // A gain: to be more, not less. Where the same by hand gains little either, the machine was busy or has too few cores, and it says nothing of ours.
   const least = /^at least x ([\d.]+)$/.exec(most);
   if (least) {
@@ -30,7 +31,7 @@ for (const line of readFileSync(new URL("../budgets.txt", import.meta.url), "utf
   const limit = worth(most), goal = aim.trim() === "" ? "" : ours > worth(aim) ? `, for 0.7.0 ${show(worth(aim))}: not yet` : ", as wanted for 0.7.0";
   const over = ours > limit;
   if (over) red++;
-  console.log(`${over ? "RED " : "ok  "} ${what.padEnd(33)} ${show(ours).padStart(11)} of ${show(limit).padStart(11)}  ${hand === null ? "" : `${(ours / hand).toFixed(2)} times by hand, `}${unit}${goal}`);
+  console.log(`${over ? "RED " : "ok  "} ${what.padEnd(33)} ${show(ours).padStart(11)} of ${show(limit).padStart(11)}  ${hand === null ? "" : `${(ours / hand).toFixed(2)} times ${than}, `}${unit}${goal}`);
 }
 for (const what of Object.keys(seen)) {
   red++;

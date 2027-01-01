@@ -3,6 +3,12 @@
 Components without a look, for every target. Each has its state and what the keys do; what is shown is the app's, by slots. Their files have no
 tag (`jsxImportSource` is `velvet/core`), so the same component stands in a window, in a page and in a server's HTML.
 
+A component lets go of its tag when it ends. So an app may keep what its slots are given, a dialog's state for a window's layer say, and sets
+nothing to null: late events then do nothing. Who makes one of the classes without its component calls `end()` when what shows it goes.
+
+Each is used in a real page with its keys, a mouse and a finger by `scripts/web/headless.mjs` (`scripts/quick.sh headless`), and its page,
+`scripts/web/headless/page.tsx`, has them all, written as below.
+
 **`velvet/kit` doesn't stand on these classes, on purpose.** Its Tabs and seven more controls stand on `velvet/native`'s own `Choice`, which goes
 by the order of the elements in the window, asks the window which of them can be used, moves the focus, and renders only the two options that
 change. `TabsList` would take over some thirty of its lines and be fed all that at every key. What keeps the two the same is one table of keys,
@@ -319,7 +325,7 @@ list beside its button, closing it at a press elsewhere and putting the focus wh
   ),
   list: (f) => (
     <ul id="more-menu" role="menu" aria-labelledby="more" tabIndex={-1}
-      onKeyDown={(e) => f.menu.press(e.key, e.timeStamp / 1000) && e.preventDefault()}>{f.items}</ul>
+      onKeyDown={(e) => { if (f.menu.press(e.key, e.timeStamp / 1000)) { e.preventDefault(); e.stopPropagation(); } }}>{f.items}</ul>
   ),
   item: (i) => (
     <li role="menuitem" tabIndex={i.active ? 0 : -1} aria-disabled={i.off}
@@ -346,8 +352,8 @@ list beside its button, closing it at a press elsewhere and putting the focus wh
 }} />
 ```
 
-(The window's code above is untried until it is used in an app; `velvet/native` has a Menu of its own, with menus in it, which the kit
-shows. The two do the same at every key: the menu's rows of `tests/keys-table.velt`.)
+(In a window the list may be a layer that has the focus and the keys: whole, with a menu in it and a tick, in `apps/shop-window/tests/menu.test.velt`.
+`velvet/native` has a Menu of its own, which the kit shows. The two do the same at every key: the menus' rows of `tests/keys-table.velt`.)
 
 | | |
 |---|---|
@@ -357,7 +363,9 @@ shows. The two do the same at every key: the menu's rows of `tests/keys-table.ve
 | `label` | `(id) => string`: what an item says, for whoever types to find it; its id when not given |
 | `wrap` | the arrows go round at the ends; true when not said |
 | `onChoose` | `(id) => void`: an item was chosen. The menu has closed already |
-| `onClose` | `(why) => void`: it closed by one of its own ways: `"chosen"`, `"escape"`, `"tab"`, `"outside"` |
+| `stays` | `(id) => boolean`: the menu stays open when that item is chosen, with the keys on it |
+| `of` | for a menu in a menu: the item that opens it, as the other's slot `item` was given it |
+| `onClose` | `(why) => void`: it closed by one of its own ways: `"chosen"`, `"escape"`, `"tab"`, `"outside"`, and `"back"` for a menu in a menu that closed alone |
 | slot `button` | is given the menu: `open`, `active`, `toggle()`, `show()`, `showFirst()`, `showLast()`, `close(why)`, `pressButton(name)` |
 | slot `list` | `items`, to put into the element that is the menu, and `menu`, to hand its keys to: `press(name, seconds)` or the moves `next()`, `previous()`, `first()`, `last()`, `choose()`, `type(text, seconds)` |
 | slot `item` | `id`, `index`, `active`, `off`, `choose()`, `point()` |
@@ -378,7 +386,46 @@ shows. The two do the same at every key: the menu's rows of `tests/keys-table.ve
 - **A target whose menu is written in parts** (a root, a button and items as children, with lines and names between them) makes a
   `MenuState` itself, from a `MenuGiven`, and leaves the component: its items name themselves to `ids` as they are made, and what stands
   between two items never comes into `ids`.
-- **Not there yet:** menus in menus, and items that stay when they are chosen (a tick, one of several).
+- **An item that stays** (`stays`) is for what is ticked and for one of several. What is ticked is the app's: it writes `aria-checked` (or
+  `checked`) itself, and changes it in `onChoose`.
+
+### A menu in a menu
+
+It stands in the slot `item`, where its button is the item:
+
+```tsx
+item: (i) => i.id === "share" ? (
+  <Menu of={i} ids={["mail", "post"]} model={shares} onChoose={(id) => act(id)} onClose={(why) => { if (why === "back") share.focus(); }} slots={{
+    button: (m) => <div id="share" role="menuitem" aria-haspopup="menu" aria-expanded={m.open} tabIndex={i.active ? 0 : -1} onClick={() => i.choose()}>Share</div>,
+    list: …, item: …,
+  }} />
+) : …
+```
+
+- **The keys:** the arrow right, Enter and a space on its item open it with the keys on its first item; the arrow left and Escape close it
+  alone, and the keys are on its item again. `press` does all of this; a window calls `inward()` for the arrow right.
+- **A press** on its item is `i.choose()`, as on any other: it opens it. `m.show()` opens it with the keys on none: for a pointer that has
+  rested on the item, after as long as the target likes.
+- Only one is open in a menu at a time, and it closes when the keys or the pointer come to another item. So the way of a pointer across the
+  items to the open menu closes it, unless the target calls `point()` a little later; the window's own Menu waits there by itself. A pointer
+  that comes back to its item leaves it open and has the keys there again: after `point()` the target gives that item the focus.
+- Escape closes the innermost that is open, also one that no key has come to yet.
+- What is chosen in it closes all of them, from within, each told `"chosen"`; then the `onChoose` of the menu it was in is told, no other's. Tab
+  closes them all too, and so does `close("outside")` of the outermost.
+- **In a page** its list lies in the other's: a key that `press` took goes no further (`stopPropagation`), or the other would hear it too.
+- **Where the focus belongs** is said in each as in one alone, and after `"back"` it is the item. An item takes it as soon as it is there and
+  when it becomes `active` later:
+
+```tsx
+const Line = component<{ item: MenuItem; id: string }>(({ props, onMounted, watch }) => {
+  const take = (active: boolean): void => { if (active) document.getElementById(props.id)?.focus(); };
+  onMounted(() => take(props.item.active));
+  watch(() => props.item.active, (active) => take(active));
+  return () => <div id={props.id} role="menuitem" tabIndex={props.item.active ? 0 : -1} onClick={() => props.item.choose()}>…</div>;
+});
+```
+
+- **Whoever makes a `MenuState` without the component** gives it that item as its third argument, and calls `end()` when what shows it goes.
 
 ### How others do it
 
@@ -394,3 +441,126 @@ shows. The two do the same at every key: the menu's rows of `tests/keys-table.ve
 - [React Aria's `useMenu`](https://react-spectrum.adobe.com/react-aria/useMenu.html) keeps the state of what is open apart from the state
   of the items, and hands props to spread. **Otherwise here:** one state for the button and the list, and nothing to spread: the app
   writes its target's own attributes.
+
+## Tooltip
+
+A few words on a thing, shown while the pointer rests on it or the keys are at it. It has whether it is open and the waiting before it opens
+and closes. Placing the words beside the thing is the target's own, and so is saying them to a screen reader.
+
+```tsx
+// In a page (velvet/web/page). Escape is heard on the document while the words are there: the pointer may rest on a thing that hasn't the focus.
+const Words = component<{ tip: TooltipState; id: string; says: string }>(({ props, onMounted, onUnmounted }) => {
+  const hear = (e: KeyboardEvent): void => { props.tip.press(e.key); };
+  onMounted(() => document.addEventListener("keydown", hear));
+  onUnmounted(() => document.removeEventListener("keydown", hear));
+  return () => (
+    <div id={props.id} role="tooltip" onPointerEnter={() => props.tip.stay()} onPointerLeave={() => props.tip.leave()}>{props.says}</div>
+  );
+});
+
+<Tooltip slots={{
+  trigger: (t) => (
+    <button aria-describedby={t.open ? "save-tip" : undefined}
+      onPointerEnter={(e) => t.enter(e.pointerType)} onPointerLeave={() => t.leave()} onPointerDown={() => t.pressed()}
+      onFocus={(e) => t.focus((e.currentTarget as HTMLElement).matches(":focus-visible"))} onBlur={() => t.blur()}>Save</button>
+  ),
+  content: (t) => t.open && <Words tip={t} id="save-tip" says="Keeps the file" />,
+}} />
+```
+
+A server sends the button alone (`apps/shop/tests/tooltip.test.velt`): nothing is open before there is a pointer or a key.
+
+```tsx
+// In a window (velvet/native), in a component's setup: the window's clock, and a layer beside the thing. Whole: apps/shop-window/tests/tooltip.test.velt.
+const later = useLater();
+const clock = {
+  now: () => later.now * 1000.0,
+  after: (ms: f64, run: () => void) => { const id = later.after(ms / 1000.0, run); return () => later.cancel(id); },
+};
+const thing = ref<UiElement>();
+let told: TooltipState | null = null;
+const beside = new Layer();
+beside.anchor = thing;
+beside.focus = "none";
+beside.leave = (why) => { if (why === "outside") { return false; } told?.hide(); return true; }; // Escape, or the thing has gone
+
+<Tooltip clock={clock} slots={{
+  trigger: (t) => (
+    <view ref={thing} role="button" label="Save" focusable onPress={save}
+      onPointerEnter={(e) => t.enter(e.pointerType)} onPointerLeave={() => t.leave()} onPointerDown={() => t.pressed()}
+      onFocusIn={(e) => t.focus(e.focusVisible)} onFocusOut={() => t.blur()} />
+  ),
+  content: (t) => {
+    told = t;
+    return t.open && (
+      <view role="tooltip" layer={beside} onPointerEnter={() => t.stay()} onPointerLeave={() => t.leave()}><text>Keeps the file</text></view>
+    );
+  },
+}} />
+```
+
+| | |
+|---|---|
+| `openDelay` | milliseconds the pointer rests on the thing before it opens; 600 when not said |
+| `closeDelay` | milliseconds from the pointer's leaving until it closes, for the way onto the words; 120 when not said |
+| `clock` | who waits: `now()` and `after(ms, run)`, which gives what calls it off. The language's timers when not said; a window gives its own |
+| slots `trigger`, `content` | both are given the tooltip: `open`, `enter(pointerType)`, `leave()`, `stay()`, `focus(visible)`, `blur()`, `pressed()`, `press(name)`, `show()`, `hide()` |
+
+- **One at a time.** All tooltips of an app know of each other: one that opens closes the one before, and within 300 ms after one the next
+  opens without waiting, so that a row of buttons can be read along.
+- **The pointer** may go from the thing onto the words: they stay while it is on either.
+- **The keys:** a focus that shows opens it at once and keeps it open, also when a pointer comes and goes; its leaving closes it. Escape closes it; `press` is true for Escape only while it is
+  open, so that a dialog around it still closes at the next one.
+- **A finger opens none.** It rests on nothing, and a long press belongs to the thing. So nothing may be in a tooltip alone that somebody
+  must know: the thing has a name of its own, and the words say more.
+- **A press** closes it and calls off one that waits: what the press leads to isn't covered.
+- It has no model: nothing in an app needs to know. Who wants to open one from elsewhere makes a `TooltipState` with a model of their own.
+- Nothing that can be used belongs in the words (a link, a button): they never have the focus. That is a small dialog, or a `Disclosure`.
+- **What it leaves to the target:** the place, the role `tooltip`, and tying the words to the thing (`aria-describedby` in a page; a window
+  does it by the layer's anchor).
+- **The kit's Tooltip stays on the window's own**, which does the same: one table of what happens, `tests/tips-table.velt`, is run
+  against both (`packages/kit/tests/same-tips.velt`).
+
+### How others do it
+
+- The [tooltip pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/tooltip/) (a draft, as it says itself): opened by
+  the focus and by the pointer after a while, closed by Escape, by the focus' leaving and by the pointer's, open while the pointer is on
+  the thing or the words, never focused itself. **Taken:** all of it, and with
+  [WCAG 1.4.13](https://www.w3.org/WAI/WCAG22/Understanding/content-on-hover-or-focus.html) that what the focus opened stays until the focus goes,
+  another one opens or it is sent away.
+- [MDN on the role `tooltip`](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/tooltip_role): the words describe the
+  thing by `aria-describedby`, they don't name it, and nothing in them can be used. **Taken:** as the rule for what stands in the slots.
+- [Radix's Tooltip](https://www.radix-ui.com/primitives/docs/components/tooltip) waits 700 ms, and not at all within 300 ms after another, by a
+  `Provider` around the app. **Taken:** the 300 ms. **Otherwise here:** no provider is needed, an app's tooltips find each other; the wait is the
+  window's 600 ms, so that the two targets feel alike.
+- [React Aria's `useTooltipTrigger`](https://react-aria.adobe.com/Tooltip/useTooltipTrigger) has a `delay`, closes on a press unless told
+  otherwise, and keeps the state apart (`useTooltipTriggerState`). **Taken:** the state apart, and the press; its choice not to close is left out
+  until somebody needs it.
+
+## Screens
+
+What stands around an app's pages: a bar with the title, the way back and the page's own buttons. It stands on `velvet/router`, and so in a module of its
+own, `velvet/headless/screens`: who has no router takes none in.
+
+```tsx
+const Shell = component<LayoutProps>(({ slots }) => () => (
+  <Screens slots={{
+    bar: (b) => <header>{b.canGoBack && <button onClick={() => b.back()}>Back</button>}<h1>{b.title}</h1>{b.actions}</header>,
+    default: () => slots.default?.(),
+  }} />
+));
+const all = pages([layout(Shell, [page(books, BooksPage, { title: "Books" }), page(book, BookPage, { title: "A book" })])]);
+```
+
+| | |
+|---|---|
+| slot `bar` | is given `title`, `canGoBack`, `back()`, `actions` (the page's buttons, or null) and `scrolled` (null where the page doesn't say) |
+| slot `frame` | is given `bar` and `pages` as they are made, and `state`; puts them together. Without it the bar stands before the pages |
+| `<ScreenActions>` | in a page: what is in it is shown in the bar over that page, for as long as it is the one that is seen |
+| `screenPage(c)` | in a page's setup, `c` its context: what the page says to its bar; for a target, which tells it `scrolls(top)` |
+| `state.covers(edges)`, `state.covered` | how much of each page lies under what floats over it: who shows the bar says it, the pages read it; null until then. What the system covers isn't in it |
+
+- **`scrolled.down`** changes when the page is scrolled more than 8 points the other way, so a hand that rests makes no bar jump. `scrolled.top` changes
+  in each picture: for an effect or a style, and no render.
+- **A bar that is small while one scrolls down covers as much as when it is large.** Else the page would move with it, which is a scroll up again.
+- `velvet/kit/screens` is one design on this, for a window; the gallery's page "Screens" has another over the same table of pages.

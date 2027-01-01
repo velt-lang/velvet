@@ -1,22 +1,25 @@
 #!/usr/bin/env bash
 # scripts/round-cost.sh <worktree A> <worktree B>: what 3D costs in B against A, on the card and on the processor. A is the
-# last main, B the round to come. Both are built with this checkout's packages/scene3d/bench/round.velt and run in turns,
+# last main, B the round to come. Both are built with this checkout's packages/3d/bench/round.velt and run in turns,
 # A B, B A, …, $PAIRS (6) times each, so that a machine that gets warm counts for both alike. Nothing else should run
 # beside it; with VELVET_FIRST=1 it goes before all who wait for a place.
+# (A main from before the engine was called velvet/3d has it in packages/scene3d, by that name.)
 #
 # The table has the medians of the runs. "spread": how far apart the middle half of A's own runs lies; a difference below it says
 # nothing. What is more than $MOST (3) % dearer is marked: the owner is asked before such a round is published. Exit 3 then.
 set -uo pipefail
-if [ $# != 2 ] || [ ! -d "$1/packages/scene3d" ] || [ ! -d "$2/packages/scene3d" ]; then
+engine() { if [ -f "$1/packages/3d/package.velt" ]; then echo 3d; elif [ -f "$1/packages/scene3d/package.velt" ]; then echo scene3d; else return 1; fi; }
+if [ $# != 2 ] || ! engine "$1" > /dev/null || ! engine "$2" > /dev/null; then
   echo "usage: scripts/round-cost.sh <worktree A, the last main> <worktree B, the round to come>" >&2; exit 2
 fi
 A=$(cd "$1" && pwd); B=$(cd "$2" && pwd)
 cd "$(dirname "$0")/.."; source scripts/env.sh
-root=$PWD; bench=packages/scene3d/bench/round_cost_now.velt
+root=$PWD; now=bench/round_cost_now.velt; benchA=packages/$(engine "$A")/$now; benchB=packages/$(engine "$B")/$now
 out=$(mktemp -d)
-trap 'rm -f "$A/$bench" "$B/$bench"; rm -rf "$out"' EXIT
+trap 'rm -f "$A/$benchA" "$B/$benchB"; rm -rf "$out"' EXIT
 for s in A B; do
-  cp packages/scene3d/bench/round.velt "${!s}/$bench"
+  bench=bench$s; bench=${!bench}
+  sed "s#\"velvet/3d#\"velvet/$(engine "${!s}")#" packages/3d/bench/round.velt > "${!s}/$bench"
   echo "$s: $(git -C "${!s}" log -1 --format='%h %s' | cut -c1-100)"
   (cd "${!s}" && "$root/scripts/limit.pl" "${LIMIT:-400}" velt build --release --backend cranelift "$bench" -o "$out/$s") \
     > "$out/build" 2>&1 || { tail -30 "$out/build"; exit 1; }

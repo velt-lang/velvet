@@ -9,7 +9,7 @@
 # before Velt 0.7.0. scripts/env.sh names them. Where the compiler is there without them, only they are fetched.
 # Needs: Linux or macOS, rustup, clang 16 or newer, git, 6 GB of room. $VELVET_BUILT: the folder where it is built and stays (~/.cache/velvet/toolchains).
 set -euo pipefail
-commit=42d93977c23872f90067e469f7f7a9f1264483be # the only line to change for another one
+commit=42d93977c23872f90067e469f7f7a9f1264483be # another one: here, and where scripts/velt-rev.pl says
 source_of=https://github.com/velt-lang/velt
 name=velvet-${commit:0:4}
 root=$(cd "$(dirname "$0")/.." && pwd)

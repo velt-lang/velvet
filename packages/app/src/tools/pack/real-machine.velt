@@ -1,0 +1,184 @@
+// app (internal): the machine that the command packs on: how files are written and laid out, how `velt build` and a system's own programs
+// are started. Each word goes by itself and through no shell, so that no name in an app is ever a command.
+
+import { existsSync, mkdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "velt/fs";
+import { envAll, readLineSync, stdin } from "velt/process";
+import { execSync } from "velt/process/child";
+import { Told } from "../../installed";
+import { Machine } from "./machine";
+import { Place } from "./paths-inside";
+import { realBytes, realDisk, realTree } from "./real-disk";
+import { Entry } from "./tar";
+
+const folderOf = (path: string): string => path.slice(0, path.lastIndexOf("/"));
+
+/** What `work` throws, as a text; "" when it went well. */
+function tried(work: () => void): string {
+  try {
+    work();
+    return "";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** The systems that aren't this computer's own, as `velt build` is told of them. */
+const TARGETS: Record<string, string> = {
+  android: "aarch64-linux-android",
+  ios: "aarch64-apple-ios",
+  simulator: "aarch64-apple-ios-sim",
+};
+
+/** What `velt build` is told of its linker: Velt's own, so that the program starts on older systems too; for Apple's the system's. */
+function linking(system: string): Map<string, string> {
+  if (system === "ios" || system === "simulator") {
+    return new Map<string, string>([
+      ["VELT_LINKER", "system"],
+      ["IPHONEOS_DEPLOYMENT_TARGET", "17.4"],
+    ]);
+  }
+  return system === "mac"
+    ? new Map<string, string>([
+      ["VELT_LINKER", "system"],
+      ["MACOSX_DEPLOYMENT_TARGET", "11.0"],
+    ])
+    : new Map<string, string>([["VELT_LINKER", "bundled"]]);
+}
+
+/** `velt`: the one that started us, also where another is found first. */
+function build(velt: string, folder: string, out: string, system: string): i64 {
+  mkdirSync(folderOf(out), { recursive: true });
+  const page = system === "web";
+  if (page && existsSync(out)) {
+    // (Velt leaves an index.html that is there, and nobody takes away what an earlier build needed.)
+    rmSync(out, { recursive: true });
+  }
+  const target = TARGETS[system];
+  const kind = page ? ["--host", "velvet/wasm"] : target === undefined ? [] : ["--target", target];
+  const ran = execSync(velt, ["build", "--release", ...kind, "-o", out], {
+    cwd: folder,
+    env: page ? new Map<string, string>() : linking(system),
+  });
+  if (!ran.ok) {
+    console.error(ran.stderr.trimEnd());
+  }
+  return ran.code as i64;
+}
+
+function write(path: string, bytes: u8[]): string {
+  return tried(() => {
+    mkdirSync(folderOf(path), { recursive: true });
+    // (Whole or not at all: an archive that is there stays until the new one is.)
+    writeFileSync(`${path}.new`, bytes);
+    renameSync(`${path}.new`, path);
+  });
+}
+
+/** The files of `entries` below `folder`, which is there for them alone. */
+function fill(folder: string, entries: readonly Entry[]): void {
+  if (existsSync(folder)) {
+    rmSync(folder, { recursive: true });
+  }
+  for (const entry of entries) {
+    const path = `${folder}/${entry.path}`;
+    mkdirSync(folderOf(path), { recursive: true });
+    writeFileSync(path, entry.bytes);
+  }
+}
+
+function run(words: readonly string[]): string {
+  let said = "";
+  const why = tried(() => {
+    const ran = execSync(words[0], words.slice(1));
+    said = ran.ok ? "" : ran.stderr.trim() === "" ? `exit ${ran.code}` : ran.stderr.trim();
+  });
+  return why === "" ? said : why;
+}
+
+function tell(words: readonly string[], input: string): string | null {
+  try {
+    const ran = execSync(words[0], words.slice(1), { input });
+    return ran.ok ? ran.stdout : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** Everybody may read what is in `folder`, whatever this user's files are given. (By the system's own program, as Velt's library has none for it.) */
+export const readable = (folder: string): string => run(["chmod", "-R", "u=rwX,go=rX", folder]);
+
+/**
+ * Puts the folder `fresh` in the place of `folder`; "", or why not: then what was there is there again. (A folder can't take another's place in one
+ * step: what was there goes aside first, and only then away.)
+ */
+export function inPlace(fresh: string, folder: string): string {
+  const old = `${folder}.old`;
+  const aside = tried(() => {
+    if (existsSync(old)) {
+      rmSync(old, { recursive: true });
+    }
+    if (existsSync(folder)) {
+      renameSync(folder, old);
+    }
+  });
+  if (aside !== "") {
+    return aside;
+  }
+  const why = tried(() => renameSync(fresh, folder));
+  if (existsSync(old)) {
+    // (Where it can't be taken away it stays, and the next run tries again: the new one is in its place.)
+    const _ = tried(() => why === "" ? rmSync(old, { recursive: true }) : renameSync(old, folder));
+  }
+  return why;
+}
+
+/** `rights`: this system's files have them. */
+function put(folder: string, entries: readonly Entry[], rights: bool): string {
+  const fresh = `${folder}.new`;
+  const why = lay(fresh, entries, rights);
+  return why === "" ? inPlace(fresh, folder) : why;
+}
+
+/** `rights`: as in `put`. */
+function lay(folder: string, entries: readonly Entry[], rights: bool): string {
+  const why = tried(() => fill(folder, entries));
+  if (why !== "" || !rights) {
+    return why;
+  }
+  const starts = entries.filter((one) => one.starts).map((one) => `${folder}/${one.path}`);
+  const steps = starts.length === 0 ? [] : [["chmod", "755", ...starts]];
+  const said = steps.reduce((said, step) => said === "" ? run(step) : said, why);
+  return said === "" ? readable(folder) : said;
+}
+
+/** This machine, for the app in `folder`. `told`: what Velt says of the project, when it started us. */
+export function realMachine(
+  system: string,
+  folder: string,
+  places: readonly Place[],
+  told: Told | null = null,
+): Machine {
+  const velt = told === null ? "velt" : told.velt;
+  return {
+    system,
+    folder,
+    told,
+    disk: realDisk(),
+    tree: realTree(),
+    bytes: realBytes,
+    build: (at, out, of) => build(velt, at, out, of),
+    write,
+    lay: (at, entries) => lay(at, entries, system !== "windows"),
+    put: (at, entries) => put(at, entries, system !== "windows"),
+    link: (path, to) => tried(() => symlinkSync(to, path)),
+    run,
+    hear: (words) => tell(words, ""),
+    tell,
+    // (None from a terminal, which shows what is typed.)
+    passwords: () => stdin.isTTY ? [] : [readLineSync() ?? "", readLineSync() ?? ""],
+    surrounding: (name) => (envAll()[name] ?? "").replaceAll("\\", "/"),
+    places,
+    now: () => new Date().toISOString(),
+    time: 0,
+  };
+}

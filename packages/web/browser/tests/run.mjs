@@ -1,4 +1,5 @@
-// web: runs the page's own tests (*.test.tsx beside this) in a browser, and those of a development build (*.dev.tsx) in a script built as one.
+// web: runs the page's own tests (*.page.tsx beside this) in a browser, and those of a development build (*.dev.tsx) in a script built as one.
+// (Not *.page.tsx: `velt test` looks for these, builds each as a program of Velt and finds no page.)
 // usage: node run.mjs [a part of a test's name]
 // $COMMON_NODE: a folder with esbuild and typescript (scripts/quick.sh makes it). $BROWSER: the Chromium to use. No network: all comes from here.
 
@@ -31,16 +32,19 @@ async function plain() {
   return ["a page that asks for none of them has nothing of a model, a style, a view, a portal, a modal dialog or of what loads in its script", files.length < 5 ? `only ${files.length} sources were found in it` : there.length > 0 ? `it has ${there.join(", ")}` : null];
 }
 /** Pages of their own (takes/), so that what one writes brings nothing into another: what loads is in a page where a file of it writes `useData`, whose file ever that is. */
-const TAKES = { library: "a package's component that loads, in an app that loads nothing itself", "hands-on": "a context handed on to another file, which loads through it", wraps: "a package's own function around useData, in an app that never writes the word", script: "a package that comes built, a script that loads through the context it is handed" };
+const TAKES = { library: "a package's component that loads, in an app that loads nothing itself", "hands-on": "a context handed on to another file, which loads through it", "in-page": "the same where the other file lies in a folder `src/page` of the app's own", wraps: "a package's own function around useData, in an app that never writes the word", script: "a package that comes built, a script that loads through the context it is handed" };
 const SENTENCE = "useData: write its name out, so that the page takes in what loads";
+/** The same page that makes the name up, joined with whole.ts: as `velt build --js` gives it, which adds no import by the word. */
+const WHOLE = 'import "../whole"; import "./takes/made-up";';
 const takes = {};
 async function taking() {
   const rows = [], ui = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
-  for (const file of [...Object.keys(TAKES), "made-up"]) {
-    const outfile = join(work, `${file}.js`), { files } = await bundle({ contents: `import "./takes/${file}";`, folder, ui, outfile });
+  for (const file of [...Object.keys(TAKES), "made-up", "whole"]) {
+    const outfile = join(work, `${file}.js`), { files } = await bundle({ contents: file === "whole" ? WHOLE : `import "./takes/${file}";`, folder, ui, outfile });
     takes[`/${file}.js`] = readFileSync(outfile);
     const has = files.some((name) => name.endsWith("/data.ts"));
-    rows.push(file in TAKES ? [`${TAKES[file]}: what loads is in the page's script`, has ? null : "data.ts is not in it"] : ["a page that makes the name up has nothing of what loads in its script", has ? "data.ts is in it" : null]);
+    const name = file in TAKES ? `${TAKES[file]}: what loads is in the page's script` : file === "whole" ? "the whole half, for a writer that adds no import: what loads is in the page's script" : "a page that makes the name up has nothing of what loads in its script";
+    rows.push([name, has === (file !== "made-up") ? null : has ? "data.ts is in it" : "data.ts is not in it"]);
   }
   return rows;
 }
@@ -79,11 +83,11 @@ async function spread(tab, open) {
 /** What each of those pages said of its load, in the browser. */
 async function said(tab, open) {
   const rows = [];
-  for (const file of [...Object.keys(TAKES), "made-up"]) {
+  for (const file of [...Object.keys(TAKES), "made-up", "whole"]) {
     await open(file);
     const { result } = await tab.send("Runtime.evaluate", { expression: "globalThis.said", returnByValue: true });
-    const wanted = file in TAKES ? "pending" : SENTENCE;
-    rows.push([file in TAKES ? `${TAKES[file]}: it loads` : "a page that makes the name up is told so in a sentence", result.value === wanted ? null : `it said ${JSON.stringify(result.value)}, wanted ${JSON.stringify(wanted)}`]);
+    const wanted = file in TAKES ? "pending" : file === "whole" ? "it loaded" : SENTENCE;
+    rows.push([file in TAKES ? `${TAKES[file]}: it loads` : file === "whole" ? "the whole half: a page loads by a name that no file of it writes" : "a page that makes the name up is told so in a sentence", result.value === wanted ? null : `it said ${JSON.stringify(result.value)}, wanted ${JSON.stringify(wanted)}`]);
   }
   return rows;
 }
@@ -105,7 +109,7 @@ try {
   all.push(await plain(), ...(await taking()), ...(await spreading()));
   all.push(refusals());
   all.push(lists());
-  const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true), ...takes };
+  const scripts = { "/tests.js": await script(".page.tsx", false), "/dev.js": await script(".dev.tsx", true), ...takes };
   const server = createServer(({ url }, response) => {
     const code = scripts[url];
     response.writeHead(200, { "content-type": `text/${code ? "javascript" : "html"}; charset=utf-8` }).end(code ?? (takes[`${url}.js`] ? `<!doctype html><title>tests</title><body><main id="app"></main><script src="${url}.js"></script>` : `<!doctype html><title>tests</title><i id="__ui"></i><script src="/${url === "/dev" ? "dev" : "tests"}.js"></script><body>`));

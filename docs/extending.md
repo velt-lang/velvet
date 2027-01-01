@@ -9,8 +9,10 @@ write a tag?** A tag belongs to one target (`<span>` to a page and a server, `<v
 | B. For one target | `velvet/web`, `velvet/web/page` or `velvet/native` | that target's | there alone; elsewhere it is an error while one types |
 | C. One thing, a half for each target | each half its target's | each half its own | the app names the half: `icons/web`, `icons/native` |
 
+A package with native code of its own, in the language C, is built as the third kind: [part D](#d-something-the-system-knows-with-c-of-its-own).
+
 Every piece of code here is a file of `scripts/outside`, which `scripts/outside-test.sh --packages` publishes to a folder, installs by version and
-runs; `scripts/outside/guide.pl` fails when this page and those files differ.
+runs (those that ask a person something: `scripts/outside/asks.sh`); `scripts/outside/guide.pl` fails when this page and those files differ.
 
 ## A. No tag: for every target
 
@@ -276,7 +278,7 @@ class MarkElement extends CustomElement<MarkProps> {
   override paint(on: Painting): void {
     const image = this.#image;
     if (image === null) return;
-    const tint = elements.color(this.place.id);
+    const tint = this.textColor();
     on.scene.image(image, on.x, on.y, on.width, on.height, { tint });
   }
 
@@ -361,13 +363,14 @@ export function cover(shape: readonly number[][], box: number, px: i64): number[
 ```
 
 The picture is white, with the outline's share in its alpha, and the scene tints it: a change of colour needs no new picture. It has as
-many pixels as the mark has on this screen (`on.scale` is pixels a point), so it is sharp at every scale. And it belongs to the package,
+many pixels as the mark has on this screen (`on.scale` is pixels a point), so it is sharp at every scale, up to 256 pixels a side: a
+logo of more than 128 points at two pixels a point is drawn from a smaller picture, and softer. And it belongs to the package,
 not to one element: a hundred rows with the same mark hold one, and the last to go frees it.
 
 **`scripts/outside/outlines-native/src/lib.velt`**
 ```ts
   override paint(on: Painting): void {
-    // As many pixels as it has on this screen: sharp at every scale, and a new picture only when that number changes.
+    // As many pixels as it has on this screen: sharp at every scale up to LARGEST, and a new picture only when that number changes.
     // (A mark larger than LARGEST pixels is a picture of that many, drawn larger: an icon is small, and a picture's memory goes by its square.)
     const px = Math.min(LARGEST, Math.max(1.0, Math.round(on.width * on.scale))) as i64;
     const key = `${px} ${this.props.outline.box} ${this.props.outline.d}`;
@@ -378,7 +381,7 @@ not to one element: a hundred rows with the same mark hold one, and the last to 
     }
     const image = this.#image;
     if (image !== null) {
-      const tint = elements.color(this.place.id);
+      const tint = this.textColor();
       on.scene.image(image, on.x, on.y, on.width, on.height, { tint });
     }
   }
@@ -396,8 +399,13 @@ function take(key: string, outline: Outline, px: i64): Image {
 }
 ```
 
-What it took of Velvet is public, all of it: `Image`, `Painting` with its `scale`, `Scene.image` with a `tint`, `elements.color`, and the
+What it took of Velvet is public, all of it: `Image`, `Painting` with its `scale`, `Scene.image` with a `tint`, `textColor()`, and the
 typed element above.
+
+Keep a picture to 256 pixels a side where you can. Of one that small Velvet has a copy beside the graphics card's, and puts it there again when the card
+was lost (a laptop woke up, a driver was replaced). A larger one is only there, in an app as in a package: give it `again`, a function that is
+asked for the pixels once more, `new Image(width, height, pixels, { again })`. It gives them, or `null` when that takes time; then show a new `Image`
+when they are there. It is asked once for each loss: whoever may drop that work looks at `lost` when the picture is shown again. Write the function before the picture, and not into its options, when both use the same pixels.
 
 **How others do it.** A page's browser fills a path by the rule the file names, non-zero unless it says otherwise
 ([`d`](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/d),
@@ -407,6 +415,248 @@ as they are. Qt Quick's [`Image`](https://doc.qt.io/qt-6/qml-qtquick-image.html)
 that drawing it is slow beside showing a picture. **Taken:** a picture for each size in pixels, kept. Flutter's
 [`Icon`](https://api.flutter.dev/flutter/widgets/Icon-class.html) is a glyph of a font, drawn by what draws text. **Not taken:** a set
 would have to come as a font, and a mark of two colours could not be one.
+
+## D. Something the system knows, with C of its own
+
+A package can bring C that asks the system: here how much memory the computer has. (Velt's std knows that too, which is how the trial tells whether
+the answer is right; yours will ask what it doesn't.) It is built as kind C, three packages: what is shared
+(the type, the words and a component without tags), a window's half with the C, a page's half with none. The C has one function for all systems in
+its header, a file that is the same everywhere, and a file for each system:
+
+**`scripts/outside/machine-native/package.velt`**
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "machine/native",
+  version: "1.0.0",
+  // Where there is no C, for a window in a browser, another file with the same exports.
+  imports: { "#asked": { js: "./src/asked-in-browser.velt", default: "./src/asked.velt" } },
+  dependencies: {
+    "machine": "^1.0.0",
+  },
+  native: {
+    c: {
+      // The name is the library's, for everybody's program: take one that nobody else would.
+      machine_about: {
+        headers: ["native/about.h"],
+        // What is the same everywhere. There has to be such a file; each system adds its own.
+        sources: ["native/about.c"],
+        platforms: {
+          darwin: { sources: ["native/mac/bytes.c"] },
+          linux: { sources: ["native/linux/bytes.c"] },
+          win32: { sources: ["native/win/bytes.c"] },
+        },
+      },
+    },
+    // Published built for each of these, by whichever of them the author sits at.
+    targets: ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"],
+  },
+};
+```
+
+**`scripts/outside/machine-native/native/about.h`**
+```c
+// machine/native: what its Velt asks of C.
+#ifndef MACHINE_ABOUT_H
+#define MACHINE_ABOUT_H
+
+// How much memory the computer has, in GB; 0: the system didn't say.
+double machine_about_gigabytes(void);
+
+#endif
+```
+
+**`scripts/outside/machine-native/native/bytes.h`**
+```c
+// machine/native: what each system's own file gives to the shared one.
+#include <stdint.h>
+
+// Bytes of memory; 0: the system didn't say.
+int64_t machine_about_bytes(void);
+```
+
+**`scripts/outside/machine-native/native/about.c`**
+```c
+#include "about.h"
+#include "bytes.h"
+
+double machine_about_gigabytes(void) { return (double)machine_about_bytes() / (1024.0 * 1024.0 * 1024.0); }
+```
+
+**`scripts/outside/machine-native/native/linux/bytes.c`**
+```c
+#include "../bytes.h"
+#include <unistd.h>
+
+int64_t machine_about_bytes(void) {
+  long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+  return pages > 0 && size > 0 ? (int64_t)pages * size : 0;
+}
+```
+
+In `machine-native` the manifest stands at the top, `about.h`, `about.c` and `bytes.h` in `native`, each system's `bytes.c` in `native/linux`, `native/mac` and
+`native/win`, and the Velt files in `src`.
+
+Its Velt declares the function, and is the only file that is `unsafe`. The declaration is compared with the header: one that says `f32` for the C's
+`double` is an error that names the right type. A window in a browser has no C, so there another file with the same exports stands in, chosen by `imports` in the manifest above:
+
+**`scripts/outside/machine-native/src/asked.velt`**
+```ts
+declare c("machine_about") function machine_about_gigabytes(): f64;
+
+/** How much memory the computer has, in GB; null: the system didn't say. */
+export function memory(): number | null {
+  // SAFETY: it takes nothing and gives a number.
+  const said = unsafe { machine_about_gigabytes() };
+  return said === 0.0 ? null : said;
+}
+```
+
+**`scripts/outside/machine-native/src/asked-in-browser.velt`**
+```ts
+/** A window in a browser: there is no C of ours to ask, and the browser doesn't say. */
+export function memory(): number | null {
+  return null;
+}
+```
+
+What an app imports puts the two together, and is the same wherever the window is:
+
+**`scripts/outside/machine-native/src/lib.velt`**
+```ts
+import { memory } from "#asked";
+import type { Machine } from "machine";
+
+/** What the system says of the computer that the window is on. */
+export function machine(): Machine {
+  return { processors: navigator.hardwareConcurrency, memory: memory() };
+}
+```
+
+The page's half asks the browser. On a server the honest answer is "nothing is known": a server has processors too, but they aren't the reader's.
+
+**`scripts/outside/machine-web/src/page.velt`**
+```ts
+import type { Machine } from "machine";
+
+/** (How much memory there is, not every browser says.) */
+export function asked(): Machine {
+  return { processors: navigator.hardwareConcurrency, memory: null };
+}
+```
+
+So the shared component asks only once it is shown, which on a server it never is. What the server writes and what a page finds are then the same
+words, and the page's own answer comes after:
+
+**`scripts/outside/machine/src/lib.velt`**
+```tsx
+export const AboutMachine = component<{ ask: () => Machine }>(({ props, signal, onMounted }) => {
+  const found = signal<Machine | null>(null);
+  onMounted(() => {
+    found.value = props.ask();
+  });
+  return () => <>{words(found.value)}</>;
+});
+```
+
+(`words` makes the sentence; `null` is "nothing is known". All the files are in `scripts/outside/machine`, `machine-web` and `machine-native`.)
+
+An app takes the shared component and hands it the half of its target: `machine` itself, not what it gives. In a window:
+
+**`scripts/outside/app/src/machine-window.velt`**
+```tsx
+import { AboutMachine, words } from "machine";
+import { machine } from "machine/native";
+```
+
+```tsx
+  const stage = new Stage(320.0, 40.0, 1.0, () => <view><AboutMachine ask={machine} /></view>);
+```
+
+On a page, which a server may have written, the same with the other half:
+
+**`scripts/outside/app/src/page.velt`**
+```tsx
+import { AboutMachine } from "machine";
+import { machine } from "machine/web";
+```
+
+```tsx
+      <p id="machine"><AboutMachine ask={machine} /></p>
+```
+
+In a window it stands in a `<view>`, not in a `<text>`, which takes text and other `<text>`s and no component.
+
+What to know before you publish one:
+
+- **One machine is enough.** `velt publish` builds the C for each of the `targets`, whichever of them you sit at, and who uses the package on one of
+  them needs no C compiler. This one is published for a Mac, Linux and Windows from Linux. It is C that needs the system's ordinary headers alone. That
+  it builds doesn't say that it works: this one was run on Linux alone. Running yours on each is on you, by hand or with a service that has machines of
+  all three.
+- **Who uses it has to allow it**, by name: `allowNative: ["machine/native"]` in the app. Without that the install stops and says so. An app for the web
+  names `machine/web` alone and allows nothing.
+- **`targets` are the systems you build for, not the only ones it runs on.** For any other the C is built from your sources, which are published too, when an
+  app is. So give each system its file, and name in `targets` those you want to spare your users the building.
+- **A system for which you have no file** is told only when an app is built, in the linker's words ("undefined reference to `machine_about_bytes`"):
+  neither the install nor `velt check` tells. Say in your README which systems there are.
+- **A page's two files.** `machine/web` names its page's and its server's file by the condition `browser`, as Velvet's own packages do. Velt warns that
+  this one is never chosen, and takes the server's: the page's script, which has it, isn't built by Velt yet.
+
+### Where a person is asked first
+
+A microphone, a camera or the contacts are a person's to give. Three have a say, in this order: the package says what it wishes for, the app says
+why, and the person answers when it is used. `scripts/outside/microphones` is such a package, with its C as above, and `hears` an app that has it.
+
+**The package wishes.** `src/app.needs.velt` is data, which the packer reads and nothing imports. `"optional"`: the package does without it;
+`"required"`: it can't. It gives no reason: that is a sentence a person reads, so it is the app's.
+
+**`scripts/outside/microphones/src/app.needs.velt`**
+```ts
+export const needs = { permissions: { microphone: "optional" } };
+```
+
+The names are `camera`, `microphone`, `location`, `photos`, `contacts`, `calendar`, `bluetooth`, `localNetwork` and `notifications`. Whoever needs
+another asks for it in Velvet's repository, with what each system wants for it.
+
+**The app answers,** in its `app.config.velt`. A sentence is its yes, and is what a Mac and an iPhone show; `false` leaves the microphone out.
+With neither the app isn't packed, and the packer says which package asks and what to write.
+
+**`scripts/outside/hears/app.config.velt`**
+```ts
+  permissions: { microphone: "To record what you say on a note." },
+```
+
+**The package looks before it asks.** `appAllows` of `velvet/platform` says whether the app said yes. When it didn't, show no button and ask nobody:
+an iPhone ends a program that asks without a reason.
+
+**`scripts/outside/microphones/src/lib.velt`**
+```ts
+export function microphones(): number | null {
+  if (!appAllows("microphone")) {
+    return null;
+  }
+  // SAFETY: it takes nothing and gives a number.
+  return unsafe { microphones_count() };
+}
+```
+
+- **It is a hint for what to show, and protects nothing.** The app's yes isn't the person's: the system asks them at the first use, and they may say
+  no, then or later. Take that as an ordinary answer, and never ask at the start or when a package is imported.
+- **Under `velt dev` and `velt run` it is always true,** for nobody packed the app. Try the other answer with a packed copy.
+- **On a phone it comes with the phones:** an app that is packed for one today says no. A window in a page knows it.
+- There is no function of Velvet's yet that asks the person. The package's own C does it, by what each system has for it.
+- **What the systems do with the answer.** A Mac and an iPhone get the sentence, and a Mac's app the right that goes with it. Android gets the
+  permission, without the sentence. Windows and Linux are told nothing: there the person's own settings decide, where there are any.
+
+`scripts/outside/asks.sh` packs the app with each of the three answers and starts it. (No Mac and no Windows has run it yet.)
+
+**How others do it.** With [Expo](https://docs.expo.dev/guides/permissions/) a library adds its permissions by itself, with a ready sentence, and
+[Android](https://developer.android.com/build/manage-manifests) lays the libraries' into the app's; an app takes out what it doesn't want. **Not
+taken:** here nothing comes in without the app's word. **Taken:** each shows where it came from. [.NET
+MAUI](https://learn.microsoft.com/en-us/dotnet/maui/platform-integration/appmodel/permissions) throws where an app forgot to declare one. **Not
+taken:** the packer says it, before anybody has the app. [Android's advice](https://developer.android.com/training/permissions/requesting) is to ask at the moment of use,
+and to go on without it after a no. **Taken.**
 
 ## What an app's author writes
 

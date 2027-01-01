@@ -1,0 +1,386 @@
+// app: `velt pack android` from its words to the file that is installed, on a made-up machine where others' tools do what a test tells
+// them: what each is asked for, in which order, and the sentence for each way it stops. (By hand, once, with Google's own tools: a file of
+// ours is aligned, its signature holds, and it says who it is.)
+import { utf8DecodeLossy, utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import {
+  androidPictures,
+  misplaced,
+  unfitForAndroid,
+  unsignedApk,
+} from "../src/tools/pack/android";
+import { triesKeyAt } from "../src/tools/pack/android-pack";
+import { askedOfAndroid } from "../src/tools/pack/elf";
+import { Done } from "../src/tools/pack/machine";
+import { packing } from "../src/tools/pack/packing";
+import { pictureOf } from "../src/tools/pack/png";
+import { Entry } from "../src/tools/pack/tar";
+import { heldInZip, zipOf } from "../src/tools/pack/zip";
+import { APP, entry, HOST, KEY, LINKED, machine, Made, PHONE, SAYS, WORK } from "./made-android";
+import { program } from "./made-program";
+import { pictureOfSide } from "./made-windows";
+
+const pack = (made: Made, ...more: string[]): Done => packing(
+  ["android", ...(more.length > 0 ? more : ["--variant", "staging"])],
+  machine(made),
+);
+const said = (done: Done): string => [`${done.code}`, ...done.out, ...done.err].join("\n");
+const FILE = "target/android/staging/Hello-0.1.0-staging.apk";
+
+describe("velt pack android", () => {
+  it("asks each tool for its part, in their order, and writes the signed file last", () => {
+    const made = new Made();
+    expect(said(pack(made))).toContain(`0\nMade ${FILE}`);
+    const [from, tools, sign] = [
+      `${WORK}/android`,
+      "/sdk/build-tools/36.1.0",
+      "java -jar /sdk/build-tools/36.1.0/lib/apksigner.jar",
+    ];
+    const sizes = ["mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"]
+      .map((one) => `res/mipmap-${one}/icon.png`)
+      .join();
+    expect(made.log.join("\n")).toBe(
+      [
+        "java --version",
+        `build ${WORK}/libhello.so for android`,
+        `lay ${from}: AndroidManifest.xml,${sizes}`,
+        `${tools}/aapt2 compile --dir ${from}/res -o ${from}/res.zip`,
+        `${tools}/aapt2 link --manifest ${from}/AndroidManifest.xml -I /sdk/platforms/android-36/android.jar -o ${from}/plain.apk ${from}/res.zip`,
+        `write ${WORK}/unsigned.apk`,
+        "write /home/one/.local/share/velvet/android-tries/README.txt",
+        `keytool -genkeypair -keystore ${KEY} -storetype PKCS12 -storepass velvet-tries -alias tries -keyalg EC -groupname secp256r1 -validity 10000 -dname CN=Tries of Velvet`,
+        `${sign} sign --min-sdk-version 29 --v1-signing-enabled false --v4-signing-enabled false --ks ${KEY} --ks-key-alias tries --ks-pass pass:velvet-tries --in ${WORK}/unsigned.apk --out ${WORK}/signed.apk`,
+        `${sign} verify --min-sdk-version 29 ${WORK}/signed.apk`,
+        `${tools}/aapt2 dump badging ${WORK}/signed.apk`,
+        `write ${APP}/${FILE}`,
+      ].join("\n"),
+    );
+    const held = heldInZip(made.held.get(`${APP}/${FILE}`)!);
+    expect(held.map((one) => `${one.path}${one.asItIs ? ` ${one.from % 4}` : ""}`).join()).toBe(
+      "AndroidManifest.xml,LICENCES.txt,assets/a.txt 0,classes.dex,lib/arm64-v8a/libhello.so 0,resources.arsc 0",
+    );
+    expect(held[4].from % 16384).toBe(0);
+    expect(utf8DecodeLossy(held[3].bytes)).toBe("dex");
+  });
+
+  it(
+    "has the files of the app and of its packages at the root, as they are, each package's in its own room",
+    () => {
+      const made = new Made();
+      made.files[`${HOST}/src/assets/deep/tap.wav`] = "ding";
+      expect(pack(made).code).toBe(0);
+      const held = heldInZip(made.held.get(`${APP}/${FILE}`)!);
+      const files = held.filter((one) => one.path.includes("assets/"));
+      expect(
+        files
+          .map((one) => `${one.path} ${one.asItIs} ${one.from % 4} ${utf8DecodeLossy(one.bytes)}`)
+          .join("|"),
+      ).toBe("assets/a.txt true 0 a|package-assets/velvet.platform/deep/tap.wav true 0 ding");
+    },
+  );
+
+  it("makes the key for tries once, and is done on any computer", () => {
+    const made = new Made();
+    made.system = "windows";
+    made.around["LOCALAPPDATA"] = "C:/Users/one/AppData/Local";
+    made.around["JAVA_HOME"] = "C:/jdk";
+    made.files["/sdk/build-tools/36.1.0/aapt2.exe"] = "";
+    made.files["C:/Users/one/AppData/Local/velvet/android-tries/tries.p12"] = "key";
+    expect(pack(made).code).toBe(0);
+    expect(made.log.some((one) => one.includes("-genkeypair"))).toBe(false);
+    expect(made.log[0]).toBe("C:/jdk/bin/java.exe --version");
+  });
+
+  it("keeps that key outside every project, where each system has a user's data", () => {
+    const made = new Made();
+    expect(triesKeyAt(machine(made))).toBe(KEY);
+    made.around["XDG_DATA_HOME"] = "/data";
+    expect(triesKeyAt(machine(made))).toBe("/data/velvet/android-tries/tries.p12");
+    made.system = "mac";
+    expect(triesKeyAt(machine(made))).toBe(
+      "/home/one/Library/Application Support/velvet/android-tries/tries.p12",
+    );
+    made.around["HOME"] = "";
+    expect(triesKeyAt(machine(made))).toBe("");
+    expect(said(pack(made))).toContain("the key for tries has no place");
+  });
+});
+
+describe("velt pack android stops before it builds", () => {
+  const before = (change: (made: Made) => void, ...words: string[]): string => {
+    const made = new Made();
+    change(made);
+    const text = said(pack(made, ...words));
+    expect(made.log.some((one) => one.startsWith("build"))).toBe(false);
+    return text;
+  };
+
+  it("without Java, without the SDK, and without each of its parts", () => {
+    expect(
+      before((made) => {
+        made.java = null;
+      }),
+    ).toContain("Android needs Java. Install JDK 17 or later. No package made.");
+    expect(
+      before((made) => {
+        made.around["ANDROID_HOME"] = "";
+      }),
+    ).toContain("name its folder in ANDROID_HOME");
+    expect(
+      before((made) => {
+        delete made.files["/sdk/platforms/android-36/android.jar"];
+      }),
+    ).toContain("Android needs platforms;android-36 in /sdk. Install it with Google's sdkmanager.");
+    expect(
+      before((made) => {
+        delete made.files["/sdk/build-tools/36.1.0/lib/apksigner.jar"];
+      }),
+    ).toContain("Android needs build-tools in /sdk.");
+  });
+
+  it("where a private key lies among the files of the app or of a package", () => {
+    const key = "-----BEGIN PRIVATE KEY-----\nabc\n";
+    expect(
+      before((made) => {
+        made.files[`${APP}/assets/store.txt`] = key;
+        made.files[`${HOST}/src/assets/deep/tls.pem`] = key;
+      }),
+    ).toBe(
+      "1\nassets/store.txt holds a private key. Nobody gets that with an app.\n" +
+        "package-assets/velvet.platform/deep/tls.pem holds a private key. Nobody gets that with an app.\nNo package made.",
+    );
+  });
+
+  it("where a file of the app can't be read", () => {
+    expect(
+      before((made) => {
+        made.unread = `${APP}/assets/a.txt`;
+      }),
+    ).toContain("assets/a.txt can't be read. No package made.");
+  });
+
+  it("without the host's classes, and for an app that doesn't use the host", () => {
+    expect(
+      before((made) => {
+        delete made.files[`${HOST}/native/android/classes.dex`];
+      }),
+    ).toContain(
+      "This velvet/platform has no native/android/classes.dex: packing for Android needs a later one.",
+    );
+    expect(
+      before((made) => {
+        const path = `${APP}/package.velt`;
+        made.files[path] = made.files[path].replace(`, "velvet/platform": "^1.0.0"`, "");
+      }),
+    ).toContain("An app for Android needs velvet/platform, and this one doesn't use it.");
+  });
+});
+
+describe("velt pack android with what is too old, or can't be a name, stops", () => {
+  const stopped = (change: (made: Made) => void): string => {
+    const made = new Made();
+    change(made);
+    const text = said(pack(made));
+    expect(made.log.some((one) => one.startsWith("build"))).toBe(false);
+    return text;
+  };
+
+  it("for a Java before 17", () => {
+    expect(
+      stopped((made) => {
+        made.java = "java 11.0.2 2019-01-15 LTS\n";
+      }),
+    ).toContain("Android needs Java. Install JDK 17 or later.");
+  });
+
+  it("but not for one that is still to come out", () => {
+    const made = new Made();
+    made.java = "openjdk 21-ea 2023-09-19\n";
+    expect(pack(made).code).toBe(0);
+  });
+
+  it("for build tools that would lay the library elsewhere while they sign", () => {
+    expect(
+      stopped((made) => {
+        delete made.files["/sdk/build-tools/36.1.0/aapt2"];
+        delete made.files["/sdk/build-tools/36.1.0/lib/apksigner.jar"];
+        made.files["/sdk/build-tools/34.0.0/aapt2"] = "";
+      }),
+    ).toContain("Android needs build-tools 35 or later in /sdk, and the newest there are 34.0.0.");
+  });
+
+  it("for a name with a folder in it, as a package's may be", () => {
+    expect(
+      stopped((made) => {
+        const path = `${APP}/package.velt`;
+        made.files[path] = made.files[path].replace(`name: "hello"`, `name: "shop/core"`);
+      }),
+    ).toContain(
+      "shop/core can't be the name of an Android's library: letters, digits, - and _ alone.",
+    );
+  });
+});
+
+describe("velt pack android writes no file", () => {
+  const broken = (change: (made: Made) => void): string => {
+    const made = new Made();
+    change(made);
+    const text = said(pack(made));
+    expect(made.log.includes(`write ${APP}/${FILE}`)).toBe(false);
+    expect(text.startsWith("1\n")).toBe(true);
+    return text;
+  };
+
+  it("when a step stops, and says which", () => {
+    expect(
+      broken((made) => {
+        made.code = 3;
+      }),
+    ).toContain("Android staging stopped at velt build (exit 3).");
+    expect(
+      broken((made) => {
+        made.fails = "compile";
+      }),
+    ).toContain("aapt2 compile stopped: it has no wish to.");
+    expect(
+      broken((made) => {
+        made.fails = "link";
+      }),
+    ).toContain("aapt2 link stopped: it has no wish to.");
+    expect(
+      broken((made) => {
+        made.fails = "-genkeypair";
+      }),
+    ).toContain("Cannot make the key for tries or the file: it has no wish to.");
+    expect(
+      broken((made) => {
+        made.fails = "sign";
+      }),
+    ).toContain("apksigner sign stopped: it has no wish to.");
+    expect(
+      broken((made) => {
+        made.fails = "verify";
+      }),
+    ).toContain("apksigner verify stopped: it has no wish to.");
+  });
+
+  it(
+    "when the signed one has other things in it, or not in their places, or says it is another app",
+    () => {
+      expect(
+        broken((made) => {
+          made.signs = (file) => zipOf([
+            ...heldInZip(file).map(
+              (one): Entry => ({ path: one.path, starts: false, bytes: one.bytes }),
+            ),
+            entry("more", ""),
+          ]);
+        }),
+      ).toContain("the archive has more, which isn't on the list");
+      expect(
+        broken((made) => {
+          made.signs = (file) => zipOf(
+            heldInZip(file).map(
+              (one): Entry => ({ path: one.path, starts: false, bytes: one.bytes }),
+            ),
+          );
+        }),
+      ).toContain("lib/arm64-v8a/libhello.so doesn't lie in the file as it has to be read there");
+      expect(
+        broken((made) => {
+          made.says = SAYS.replace("'7'", "'8'");
+        }),
+      ).toContain("The file doesn't say that it is org.example.hello.staging 0.1.0 (7).");
+      expect(
+        broken((made) => {
+          made.says = null;
+        }),
+      ).toContain("The file doesn't say that it is");
+    },
+  );
+
+  it("when the library asks for what a phone doesn't give, and signs nothing", () => {
+    const made = new Made();
+    made.library = program(["libc.so", "libssl.so", "libc.so.6"], [], 183, 4096);
+    expect(said(pack(made))).toContain(
+      "lib/arm64-v8a/libhello.so needs libssl.so, which Android lets no app open\n" +
+        "lib/arm64-v8a/libhello.so needs libc.so.6, which Android lets no app open\n" +
+        "lib/arm64-v8a/libhello.so is laid out for pages of 4096 bytes, and newer phones have 16384\nNo package made.",
+    );
+    expect(made.log.some((one) => one.includes("apksigner.jar"))).toBe(false);
+  });
+});
+
+describe("an Android's file", () => {
+  const parts = {
+    name: "hello",
+    library: PHONE,
+    linked: LINKED,
+    classes: utf8Encode("dex"),
+    assets: [] as Entry[],
+    licences: "MIT",
+  };
+
+  it(
+    "holds no folder of the machine, no path that is none, and isn't made without a manifest",
+    () => {
+      const own = [entry("assets/a", "see /work/ws/apps/hello/src"), entry("assets/../b", "")];
+      const made = unsignedApk({ ...parts, assets: own }, [
+        { kind: "the project's folder", path: "/work/ws/" },
+      ]);
+      expect(made.wrong.length).toBe(2);
+      expect(made.wrong[0]).toContain("assets/a");
+      expect(made.wrong[1]).toContain("assets/../b");
+      expect(made.bytes.length).toBe(0);
+      expect(unsignedApk({ ...parts, linked: zipOf([entry("a", "")]) }, []).wrong.join()).toBe(
+        "aapt2 made no manifest: nothing is packed",
+      );
+      expect(unsignedApk({ ...parts, library: program([], []) }, []).wrong.join()).toBe(
+        "the program is for another processor than arm64",
+      );
+    },
+  );
+
+  it("has its library where a page begins, which is seen when it has not", () => {
+    const made = unsignedApk(parts, []);
+    expect(misplaced(heldInZip(made.bytes)).join()).toBe("");
+    const near = zipOf(made.entries, (path) => path.startsWith("lib/") ? 4 : 0);
+    expect(misplaced(heldInZip(near)).length).toBe(2);
+  });
+
+  it("has a library that asks for what every Android has, by pages of 16 KB", () => {
+    expect(askedOfAndroid(PHONE)).toEqual({ libraries: ["libc.so", "libandroid.so"], page: 16384 });
+    // (A second part that is loaded, for smaller pages: the smallest counts.)
+    const two = [...PHONE];
+    two[64 + 56] = 1;
+    two[64 + 56 + 48 + 1] = 16;
+    two[64 + 56 + 48 + 2] = 0;
+    expect(askedOfAndroid(two).page).toBe(4096);
+    expect(unfitForAndroid({ libraries: ["libvulkan.so"], page: 65536 }, "it").join()).toBe("");
+  });
+
+  it(
+    "has a picture in each size, a layer of an icon in larger ones, and none from one too small or no square",
+    () => {
+      const sides = (layer: bool, side: i64): string => androidPictures(
+        pictureOfSide(side),
+        "icon",
+        layer,
+      )
+        .map((one) => `${one.path.split("/")[1]} ${pictureOf(one.bytes).width}`)
+        .join();
+      expect(sides(false, 192)).toBe(
+        "mipmap-mdpi 48,mipmap-hdpi 72,mipmap-xhdpi 96,mipmap-xxhdpi 144,mipmap-xxxhdpi 192",
+      );
+      expect(sides(true, 432)).toBe(
+        "mipmap-mdpi 108,mipmap-hdpi 162,mipmap-xhdpi 216,mipmap-xxhdpi 324,mipmap-xxxhdpi 432",
+      );
+      expect(() => androidPictures(pictureOfSide(431), "icon", true)).toThrow(
+        "431 x 431 pixels: a square of at least 432 is wanted",
+      );
+      expect(() => androidPictures(pictureOfSide(192, 200), "icon", false)).toThrow(
+        "192 x 200 pixels",
+      );
+    },
+  );
+});

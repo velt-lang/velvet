@@ -7,7 +7,7 @@ tablet and a phone, and nothing in `apps/game` asks what it runs on.
 
 ## What is there
 
-`Input` (`velvet/scene3d/game`) makes actions with names of a window's events. A `Binding` is plain data; `keys`, `dpad` and `stick` give a
+`Input` (`velvet/3d/game`) makes actions with names of a window's events. A `Binding` is plain data; `keys`, `dpad` and `stick` give a
 direction, `mouseMove` a way to go in this step, the others are pressed or not. The platform already tells of each finger (`touch`: its number,
 "begin", "move", "end" or "cancel", its place in points), of the window's size (`resize`) and of what covers its edges (`covered`). `Input`
 reads none of the three today, and Lamplight has no picture over the game but its tools.
@@ -79,7 +79,7 @@ nothing and needs no picture to work: it is tested with events alone, and a game
 
 ## The picture
 
-`velvet/scene3d/game` stays without a GPU: it gives the places. A small class draws them over a picture, as `Notice` does
+`velvet/3d/game` stays without a GPU: it gives the places. A small class draws them over a picture, as `Notice` does
 (`thumbs.draw(target, scale, input.thumbs())`): rounds of a shader of its own, a stick that is only seen while it is held, a button that is
 lighter while down and fades when nothing was touched for a while. Its symbols are given by the game, by the action's name.
 It is a package of its own (point 1 below).
@@ -104,7 +104,7 @@ Steps 1 to 3 need no device. 4 and 5 are asked for before they begin.
 
 ## Open points
 
-1. **Where the picture lives** (decided): a package of its own beside the game's (`packages/thumbs`, `velvet/scene3d/game/thumbs`, standing on
+1. **Where the picture lives** (decided): a package of its own beside the game's (`packages/thumbs`, `velvet/3d/game/thumbs`, standing on
    `game` and `gpu`), so that `game` keeps needing only `math` and `platform`, and a shipped game doesn't need the tools.
 2. **Left-handed players** and places the player moves: the bindings are data, so a page of settings can write others; none is built here.
 3. **Haptics** on a press (Apple advises it): the platform has none yet. Not in this plan.

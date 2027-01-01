@@ -1,0 +1,369 @@
+// app (internal): the steps that make an iPhone's or iPad's app, on a Mac with Xcode: what has to be there is asked for before anything is built,
+// Apple's own programs make the pictures and sign, and what they signed is looked at again. The pack asks no account, registers no device, makes
+// no certificate, lists no keychain and sends nothing: who signs hands over a name and a profile.
+
+import { utf8DecodeLossy, utf8Encode } from "velt/encoding";
+import { copyFile } from "./android";
+import { Tree } from "./assets";
+import { CATALOGUE, ICON, phoneBundle, phoneCatalogue } from "./ios";
+import { filesIn, Job } from "./job";
+import { programName } from "./linux";
+import { bundleOf } from "./mac";
+import { askedOfPhone, ownLength } from "./macho";
+import { Done, Machine, NONE } from "./machine";
+import { licencesText } from "./notices";
+import { privateKey } from "./not-for-others";
+import { Plist, plistOf } from "./plist";
+import { Profile, profileOf, signedRights, signerOf, unfitProfile } from "./profile";
+import { Entry } from "./tar";
+import { heldInZip, unlikeEntries, zipOf } from "./zip";
+
+/** By whom the app is signed. `sum`: of the certificate, "-" for nobody; `rights`: the text of its entitlements, "" for none. */
+type Signer = { sum: string; rights: string; profile: u8[] | null };
+
+const plainly = (e: Error): string => e.message.replace("app: ", "");
+
+/** Who signs for a device, looked through; or the sentence for what is missing or doesn't go together. */
+function signer(machine: Machine, job: Job, id: string): Signer | string {
+  if (job.identity === "" || job.profile === "") {
+    return "A device build needs a matching provisioning profile: --identity name --profile file. For the simulator there is --simulator.";
+  }
+  const path = job.profile.startsWith("/") ? job.profile : `${machine.folder}/${job.profile}`;
+  const bytes = machine.bytes(path);
+  // (Out of its signature by the system's own program. Whether that one holds is the device's and the store's to say.)
+  const text = bytes === null ? null : machine.hear(["security", "cms", "-D", "-i", path]);
+  if (text === null) {
+    return "The provisioning profile can't be read.";
+  }
+  let profile = new Profile();
+  let rights = new Plist("dict");
+  try {
+    profile = profileOf(text);
+    const asked = job.files.find((one) => one.path.endsWith(".entitlements"));
+    rights = asked === undefined ? rights : plistOf(asked.text);
+  } catch (e) {
+    return `${plainly(e as Error)}.`;
+  }
+  const store = job.plan.variant === "store";
+  const why = unfitProfile(profile, { id, store, rights, now: machine.now() });
+  if (why !== "") {
+    return why;
+  }
+  const found = signerOf(job.identity, profile);
+  return found === null
+    ? "The provisioning profile has not exactly one certificate that --identity names. Give the SHA-1 sum of the one that signs."
+    : { sum: found, rights: signedRights(profile, id, rights), profile: bytes };
+}
+
+/** The pictures of the app and the lines of its `Info.plist` that go with them, made in `work`; or why there are none. */
+function pictures(
+  machine: Machine,
+  catalogue: readonly Entry[],
+  system: string,
+  least: string,
+  work: string,
+): { pictures: Entry[]; lines: Plist } | string {
+  const from = `${work}/pictures`;
+  const made = `${from}/made`;
+  // (The compiler wants the folder it writes into to be there.)
+  const laid = machine.lay(from, [...catalogue, { path: "made/.made", starts: false, bytes: [] }]);
+  if (laid !== "") {
+    return laid;
+  }
+  const steps: string[][] = [
+    [
+      "xcrun",
+      "actool",
+      "--compile",
+      made,
+      "--platform",
+      system,
+      "--minimum-deployment-target",
+      least,
+      "--target-device",
+      "iphone",
+      "--target-device",
+      "ipad",
+      "--app-icon",
+      ICON,
+      "--output-partial-info-plist",
+      `${from}/lines.plist`,
+      "--output-format",
+      "human-readable-text",
+      "--errors",
+      `${from}/${CATALOGUE}`,
+    ],
+    ["plutil", "-convert", "xml1", `${from}/lines.plist`],
+  ];
+  for (const step of steps) {
+    const why = machine.run(step);
+    if (why !== "") {
+      return `${step[0] === "xcrun" ? "actool" : step[0]} stopped: ${why}`;
+    }
+  }
+  const all = filesIn(machine, made, "", { said: "the pictures", whose: "actool's" });
+  const lines = machine.bytes(`${from}/lines.plist`);
+  if (typeof all === "string" || lines === null) {
+    return typeof all === "string" ? all : "actool wrote no lines for the Info.plist";
+  }
+  try {
+    return { pictures: all, lines: plistOf(utf8DecodeLossy(lines)) };
+  } catch (e) {
+    return plainly(e as Error);
+  }
+}
+
+/** The first file or folder below `root` whose name begins with a point, which nobody lists; "" for none. */
+function hiddenIn(tree: Tree, root: string, below: string): string {
+  for (const name of tree.names(below === "" ? root : `${root}/${below}`) ?? []) {
+    const path = below === "" ? name : `${below}/${name}`;
+    const found = name.startsWith(".") ? path : hiddenIn(tree, root, path);
+    if (found !== "") {
+      return found;
+    }
+  }
+  return "";
+}
+
+/** Whether the signed `program` is still the one that was laid out: it asks for the same, and nothing of it is gone. */
+function sameProgram(program: u8[], laid: u8[], simulator: bool): bool {
+  try {
+    const [now, before] = [askedOfPhone(program, simulator), askedOfPhone(laid, simulator)];
+    return (program.length as i64) >= ownLength(laid) &&
+      now.minimum === before.minimum &&
+      now.libraries.join("\n") === before.libraries.join("\n");
+  } catch (e) {
+    return false;
+  }
+}
+
+/** Lays `entries` out in `stage`, signs the app `app` in it and reads it back; or why there is none. */
+function signed(
+  machine: Machine,
+  entries: readonly Entry[],
+  stage: string,
+  app: string,
+  by: Signer,
+): Entry[] | string {
+  const laid = machine.lay(stage, entries);
+  const rights = `${stage}.entitlements`;
+  const wrote =
+    laid === "" && by.rights !== "" ? machine.write(rights, utf8Encode(by.rights)) : laid;
+  if (wrote !== "") {
+    return `Cannot lay the app out: ${wrote}`;
+  }
+  const at = `${stage}/${app}`;
+  const more = by.rights === "" ? [] : ["--entitlements", rights, "--generate-entitlement-der"];
+  for (const step of [
+    ["plutil", "-lint", "-s", `${at}/Info.plist`, `${at}/PrivacyInfo.xcprivacy`],
+    ["codesign", "--force", "--sign", by.sum, ...more, at],
+    ["codesign", "--verify", "--strict", at],
+  ]) {
+    const why = machine.run(step);
+    if (why !== "") {
+      // (Never what codesign says: it names people, their teams and where their keychains lie.)
+      return step[0] !== "codesign"
+        ? `${step[0]} ${step[1]} stopped: ${why}`
+        : step[1] === "--verify" || by.sum === "-"
+          ? "codesign says that the signature doesn't hold, or can't make one"
+          : "codesign can't sign with the certificate that --identity names: no keychain has it with its key, or two have. Start codesign by hand to see why";
+    }
+  }
+  const hidden = hiddenIn(machine.tree, at, "");
+  if (hidden !== "") {
+    return `The signed app has ${app}/${hidden}, which isn't on the list`;
+  }
+  const held = filesIn(machine, at, `${app}/`, { said: "the signed app", whose: "the app's" });
+  return typeof held === "string"
+    ? held
+    : held.map(
+      (one): Entry => ({
+        ...one,
+        starts: entries.some((other) => other.path === one.path && other.starts),
+      }),
+    );
+}
+
+/** What the signed app `held` has otherwise than `entries`: signing writes into the program and adds its list, and touches nothing else. */
+export function unlikeSigned(
+  held: readonly Entry[],
+  entries: readonly Entry[],
+  app: string,
+  simulator: bool,
+): string[] {
+  const list = `${app}/_CodeSignature/CodeResources`;
+  const wrong = entries
+    .filter((one) => {
+      const found = held.find((other) => other.path === one.path);
+      const same =
+        found !== undefined &&
+        found.bytes.length === one.bytes.length &&
+        found.bytes.every((byte, i) => byte === one.bytes[i]);
+      return one.starts
+        ? found === undefined || !sameProgram(found.bytes, one.bytes, simulator)
+        : !same;
+    })
+    .map((one) => `${one.path} isn't in the signed app as it was put there`);
+  for (const one of held) {
+    if (one.path !== list && !entries.some((other) => other.path === one.path)) {
+      wrong.push(`the signed app has ${one.path}, which isn't on the list`);
+    }
+  }
+  if (!held.some((one) => one.path === list)) {
+    wrong.push("the signed app has no list of what was signed");
+  }
+  return wrong;
+}
+
+/** The app as the one file that a device or the store is given (`.ipa`), read back. Throws when it holds something else. */
+function ipaOf(held: readonly Entry[]): u8[] {
+  const entries = held.map((one): Entry => ({ ...one, path: `Payload/${one.path}` }));
+  const bytes = zipOf(entries, (path) => 0, true);
+  const wrong = unlikeEntries(heldInZip(bytes), entries);
+  if (wrong.length > 0) {
+    throw new Error(`app: ${wrong[0]}`);
+  }
+  return bytes;
+}
+
+/** The app's picture and colours as the catalogue, or why not. */
+function catalogueOf(machine: Machine, job: Job): Entry[] | string {
+  const of = (...path: string[]): string => job.plan.settings.text(path) ?? "";
+  const read = (path: string): u8[] | null => machine.bytes(`${machine.folder}/${path}`);
+  const [icon, image] = [of("icon"), of("launch", "image")];
+  const shown = [read(icon), image === "" ? null : read(image)];
+  if (shown[0] === null) {
+    return `The icon ${icon} can't be read.`;
+  }
+  if (image !== "" && shown[1] === null) {
+    return `The picture ${image} can't be read.`;
+  }
+  const [background, dark] = [of("launch", "background"), of("launch", "darkBackground")];
+  try {
+    return phoneCatalogue({ icon: shown[0], background, dark, image: shown[1] });
+  } catch (e) {
+    return `${plainly(e as Error)}.`;
+  }
+}
+
+/** Builds and packs for the simulator, a device or the store. */
+export function packedForPhone(machine: Machine, job: Job, done: Done): Done {
+  const { plan, program, simulator } = job;
+  const stop = (why: string): Done => done.stop(1, `${why} ${NONE}`);
+  const system = simulator ? "iphonesimulator" : "iphoneos";
+  const kit = (machine.hear(["xcrun", "--sdk", system, "--show-sdk-version"]) ?? "").trim();
+  if (kit === "") {
+    return stop("iOS needs Xcode on a Mac. Select an installation with the iOS SDK.");
+  }
+  if (!programName(program.name)) {
+    return stop(
+      `${program.name} can't be the name of an iPhone's program: letters, digits, - and _ alone.`,
+    );
+  }
+  const id = plan.settings.text(["id"]) ?? "";
+  const by = simulator ? { sum: "-", rights: "", profile: null } : signer(machine, job, id);
+  if (typeof by === "string") {
+    return stop(by);
+  }
+  const own = filesIn(machine, `${machine.folder}/assets`, "assets/");
+  if (typeof own === "string") {
+    return stop(own);
+  }
+  const assets = [...own, ...job.brought];
+  const keys = assets.map(privateKey).filter((why) => why !== "");
+  if (keys.length > 0) {
+    done.err.push(...keys);
+    return done.stop(1, NONE);
+  }
+  const catalogue = catalogueOf(machine, job);
+  if (typeof catalogue === "string") {
+    return stop(catalogue);
+  }
+  const inside = `target/ios/${plan.variant}${simulator ? "/simulator" : ""}`;
+  const work = `${machine.folder}/${inside}/work`;
+  const head = `iOS ${plan.variant}${simulator ? " for the simulator" : ""}`;
+  const least = plan.settings.text(["ios", "minimum"]) ?? "";
+  // (Before the build, which takes minutes.)
+  const made = pictures(machine, catalogue, system, least, work);
+  if (typeof made === "string") {
+    return stop(`${head} stopped: ${made}.`);
+  }
+  const built = `${work}/${program.name}`;
+  const code = machine.build(machine.folder, built, simulator ? "simulator" : "ios");
+  if (code !== 0) {
+    return stop(`${head} stopped at velt build (exit ${code}).`);
+  }
+  const bytes = machine.bytes(built);
+  if (bytes === null) {
+    return stop(`${head} stopped: the program velt build made can't be read.`);
+  }
+  const title = plan.settings.text(["title"]) ?? program.name;
+  const bundle = phoneBundle(
+    {
+      name: program.name,
+      title,
+      program: bytes,
+      simulator,
+      least,
+      kit,
+      files: job.files,
+      pictures: made.pictures,
+      lines: made.lines,
+      profile: by.profile,
+      assets,
+      licences: licencesText(title, job.notices),
+    },
+    machine.places,
+  );
+  if (bundle.wrong.length > 0) {
+    done.err.push(...bundle.wrong);
+    return done.stop(1, NONE);
+  }
+  const app = bundleOf(title);
+  const held = signed(machine, bundle.entries, `${work}/stage`, app, by);
+  if (typeof held === "string") {
+    return stop(`${held}.`);
+  }
+  const unlike = unlikeSigned(held, bundle.entries, app, simulator);
+  if (unlike.length > 0) {
+    done.err.push(...unlike);
+    return done.stop(1, NONE);
+  }
+  return handedOver(machine, job, held, inside, app, done);
+}
+
+/** Writes what is handed on: the app's folder for the simulator and a try, and for a device and the store the one file. */
+function handedOver(
+  machine: Machine,
+  job: Job,
+  held: readonly Entry[],
+  inside: string,
+  app: string,
+  done: Done,
+): Done {
+  const { plan, program, simulator } = job;
+  const store = plan.variant === "store" && !simulator;
+  if (!simulator) {
+    const title = plan.settings.text(["title"]) ?? program.name;
+    const file = `${inside}/${copyFile(title, program.version, plan.variant)}.ipa`;
+    const why = machine.write(`${machine.folder}/${file}`, ipaOf(held));
+    if (why !== "") {
+      return done.stop(1, `Cannot write ${file}: ${why}. ${NONE}`);
+    }
+    done.out.push(`Made ${file}`);
+  }
+  if (!store) {
+    const files = held.map((one): Entry => ({ ...one, path: one.path.slice(app.length + 1) }));
+    const why = machine.put(`${machine.folder}/${inside}/${app}`, files);
+    if (why !== "") {
+      return done.stop(1, `Cannot write ${inside}/${app}: ${why}.`);
+    }
+    done.out.push(`Made ${inside}/${app}/`);
+  }
+  if (
+    plan.settings.at(["ios", "icons"]) !== null || plan.settings.under(["ios", "icons"]).length > 0
+  ) {
+    done.err.push("note: ios.icons isn't taken yet: the icon is the same in the dark and tinted");
+  }
+  return done;
+}

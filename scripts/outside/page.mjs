@@ -41,6 +41,8 @@ await withBrowser(work, { path: process.env.BROWSER, flags: process.platform ===
   await wait(tab, "the ring as a picture of SVG", 'document.querySelector("#ring svg")?.namespaceURI === "http://www.w3.org/2000/svg" && document.querySelector("#ring path")?.getBBox().width === 20');
   await wait(tab, "the ring in the colour of its text", 'getComputedStyle(document.querySelector("#ring path")).fill === "rgb(0, 128, 128)"');
   await wait(tab, "the ring larger after the press", 'Math.abs(document.querySelector("#ring path").getBoundingClientRect().width - 20) < 0.01 && document.querySelector("#ring svg").getBoundingClientRect().width === 24');
+  // A package with two files of the same exports: here the page's is taken, which asks the browser once the page is shown.
+  await wait(tab, "what the browser says of the machine", 'document.querySelector("#machine")?.textContent === `${navigator.hardwareConcurrency} processors`');
   if (errors.length > 0) throw new Error(`page: the page threw: ${errors.join("; ")}`);
 });
-console.log("page: caption, kite, the ring as SVG and the page's label; a press made the kite and the ring larger");
+console.log("page: caption, kite, the ring as SVG, the page's label and the browser's own word of the machine; a press made the kite and the ring larger");

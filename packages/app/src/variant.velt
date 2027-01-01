@@ -3,7 +3,7 @@
 // beside the program; a run under `velt dev` or `velt run` takes it from the environment, and is `dev` without one. What was
 // packed comes first: nobody turns an installed copy into another from outside. It is asked once and kept.
 
-/** The file's name. */
+/** The file's name. Its first line is the variant's name, its second what the app said yes to (`copyText`). */
 export const VARIANT_FILE = "velvet-variant";
 /** The variable's name. */
 export const VARIANT_VARIABLE = "VELVET_VARIANT";
@@ -26,6 +26,46 @@ export function isVariantName(name: string): bool {
   return true;
 }
 
+/** What the line of the permissions begins with. A file without it was written by another hand, and says yes to nothing. */
+const ALLOWS = "allows:";
+
+/** The text of the file for the copy `variant`, whose app said why it wants each of `allowed`. */
+export function copyText(variant: string, allowed: readonly string[]): string {
+  return `${variant}\n${[ALLOWS, ...allowed].join(" ")}\n`;
+}
+
+/** The packer's file of the program at `program`, or null when nobody packed it. */
+type CopyFile = { file: string; lines: string[] };
+
+function copyFile(program: string, read: (path: string) => string | null): CopyFile | null {
+  const path = program.replaceAll("\\", "/");
+  const home = path.slice(0, path.lastIndexOf("/") + 1);
+  for (const place of PACKED) {
+    const file = `${home}${place}${VARIANT_FILE}`;
+    const text = read(file);
+    if (text !== null) {
+      return { file, lines: text.split("\n").map((line) => line.trim()) };
+    }
+  }
+  return null;
+}
+
+/** What the packed program at `program` may ask a person for, by our names; null when nobody packed it, as under `velt dev`. */
+export function allowedOf(
+  program: string,
+  read: (path: string) => string | null,
+): (readonly string[]) | null {
+  const copy = copyFile(program, read);
+  if (copy === null) {
+    return null;
+  }
+  const line = copy.lines.find((one) => one.startsWith(ALLOWS)) ?? ALLOWS;
+  return line
+    .slice(ALLOWS.length)
+    .split(" ")
+    .filter((name) => name !== "");
+}
+
 /**
  * The variant of the program at `program` (a whole path). `read`: a file's text, or null when it isn't there. `given`: what the
  * environment names, if anything. What is no name is an error that says where it stood: a wrong guess would choose a wrong server.
@@ -35,18 +75,13 @@ export function variantOf(
   given: string | undefined,
   read: (path: string) => string | null,
 ): string {
-  const path = program.replaceAll("\\", "/");
-  const home = path.slice(0, path.lastIndexOf("/") + 1);
-  for (const place of PACKED) {
-    const file = `${home}${place}${VARIANT_FILE}`;
-    const text = read(file);
-    if (text !== null) {
-      const name = text.trim();
-      if (!isVariantName(name)) {
-        throw new Error(`app: ${file} names no variant: pack the app again`);
-      }
-      return name;
+  const copy = copyFile(program, read);
+  if (copy !== null) {
+    const name = copy.lines[0];
+    if (!isVariantName(name)) {
+      throw new Error(`app: ${copy.file} names no variant: pack the app again`);
     }
+    return name;
   }
   if (given === undefined || given === "") {
     return "dev";
@@ -64,19 +99,45 @@ export function variantOf(
 export class Running {
   #name: string | null = null;
   #packed: (() => string | null throws Error) | null = null;
+  #packedAllows: () => readonly string[] = () => [];
+  #allowed: (readonly string[]) | null = null;
+  #asked: bool = false;
 
   /**
    * `ask`: the name the system's view was given with the packed app; null when none was, as on a desktop; it throws when one was
    * given that is no name. Told after the name was asked for, it must say the same: else an app took itself for another copy.
+   * `allows`: what the app said yes to, as the view was given it beside that name.
    */
-  packedBy(ask: () => string | null throws Error): void {
+  packedBy(
+    ask: () => string | null throws Error,
+    allows: () => readonly string[] = () => [],
+  ): void {
     this.#packed = ask;
-    const packed = this.#name === null ? null : ask();
+    this.#packedAllows = allows;
+    const packed = this.#name === null && !this.#asked ? null : ask();
+    if (packed !== null && this.#asked) {
+      throw new Error(
+        "app: appAllows() was asked before the system's view could say what was packed: ask it after the platform is loaded",
+      );
+    }
     if (packed !== null && packed !== this.#name) {
       throw new Error(
         `app: appVariant() said ${this.#name} before the system's view could say ${packed}: ask it after the platform is loaded`,
       );
     }
+  }
+
+  /**
+   * Whether the app said yes to `permission`. `elsewhere`: all that it said yes to, null when nobody packed it: then everything may be
+   * tried. A copy that the system's view names, as on a phone, has them from there.
+   */
+  allows(permission: string, elsewhere: () => (readonly string[]) | null): bool {
+    if (!this.#asked) {
+      const viewed = this.#packed !== null && this.#packed() !== null;
+      this.#allowed = viewed ? this.#packedAllows() : elsewhere();
+      this.#asked = true;
+    }
+    return this.#allowed === null || this.#allowed.includes(permission);
   }
 
   /** The name. `elsewhere`: where it is found when none was packed with the system's view: `variantOf`. */

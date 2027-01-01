@@ -8,7 +8,7 @@ is written well can be read aloud.
 ## What is there
 
 `src/lib.velt`: all elements of the standard, each with the type of its attributes; handlers that get the few fields of an event that a server's file may name.
-The types by concern: `global.velt` (every tag's, and the choices that several share), `content.velt`, `embedded.velt`, `forms.velt`, `svg.velt`, `element.velt` (what a `ref` has),
+The types by concern: `global.velt` (every tag's, and the choices that several share), `content.velt`, `embedded.velt`, `forms.velt`, `svg.velt`, `svg-filter.velt`, `element.velt` (what a `ref` has),
 `event.velt`. `for_tsc.py` writes `packages/web/browser/tags/*.d.ts` from them, a file for a file: run it after every change (`--check` says whether they are up to
 date), and never edit those by hand.
 
@@ -18,6 +18,10 @@ added. Velt takes a tag with a `-` in its name, and all its attributes, as they 
 `Attributes` has no `children`: the package says what its tag holds, `children?: string` for a text, `children?: Child | Child[]` (`Child` of `velvet/core`) for
 elements; without it `tsc` refuses `<my-box><p>…</p></my-box>`. A package names its tags with a prefix of its own, as custom elements do anyway: where two packages
 add one tag with two types, `tsc` keeps the first and says so in the second package's file, which an app may never see, and Velt checks neither.
+
+**Done of step 4:** `pattern`, `marker` (with `marker-start`, `-mid` and `-end` on what is drawn), `foreignObject`, and `filter` with the steps that blur, move, colour and join
+(`svg-filter.velt`). A filter's tags have no handler and no `aria-…`: none is drawn by itself, and every app's check reads these types. **Left of it:** `feImage`, which loads
+an address, the lights and `feConvolveMatrix`, when somebody needs them.
 
 **Done of step 3:** `aria.velt`: `role` is one of ARIA 1.2's roles, and 49 `aria-…` have their values: a truth (also "true" and "false"), words, a number, a text. An
 `aria-…` that isn't named is still open. **Left of it:** `tsc` checks their values; Velt checks `role` alone, since it takes every attribute with a `-` in its name as it is,
@@ -37,7 +41,7 @@ words needs both writers to join one); a form's `method` is a text until `velvet
    numbers, truths as truths. `data-*` and `aria-*` are open.
 2. **Events:** the type of each by its name, `currentTarget` by its tag (`e.currentTarget.value` on an input, not on a `div`).
 3. **ARIA:** `role` as a choice, `aria-…` by name with their values.
-4. **More of SVG,** when somebody needs it: `foreignObject`, `pattern`, `marker`, filters. `animate`, `set`, `animateMotion` and `animateTransform` stay out: they write into another
+4. **More of SVG,** when somebody needs it. `animate`, `set`, `animateMotion` and `animateTransform` stay out: they write into another
    element's attribute, and `<a><animate attributeName="href" values="javascript:…"></a>` runs at a click in Chromium, `<set … to="…">`, `from` and `by` too. Who adds them has to refuse an
    `attributeName` that is an address, also out of a spread.
 5. **What only reading finds,** as a check in development builds, by L4: an image without `alt`, a button without a name, a label that is nobody's. Write the list and the

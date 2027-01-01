@@ -12,7 +12,7 @@ export interface Later {
 export const WHEN_LEFT = -1;
 
 /** A view of one that writes later writes later too. */
-function seen<A, B>(of: Model<A> & Later, get: (a: A) => B, set: (b: B, old: A) => A, wait = of.wait): Model<B> & Later & { wasAt(): void } {
+function seen<A, B>(of: Model<A> & Later, get: (a: A) => B, set: (b: B, old: A) => A, wait: number | undefined = of.wait): Model<B> & Later & { wasAt(): void } {
   return {
     get value() {
       return get(of.value);
