@@ -97,9 +97,11 @@ static void turn(UIInterfaceOrientationMask way) {
   [v.window.windowScene requestGeometryUpdateWithPreferences:p errorHandler:^(NSError *e) { play_say(e.description.UTF8String); }];
 }
 
+static int back; // how often the view said that a finger is on the app (packages/sound hears it so)
 static const step *steps(size_t *count) {
   static step all[64];
   size_t n = 0;
+  [NSNotificationCenter.defaultCenter addObserverForName:@"velvet.person.back" object:nil queue:nil usingBlock:^(NSNotification *_) { back++; }];
   const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
 #define STEP(name, does, holds) \
   all[n++] = (step){name, [^{ does; } copy], [^BOOL { return holds; } copy]}
@@ -127,6 +129,7 @@ static const step *steps(size_t *count) {
        PlayedTouch *f = [[[PlayedTouch alloc] init] autorelease]; f->at = CGPointMake(play.width / 2, play.height - play.edges[2] - 40);
        NSSet *s = [NSSet setWithObject:f]; UIEvent *e = [[[UIEvent alloc] init] autorelease];
        [v touchesBegan:s withEvent:e]; [v touchesEnded:s withEvent:e], play.focused && t.isFirstResponder && play.keyboard > play.edges[2]);
+  STEP("and the app's sound hears that the person is back", , back > 0);
   STEP("SHOT keyboard", , pictured());
   STEP("its height is the guide's", , guide_gap_now() < 1);
   STEP("letters", [t insertText:@"a"]; [t insertText:@"é"], text_is(@"aé"));
