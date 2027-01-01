@@ -138,6 +138,11 @@ Where names are needed, `Object.keys(p as Record<string, any>)` is allowed.
   values are one union, and that can hold one function type (`Fn`): `(element: UiElement | null) => void` beside it
   is refused ("not assignable to `JSX.AttrValue`").
 - `<input model={props.model}>`, a component's own passed on, doesn't compile: write `model={() => props.model.value}`.
+- **A function that isn't written in an object literal can't be put into it under a name that some method in the program has**
+  (velt #8408): `{ button: both(a.button, b.button) }` is refused with "the value of property `button` is a function not written in
+  the literal, and a method named `button` may use `this`, so it is not supported yet". In the kit's `Looks` that hit two names of
+  59, `button` and `clear`, and which ones depends on the rest of the program. So `chained` (`packages/kit/src/adapt.velt`) writes
+  every look out as a function in the literal, `button: (base, look) => run(a.button, b.button, base, look)`.
   Were `Model<string>` in that union too, taking the `Style` out of it would be "a cast that makes a view of another
   object", and with one of those anywhere in a program, `{ ...style }` is refused everywhere in it.
 - A method that changes its object, and is given a function that uses the same object, takes memory for that function at each
