@@ -7,6 +7,9 @@ import "./begun";
 import type { Context } from "./cx";
 import { child } from "./part";
 
-/** `cx`: of the component that provides it, whose app's stores the guards are given. */
-export const createRouter = (cx: Context, { pages, history }: { pages: Pages; history: History }): Router =>
-  new Router(new Moves(pages, history, new PageHalf(child as any), cx));
+/** `cx`: of the component that provides it: the guards are given its app's stores, and with it the router ends. */
+export const createRouter = (cx: Context, { pages, history }: { pages: Pages; history: History }): Router => {
+  const moves = new Moves(pages, history, new PageHalf(child as any), cx);
+  cx.onUnmounted(() => moves.end());
+  return new Router(moves);
+};

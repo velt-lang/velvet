@@ -8,8 +8,8 @@ export abstract class History {
   abstract get canGoBack(): boolean;
   abstract push(address: string): void;
   abstract replace(address: string): void;
-  /** `by` steps, back when it is less than 0. The answer comes through `listen`. */
-  abstract go(by: number): void;
+  /** `by` steps, back when it is less than 0. True: `listen` will tell of it, at once or later. False: there is no such entry, or it leads out of the app. */
+  abstract go(by: number): boolean;
   /**
    * The address is another one already: the browser's buttons, a phone's back, a link from outside, and after `go`. `by`: how many steps, less than 0 for
    * back. What is returned ends it.
@@ -49,17 +49,18 @@ export class MemoryHistory extends History {
     this.#all[this.#now] = address;
   }
   /** At once. Beyond either end it does nothing, and nobody hears of it. */
-  go(by: number): void {
+  go(by: number): boolean {
     const to = this.#now + Math.trunc(by);
     // (Asked so that what is no number is beyond the ends too.)
     if (!(to >= 0 && to < this.#all.length) || to === this.#now) {
-      return;
+      return false;
     }
     const steps = to - this.#now;
     this.#now = to;
     for (const run of [...this.#heard]) {
       run(this.address, steps);
     }
+    return true;
   }
   listen(run: (address: string, by: number) => void): () => void {
     // (A function of its own, so that the same one may listen twice and end once.)

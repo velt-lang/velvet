@@ -62,9 +62,16 @@ export class Moves {
   #waits: Under | null = null;
   /** Whom `afterEach` hasn't told yet. */
   #told: Move | null = null;
+  #telling: boolean = false;
+  /** What an `afterEach` asked for. */
+  #next: { readonly address: string; readonly way: Way; readonly by: number } | null = null;
   #settled: (() => void)[] = [];
-  /** The addresses that the history will tell of because of what was done here. */
-  #own: string[] = [];
+  /** So many steps the history is away from the page that is shown, when it went ahead of a change or was sent back. */
+  #off: number = 0;
+  /** What the history was told to do and hasn't told of yet, a browser's does so a moment later: whether a change comes of it. */
+  #sent: boolean[] = [];
+  /** Who waits until it has told of all. */
+  #heard: (() => void)[] = [];
   #unheard: (() => void) | null = null;
 
   constructor(all: All, history: History, half: Half, stores: any) {
@@ -85,7 +92,7 @@ export class Moves {
     }
     const first = this.now.peek();
     if (!taken && this.#asks(first, null)) {
-      void this.#change(first, "start");
+      void this.#change(this.history.address, "start");
       return false;
     }
     this.#show(first, "start", null, null);
@@ -93,8 +100,25 @@ export class Moves {
   }
 
   go(address: string, way: Way): void {
-    const to = spotAt(this.all.table, address, this.now.peek());
-    void this.#change(to, way);
+    if (this.#telling) {
+      this.#next = { address, way, by: 0 };
+    } else {
+      void this.#change(address, way);
+    }
+  }
+
+  /** By so many steps of the history, as its own buttons go. */
+  step(by: number): void {
+    if (this.#telling) {
+      this.#next = { address: "", way: "back", by };
+    } else {
+      if (this.#send(by, true) && this.#sent.length > 0) {
+        // (It tells of it later: what is under way until then has been overtaken all the same.)
+        this.#turn += 1;
+        this.#drop();
+        this.under.value = true;
+      }
+    }
   }
 
   settled(): Promise<void> {
@@ -118,12 +142,31 @@ export class Moves {
 
   /** What is new stands in its place. */
   tell(): void {
+    this.#say();
+    const next = this.#next;
+    this.#next = null;
+    if (next !== null) {
+      if (next.by === 0) {
+        this.go(next.address, next.way);
+      } else {
+        this.step(next.by);
+      }
+    }
+  }
+
+  #say(): void {
     const move = this.#told;
     this.#told = null;
-    if (move !== null) {
+    if (move === null) {
+      return;
+    }
+    this.#telling = true;
+    try {
       for (const run of [...this.after]) {
         run(move);
       }
+    } finally {
+      this.#telling = false;
     }
   }
 
@@ -131,6 +174,7 @@ export class Moves {
   giveUp(): void {
     this.#turn += 1;
     this.#drop();
+    this.#home();
     this.#rest();
   }
 
@@ -147,7 +191,10 @@ export class Moves {
   #drop(): void {
     const waits = this.#waits;
     this.#waits = null;
-    waits?.begun.end();
+    if (waits !== null) {
+      waits.seat.waits.value = null;
+      waits.begun.end();
+    }
   }
 
   #rest(): void {
@@ -161,25 +208,55 @@ export class Moves {
 
   /** The history went by itself. What has to be asked first is asked where one was: a browser can't be stopped, only sent back. */
   heard(address: string, by: number): void {
-    if (this.#own.length > 0 && this.#own[0] === address) {
-      this.#own = this.#own.slice(1);
-      return;
+    const begins = this.#sent.length === 0 || this.#sent[0];
+    this.#sent = this.#sent.slice(1);
+    this.#off += by;
+    if (begins) {
+      void this.#change(address, by < 0 ? "back" : "forward", true);
     }
-    const way: Way = by < 0 ? "back" : "forward";
-    const from = this.now.peek();
-    const to = spotAt(this.all.table, address, from);
-    if (!this.#unsaved(to)) {
-      void this.#change(to, way);
-      return;
+    if (this.#sent.length === 0) {
+      const all = this.#heard;
+      this.#heard = [];
+      for (const done of all) {
+        done();
+      }
     }
-    this.#walk(from.place.href, -by);
-    void this.#change(to, way, { address, by });
   }
 
-  /** By steps of the history, without anybody hearing of it. */
-  #walk(address: string, by: number): void {
-    this.#own = [...this.#own, address];
-    this.history.go(by);
+  #send(by: number, begins: boolean): boolean {
+    this.#sent = [...this.#sent, begins];
+    const will = this.history.go(by);
+    if (!will) {
+      this.#sent = this.#sent.slice(0, -1);
+    }
+    return will;
+  }
+
+  /** Whether the history is so many steps away from the page that is shown, and will stay there. */
+  #isAt(off: number): boolean {
+    return this.#off === off && this.#sent.length === 0;
+  }
+
+  /** Until it is there. False: another change came first. */
+  async #walk(off: number, turn: number): Promise<boolean> {
+    while (turn === this.#turn && !this.#isAt(off)) {
+      if (this.#sent.length === 0) {
+        const will = this.#send(off - this.#off, false);
+        // (It has no such entry any more: then it stays, and the address is written over this one.)
+        this.#off = will ? this.#off : off;
+      }
+      if (this.#sent.length > 0) {
+        await new Promise<void>((done) => {
+          this.#heard.push(done);
+        });
+      }
+    }
+    return turn === this.#turn;
+  }
+
+  /** A change comes to nothing: the history goes back to the page that is shown, when it has left it. */
+  #home(): void {
+    void this.#walk(0, this.#turn);
   }
 
   #unsaved(to: Spot): boolean {
@@ -197,39 +274,52 @@ export class Moves {
       (from === null || from.common(to) < to.levels.length) && enterOf(to) !== undefined;
   }
 
-  /** `walk`: the steps of the history that lead there, which aren't gone yet. */
-  async #change(
-    first: Spot,
-    way: Way,
-    walk: { address: string; by: number } | null = null,
-  ): Promise<void> {
+  /** `gone`: the history is there already. */
+  async #change(address: string, way: Way, gone: boolean = false): Promise<void> {
+    // (First whoever hasn't been told of the page one is at. Where they would go is overtaken by this.)
+    this.#say();
+    this.#next = null;
     this.#drop();
     this.#turn += 1;
     const turn = this.#turn;
     const from = this.#open ? this.now.peek() : null;
+    const first = spotAt(this.all.table, address, from);
+    // (What the history has still to tell of is overtaken as well.)
+    this.#sent = this.#sent.map(() => false);
     if (from !== null && from.place.href === first.place.href) {
+      // (Two entries with one address: then it is the page of this one as well.)
+      this.#off = gone ? 0 : this.#off;
+      this.#home();
       this.#rest();
       return;
     }
     this.under.value = true;
     try {
-      if (this.#unsaved(first) && !(await this.#mayLeave(turn))) {
+      const asks = this.#unsaved(first);
+      const steps = gone ? this.#off : 0;
+      // Who leaves is asked where one is: a browser can't be stopped, only sent back.
+      const at = asks ? 0 : steps;
+      if (!this.#isAt(at) && !(await this.#walk(at, turn))) {
+        return;
+      }
+      if (asks && !(await this.#mayLeave(turn))) {
         if (turn === this.#turn) {
           this.#rest();
         }
+        return;
+      }
+      if (!this.#isAt(steps) && !(await this.#walk(steps, turn))) {
         return;
       }
       const to = this.#asks(first, from) ? await this.#asked(first, from, way, turn) : first;
       if (turn !== this.#turn) {
         return;
       }
-      if (walk !== null) {
-        this.#walk(walk.address, walk.by);
-      }
       this.#begin(to, way, from);
     } catch (e) {
       if (turn === this.#turn) {
         this.fault.value = e instanceof Error ? e : new Error(`${e}`);
+        this.#home();
         this.#rest();
       }
     }
@@ -294,9 +384,7 @@ export class Moves {
   /** The outermost level that is another one begins what is new. Where nobody shows that level nothing is begun, and it finds its own when it comes. */
   #begin(to: Spot, way: Way, from: Spot | null): void {
     if (from !== null && from.place.href === to.place.href) {
-      if (way === "back" || way === "forward") {
-        this.history.replace(to.place.href);
-      }
+      this.#home();
       this.#rest();
       return;
     }
@@ -329,7 +417,6 @@ export class Moves {
 
   /** The address, the place and the levels, in one turn. */
   #show(to: Spot, way: Way, seat: Seat | null, item: Item | null, begun: Child = null): void {
-    this.tell();
     const from = this.#open ? this.now.peek() : null;
     const { href } = to.place;
     if (way === "push") {
@@ -338,6 +425,7 @@ export class Moves {
       this.history.replace(href);
     }
     this.#open = true;
+    this.#off = 0;
     this.now.value = to;
     for (let at = this.root?.item ?? null; at !== null; at = at.seat?.item ?? null) {
       at.follow(to);
