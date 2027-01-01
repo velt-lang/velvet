@@ -1,0 +1,244 @@
+// velvet/headless: a tooltip, on a target that shows once (the core's lines.velt): its waiting by a clock of the test's, and what it is told.
+
+import { describe, expect, it } from "velt/test";
+import { Last, Signal } from "velvet/core";
+import type { Tag } from "velvet/core";
+import { effect, flush, root } from "velvet/reactive/frame";
+import { Lines } from "../../core/tests/lines";
+import { CLOSE_DELAY, OPEN_DELAY, SKIP_DELAY, Tooltip, Tooltips, TooltipState } from "../src/lib";
+import type { TooltipClock, TooltipProps } from "../src/lib";
+import { TIPS } from "./tips-table";
+
+class Task {
+  readonly at: number;
+  readonly run: () => void;
+  constructor(at: number, run: () => void) {
+    this.at = at;
+    this.run = run;
+  }
+}
+
+/** A clock that goes when the test says so. */
+class Hand {
+  now: number = 5000;
+  #tasks: Task[] = [];
+
+  get waiting(): number {
+    return this.#tasks.length;
+  }
+  get clock(): TooltipClock {
+    return {
+      now: () => this.now,
+      after: (ms, run) => {
+        const task = new Task(this.now + ms, run);
+        this.#tasks.push(task);
+        return () => {
+          this.#tasks = this.#tasks.filter((t) => t !== task);
+        };
+      },
+    };
+  }
+  /** So many milliseconds pass: what is due by then runs. */
+  pass(ms: number): void {
+    this.now += ms;
+    const due = this.#tasks.filter((t) => t.at <= this.now);
+    this.#tasks = this.#tasks.filter((t) => t.at > this.now);
+    for (const task of due) {
+      task.run();
+    }
+  }
+}
+
+/** A tooltip's tag, shown once in the app `last`: its lines, its hooks and its state. */
+function once(last: Last, given: TooltipProps): { out: Lines; state: TooltipState } {
+  const out = new Lines(last);
+  const states: TooltipState[] = [];
+  const tag: Tag<TooltipProps> = {
+    openDelay: given.openDelay,
+    closeDelay: given.closeDelay,
+    clock: given.clock,
+    slots: {
+      trigger: (t) => {
+        states.push(t);
+        return `thing${t.open ? " (open)" : ""}`;
+      },
+      content: (t) => (t.open ? "words" : "no words"),
+    },
+  };
+  Tooltip(tag, out);
+  return { out, state: states[0] };
+}
+
+describe("a tooltip", () => {
+  it("shows its thing and its words, each told that it is closed at first", () => {
+    const { out } = once(new Last(null), {});
+    expect(out.lines.join(" | ")).toBe("thing | no words");
+    const bare = new Lines(new Last(null));
+    Tooltip({}, bare);
+    expect(bare.lines.join(" | ")).toBe("");
+  });
+
+  it("waits as long as its tag says, or as the package does", () => {
+    const [last, hand] = [new Last(null), new Hand()];
+    const { clock } = hand;
+    const own = once(last, { clock, openDelay: 50, closeDelay: 10 }).state;
+    own.enter();
+    hand.pass(49);
+    expect(own.open).toBe(false);
+    hand.pass(1);
+    expect(own.open).toBe(true);
+    own.leave();
+    hand.pass(9);
+    expect(own.open).toBe(true);
+    hand.pass(1);
+    expect(own.open).toBe(false);
+
+    hand.pass(SKIP_DELAY);
+    const plain = once(last, { clock }).state;
+    plain.enter();
+    hand.pass(OPEN_DELAY - 1);
+    expect(plain.open).toBe(false);
+    hand.pass(1);
+    expect(plain.open).toBe(true);
+    plain.leave();
+    hand.pass(CLOSE_DELAY - 1);
+    expect(plain.open).toBe(true);
+    hand.pass(1);
+    expect(plain.open).toBe(false);
+  });
+
+  it("opens at once with no delay at all", () => {
+    const hand = new Hand();
+    const { state } = once(new Last(null), { clock: hand.clock, openDelay: 0, closeDelay: 0 });
+    state.enter();
+    expect(state.open).toBe(true);
+    state.leave();
+    expect([state.open, hand.waiting === 0]).toEqual([false, true]);
+  });
+
+  it("is none for a finger, and for a focus that doesn't show", () => {
+    const hand = new Hand();
+    const { state } = once(new Last(null), { clock: hand.clock });
+    state.enter("touch");
+    state.focus(false);
+    hand.pass(5000);
+    expect(state.open).toBe(false);
+    state.enter("pen");
+    hand.pass(OPEN_DELAY);
+    expect(state.open).toBe(true);
+  });
+
+  it("takes Escape while it is open, and no other key", () => {
+    const hand = new Hand();
+    const { state } = once(new Last(null), { clock: hand.clock });
+    expect(state.press("Escape")).toBe(false);
+    state.focus(true);
+    expect([state.press("Enter"), state.open]).toEqual([false, true]);
+    expect([state.press("Escape"), state.open]).toEqual([true, false]);
+    // One that only waits is called off; the key is still the page's.
+    hand.pass(5000);
+    state.enter();
+    expect(state.press("Escape")).toBe(false);
+    hand.pass(5000);
+    expect(state.open).toBe(false);
+  });
+
+  it("waits for one thing at a time, and for nothing after its end", () => {
+    const [last, hand] = [new Last(null), new Hand()];
+    const { out, state } = once(last, { clock: hand.clock });
+    expect(out.hooks.join()).toBe("unmounted");
+    state.enter();
+    state.enter();
+    expect(hand.waiting === 1).toBe(true);
+    state.end();
+    expect(hand.waiting === 0).toBe(true);
+    hand.pass(5000);
+    expect(state.open).toBe(false);
+    // One that ends while it is open keeps no other warm.
+    state.show();
+    state.end();
+    hand.pass(5000);
+    const next = once(last, { clock: hand.clock }).state;
+    next.enter();
+    expect(next.open).toBe(false);
+  });
+
+  it("shares nothing with another app", () => {
+    const hand = new Hand();
+    const one = once(new Last(null), { clock: hand.clock }).state;
+    const other = once(new Last(null), { clock: hand.clock }).state;
+    one.show();
+    other.enter();
+    expect([one.open, other.open]).toEqual([true, false]);
+  });
+
+  it("has a model of the app's where the state is made by itself, and ties nobody to it", () => {
+    // A signal that is followed, as an app's is.
+    const open = new Signal<boolean>(false);
+    const hand = new Hand();
+    const state = new TooltipState(
+      { open: () => open, openDelay: () => 0, closeDelay: () => 0, clock: () => hand.clock },
+      new Tooltips(),
+    );
+    let ran = 0;
+    const all = root();
+    all.within(() => {
+      effect(() => {
+        ran += 1;
+        state.show();
+      });
+    });
+    expect(open.value).toBe(true);
+    open.value = false;
+    flush();
+    all.end();
+    expect(`ran ${ran}, ${open.value ? "open" : "closed"}`).toBe("ran 1, closed");
+  });
+});
+
+describe("the table of what happens: this package's tooltips", () => {
+  for (const c of TIPS) {
+    it(c.name, () => {
+      const [last, hand] = [new Last(null), new Hand()];
+      const { clock } = hand;
+      const names = ["a", "b"];
+      const states = names.map((_) => once(last, { clock }).state);
+      const shows = (): string => names.filter((_, i) => states[i].open).join();
+      // Where the pointer is, "tip" for the open one's words, and which thing has the focus, as a target knows them.
+      let [at, tip, focus] = ["away", -1, -1];
+      const seen: string[] = [];
+      for (const s of c.steps) {
+        const { what } = s;
+        if (what === "a" || what === "b" || what === "tip" || what === "away") {
+          if (at === "tip") {
+            states[tip].leave();
+          } else if (at !== "away") {
+            states[names.indexOf(at)].leave();
+          }
+          at = what;
+          if (what === "tip") {
+            tip = names.indexOf(shows());
+            states[tip].stay();
+          } else if (what !== "away") {
+            states[names.indexOf(what)].enter("mouse");
+          }
+        } else if (what === "press") {
+          states[names.indexOf(at)].pressed();
+        } else if (what === "tab") {
+          if (focus >= 0) {
+            states[focus].blur();
+          }
+          focus += 1;
+          states[focus].focus(true);
+        } else if (what === "escape") {
+          for (const state of states) {
+            const _ = state.press("Escape");
+          }
+        }
+        hand.pass(s.then);
+        seen.push(`${what}: ${shows()}`);
+      }
+      expect(seen).toEqual(c.steps.map((s) => `${s.what}: ${s.open}`));
+    });
+  }
+});
