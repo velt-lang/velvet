@@ -4,14 +4,11 @@ import {
   AppWindow,
   component,
   defineInjectable,
+  Define,
   defineProvide,
   Dialog as CoreDialog,
-  DialogCloseReason,
   DialogRootProps,
-  Pull,
-  Ref,
   ref,
-  Spring,
   Style,
   Theme,
   UiElement,
@@ -20,17 +17,30 @@ import {
   useWindow,
 } from "velvet/native";
 import { Titled, useTitled } from "./card";
+import { Hand, Way } from "./drawer-hand";
+import { ring } from "./hue";
 import { Dialog, floats, LayerPartProps } from "./layers";
 import { Look, over, Skin, useSkin } from "./skin";
 
 /** Its form. "auto": at the side in a wide window, a sheet in a narrow one. The other two hold at every width. */
 export type DrawerVariant = "auto" | "side" | "sheet";
 
-export type DrawerProps = DialogRootProps & {
+export type DrawerProps = DialogRootProps & Define.Model<"stop", f64> & {
   /** "auto" when not said. */
   variant?: DrawerVariant;
   /** For a panel at the side: "left" when not said. A sheet passes it over. */
   side?: "left" | "right";
+  /**
+   * For a sheet: how much of the window's free height it may take, each a share and the next one larger: `[0.5, 1.0]` is half of it, then all.
+   * A finger leaves it at one of them, and its bar is a button that goes to the next. As high as what is in it when not said. Read once. A
+   * panel passes it over, and so does a sheet on a stage without a window.
+   */
+  stops?: readonly f64[];
+  /** Which of `stops` it has at first, without a `model:stop`: the first one when not said. */
+  defaultStop?: f64;
+  onStopChange?: (stop: f64) => void;
+  /** What a reader says of the bar: "Sheet, 50 % open", and "Sheet, fully open" of the last one. */
+  stopLabel?: (stop: f64, last: bool) => string;
 };
 
 /** A phone's panel leaves so much of the page to be seen and pressed beside it. */
@@ -44,20 +54,93 @@ class Form {
   readonly variant: () => DrawerVariant;
   readonly right: () => bool;
   readonly dismissible: () => bool;
+  /** Null: a sheet is as high as what is in it. */
+  readonly stops: Stops | null;
 
-  constructor(variant: () => DrawerVariant, right: () => bool, dismissible: () => bool) {
+  constructor(
+    variant: () => DrawerVariant,
+    right: () => bool,
+    dismissible: () => bool,
+    stops: Stops | null,
+  ) {
     [this.variant, this.right, this.dismissible] = [variant, right, dismissible];
+    this.stops = stops;
+  }
+}
+
+/** The stops of a sheet, and at which it is. */
+class Stops {
+  readonly all: readonly f64[];
+  readonly #read: () => f64;
+  readonly #write: (stop: f64) => void;
+  readonly #label: () => ((stop: f64, last: bool) => string) | undefined;
+
+  constructor(
+    all: readonly f64[],
+    read: () => f64,
+    write: (stop: f64) => void,
+    label: () => ((stop: f64, last: bool) => string) | undefined,
+  ) {
+    if (all.some((stop, i) => !(stop > (i === 0 ? 0.0 : all[i - 1]) && stop <= 1.0))) {
+      throw new Error(
+        "Drawer: its stops are shares from above 0 to 1, each larger than the one before",
+      );
+    }
+    [this.all, this.#read, this.#write, this.#label] = [all, read, write, label];
+  }
+
+  /** Where it is: of these, the one nearest to what the app says. */
+  get at(): f64 {
+    const said = this.#read();
+    return this.all.reduce((a, b) => Math.abs(b - said) < Math.abs(a - said) ? b : a);
+  }
+
+  get most(): f64 {
+    return this.all[this.all.length - 1];
+  }
+
+  go(stop: f64): void {
+    if (stop !== this.at) {
+      this.#write(stop);
+    }
+  }
+
+  /** To the next one, and from the last to the first. */
+  next(): void {
+    this.go(this.all[(this.all.indexOf(this.at) + 1) % this.all.length]);
+  }
+
+  get label(): string {
+    const [at, last] = [this.at, this.at === this.most];
+    return this.#label()?.(at, last) ??
+      (last ? "Sheet, fully open" : `Sheet, ${Math.round(at * 100.0)} % open`);
   }
 }
 
 const useDrawer = defineInjectable<Form>("Drawer.Root");
 
 const Root = component<DrawerProps>(
-  ({ props, slots }) => {
+  ({ props, slots, signal }) => {
+    const all = props.stops ?? [];
+    const own = signal(props.defaultStop ?? all.at(0) ?? 1.0);
+    const write = (stop: f64): void => {
+      const model = props.stop;
+      if (model === undefined) {
+        own.value = stop;
+      } else {
+        model.value = stop;
+      }
+      props.onStopChange?.(stop);
+    };
+    const stops =
+      all.length === 0
+        ? null
+        : new Stops(all, () => props.stop?.value ?? own.value, write, () => props.stopLabel);
     const form = new Form(
       () => props.variant ?? "auto",
       () => props.side === "right",
       () => props.dismissible ?? true,
+      stops,
     );
     defineProvide(useDrawer, () => form);
     return () => (
@@ -174,105 +257,21 @@ function grounded(
 
 /** The bar is so high to touch; the line drawn in it is small. */
 const BAR: f64 = 44.0;
-/** So much further than its own size a drawer goes to be out of sight, shadow and all. */
-const BELOW: f64 = 48.0;
-/** (A pull asks whose finger it is: one drawer is taken by one at a time.) */
-const HAND: i64 = 1;
-
-/** What the finger may take away: which way it goes, and how large the window is without the keyboard. */
-type Way = { readonly sheet: bool; readonly right: bool; readonly high: f64 };
-
-/** A drawer that follows a finger: a sheet down, a panel to its own side. Let go far enough or thrown that way, it closes. */
-class Hand {
-  // (Any length: it is the drawer's own once a finger takes it.)
-  readonly pull: Pull = new Pull({ length: 400.0 }, 1.0);
-  /** Where it is, in points from where it rests open: of a panel, and of a sheet. */
-  readonly x: Spring;
-  readonly y: Spring;
-  /** How much of the shade over the page is there. */
-  readonly shade: Spring;
-  readonly box: Ref<UiElement> = ref<UiElement>();
-  readonly #close: (reason: DialogCloseReason) => bool;
-  /** So far it may still be opened by the finger that has it: no further than open. */
-  #room: f64 = 0.0;
-  /** It has begun and not moved yet; and whether by the bar. */
-  #fresh: bool = false;
-  #bar: bool = false;
-
-  constructor(close: (reason: DialogCloseReason) => bool) {
-    this.#close = close;
-    [this.x, this.y] = [this.pull.along(400.0, 0.0), this.pull.along(400.0, 0.0)];
-    this.shade = this.pull.along(0.0, 1.0);
-  }
-
-  /** It has opened, and is where an open one rests. */
-  rests(): void {
-    // (A finger may still have it when it was closed by another way: nobody told the pull that it is gone.)
-    const _was = this.pull.cancel(HAND);
-    const _ = this.pull.to(1.0, false);
-  }
-
-  /** How far the finger is the way that opens it. */
-  #along(e: UiEvent, way: Way): f64 {
-    const by = way.sheet ? -e.deltaY : way.right ? -e.deltaX : e.deltaX;
-    return Math.min(by, this.#room);
-  }
-
-  /** A finger has begun to drag. `bar`: by the bar, which is for nothing else, so it has the drawer whichever way it goes. */
-  start(bar: bool): void {
-    [this.#fresh, this.#bar] = [true, bar];
-  }
-
-  /**
-   * Anywhere but on the bar the first move says what the finger is about, and that holds to its end: one that goes more across the drawer's
-   * way than along it takes nothing, as a thumb that flicks up never goes quite straight.
-   */
-  move(e: UiEvent, way: Way): void {
-    if (this.#fresh) {
-      this.#fresh = false;
-      const [along, across] = way.sheet ? [e.deltaY, e.deltaX] : [e.deltaX, e.deltaY];
-      if (this.#bar || Math.abs(across) <= Math.abs(along)) {
-        this.#takes(e, way);
-      }
-      return;
-    }
-    this.pull.move(HAND, this.#along(e, way));
-  }
-
-  #takes(e: UiEvent, way: Way): void {
-    const at = this.box.current?.box() ?? null;
-    if (at !== null) {
-      // (It may be caught on its way: its edge is where it would be at rest.)
-      const long = (way.sheet ? way.high - at.y + this.y.peek() : at.width) + BELOW;
-      this.pull.length = long;
-      if (way.sheet) {
-        this.pull.ends(this.y, long, 0.0);
-      } else {
-        this.pull.ends(this.x, way.right ? long : -long, 0.0);
-      }
-    }
-    this.#room = (1.0 - this.pull.far.peek()) * this.pull.length;
-    const _ = this.pull.begin(HAND, this.#along(e, way));
-  }
-
-  drop(e: UiEvent): void {
-    const to = e.cancelled ? this.pull.cancel(HAND) : this.pull.end(HAND);
-    // (Kept open by the app, which may want to ask something first, it is back in its place.)
-    if (to <= 0.0 && !this.#close("swipe")) {
-      const _ = this.pull.to(1.0);
-    }
-  }
-
-  /** What a finger could take is another now, and nobody hears of its end any more: back to its place. */
-  lets(): void {
-    const _ = this.pull.cancel(HAND);
-  }
-}
 
 function barOf(skin: Skin): Style {
   return skin.style(
     "drawer bar",
-    (_) => ({ height: BAR, shrink: 0.0, align: "center", justify: "center" }),
+    (t) => ({
+      position: "absolute",
+      left: 0.0,
+      right: 0.0,
+      top: 0.0,
+      height: BAR,
+      align: "center",
+      justify: "center",
+      radius: { topLeft: t.radiusLarge, topRight: t.radiusLarge },
+      focus: { shadow: ring(t) },
+    }),
   );
 }
 
@@ -299,9 +298,13 @@ function groundOf(whole: Style): Style {
   };
 }
 
-/** Of `whole`, what is its content's. `over`: the room above it, where the bar stands there. */
-function contentOf(whole: Style, over: f64 | undefined): Style {
+/**
+ * Of `whole`, what is its content's. `over`: under a bar, the room between the two. `high`: as high as that, of a sheet with stops: so the end of
+ * what is in it is in sight at each of them, while the ground goes on below the glass.
+ */
+function contentOf(whole: Style, over: f64 | undefined, high: f64 | undefined): Style {
   return {
+    marginTop: over === undefined ? undefined : BAR,
     padding: whole.padding,
     paddingX: whole.paddingX,
     paddingY: whole.paddingY,
@@ -313,15 +316,19 @@ function contentOf(whole: Style, over: f64 | undefined): Style {
     scroll: whole.scroll,
     align: whole.align,
     justify: whole.justify,
-    grow: 1.0,
+    height: high,
+    grow: high === undefined ? 1.0 : undefined,
+    shrink: high === undefined ? undefined : 0.0,
     minHeight: 0.0,
   };
 }
 
 /** Made each time the drawer opens: then it is where an open one rests, wherever a finger had left it. */
-const Opened = component<{ hand: Hand }>(
+const Opened = component<{ hands: readonly Hand[] }>(
   ({ props }) => {
-    props.hand.rests();
+    for (const hand of props.hands) {
+      hand.rests();
+    }
     return () => null;
   },
   { name: "Drawer.Opened" },
@@ -334,7 +341,26 @@ const Popup = component<LayerPartProps>(
     const form = useDrawer();
     const titled = new Titled();
     defineProvide(useTitled, () => titled);
-    const hand = new Hand(useDialogClose());
+    const [close, box, stops] = [useDialogClose(), ref<UiElement>(), form.stops];
+    /** (While the keyboard is there a sheet is as high as it may be: half of what is left is too little to type in.) */
+    const shown = (): f64 =>
+      stops === null ? 1.0 : win.covered.keyboard > 0.0 ? stops.most : stops.at;
+    const panel = new Hand(box, { closes: (why) => close(why) });
+    const sheetHand =
+      stops === null
+        ? new Hand(box, { closes: (why) => close(why) })
+        : new Hand(box, {
+          closes: (why) => close(why),
+          stops: stops.all,
+          at: shown,
+          rested: (stop) => stops.go(stop),
+        });
+    const hands = [panel, sheetHand];
+    /** How high the part of the window is that nothing covers; 0 without a window. */
+    const free = (): f64 => {
+      const c = win.covered;
+      return Math.max(0.0, win.place.height - c.top - Math.max(c.bottom, c.keyboard));
+    };
     /** Under "auto": what the app's adapt says for where it runs, else by the room across. */
     const isSheet = (): bool => {
       const variant = form.variant();
@@ -344,8 +370,16 @@ const Popup = component<LayerPartProps>(
     };
     effect(() => {
       const _ = [isSheet(), form.right(), form.dismissible()];
-      hand.lets();
+      panel.lets();
+      sheetHand.lets();
     });
+    if (stops !== null) {
+      effect(() => sheetHand.sized(free()));
+      effect(() => {
+        const _ = shown();
+        sheetHand.goes();
+      });
+    }
     return () => {
       // (One popup for both forms: what is in it stays when the form changes.)
       const [sheet, right] = [isSheet(), form.right()];
@@ -355,35 +389,55 @@ const Popup = component<LayerPartProps>(
       const wide: Style = !sheet && win.narrow ? beside(base, place.width - BESIDE) : base;
       const fits = grounded(wide, sheet, right, win, place.width, place.height);
       const whole = over(fits, props.style);
-      const way: Way = { sheet, right, high: place.height - win.covered.keyboard };
+      const hand = sheet ? sheetHand : panel;
+      const way: Way = { down: sheet, right, high: place.height - win.covered.keyboard };
       const goes = form.dismissible();
-      const bar = sheet && goes;
+      const stepped = sheet && stops !== null && free() > 0.0;
+      const bar = sheet && (goes || stepped);
+      // (What a phone covers below lies on the ground, under each of them.)
+      const below = win.covered.keyboard > 0.0 ? 0.0 : win.covered.bottom;
+      const ground = groundOf(whole);
+      if (stepped) {
+        ground.maxHeight = undefined;
+        ground.height = (stops?.most ?? 1.0) * free() + below;
+      }
+      const high = stepped ? shown() * free() + below - BAR : undefined;
       const start = (): void => hand.start(false);
       const byBar = (): void => hand.start(true);
       const move = (e: UiEvent): void => hand.move(e, way);
-      const drop = (e: UiEvent): void => hand.drop(e);
+      const drop = (e: UiEvent): void => hand.drop(e, goes);
       // By a finger anywhere on it that nothing in it takes: what scrolls does, as far as it can. A mouse has the bar.
       // (While a finger has it, it is heard to its end, also when a mouse has moved meanwhile.)
-      const all = goes && (win.touch || hand.pull.held);
+      const all = (goes || stepped) && (win.touch || hand.pull.held);
       return (
         <CoreDialog.Popup
           edges
-          box={hand.box}
+          box={box}
           shade={hand.shade}
           label={props.label}
           labelledBy={titled.title}
           describedBy={titled.hint}
           backdrop={skin.value.theme.scrim}
-          style={{ ...groundOf(whole), translate: sheet ? { y: hand.y } : { x: hand.x } }}
+          style={{ ...ground, translate: sheet ? { y: hand.way } : { x: hand.way } }}
           onDragStart={all ? start : undefined}
           onDrag={all ? move : undefined}
           onDragEnd={all ? drop : undefined}
         >
+          <view
+            key="content"
+            style={contentOf(whole, bar ? skin.value.theme.unit : undefined, high)}
+          >
+            {slots.default?.()}
+          </view>
+          {/* (After what is in it, so that the focus goes there first when it opens.) */}
           {bar && (
             <view
               key="bar"
-              silent
+              silent={!stepped}
+              role={stepped ? "button" : undefined}
+              label={stepped ? stops?.label : undefined}
               style={barOf(skin.value)}
+              onPress={stepped ? () => stops?.next() : undefined}
               onDragStart={byBar}
               onDrag={move}
               onDragEnd={drop}
@@ -391,10 +445,7 @@ const Popup = component<LayerPartProps>(
               <view style={lineOf(skin.value)} />
             </view>
           )}
-          <view key="content" style={contentOf(whole, bar ? skin.value.theme.unit : undefined)}>
-            {slots.default?.()}
-          </view>
-          <Opened hand={hand} />
+          <Opened hands={hands} />
         </CoreDialog.Popup>
       );
     };
