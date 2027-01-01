@@ -1,0 +1,224 @@
+// velvet/session: the cookie: what is in it, and who can't make one.
+
+import { describe, expect, it } from "velt/test";
+import { defineSession, Session } from "../src/lib";
+import { signed, unsigned } from "../src/signed";
+
+type User = { user: string };
+const KEY = "0123456789abcdef0123456789abcdef";
+const OTHER = "fedcba9876543210fedcba9876543210";
+const COOKIE = "__Host-session";
+/** Made by another program, with the same key. */
+const KNOWN = "2000000000.eyJ2Ijp7InVzZXIiOiI3In19.o6OUnDRMKnCsxdxskk7MzLan-HNdY5Wq3OOCZiDbvWQ";
+
+const session = defineSession<User>({ keys: () => [KEY] });
+
+/** A request with this in its header `Cookie`. */
+function asks(cookie: string): Request {
+  return new Request("https://a.example/", { headers: { cookie } });
+}
+
+/** What the browser has after an answer with one cookie: name and text. */
+function kept<T>(from: Session<T>, value: T): string {
+  const headers = new Headers();
+  from.write(headers, value);
+  return headers.getSetCookie()[0].split(";")[0];
+}
+
+const now = (): i64 => Math.floor(Date.now() / 1000) as i64;
+
+describe("a session", () => {
+  it("has what was written in it, for whoever sends the cookie", () => {
+    const cookie = kept(session, { user: "7" });
+    expect(session.read(asks(cookie))).toEqual({ user: "7" });
+    expect(session.read(asks(`a=1; ${cookie}; b="2"`))).toEqual({ user: "7" });
+    expect(session.read(asks(""))).toBe(null);
+    expect(session.read(new Request("https://a.example/"))).toBe(null);
+  });
+
+  it("may hold what JSON has no word for, and any letters", () => {
+    type Much = { at: Date; id: i64; name: string };
+    const much = defineSession<Much>({ name: "much", keys: () => [KEY] });
+    const value: Much = { at: new Date(5), id: 9007199254740993, name: "Åsa; \"ö\"\n😀" };
+    expect(much.read(asks(kept(much, value)))).toEqual(value);
+  });
+
+  it("is a cookie that no script and no other site has, for the whole app and two weeks", () => {
+    const headers = new Headers();
+    session.write(headers, { user: "7" });
+    const [first, ...rest] = headers.getSetCookie()[0].split("; ");
+    expect(first.startsWith("__Host-session=")).toBe(true);
+    expect(rest.join("; ")).toBe("Path=/; Max-Age=1209600; HttpOnly; SameSite=Lax; Secure");
+    const ends = parseInt(first.slice("__Host-session=".length)) as i64 - now();
+    expect(ends >= 1209598 && ends <= 1209600).toBe(true);
+  });
+
+  it("is forgotten at its end, by the browser that has it", () => {
+    const headers = new Headers();
+    session.end(headers);
+    expect(headers.getSetCookie().join()).toBe(
+      "__Host-session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure",
+    );
+    expect(session.read(asks("__Host-session="))).toBe(null);
+  });
+
+  it("without https has another name, and neither is taken for the other", () => {
+    const open = defineSession<User>({ keys: () => [KEY], secure: false });
+    const headers = new Headers();
+    open.write(headers, { user: "7" });
+    const cookie = headers.getSetCookie()[0];
+    expect(cookie.startsWith("session=")).toBe(true);
+    expect(cookie.includes("Secure")).toBe(false);
+    const text = cookie.split(";")[0];
+    expect(open.read(asks(text))).toEqual({ user: "7" });
+    expect(session.read(asks(text))).toBe(null);
+    expect(session.read(asks(`__Host-${text}`))).toBe(null);
+  });
+});
+
+describe("a cookie that isn't ours", () => {
+  it("is nobody's when one sign of it is another", () => {
+    const text = kept(session, { user: "7" }).slice(COOKIE.length + 1);
+    let taken = 0;
+    for (let i = 0; i < text.length; i++) {
+      for (const sign of ["A", "1", ".", "="]) {
+        if (text.charAt(i) !== sign) {
+          const other = `${text.slice(0, i)}${sign}${text.slice(i + 1)}`;
+          taken += session.read(asks(`${COOKIE}=${other}`)) === null ? 0 : 1;
+        }
+      }
+    }
+    expect(taken).toBe(0);
+  });
+
+  it("is nobody's when something is missing, or there is too much", () => {
+    const text = kept(session, { user: "7" }).slice(COOKIE.length + 1);
+    const [ends, what, mac] = text.split(".");
+    const bad = [
+      "",
+      ".",
+      "..",
+      "...",
+      `${ends}.${what}`,
+      `${ends}.${what}.`,
+      `${ends}..${mac}`,
+      `${ends}.${what}.${mac}.`,
+      `${text}=`,
+      `${what}.${mac}`,
+      `"${text}"`,
+      `${ends}.${what}.${mac}`.toUpperCase(),
+      "x".repeat(100000),
+    ];
+    expect(bad.filter((b) => session.read(asks(`${COOKIE}=${b}`)) !== null).join(" ")).toBe("");
+  });
+
+  it("is nobody's when another session's key or name signed it", () => {
+    const keys = (): string[] => [KEY];
+    const shop = defineSession<User>({ name: "shop", keys: () => keys() });
+    const text = kept(shop, { user: "7" }).replace("__Host-shop=", "__Host-session=");
+    expect(session.read(asks(text))).toBe(null);
+    const stranger = defineSession<User>({ keys: () => [OTHER] });
+    expect(session.read(asks(kept(stranger, { user: "7" })))).toBe(null);
+  });
+
+  it("is nobody's under a name that only looks like it", () => {
+    const text = kept(session, { user: "7" }).slice(COOKIE.length + 1);
+    for (const name of ["__host-session", "x__Host-session", "session", "__Host-session2"]) {
+      expect(session.read(asks(`${name}=${text}`))).toBe(null);
+    }
+  });
+
+  it("doesn't keep one's own from being found", () => {
+    const own = kept(session, { user: "7" });
+    expect(session.read(asks(`${COOKIE}=x; ${own}`))).toEqual({ user: "7" });
+  });
+});
+
+describe("the keys", () => {
+  it("can be changed: the first signs, all are taken", () => {
+    const old = kept(session, { user: "7" });
+    const both = defineSession<User>({ keys: () => [OTHER, KEY] });
+    const only = defineSession<User>({ keys: () => [OTHER] });
+    expect(both.read(asks(old))).toEqual({ user: "7" });
+    expect(both.read(asks(kept(both, { user: "8" })))).toEqual({ user: "8" });
+    expect(only.read(asks(old))).toBe(null);
+    expect(only.read(asks(kept(both, { user: "8" })))).toEqual({ user: "8" });
+  });
+
+  it("have to be long enough, all of them, for reading too, and an error doesn't show them", () => {
+    const said = (keys: string[]): string => {
+      const weak = defineSession<User>({ keys: () => keys });
+      const all: string[] = [];
+      for (const run of [
+        () => weak.write(new Headers(), { user: "7" }),
+        () => void weak.read(asks("")),
+      ]) {
+        try {
+          run();
+          all.push("nothing");
+        } catch (e) {
+          all.push(`${e}`);
+        }
+      }
+      return all[0] === all[1] ? all[0] : all.join(" / ");
+    };
+    const begin =
+      "Error: session: `__Host-session` needs keys of at least 32 bytes of chance each, and";
+    expect(said([])).toBe(`${begin} there is none`);
+    expect(said([""])).toBe(`${begin} key 1 has 0`);
+    expect(said([KEY, "secret"])).toBe(`${begin} key 2 has 6`);
+    expect(said([KEY.slice(1)])).toBe(`${begin} key 1 has 31`);
+    expect(said([KEY])).toBe("nothing");
+  });
+});
+
+describe("the time", () => {
+  const at = 2000000000;
+  const week = 604800;
+
+  it("is signed: a copy of the cookie ends as well", () => {
+    const text = signed(COOKIE, KEY, at as i64, "a");
+    const then = (now: number): string | null => unsigned(COOKIE, [KEY], text, now, week);
+    expect(then(at - 1)).toBe("a");
+    expect(then(at)).toBe(null);
+    expect(then(at + 1)).toBe(null);
+  });
+
+  it("that was made shorter counts for cookies from before, too, but not to the second", () => {
+    const text = signed(COOKIE, KEY, at as i64, "a");
+    const for_ = (lasts: number): string | null => unsigned(COOKIE, [KEY], text, at - 1000, lasts);
+    expect(for_(1000)).toBe("a");
+    expect(for_(900)).toBe("a");
+    expect(for_(600)).toBe(null);
+  });
+
+  it("and the signature are as they were: a new version throws nobody out", () => {
+    expect(signed(COOKIE, KEY, at as i64, '{"v":{"user":"7"}}')).toBe(KNOWN);
+  });
+});
+
+describe("what it holds", () => {
+  it("of another type, from before the app was changed, is nobody's", () => {
+    const old = defineSession<{ id: number }>({ keys: () => [KEY] });
+    expect(session.read(asks(kept(old, { id: 7 })))).toBe(null);
+  });
+
+  it("is an id: what no browser would keep is an error", () => {
+    expect(() => session.write(new Headers(), { user: "x".repeat(3100) })).toThrow(
+      "session: `__Host-session` would have 4",
+    );
+    expect(kept(session, { user: "x".repeat(2900) }).length).toBeLessThan(4097);
+  });
+});
+
+it("a session's name and time are looked at when the program starts", () => {
+  const keys = (): string[] => [KEY];
+  for (const name of ["", "a b", "a=b", "a;b", "å", "a\nb", "__Host-a"]) {
+    expect(() => defineSession<User>({ name, keys: () => keys() })).toThrow(
+      "can't be a cookie's name",
+    );
+  }
+  for (const lasts of [0, -1, 0.5, NaN, Infinity]) {
+    expect(() => defineSession<User>({ lasts, keys: () => keys() })).toThrow("seconds");
+  }
+});
