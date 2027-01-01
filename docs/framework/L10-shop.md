@@ -7,11 +7,32 @@ that come late, a basket shared by all, an order with a form, an account.
 
 ## What is there
 
-The basket (`src/basket.velt`), a store with its tests, and a `main` that says what is in one.
+The basket (`src/basket.velt`), a store with its tests, and what a browser keeps of it between pages (ids and counts in a cookie; names and prices are
+the shop's to say). The books behind an interface that waits (`src/books.velt`). The addresses (`src/routes.velt`), the pages for a page and a server
+both (`src/pages.velt`: the list with its search, one book with reviews that come late, the basket, 404), the app and a server's answer to a request
+(`src/app.velt`, `answer(request, gone)`), and a `main` that listens with Velt's own server, a dependency by git at the compiler's commit.
+`tests/pages.test.velt` asks `answer` as a listener would.
+
+## Found so far
+
+Each is a place where the shop had to know how something works inside, with the line one would have liked to write. None has a way round in the shop
+that hides it: the line that stands there has a comment with the date.
+
+| What | Whose | The line one would have liked |
+|---|---|---|
+| Nothing listens: `pageResponse` gives an answer, and no package of the framework takes requests | the coordinators | `serve({ port: 8080 }, answer)` from a package of Velvet's, or a line in `docs/start.md` that names Velt's server (it works: `package.velt` here) |
+| A form's `action` is an address of the app, which only a `Link` can write | L15 | `<form action={r.href(home.to())}>`; today `r.moves.history.href(home.to().href)` |
+| A page that says `r.missing()` keeps the title of its route: `/books/none` is a 404 called "A book" | L15 | the title of `missing`, or none |
+| The books as one constant of the module would put all requests under one lock; nothing says so where one writes it | L3, L12 | `const BOOKS: Book[] = […]`, and the compiler or a lint that says what it costs |
+| Whoever asked has gone: `answer` needs a signal for `ServerOut`, and Velt's server hands its handler a request alone | the coordinators | `new ServerOut(request)` that takes the request's own signal |
+| A stylesheet beside the app: nothing serves a file | the coordinators | `files("assets")` beside `answer`, or a word in `docs/start.md` |
+| The basket from a cookie is read in `answer`, outside of any component, since a store can't wait for data | L1 | a store whose maker may be `async`, or `useData` in a store |
+| `sleep(2)` wants an `i64`: a field written as `number` is refused two lines further on | Velt | a `number` that is whole taken where an `i64` is asked |
+| `found.match({ ready })` without `pending` shows nothing while it waits, and that is right on a server; on a page the list flickers away at each key of a search | L1, L4 | to be tried in step 2: the data of the key before, shown until the next is there |
 
 ## What to do
 
-1. **The server's pages** with `velvet/web/ssr`: list, one book, basket. Data in memory, behind an interface that waits a little, so that something is late.
+1. (Done, but for putting a book into the basket, which is step 4's form.) **The server's pages** with `velvet/web/ssr`: list, one book, basket. Data in memory, behind an interface that waits a little, so that something is late.
 2. **The page** with `velvet/web`: takeover, filter while typing, the basket in the header.
 3. **`velvet/router`** as soon as its types are frozen: a layout that stays, back and forward, an address that nobody has (404 from the server too).
 4. **The order:** a form with every kind of field, wrong things said beside them, sent once. It works without a script as well, as an ordinary form.

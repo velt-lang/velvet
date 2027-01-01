@@ -121,4 +121,9 @@ is "a name that begins with another's is its own package's" 1 "packages/native u
 mv kept docs/layers.md
 rm -r packages/platform
 is "so is a place without a package" 1 'there is no package platform'
+FETCHED='"velt/net/http/server": { git: "https://example.org/velt", rev: "0123abcd", path: "packages/http-server" }'
+package apps/hello hello "\"velvet/native\": $W, $FETCHED" "devDependencies: { \"velvet/golden\": $W },"; echo 'import { serve } from "velt/net/http/server";' >> apps/hello/src/main.velt
+is "a package that is fetched from elsewhere is named and used as any other" 0 ''
+package apps/hello hello "\"velvet/native\": $W, $FETCHED" "devDependencies: { \"velvet/golden\": $W },"; echo 'import { fetch } from "velt/net/http";' >> apps/hello/src/main.velt
+is "and one that is named and not used is said, by its name alone" 1 "apps/hello names velt/net/http/server and doesn't use it"
 exit $bad
