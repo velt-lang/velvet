@@ -2,6 +2,9 @@
 
 export const LINKS = new Set(["href", "src", "action", "formaction", "data", "xlink:href"]);
 
+/** What a spread reaches only when the page has it: a style as an object (styled.ts fills it in). */
+export const more: { style?: (el: HTMLElement, now: unknown, was?: unknown) => void } = {};
+
 /** Whether an address would run a script instead of leading somewhere, after what a browser takes away itself. (html.velt of the server has the same.) */
 function runs(el: Element, address: string): boolean {
   const seen = address.replace(/^[\u0000-\u0020]+/, "").replace(/[\t\n\r]/g, "").toLowerCase();

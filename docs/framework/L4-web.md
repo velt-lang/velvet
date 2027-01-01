@@ -25,7 +25,8 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | `errors.ts`, `scopes.ts` | error scopes |
 | `data.ts` | loads and their states |
 | `place.ts`, `handler.ts` | an element's attribute; its handlers |
-| `style.ts` | a style as an object, and a spread: what is no longer given goes, and what a server leaves out is left out here; in the script only where a tag has one |
+| `style.ts`, `styled.ts` | a style as an object: what is no longer given goes, and what a server leaves out is left out here; in the script only where a tag has one, or where some script of the page writes the word `style` (then a spread may hold one) |
+| `spread.ts` | a spread on a tag: attributes, handlers, a `model`; in the script only where a tag has one. A style in it that is an object and has a name that nobody wrote (put together when the program runs, or come as data) is left out, and a development build says so: a server writes such a style, the page leaves what the server wrote as it is at the takeover, and a later change of it does nothing in a page for readers |
 | `model.ts`, `portal.ts` | an input's two ways to a value, in the script only where a tag has a `model`; content whose place is elsewhere ([L5](L5-web-inputs.md)) |
 | `sent.ts` | what the server's page brought and still sends |
 | `stores.ts`, `watch.ts`, `sleep.ts`, `ref.ts` | `inject` and `provide`, `watch`, `onSleep` and `onWake`, `expose` of a context |
