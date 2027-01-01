@@ -74,6 +74,22 @@ scrolled to its top or to the `#id`. When only the query changed: none of these.
 **Not saved yet:** `r.beforeLeave(() => form.changed, () => ask("Leave without saving?"))` in the setup; it ends with the component. Two functions, because a tab that closes can only be asked at once;
 an own question is for a change within the app. Nobody is asked for another query or `#id` of the same page: nobody leaves it. A browser's back can't be stopped, so it is undone and asked about.
 
+**Errors in a page's script that is released** have a number for their text, after the path that it is about; while one develops, and on a server and in a window, the whole text is there.
+
+| | |
+|---|---|
+| 1 | The path doesn't begin with one "/", or has a "?", "#", "%" or something else in it that no path has. |
+| 2 | It has an empty part, or a "/" at its end. |
+| 3 | Something stands after `:name*`, which takes all the rest. |
+| 4 | It has a pattern that isn't known, or a param whose name can't be: `:name` is a whole part, `:name*` all the rest. |
+| 5 | Two params have the same name. |
+| 6 | `to`: a param is empty. |
+| 7 | `to`: what is given for `:name*` has a "/" at its begin or end, or two side by side. |
+| 8 | `to`: no address can have these params: ".." for one, or a control character. |
+| 9 | `pages`: both paths have the same addresses. |
+| 10 | `pages`: the path stands in a layout's list and doesn't begin as the layout's does. |
+| 11 | Guards send on without an end; the address is the last one. |
+
 ## How others do it
 
 | | Taken | Otherwise here |

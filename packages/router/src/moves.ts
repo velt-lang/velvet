@@ -63,7 +63,7 @@ export class Moves {
   taken: boolean = false;
   #ended: boolean = false;
   /** Whether the first page has been let in. */
-  #open: boolean = false;
+  isOpen: boolean = false;
   #turn: number = 0;
   #waits: Under | null = null;
   /** Whom `afterEach` hasn't told yet. */
@@ -88,14 +88,14 @@ export class Moves {
 
   /** The first page may be shown: who stands around the pages has been set up, and has said what it asks. True: now. */
   open(): boolean {
-    if (this.#open) {
+    if (this.isOpen) {
       return true;
     }
     if (this.half.stays && this.#unheard === null) {
       this.#unheard = listened(this.history, this);
     }
     const first = this.now.peek();
-    if (!this.taken && this.#guards(first, null, "start").length > 0) {
+    if (!this.taken && this.guards(first, null, "start").length > 0) {
       void this.#change(this.history.address, "start", false);
       return false;
     }
@@ -241,7 +241,7 @@ export class Moves {
   }
 
   /** Who is asked on the way to `to`, in turn. Where only the query is another one, or the `#id`, it isn't the page's own guard. */
-  #guards(to: Spot, from: Spot | null, way: Way): (() => any)[] {
+  guards(to: Spot, from: Spot | null, way: Way): (() => any)[] {
     const { stores } = this;
     const move: Move = { to: to.place, from: from?.place ?? null, way };
     const enter: any = ends(from, to) ? to.found.page?.options?.beforeEnter : undefined;
@@ -257,7 +257,7 @@ export class Moves {
     this.#drop();
     this.#turn += 1;
     const turn = this.#turn;
-    const from = this.#open ? this.now.peek() : null;
+    const from = this.isOpen ? this.now.peek() : null;
     const first = new Spot(this.all.table.reach(address), from);
     if (!gone) {
       // (Steps that the history has still to tell of were asked for before this. After one of them they are the newer ones.)
@@ -291,9 +291,7 @@ export class Moves {
         return;
       }
       const to =
-        this.#guards(first, from, way).length > 0
-          ? await this.#asked(first, from, way, turn)
-          : first;
+        this.guards(first, from, way).length > 0 ? await this.asked(first, from, way, turn) : first;
       if (turn !== this.#turn) {
         return;
       }
@@ -321,7 +319,7 @@ export class Moves {
   }
 
   /** Where the guards let one go. (When another change came first nobody wants to know.) */
-  async #asked(first: Spot, from: Spot | null, way: Way, turn: number): Promise<Spot> {
+  async asked(first: Spot, from: Spot | null, way: Way, turn: number = this.#turn): Promise<Spot> {
     const { table } = this.all;
     let to = first;
     let last = first;
@@ -342,13 +340,13 @@ export class Moves {
     throw new Error(
       DEV
         ? `router: guards send on without an end, from "${last.place.href}" to "${to.place.href}"`
-        : `router: "${to.place.href}" 13`,
+        : `router: "${to.place.href}" 11`,
     );
   }
 
   /** What the first guard says that has something against it. (A place in an object: a class is no part of a union with texts here.) */
   async #answer(to: Spot, from: Spot | null, way: Way, turn: number): Promise<any> {
-    for (const asks of this.#guards(to, from, way)) {
+    for (const asks of this.guards(to, from, way)) {
       const said: any = asks();
       const answer: any = said instanceof Promise ? await said : said;
       if (answer !== null || turn !== this.#turn) {
@@ -380,12 +378,16 @@ export class Moves {
     }
     if (from === null) {
       // Nothing stands there yet that could stay meanwhile.
-      this.#show(to, way, still, seat);
+      this.#show(to, way, still, () => seat.first());
       return;
     }
     const item = seat.itemOf(to);
     const begun = seat.begins(this.half.around(item));
-    this.#waits = { seat, begun, show: () => this.#show(to, way, still, seat, item, begun.shown) };
+    this.#waits = {
+      seat,
+      begun,
+      show: () => this.#show(to, way, still, () => seat.show(item, begun.shown)),
+    };
     if (untrack(() => begun.ready())) {
       this.arrived();
     } else {
@@ -393,16 +395,9 @@ export class Moves {
     }
   }
 
-  /** The address, the place and the levels, in one turn. */
-  #show(
-    to: Spot,
-    way: Way,
-    still: boolean,
-    seat: Seat | null = null,
-    item: Item | null = null,
-    begun: Child = null,
-  ): void {
-    const from = this.#open ? this.now.peek() : null;
+  /** The address, the place and the levels, in one turn. `put`: what puts those that are new in their place. */
+  #show(to: Spot, way: Way, still: boolean, put: () => void = () => {}): void {
+    const from = this.isOpen ? this.now.peek() : null;
     if (from !== null) {
       this.half.leaves();
     }
@@ -412,17 +407,14 @@ export class Moves {
     } else if (this.history.address !== href && href !== "") {
       this.history.replace(href);
     }
-    this.#open = true;
+    this.isOpen = true;
     this.#steps.shown();
     this.#still = still;
     this.now.value = to;
     for (const at of this.#items()) {
       at.follow(to);
     }
-    if (seat !== null) {
-      const now = item ?? seat.itemOf(null);
-      seat.show(now, item === null ? this.half.around(now) : begun);
-    }
+    put();
     this.#told = { to: to.place, from: from?.place ?? null, way };
     this.#rest();
   }

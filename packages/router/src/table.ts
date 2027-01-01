@@ -112,7 +112,7 @@ function take(
         throw new Error(
           DEV
             ? `pages: "${path}" stands in the layout of "${outer.route?.path}", and doesn't begin as that does`
-            : `pages: "${path}" 12`,
+            : `pages: "${path}" 10`,
         );
       }
       if (!(entry instanceof LayoutLine)) {
@@ -121,7 +121,7 @@ function take(
           throw new Error(
             DEV
               ? `pages: "${was.route.path}" and "${path}" have the same addresses`
-              : `pages: "${was.route.path}" and "${path}" 11`,
+              : `pages: "${was.route.path}" and "${path}" 9`,
           );
         }
         rows.push({ entry, route, layouts });

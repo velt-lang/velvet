@@ -127,11 +127,11 @@ export function route<const P extends string, const Q = {}>(
   try {
     return made as RouteOf<P, Q>;
   } catch {
-    // A path of the type `string` has no params for the checker, whatever stands in it.
+    // A path of the type `string` has no params for the checker, whatever stands in it. (Never in a page, which has no types left.)
     throw new Error(
       DEV
         ? `route: "${path}" has params, which only a path that is written out in the call can have`
-        : `route: "${path}" 2`,
+        : "",
     );
   }
 }
