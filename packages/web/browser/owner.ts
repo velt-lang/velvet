@@ -7,6 +7,8 @@ export class Owner {
   private effects: (() => void)[] | null = null;
   private inner: Set<Owner> | null = null;
   provided: Map<unknown, unknown> | null = null;
+  /** Of an error scope: who takes the errors of what is in it. */
+  fails: ((e: unknown) => void) | null = null;
   readonly depth: number;
   /** Set where something is begun that isn't shown yet (begun.ts). */
   begun: { mounted(run: () => void): void; load(there: () => boolean): void; look(): void } | null = null;

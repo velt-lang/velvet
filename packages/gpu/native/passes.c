@@ -1,5 +1,5 @@
-// What a pass is told in numbers alone: where it draws, how much, and how much is computed. What begins and ends one, and what is
-// bound in it, is in wgpu.c.
+// What a pass is told in numbers alone: where it draws, how much, and how much is computed. `vgpu_pass_begin` is here for one
+// target; what it calls for any number of them, what ends a pass, and what is bound in it, is in wgpu.c.
 #include "gpu.h"
 
 #include "passes.h"
