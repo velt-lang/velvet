@@ -66,6 +66,12 @@ makes the lock file in a whole checkout. `packages/native` needs a whole checkou
 **The compiler first, in the background:** `scripts/framework-toolchain.sh` builds the Velt that these packages need, at the commit that stands in it, and links it beside the one called `velvet`, in some ten minutes on four cores; it does nothing where
 the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until then what needs no JSX of its own can be checked with `velvet` (the repository's README.md says how that is built); the tests of `web-ssr` don't build there.
 
+**Velt's own packages** of the same commit lie beside that compiler, fetched by the same script where they are missing: `velt/net/http/server` is in no registry before Velt 0.7.0.
+`$VELT_PACKAGES` is their folder, for the programs of the common apps, which name one in their `program.json` (`"velt": { "velt/net/http/server": "http-server" }`).
+**An app names the server in its own `package.velt`, by git at the pinned commit**, until Velt 0.7.0:
+`"velt/net/http/server": { git: "https://github.com/velt-lang/velt", rev: "<the commit in scripts/framework-toolchain.sh>", path: "packages/http-server" }`. Not by a version
+with a path in `apps/package.local.velt`: that holds under `apps/` alone, and every command elsewhere in the workspace then fails for want of the package.
+
 ## Checking
 
 | | |
@@ -91,6 +97,8 @@ who didn't write it has read it. `common/targets.txt` says in one line what a ta
 
 1. **When.** Effects and renders run after the code that is running has ended, once, parents first; in a component its effects before its render. The
    target's clock says when: a page a microtask, a window its next frame, a terminal the end of the key. A computed value is right whenever it is read.
+   Effects side by side run in the order in which they read what changed. One that changes what it reads without end is stopped alone, as an error of the
+   flush, and runs again when something it reads changes. All of it holds for `effect` of `velvet/reactive` and `velvet/native` as well: there is one kind.
 2. **At the start:** setup (an effect runs at once in it), created, render, then the components in it; mounted when all is in place, in the order of the calls.
 3. **At a change:** the component's effects, its render (components that are new in it are made then), `updated`, then the components in it that were there.
 4. **At the end:** what goes ends before what comes begins. Children before parents, those side by side the last first. In each, its effects' cleanups, then

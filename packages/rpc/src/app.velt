@@ -6,17 +6,43 @@ import type { Asker } from "velvet/session";
 import { SERVER } from "./ask";
 import { longer, textOf, tooLong } from "./body";
 import { InputError, OutOfDate, ServerFnError } from "./errors";
-import type { Issue } from "./errors";
 import { callerOf, fromWhere, misnamed, OURS, SIGN } from "./from";
 import type { Handled } from "./handle";
 import { Here, HERE } from "./here";
+import type { FormFault } from "./here";
 import type { AnswerOptions, ServerAppOptions } from "./options";
 import { BARE, MistakeOfOurs, otherVersion, runCall } from "./run";
 import type { Ended } from "./run";
 import { tell } from "./told";
+import {
+  again,
+  cameFrom,
+  CARRIED,
+  carriedOf,
+  faultOf,
+  ledTo,
+  onwards,
+  sentAsForm,
+} from "./unscripted";
+import type { Led } from "./unscripted";
 
 class Told {
   already: bool = false;
+}
+
+/** What a browser sent as a form, once it is read: the fields that may be filled in again are taken from it. */
+class Kept {
+  body: string | null = null;
+}
+
+/** What was wrong with a form, and whether the page's script has been told of it. */
+class Wrong {
+  readonly fault: FormFault;
+  told: bool = false;
+
+  constructor(fault: FormFault) {
+    this.fault = fault;
+  }
 }
 
 /** All addresses of functions begin so. */
@@ -86,7 +112,12 @@ export class ServerApp {
         site,
       );
     }
-    if (!/^application\/json *(;|$)/i.test(headers.get("content-type") ?? "")) {
+    // (A browser that sends a form by itself: no script, so no JSON, and nothing of ours in its headers.)
+    const form = handled.route.form && sentAsForm(headers);
+    if (form && site !== null) {
+      return refused(new ServerFnError(403, "This site may not send a form here."), site);
+    }
+    if (!form && !/^application\/json *(;|$)/i.test(headers.get("content-type") ?? "")) {
       return refused(new ServerFnError(415, "What is sent here is JSON."), site);
     }
     if (longer(headers, handled.largest)) {
@@ -100,8 +131,18 @@ export class ServerApp {
       gone: AbortSignal.any([request.signal, stop.signal]),
     };
     const response = { status: 200, headers: plain(site) };
+    // (Behind a lock: the function that reads it may run on another thread than the one that answers.)
+    const kept = shared(new Mutex<Kept>(new Kept()));
+    const whole = (): Promise<string> => textOf(request, handled.largest, asker.gone);
+    const fields = async (): Promise<string> => {
+      const body = await whole();
+      kept.with((now) => {
+        now.body = body;
+      });
+      return handled.fields(body);
+    };
     const ended = await HERE.run(
-      new Place(this, asker),
+      new Place(this, asker, null),
       () => runCall(
         this.options,
         {
@@ -110,17 +151,38 @@ export class ServerApp {
           from: callerOf(headers, options?.from ?? "", this.options.proxies ?? 0),
           version,
           response,
-          sent: () => textOf(request, handled.largest, asker.gone),
-          shaped: true,
+          sent: form ? fields : whole,
+          shaped: !form,
         },
         stop,
         () => last.end(),
       ),
     );
+    if (form) {
+      const back = cameFrom(headers, this.options.known ?? origin);
+      const { error } = ended;
+      if (error === null) {
+        return onwards(this.options, handled, ended, response.headers, back);
+      }
+      const fault = faultOf(handled, error, kept.with((now): string | null => now.body));
+      const page = options?.page ?? null;
+      return await again(this.options, handled, request, error, back, page, (write, asked) => {
+        const written: Asker = { request: asked, last: new Last(null), gone: asker.gone };
+        return HERE.run(new Place(this, written, new Wrong(fault)), () => write(asked)).finally(
+          () => written.last.end(),
+        );
+      });
+    }
     // (Headers that the function had set before its error tell of something that didn't happen.)
-    return ended.error !== null
-      ? refused(ended.error, site)
-      : new Response(BARE.includes(ended.status) ? null : withKeys(ended), {
+    if (ended.error !== null) {
+      return refused(ended.error, site);
+    }
+    // (A form that a script sent: where it leads goes with the answer, and the page's half goes there.)
+    const led: Led =
+      handled.route.form ? ledTo(this.options, handled, ended) : { to: null, error: null };
+    return led.error !== null
+      ? refused(led.error, site)
+      : new Response(BARE.includes(ended.status) ? null : withKeys(ended, led.to), {
         status: ended.status,
         headers: response.headers,
       });
@@ -130,7 +192,9 @@ export class ServerApp {
    * They run right here, without a network, and one that the list doesn't have is an error that names it: `app.within(out, () => pageResponse(App, out, shell))`.
    */
   within<T>(asker: Asker, run: () => Promise<T>): Promise<T> {
-    return HERE.run(new Place(this, asker), run);
+    // (The page of a form that had something wrong in it is written inside of that form's answer, and stays so.)
+    const outer = HERE.getStore();
+    return HERE.run(new Place(this, asker, outer instanceof Place ? outer.wrong : null), run);
   }
   /** In the log and once: whoever runs the server has to know it, and nobody outside. */
   private misnamed(headers: Headers, ours: string): void {
@@ -157,11 +221,26 @@ export class ServerApp {
 class Place extends Here {
   readonly #app: ServerApp;
   readonly #asker: Asker;
+  /** What was wrong with a form, while its page is written again. */
+  readonly wrong: Wrong | null;
 
-  constructor(app: ServerApp, asker: Asker) {
+  constructor(app: ServerApp, asker: Asker, wrong: Wrong | null) {
     super();
     this.#app = app;
     this.#asker = asker;
+    this.wrong = wrong;
+  }
+  override fault(name: string): FormFault | null {
+    const { wrong } = this;
+    if (wrong === null || wrong.fault.name !== name) {
+      return null;
+    }
+    if (!wrong.told) {
+      // For the page's script, which takes the page over and has to begin with the same. (Once: a page may show a form in two places.)
+      wrong.told = true;
+      this.#asker.last.carry(`${CARRIED}${name}`, carriedOf(wrong.fault));
+    }
+    return wrong.fault;
   }
   async call(name: string, sent: string, signal: AbortSignal | null): Promise<string> {
     const handled = this.#app.find(name);
@@ -238,17 +317,20 @@ function withoutCookies(request: Request): Request {
   return new Request(request.url, { method: request.method, headers });
 }
 
-/** The keys of what is another now stand beside the answer, as "k". */
-function withKeys({ text, anew }: Ended): string {
-  return anew.length === 0
-    ? text
-    : `${text.slice(0, -1)}${text === "{}" ? "" : ","}"k":${JSON.stringify(anew)}}`;
+/**
+ * The keys of what is another now stand beside the answer, as "k": each as the text that `refreshLoads` takes, a list as its JSON, so that no caller has to make
+ * it. One that is null names nothing.
+ */
+function withKeys({ text, anew }: Ended, next: string | null): string {
+  const keys = anew
+    .map((key) => (key === null ? "" : typeof key === "string" ? key : JSON.stringify(key)))
+    .filter((key) => key !== "");
+  const keyed = keys.length === 0 ? text : beside(text, "k", JSON.stringify(keys));
+  // Where a form's function leads, as "n".
+  return next === null ? keyed : beside(keyed, "n", JSON.stringify(next));
 }
 
-/** What was wrong with a form that a page has to show anew; the page's `useForm` finds it. */
-export type FormFault = {
-  name: string;
-  issues: Issue[];
-  error: string | null;
-  fields: Map<string, string>;
-};
+/** The answer's text with one more name beside its value. */
+function beside(text: string, name: string, json: string): string {
+  return `${text.slice(0, -1)}${text === "{}" ? "" : ","}"${name}":${json}}`;
+}

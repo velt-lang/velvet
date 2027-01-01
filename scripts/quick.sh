@@ -49,6 +49,12 @@ written() { SERVER=$1 MODES=written node common/page/run.mjs "$work/apps.js" ${A
 types() { tools && common/types/check.sh; }
 rpc_types() { tools && common/types/rpc/check.sh; }
 rpc_page() { tools && node --test --test-reporter=dot packages/rpc/tests/page.test.mjs; }
+# The common apps' functions behind Velt's own web server, asked by hand. That server is one of Velt's packages, which scripts/framework-toolchain.sh fetches.
+rpc_behind() {
+  [ -n "${VELT_PACKAGES:-}" ] || { echo "     left out: Velt's own packages aren't on this machine (scripts/framework-toolchain.sh fetches them)"; return 0; }
+  program listen server/listen.velt server && LISTEN=$work/listen.program node --test --test-reporter=dot common/run/listen.test.mjs
+}
+use_page() { tools && node --test --test-reporter=dot packages/use/tests/page.test.mjs; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 if [ "$1" = tools ]; then tools; exit; fi
 for p in "$@"; do
@@ -73,8 +79,11 @@ for p in "$@"; do
       # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
       step "native: the program of the common apps" program native native/main.velt native &&
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
+    app) step "app: files an app writes, right and wrong" packages/app/tests/files/check.sh ;;
+    use) step "use: a page's form" use_page ;;
     rpc)
       step "rpc: a page's calls" rpc_page
+      step "rpc: the apps' functions behind Velt's own server" rpc_behind
       step "rpc: the types' promises" rpc_types ;;
     router)
       step "router: the page's half" routes
@@ -87,5 +96,10 @@ for p in "$@"; do
       step "core: the types' promises" types ;;
   esac
 done
+# (All packages at once: it takes two seconds, and a place that went has to leave the list in the same change.)
+step "no new any" scripts/any.pl
+# (The check above takes the list as it is: a number raised by hand is seen only against what the list was. $ANY_SINCE: another commit.)
+since=${ANY_SINCE:-origin/framework/next}
+! git rev-parse -q --verify "$since^{commit}" > /dev/null 2>&1 || step "the list of any allows no more than at $since" scripts/any.pl --since "$since"
 echo "$([ $bad = 0 ] && echo green || echo RED): $* in $((SECONDS-begun))s"
 exit $bad
