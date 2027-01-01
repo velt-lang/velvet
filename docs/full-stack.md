@@ -411,8 +411,9 @@ exports `KEPT` now:
 BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct-horse-battery" velt run src/server.velt
 ```
 
-Signing in takes a second or some: that is the work that makes a stolen list of passwords hard to use, and `velt run` doesn't optimise it. Try it in
-Chromium or Firefox: the cookie is `Secure`, and Safari keeps none of those from an address without HTTPS, not even from this machine.
+Signing in takes a second or some: that is the work that makes a stolen list of passwords hard to use, and `velt run` doesn't optimise it. It was
+tried in Chromium. The cookie is `Secure`, and here there is no HTTPS: a browser that keeps no such cookie then, as Safari is said to, doesn't get
+past this step on your own machine.
 
 In a test somebody is signed in without a cookie: `new TestAsker(bookAnswers).as(users, { name: "ann" })`.
 
