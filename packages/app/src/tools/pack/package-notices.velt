@@ -1,36 +1,34 @@
-// app (internal): the notices that go along with a packed app, as the packages it reaches name them in their `src/app.needs.velt`:
-// `notices`, a title and a file of the package each. What is reached goes along; a package has no way to say "only sometimes". A
-// notice that can't be had stops the packing: an app must not go out without one. Nothing is opened here: the caller hands in how
-// a file is read.
+// app (internal): the notices that go along with a packed app, from the packages it reaches. A package names them in its
+// `src/app.needs.velt`: `notices`, a title and a file each. Of one that names none the licences beside its `package.velt` go along by
+// themselves, and it is said. What is reached goes along; a package has no way to say "only sometimes". A notice that is named and
+// can't be had stops the packing. Nothing is opened here: the caller hands in how a file is read.
 
 import { utf8Decode } from "velt/encoding";
-import { FoundLibrary } from "../../command";
-import { Disk } from "../../project";
+import { Data } from "../../data";
+import { Disk, Gathered, Lying } from "../../project";
 import { read } from "../../read";
+import { Tree } from "./assets";
+import { isLicence } from "./licence-files";
 import { Notice, Notices } from "./notices";
 
 /** The package that brings the packer, and with it Velvet's own licences and Velt's: they stand first, and never fail. */
 const OWN = "velvet/app";
 
-/** The package's name, out of the way it is reached. */
-const nameOf = (library: FoundLibrary): string => library.led.split(" -> ").at(-1) ?? library.led;
+const nameOf = (one: Lying): string => one.led.split(" -> ").at(-1) ?? one.led;
 
-/** The text of the file `path`, which must really lie in `folder`; or what is wrong with it, as the end of a sentence. */
-function textIn(
-  folder: string,
-  path: string,
-  disk: Disk,
-  bytes: (path: string) => u8[] | null,
-  into: Notice,
-): string {
-  const real = disk.real(`${folder}/${path}`);
+/** How the files are looked at. */
+export type Looking = { disk: Disk; tree: Tree; bytes: (path: string) => u8[] | null };
+
+/** The text of the file `path`, which must really lie in `folder`, into `into`; or what is wrong with it, as a sentence's end. */
+function textIn(folder: string, path: string, looking: Looking, into: Notice): string {
+  const real = looking.disk.real(`${folder}/${path}`);
   if (real === null) {
     return "is missing";
   }
   if (!real.startsWith(`${folder}/`)) {
     return "leads out of the package: nothing is read there";
   }
-  const all = bytes(real);
+  const all = looking.bytes(real);
   if (all === null) {
     return "can't be read";
   }
@@ -42,39 +40,120 @@ function textIn(
   return into.text.trim() === "" ? "is empty" : "";
 }
 
+/** A title of one line: with a line's end in it a package could write headings of its own between the others. */
+function isLine(title: string): bool {
+  let plain = title.trim() !== "";
+  for (let i: i64 = 0; i < (title.length as i64); i += 1) {
+    const unit = title.charCodeAt(i as f64);
+    plain =
+      plain && unit >= 32 && unit !== 127 && unit !== 0x85 && unit !== 0x2028 && unit !== 0x2029;
+  }
+  return plain;
+}
+
+/** The notices that `one` names into `into`; or why one can't be had, with the line that names it. */
+function named(one: Lying, notices: Data, looking: Looking, into: Notices): string {
+  for (const line of notices.items) {
+    const file = line.at("file")?.text ?? "";
+    const notice: Notice = { title: line.at("title")?.text ?? "", text: "" };
+    const at = `${one.led}/src/app.needs.velt:${line.line}`;
+    if (!isLine(notice.title)) {
+      return `${at}\nThe title of the notice ${file} is not one line of text.`;
+    }
+    const why = textIn(one.folder, file, looking, notice);
+    if (why !== "") {
+      return `${at}\nThe notice ${file} ${why}.`;
+    }
+    into.all.push(notice);
+  }
+  return "";
+}
+
+/** The names of the licences in `folder`, in their order. */
+function licencesIn(folder: string, looking: Looking): string[] {
+  return (looking.tree.names(folder) ?? [])
+    .filter((name) => isLicence(name) && looking.tree.plain(`${folder}/${name}`))
+    .toSorted();
+}
+
 /**
- * The notices of `libraries`, whose files were checked already, in the order of the packages' names after Velvet's own. `folders`:
- * where each lies, by how it is reached.
+ * The licences beside the `package.velt` of `one`, which names no notices, into `into`. A member of a workspace without any has the
+ * workspace's, as it is published with those. Gives whether the package has one. A text that goes along already isn't said twice.
  */
-export function packageNotices(
-  libraries: readonly FoundLibrary[],
-  folders: Map<string, string>,
-  disk: Disk,
-  bytes: (path: string) => u8[] | null,
-): Notices {
-  const found = new Notices();
-  const own = libraries.filter((one) => nameOf(one) === OWN);
-  const others = libraries
+function unnamed(one: Lying, workspace: string, looking: Looking, into: Notices): bool {
+  const own = licencesIn(one.folder, looking);
+  const folder = own.length === 0 && one.member ? workspace : one.folder;
+  const files = own.length === 0 && one.member ? licencesIn(workspace, looking) : own;
+  const taken: string[] = [];
+  for (const file of files) {
+    const notice: Notice = { title: `${nameOf(one)}, ${file}`, text: "" };
+    const why = textIn(folder, file, looking, notice);
+    if (why !== "") {
+      into.notes.push(`${one.led}: its licence ${file} ${why}, and does not go along`);
+    } else if (!into.all.some((other) => other.text.includes(notice.text.trim()))) {
+      into.all.push(notice);
+      taken.push(file);
+    }
+  }
+  if (taken.length > 0) {
+    into.notes.push(`${one.led} names no notices: ${taken.join(", ")} goes along`);
+  }
+  // (A member of the app's own workspace is the app's own code: nobody is asked for its licence.)
+  return files.length > 0 || one.member;
+}
+
+/** The notices of the packages in `found`, whose files were checked already: Velvet's own first, then by the packages' names. */
+export function packageNotices(found: Gathered, looking: Looking): Notices {
+  const all = new Notices();
+  const stopped = (why: string): Notices => {
+    all.all.splice(0);
+    all.wrong = why;
+    return all;
+  };
+  const own = found.packages.filter((one) => nameOf(one) === OWN);
+  const others = found.packages
     .filter((one) => nameOf(one) !== OWN)
     .toSorted((a, b) => nameOf(a) < nameOf(b) ? -1 : 1);
-  for (const library of [...own, ...others]) {
-    const needs = read(library.needs.text, library.needs.file, "needs").data;
-    for (const one of needs?.at("notices")?.items ?? []) {
-      const file = one.at("file")?.text ?? "";
-      const notice: Notice = { title: one.at("title")?.text ?? "", text: "" };
-      const folder = folders.get(library.led);
-      const why = folder === undefined ? "is missing" : textIn(folder, file, disk, bytes, notice);
-      if (why !== "") {
-        found.wrong = `${library.led}/src/app.needs.velt:${one.line}\nThe notice ${file} ${why}.`;
-        found.all.splice(0);
-        return found;
-      }
-      found.all.push(notice);
+  const bare: string[] = [];
+  const silent: Lying[] = [];
+  for (const one of [...own, ...others]) {
+    const needs = found.libraries.find((library) => library.led === one.led)?.needs;
+    const notices =
+      needs === undefined
+        ? null
+        : read(needs.text, needs.file, "needs").data?.at("notices") ?? null;
+    if (notices === null) {
+      silent.push(one);
+      continue;
+    }
+    const why = named(one, notices, looking, all);
+    if (why !== "") {
+      return stopped(why);
+    }
+    if (nameOf(one) === OWN && all.all.length === 0) {
+      return stopped(
+        `${OWN} brings no notices, and Velvet's licences have to go along. Install it anew.`,
+      );
     }
   }
   if (own.length === 0) {
-    found.wrong = `The app reaches no ${OWN}, which brings Velvet's licences. Add it to devDependencies in package.velt.`;
-    found.all.splice(0);
+    return stopped(
+      `The app reaches no ${OWN}, which brings Velvet's licences. Add it to devDependencies in package.velt.`,
+    );
   }
-  return found;
+  if (silent.some((one) => nameOf(one) === OWN)) {
+    return stopped(
+      `${OWN} brings no notices, and Velvet's licences have to go along. Install it anew.`,
+    );
+  }
+  // (After those that are named, so that a text that is in one of them isn't said again.)
+  for (const one of silent) {
+    if (!unnamed(one, found.lock, looking, all)) {
+      bare.push(nameOf(one));
+    }
+  }
+  if (bare.length > 0) {
+    all.notes.push(`no licence was found of: ${bare.join(", ")}`);
+  }
+  return all;
 }
