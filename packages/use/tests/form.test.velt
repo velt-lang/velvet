@@ -1,0 +1,327 @@
+// velvet/use: the state of a form: its fields, its rules, and sending it once.
+
+import { describe, expect, it } from "velt/test";
+import { Last } from "velvet/core";
+import type { Injectable } from "velvet/core";
+import { computedOf, signalOf } from "velvet/core/target";
+import { Form, useForm } from "../src/lib";
+import type { FormContext, Issue, Over, Rules } from "../src/lib";
+
+type NewBook = { title: string; year: number; lent: boolean; tags: string[] };
+
+const FIRST: NewBook = { title: "", year: 2027, lent: false, tags: ["new"] };
+
+const rules: Rules<NewBook> = (book, issues) => {
+  if (book.title.trim() === "") {
+    issues.wrong("title", "A book has a title.");
+  }
+  if (book.year > 2100) {
+    issues.wrong("year", "That is a while from now.");
+  }
+  if (book.lent && book.tags.length === 0) {
+    issues.whole("A book that is lent has a tag.");
+  }
+};
+
+/** Who takes the form, and when it answers. */
+class Taker {
+  calls: i64 = 0;
+  last: NewBook | null = null;
+  open: () => void = () => {};
+  fails: Error | null = null;
+
+  take(book: NewBook): Promise<string> {
+    this.calls += 1;
+    this.last = book;
+    const { fails } = this;
+    return new Promise<string>((done, failed) => {
+      this.open = () => {
+        if (fails === null) {
+          done(`kept ${book.title}`);
+        } else {
+          failed(fails);
+        }
+      };
+    });
+  }
+}
+
+/** One that follows changes, as a page's or a window's. */
+function following(): [Last, FormContext] {
+  const last = new Last((it) => it);
+  return [
+    last,
+    { signal: signalOf(last), inject: <V>(what: Injectable<V>): V => last.inject(what) },
+  ];
+}
+
+function made(taker: Taker, over: Over | null = null): [Last, Form<NewBook, string>] {
+  const [last, context] = following();
+  const options = {
+    first: FIRST,
+    rules,
+    send: (book: NewBook): Promise<string> => taker.take(book),
+  };
+  return [
+    last,
+    over === null ? useForm(options, context) : new Form<NewBook, string>(options, context, over),
+  ];
+}
+
+describe("a form's fields", () => {
+  it("have the first values, of their types, and change through their models", () => {
+    const [last, adding] = made(new Taker());
+    const title = adding.field("title");
+    const year = adding.model("year");
+    expect(`${title.name}|${title.model.value}|${year.value + 1}|${adding.values.lent}`).toBe(
+      "title||2028|false",
+    );
+    const shown = computedOf(last)(
+      () => `${adding.values.title} ${adding.model("year").value} ${adding.dirty}`,
+    );
+    expect(shown.value).toBe(" 2027 false");
+    title.model.value = "Emma";
+    year.value = 1815;
+    adding.model("tags").value = ["old", "dear"];
+    expect(shown.value).toBe("Emma 1815 true");
+    expect(adding.values.tags.join()).toBe("old,dear");
+    expect(title.model.peek()).toBe("Emma");
+    // The app's own first values are as they were.
+    expect(`${FIRST.title}|${FIRST.year}|${FIRST.tags.join()}`).toBe("|2027|new");
+    last.end();
+  });
+
+  it("say what a rule finds, and show it once the field was left or sending was tried", () => {
+    const [last, adding] = made(new Taker());
+    expect(adding.issue("title")).toBe("A book has a title.");
+    expect(adding.shown("title")).toBeNull();
+    expect(adding.field("title")["aria-invalid"]).toBe(false);
+    expect(`${adding.valid} ${adding.touched("title")} ${adding.tried}`).toBe("false false false");
+    adding.field("title").onBlur();
+    expect(adding.touched("title")).toBe(true);
+    expect(adding.shown("title")).toBe("A book has a title.");
+    expect(adding.field("title")["aria-invalid"]).toBe(true);
+    // Another field's issue waits for its own turn.
+    adding.model("year").value = 3000;
+    expect(adding.issue("year")).toBe("That is a while from now.");
+    expect(adding.shown("year")).toBeNull();
+    adding.model("title").value = "Emma";
+    adding.model("year").value = 1815;
+    expect(`${adding.issue("title")} ${adding.shown("title")} ${adding.valid}`).toBe(
+      "null null true",
+    );
+    last.end();
+  });
+
+  it("run the rules once for a change, however many fields ask", () => {
+    const [last, context] = following();
+    const counted = { runs: 0 };
+    const adding = useForm(
+      {
+        first: FIRST,
+        rules: (_: NewBook, _issues) => {
+          counted.runs += 1;
+        },
+        send: async (_: NewBook) => "",
+      },
+      context,
+    );
+    const ask = (): string => `${adding.issue("title")}${adding.issue("year")}${adding.valid}`;
+    ask();
+    ask();
+    expect(counted.runs).toBe(1);
+    adding.model("title").value = "a";
+    ask();
+    expect(counted.runs).toBe(2);
+    last.end();
+  });
+});
+
+describe("a field that may be left out, or be nothing", () => {
+  type Loan = { to: string; until?: string; days: number | null; note: string | null };
+
+  it("is changed as any other, each to what its type allows", () => {
+    const [last, context] = following();
+    const lending = useForm(
+      { first: { to: "ann", days: null, note: null } as Loan, send: async (loan: Loan) => loan.to },
+      context,
+    );
+    expect(lending.model("until").value === undefined).toBe(true);
+    lending.model("until").value = "May";
+    lending.model("days").value = 14;
+    lending.model("note").value = "soon";
+    lending.model("to").value = "ben";
+    const { to, until, days, note } = lending.values;
+    expect(`${to} ${until} ${days} ${note}`).toBe("ben May 14 soon");
+    lending.model("until").value = undefined;
+    lending.model("days").value = null;
+    expect(`${lending.values.until === undefined} ${lending.values.days}`).toBe("true null");
+    last.end();
+  });
+});
+
+describe("sending a form", () => {
+  it("sends nothing that the rules find wrong, and shows all that is", async () => {
+    const taker = new Taker();
+    const [last, adding] = made(taker);
+    adding.model("lent").value = true;
+    adding.model("tags").value = [];
+    expect(adding.error).toBeNull();
+    await adding.send();
+    expect(taker.calls).toBe(0);
+    expect(`${adding.tried} ${adding.pending}`).toBe("true false");
+    expect(adding.shown("title")).toBe("A book has a title.");
+    expect(adding.error?.message).toBe("A book that is lent has a tag.");
+    last.end();
+  });
+
+  it(
+    "sends what stands in the fields, once while one is under way, and has the answer",
+    async () => {
+      const taker = new Taker();
+      const [last, adding] = made(taker);
+      const shown = computedOf(last)(() => `${adding.pending} ${adding.result ?? "none"}`);
+      adding.model("title").value = "Emma";
+      let prevented = 0;
+      const first = adding.form.onSubmit({
+        preventDefault: () => {
+          prevented += 1;
+        },
+      });
+      expect(`${prevented} ${shown.value}`).toBe("1 true none");
+      // (The second is through before the first has its answer.)
+      await adding.send();
+      expect(`${taker.calls} ${adding.pending}`).toBe("1 true");
+      taker.open();
+      await first;
+      expect(`${taker.calls} ${shown.value} ${taker.last?.title}`).toBe("1 false kept Emma Emma");
+      expect(adding.error).toBeNull();
+      const again = adding.send();
+      taker.open();
+      await again;
+      expect(taker.calls).toBe(2);
+      last.end();
+    },
+  );
+
+  it("never rejects: what was thrown is the error of the whole", async () => {
+    const taker = new Taker();
+    const [last, adding] = made(taker);
+    adding.model("title").value = "Emma";
+    taker.fails = new Error("No network.");
+    const sent = adding.send();
+    taker.open();
+    await sent;
+    expect(`${adding.error?.message} ${adding.pending} ${adding.result === undefined}`).toBe(
+      "No network. false true",
+    );
+    taker.fails = null;
+    const again = adding.send();
+    taker.open();
+    await again;
+    expect(`${adding.error} ${adding.result}`).toBe("null kept Emma");
+    last.end();
+  });
+
+  it("takes an input where there are no fields, and checks it as well", async () => {
+    const taker = new Taker();
+    const [last, context] = following();
+    const bare = useForm(
+      { rules, send: (book: NewBook): Promise<string> => taker.take(book) },
+      context,
+    );
+    expect(() => bare.field("title")).toThrow("no `first` values");
+    await bare.send({ title: " ", year: 1, lent: false, tags: [] });
+    expect(`${taker.calls} ${bare.issue("title")}`).toBe("0 A book has a title.");
+    const sent = bare.send({ title: "Emma", year: 1, lent: false, tags: [] });
+    taker.open();
+    await sent;
+    expect(`${taker.calls} ${bare.issue("title")} ${bare.result}`).toBe("1 null kept Emma");
+    last.end();
+  });
+
+  it("is as at first after a reset, or has other first values", async () => {
+    const taker = new Taker();
+    const [last, adding] = made(taker);
+    adding.model("title").value = "Emma";
+    adding.field("title").onBlur();
+    const sent = adding.send();
+    taker.open();
+    await sent;
+    adding.reset();
+    expect(
+      `${adding.values.title}|${adding.dirty} ${adding.tried} ${adding.touched("title")} ${adding.result === undefined}`,
+    ).toBe("|false false false true");
+    adding.reset({ title: "Persuasion", year: 1817, lent: true, tags: ["old"] });
+    expect(`${adding.values.title} ${adding.values.year} ${adding.valid}`).toBe(
+      "Persuasion 1817 true",
+    );
+    last.end();
+  });
+});
+
+describe("a form over something of its own", () => {
+  /** An error that holds issues, as a server's function throws one. */
+  class Refused extends Error {
+    readonly issues: Issue[];
+    constructor(issues: Issue[]) {
+      super("refused");
+      this.issues = issues;
+    }
+  }
+  const issuesOf = (error: unknown): Issue[] | null =>
+    (error instanceof Refused ? error.issues : null);
+
+  it(
+    "has the address that a browser sends to, and the issues of whoever took it, until the field is changed",
+    async () => {
+      const taker = new Taker();
+      const [last, adding] = made(taker, {
+        action: "/rpc/books/add",
+        issuesOf,
+        issues: null,
+        error: null,
+      });
+      expect(`${adding.form.action} ${adding.form.method} ${adding.tried}`).toBe(
+        "/rpc/books/add post false",
+      );
+      adding.model("title").value = "Kindred";
+      taker.fails = new Refused([
+        { field: "title", says: "We have this one already." },
+        { field: "", says: "Nothing was kept." },
+      ]);
+      const sent = adding.send();
+      taker.open();
+      await sent;
+      expect(adding.shown("title")).toBe("We have this one already.");
+      expect(adding.error?.message).toBe("Nothing was kept.");
+      // (The rules still find nothing: the server's word is another's.)
+      expect(adding.valid).toBe(true);
+      adding.model("year").value = 1979;
+      expect(adding.issue("title")).toBe("We have this one already.");
+      adding.model("title").value = "Kindred, again";
+      expect(adding.issue("title")).toBeNull();
+      last.end();
+    },
+  );
+
+  it("begins with what was wrong when a browser had sent it by itself", () => {
+    const [last, adding] = made(new Taker(), {
+      action: "/a",
+      issuesOf,
+      issues: [{ field: "year", says: "it should be a number" }],
+      error: "Not now.",
+    });
+    expect(`${adding.tried} ${adding.shown("year")} ${adding.error?.message}`).toBe(
+      "true it should be a number Not now.",
+    );
+    expect(adding.shown("title")).toBe("A book has a title.");
+    last.end();
+  });
+
+  it("has no address without one", () => {
+    const [last, adding] = made(new Taker());
+    expect(adding.form.action === undefined && adding.form.method === undefined).toBe(true);
+    last.end();
+  });
+});

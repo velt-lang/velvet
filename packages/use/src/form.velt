@@ -1,0 +1,294 @@
+// use: `useForm`, the state of a form for every target: what stands in its fields, what is wrong with them, and sending it once. It knows no tag, no page and no
+// server: a tag binds a field with its own `model`, and who sends says how.
+
+import type { Model, SignalOf } from "velvet/core";
+import type { InjectFn, SignalFn } from "velvet/core/target";
+import { Issues } from "./issues";
+import type { Issue, Rules } from "./issues";
+import { changed } from "./values";
+
+/** What `useForm` needs of a setup: `useForm({ … }, { signal, inject })`. */
+export type FormContext = { signal: SignalFn; inject: InjectFn };
+
+/** What a handler for sending is given, of any target. */
+export interface Sent {
+  preventDefault(): void;
+}
+
+/** For the tag `<form>`. `action` and `method` are there when a browser can send it by itself: a form over a server's function. */
+export type FormProps = {
+  action?: string;
+  method?: string;
+  onSubmit: (event: Sent) => Promise<void>;
+};
+
+/** All that a field's tag needs, in one spread: `<input {...adding.field("title")} />`. */
+export type FieldProps<V> = {
+  name: string;
+  model: Model<V>;
+  "aria-invalid": boolean;
+  onBlur: () => void;
+};
+
+export type FormOptions<I, O> = {
+  /** What stands in the fields at first. A form that is a button alone has none. */
+  first?: I;
+  rules?: Rules<I>;
+  send: (values: I) => Promise<O>;
+};
+
+/** For a package that sends a form somewhere of its own, as velvet/rpc does to a server's function. */
+export type Over = {
+  /** Where a browser sends it by itself. */
+  readonly action: string;
+  /** The issues by field that an error of sending holds; null: it is an error of the whole. */
+  readonly issuesOf: (error: unknown) => Issue[] | null;
+  /** What was wrong when a browser had sent it by itself and the page is written again for that: then sending was tried. */
+  readonly issues: (readonly Issue[]) | null;
+  readonly error: string | null;
+};
+
+/** A field as a tag's `model`: reading follows the form's values, writing changes them. */
+class Cell<V> implements Model<V> {
+  readonly #read: (follow: bool) => V;
+  readonly #write: (next: V) => void;
+
+  constructor(read: (follow: bool) => V, write: (next: V) => void) {
+    this.#read = read;
+    this.#write = write;
+  }
+  get value(): V {
+    return this.#read(true);
+  }
+  set value(next: V) {
+    this.#write(next);
+  }
+  peek(): V {
+    return this.#read(false);
+  }
+}
+
+/**
+ *     const adding = useForm({ first: { title: "", year: 2027 }, rules: bookRules, send: (book) => keep(book) }, { signal, inject });
+ *     return () => (
+ *       <form {...adding.form}>
+ *         <input {...adding.field("title")} /> {adding.shown("title")}
+ *         <input type="number" {...adding.field("year")} /> {adding.shown("year")}
+ *         <button disabled={adding.pending}>Add</button> {adding.error?.message}
+ *       </form>
+ *     );
+ */
+export class Form<I, O> {
+  readonly #options: FormOptions<I, O>;
+  readonly #over: Over | null;
+  /** None or one: a form that is a button alone has no values. Never changed in place: a change makes another thing, so the app's first values stay what they are. */
+  #values: I[];
+  /** Counts the changes of the values: who reads a field follows this. */
+  readonly #changes: SignalOf<number>;
+  /** What the rules found at which count, so that they run once for each change and not for each field. */
+  #found: Issue[] = [];
+  #checked: number = -1;
+  /** What whoever took the form said of it: a server's function. Of a field until that field is changed. */
+  readonly #told: SignalOf<Issue[]>;
+  readonly #touched: SignalOf<string[]>;
+  readonly #tried: SignalOf<boolean>;
+  readonly #dirty: SignalOf<boolean>;
+  readonly #error: SignalOf<Error | null>;
+  readonly #pending: SignalOf<boolean>;
+  /** None or one: an answer may be `undefined` itself. (No signal: the type of one for a list of any `O` isn't known here. `#answers` says when it is another.) */
+  #result: O[] = [];
+  readonly #answers: SignalOf<number>;
+
+  /** `over`: for a package that sends the form somewhere of its own; an app says `useForm`. */
+  constructor(options: FormOptions<I, O>, context: FormContext, over: Over | null = null) {
+    const { signal } = context;
+    const { first } = options;
+    this.#options = options;
+    this.#over = over;
+    this.#values = first === undefined ? [] : [first];
+    this.#changes = signal<number>(0);
+    this.#told = signal<Issue[]>(over?.issues === null || over === null ? [] : [...over.issues]);
+    this.#touched = signal<string[]>([]);
+    this.#tried = signal<boolean>(over !== null && (over.issues !== null || over.error !== null));
+    this.#dirty = signal<boolean>(false);
+    this.#error = signal<Error | null>(
+      over === null || over.error === null ? null : new Error(over.error),
+    );
+    this.#pending = signal<boolean>(false);
+    this.#answers = signal<number>(0);
+  }
+  /** What stands in the fields now. Changed through the fields' models alone. */
+  get values(): I {
+    const _ = this.#changes.value;
+    return this.all();
+  }
+  /** For a tag's `model` alone, where a field isn't one tag: `model={adding.model("year")}`. */
+  model<K extends keyof I>(name: K): Model<I[K]> {
+    // (Said where the field is asked for, and not when somebody types into it.)
+    this.all();
+    return new Cell<I[K]>(
+      (follow) => {
+        const _ = follow ? this.#changes.value : 0;
+        return this.all()[name];
+      },
+      (next) => this.write(name, next),
+    );
+  }
+  /** All that the field's tag needs: its name, its model, whether it is wrong, and that it was left. */
+  field<K extends keyof I>(name: K): FieldProps<I[K]> {
+    const text = `${name}`;
+    return {
+      name: text,
+      model: this.model(name),
+      "aria-invalid": this.seen(text) !== null,
+      onBlur: () => this.leave(text),
+    };
+  }
+  /** What is wrong with a field: the rule's word; else what was said when it was sent, until the field is changed. Null: nothing. */
+  issue(name: (keyof I) & string): string | null {
+    return this.said(`${name}`);
+  }
+  /** The issue, but only once the field was left or sending was tried: what stands beside the field. */
+  shown(name: (keyof I) & string): string | null {
+    return this.seen(`${name}`);
+  }
+  /** The field was left once. */
+  touched(name: (keyof I) & string): boolean {
+    return this.#touched.value.includes(`${name}`);
+  }
+  /** The rules find nothing. */
+  get valid(): boolean {
+    return this.rules().length === 0;
+  }
+  /** A field was changed since the first values. */
+  get dirty(): boolean {
+    return this.#dirty.value;
+  }
+  /** Sending was asked for once. */
+  get tried(): boolean {
+    return this.#tried.value;
+  }
+  /** It was sent, and no answer is there yet. */
+  get pending(): boolean {
+    return this.#pending.value;
+  }
+  /** What is wrong with the whole: a rule's word for the whole, what whoever took it threw, and that nobody was there to take it. */
+  get error(): Error | null {
+    const whole = this.#tried.value ? this.rules().find((issue) => issue.field === "") : undefined;
+    return whole === undefined ? this.#error.value : new Error(whole.says);
+  }
+  get result(): O | undefined {
+    return this.#answers.value === 0 || this.#result.length === 0 ? undefined : this.#result[0];
+  }
+  get form(): FormProps {
+    const onSubmit = async (event: Sent): Promise<void> => {
+      event.preventDefault();
+      await this.send();
+    };
+    const over = this.#over;
+    return over === null ? { onSubmit } : { action: over.action, method: "post", onSubmit };
+  }
+  /**
+   * Sends what stands in the fields, or `input` where there are none: a test, a button alone. Never rejects: what goes wrong is in `issue` and `error`. Nothing is
+   * sent that the rules find wrong. While one is under way there is no other: a second press sends nothing and waits for nothing.
+   */
+  send(input?: I): Promise<void> {
+    this.#tried.value = true;
+    if (this.#pending.value) {
+      return Promise.resolve();
+    }
+    const values = input === undefined ? this.all() : input;
+    const issues = new Issues<I>();
+    this.#options.rules?.(values, issues);
+    if (issues.all.length > 0) {
+      // (Of the fields they are seen by themselves; of an `input` only here.)
+      this.#told.value = input === undefined ? [] : issues.all;
+      return Promise.resolve();
+    }
+    this.#pending.value = true;
+    return this.sending(values);
+  }
+  /** As at first, or with other first values. */
+  reset(first?: I): void {
+    const again = first === undefined ? this.#options.first : first;
+    this.#values = again === undefined ? [] : [again];
+    this.#changes.value += 1;
+    this.#told.value = [];
+    this.#touched.value = [];
+    this.#tried.value = false;
+    this.#dirty.value = false;
+    this.#error.value = null;
+    this.#result = [];
+    this.#answers.value += 1;
+  }
+  private all(): I {
+    if (this.#values.length === 0) {
+      throw new Error("this form has no fields: useForm was given no `first` values");
+    }
+    return this.#values[0];
+  }
+  private write<K extends keyof I>(name: K, next: I[K]): void {
+    const values = this.all();
+    if (Object.is(values[name], next)) {
+      return;
+    }
+    const text = `${name}`;
+    this.#values = [changed<I, I[K]>(values, text, next)];
+    this.#changes.value += 1;
+    this.#dirty.value = true;
+    if (this.#told.value.some((issue) => issue.field === text)) {
+      this.#told.value = this.#told.value.filter((issue) => issue.field !== text);
+    }
+  }
+  private leave(name: string): void {
+    if (!this.#touched.value.includes(name)) {
+      this.#touched.value = [...this.#touched.value, name];
+    }
+  }
+  /** What the rules find in the fields as they are now. */
+  private rules(): Issue[] {
+    const at = this.#changes.value;
+    const { rules } = this.#options;
+    if (at !== this.#checked && rules !== undefined && this.#values.length > 0) {
+      const issues = new Issues<I>();
+      rules(this.#values[0], issues);
+      this.#found = issues.all;
+    }
+    this.#checked = at;
+    return this.#found;
+  }
+  private said(name: string): string | null {
+    const found =
+      this.rules().find((issue) => issue.field === name) ??
+      this.#told.value.find((issue) => issue.field === name);
+    return found?.says ?? null;
+  }
+  private seen(name: string): string | null {
+    return this.#tried.value || this.#touched.value.includes(name) ? this.said(name) : null;
+  }
+  /** What stood there before stays until the answer is here: then all of it is the answer's. */
+  private async sending(values: I): Promise<void> {
+    try {
+      const result = await this.#options.send(values);
+      this.#told.value = [];
+      this.#error.value = null;
+      this.#result = [result];
+      this.#answers.value += 1;
+    } catch (e) {
+      const issues = this.#over?.issuesOf(e) ?? null;
+      const whole = issues?.find((issue) => issue.field === "");
+      this.#told.value = issues ?? [];
+      this.#error.value =
+        issues !== null
+          ? (whole === undefined ? null : new Error(whole.says))
+          : e instanceof Error ? e : new Error(`${e}`);
+    } finally {
+      this.#pending.value = false;
+    }
+  }
+}
+
+/** The state of a form, made in a setup. Over a server's function it is `useForm` of velvet/rpc, which gives the same. */
+export function useForm<I, O>(options: FormOptions<I, O>, context: FormContext): Form<I, O> {
+  return new Form<I, O>(options, context);
+}
