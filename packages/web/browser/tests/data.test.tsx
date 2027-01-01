@@ -1,7 +1,8 @@
 // web: loads: their states, who asks, what is given up, and what a server sent.
 
-import { type AsyncState, type Begun, type Child, type Context, hydrate, type Signal } from "velvet/core";
+import { type AsyncState, type Begun, type Child, type Context, hydrate, refreshLoads, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
+import { live } from "../data";
 import { html, Outside, press, same, settled, shown, test } from "./kit";
 
 const states = (of: AsyncState<string>): string => `${of.state} ${of.value ?? "-"} ${of.error?.message ?? "-"}`;
@@ -271,6 +272,49 @@ for (const whole of [false, true]) test(`late content beside a load that is ther
   through();
   press(root);
   same([clicks, root.querySelectorAll("button").length, root.textContent, outside.asked.length], [1, 1, "LT", 0]);
+  delete page.wait;
+  delete page.late;
+});
+
+test("refreshLoads: whole parts of a key cover a load, and nothing is kept of one that went", async (root) => {
+  // (The same cases as packages/core/tests/refresh.test.velt.)
+  const loads: (string | (string | number | boolean | null)[] | null)[] = ["books", ["books"], ["books", 7], ["books", 7, null], ["books", 71], ["books", "7"], "bookshop", ["new", "books"], 'a","b', ['a","b', 1], ["", 1], "", null];
+  let asked: number[] = [];
+  const before = live.size;
+  const end = await shown(component(({ useData }) => {
+    loads.forEach((key, i) => useData(key, async () => { asked.push(i); return ""; }));
+    return () => null;
+  }), root);
+  const covered = (...keys: string[]): number[] => {
+    asked = [];
+    refreshLoads(keys);
+    return asked;
+  };
+  const json = JSON.stringify;
+  same([covered("books"), covered(json(["books"]))], [[0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5]]);
+  same([covered(json(["books", 7])), covered("book"), covered('a","b'), covered(json(["a", "b"]))], [[2, 3], [], [8, 9], []]);
+  same([covered(""), covered(), covered("bookshop", "books", json(["books", 7]))], [[], [], [0, 1, 2, 3, 4, 5, 6]]);
+  same(live.size - before, loads.length);
+  end();
+  same([live.size - before, covered("books")], [0, []]);
+});
+
+test("refreshLoads: what the server still loads is asked for here, and its answer counts no more", async (root) => {
+  const outside = new Outside(), through = writing();
+  page.wait = { a: 1, b: 1 };
+  page.late = () => {};
+  root.innerHTML = "<p>pending -, pending -</p>";
+  hydrate(component(() => () => <Waits keys={["a", "b"]} outside={outside} seen={[]} />), root);
+  refreshLoads(["a"]);
+  same(outside.asked.length, 1);
+  outside.asked[0].answer("new");
+  await settled();
+  page.data.a = "old";
+  page.data.b = "B";
+  page.late("");
+  await settled();
+  same([root.textContent, outside.asked.length, Object.keys(page.data)], ["ready new, ready B", 1, []]);
+  through();
   delete page.wait;
   delete page.late;
 });
