@@ -39,7 +39,7 @@ export const Right = component(({ signal }) => {
       <div href="/" />
       {/* @ts-expect-error: "true" or "false": the bare name means nothing for it */}
       <div draggable />
-      {/* @ts-expect-error: the name is HTML's */}
+      {/* @ts-expect-error: the name is HTML's, and the error names it: Did you mean 'tabindex'? */}
       <div tabIndex={0} />
       {/* @ts-expect-error: a width in a tag is a number of pixels */}
       <img width="100%" />
