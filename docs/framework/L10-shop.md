@@ -51,7 +51,6 @@ framework lets an app's author get wrong without a word: the shop did, and a rea
 | A function given by its name is refused where a property has the name of some method of the program: `check: orderRules` must be `check: (input, issues) => orderRules(input, issues)`, and the error names a line of `velvet/rpc`, not the shop's | Velt (#8408) | `check: orderRules` |
 | A handler of `handleForm` can't ask for a store that a page is given (`out.provide(catalogue, …)`): it has a request of its own. The order's handler makes the shelf itself | L16 | one place that says what a request has, for pages and for functions: `createServerApp({ provide: (request) => … })` |
 | Where does a server keep what outlasts a request (the orders)? A store is a request's, and a constant of the module holds every request up. The shop names an order and keeps nothing | the framework as a whole | `defineInjectable.app(…)`, or a word in `docs/start.md` on the database's place |
-| **Unseen.** A form's field that a rule calls wrong is shown so only `shown(name)` is asked: a form with a rule and no `shown` beside the field comes back with 422 and nothing to read. Nothing says that a field has no place for its issue | L17 | a development build that names the fields with rules and no `shown` |
 | `found.match({ ready })` without `pending` shows nothing while it waits, and that is right on a server; on a page the list flickers away at each key of a search | L1, L4 | to be tried in step 2: the data of the key before, shown until the next is there |
 
 ## What to do
