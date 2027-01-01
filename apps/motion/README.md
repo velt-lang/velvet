@@ -2,18 +2,28 @@
 
 A demo that moves much while a finger drags, and says itself how evenly its pictures come. The plan: `docs/epics/E24-motion-demo.md`.
 
-What stands so far is the first screen: **the wall**, ten thousand cards in as many columns as the width takes (two upright on a
-phone, six at most), each made of its number alone, and **the strip of figures** in the lower right corner: pictures a second, the longest
-of the last ten seconds, and how many of those came late.
+What stands so far: **the wall**, ten thousand cards in as many columns as the width takes (two upright on a phone, six at most), each
+made of its number alone, its picture drawn on another thread as it comes into view; **small things** that rise over it; a switch for
+**heavy work beside it**; **the strip of figures** in the lower right corner (pictures a second, the longest gap of the last ten
+seconds, how many came late); and **a run that plays itself**. Still to come, on the one class that follows a finger
+(`velvet/native`, E42): a card that grows into a page, and the sheet from below.
 
 ```sh
 velt run src/main.velt                 # the window
+velt run src/main.velt -- --run        # the same, playing its run by itself; its line of figures is written at the end
 velt run tools/picture.velt wall       # wall-upright.png and wall-wide.png, drawn without a window
 velt test                              # tests/window.test.velt opens a window that nobody sees: it needs a display
 ```
 
 - `src/cards.velt`: a card's colours, light, title and lines from its number. No file is behind a picture.
 - `src/card.velt`, `src/wall.velt`: the card and the wall. Only the rows near those seen exist.
+- `src/landscape.velt`, `src/painted.velt`: a card's picture, a sky, a light and three ridges, drawn pixel by pixel on one of two
+  other threads; 240 are kept. What draws reads nothing of a module but functions, so the window never waits for it.
+- `src/busy.velt`: heavy work beside it. One half adds up three million numbers on another thread, again and again; the other gives
+  500 cards a new number for each picture, on the app's own thread, of which only the cards that show render.
+- `src/played.velt`, `src/measure.velt`, `src/result.velt`: the run that plays itself, about half a minute: the same fingers at the
+  same moments (the wall thrown, caught, thrown back, then with 2000 small things and with each half of the switch), each part
+  measured from its beginning to its end, written as one line and shown on a sheet of glass.
 - `src/motes.velt`, `src/controls.velt`: the small things that rise over the wall, 0, 200 or 2000 of them, each by a spring of its own:
   none costs a render or a layout, and none takes a press.
 - `src/figures.velt`, `src/strip.velt`: the measure. It listens to the window's pictures (`meter`) and writes four times a second, so
