@@ -78,6 +78,12 @@
     timer = [NSTimer timerWithTimeInterval:n.due target:self selector:@selector(turn:) userInfo:nil repeats:NO];
     [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
   }
+  // No app of iOS ends itself: one whose program is over stays as it stands, and the log says so, once.
+  static BOOL over;
+  if (n.wants & VUI_WANTS_END && !over) {
+    over = YES;
+    vui_host_fault("velvet: the app's program is over, without an error; the app stays open, as none of iOS ends itself");
+  }
   link.paused = !(n.wants & VUI_WANTS_PICTURE && how != VUI_HOST_BEHIND && drawable);
   if (n.wants & VUI_WANTS_TEXT) [_text told];
   // (The system calls back while the focus changes: that is why the app only wants it, and it is done here, after its turn.)

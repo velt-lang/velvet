@@ -218,6 +218,10 @@ void vui_end(void);
 typedef void (*vui_turn)(void *context);
 void vui_run(vui_turn turn, void *context);
 void vui_stop(void);
+// The app's own code failed, and its loop is about to be stopped for it: `message` is the error, with nothing in it that a user typed.
+// Where the loop is the system's and never comes back to the program, as on a phone, nobody would hear of the error after: there the
+// line goes to the system's log and the process ends as one that failed. Elsewhere this does nothing, and the program says it itself.
+void vui_failed(const char *message);
 // Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape). Before the first `vui_begin` it does
 // nothing; `vui_run` begins with a turn anyway.
 void vui_wake(void *context);

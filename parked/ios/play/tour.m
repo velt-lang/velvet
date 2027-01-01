@@ -6,6 +6,31 @@
 #include "../../../packages/platform/native/vui.h"
 #include "play.h"
 
+#include <setjmp.h>
+#include <signal.h>
+#include <unistd.h>
+
+// An error of the app's own, as the program tells it (`vui_failed`): the line that goes to the log, and whether the process was ended for
+// it. The tour has to live on, so it takes the end back, which no app does.
+static sigjmp_buf lived;
+static void ended(int signal) { siglongjmp(lived, signal); }
+static BOOL fails_as_told(void) {
+  int said[2], kept = dup(STDERR_FILENO);
+  if (pipe(said)) return NO;
+  dup2(said[1], STDERR_FILENO);
+  void (*before)(int) = signal(SIGABRT, ended);
+  int end = sigsetjmp(lived, 1);
+  if (!end) vui_failed("Error: the tour's own");
+  signal(SIGABRT, before);
+  fflush(stderr);
+  dup2(kept, STDERR_FILENO);
+  close(kept), close(said[1]);
+  char line[200] = "";
+  ssize_t n = read(said[0], line, sizeof line - 1);
+  close(said[0]);
+  return end == SIGABRT && n > 0 && !strncmp(line, "velvet: the app failed: Error: the tour's own\n", 46);
+}
+
 // A finger that the program itself puts down.
 @interface PlayedTouch : UITouch {
  @public
@@ -149,6 +174,8 @@ static const step *steps(size_t *count) {
   // (From outside the system first asks the user whether it may. An app's own link it opens at once.)
   STEP("a link", [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"velvetplay://page?id=1"] options:@{} completionHandler:nil], play.linked == 1);
   STEP("SHOT link", , pictured());
+  static BOOL fell;
+  STEP("an error of the app's own is a line in the log and the process's end", fell = fails_as_told(), fell);
 #undef STEP
   *count = n;
   return all;

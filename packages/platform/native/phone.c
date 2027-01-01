@@ -45,6 +45,12 @@ static void tell(vui_event e) {
   vui_wake(NULL);
 }
 
+static void (*fails_by)(const char *message);
+void vui_fails_by(void (*tell_it)(const char *message)) { fails_by = tell_it; }
+void vui_failed(const char *message) {
+  if (fails_by) fails_by(message ? message : "");
+}
+
 int vui_is_paused(const vui_window *w) {
   const phone *p = known(w);
   return p && p->paused;

@@ -17,6 +17,9 @@ void vui_told_links(vui_window *w);
 // (`vui_is_variant_name`) is none, and `vui_app_variant_wrong` says so.
 void vui_told_variant(const char *name);
 
+// Who is told when the app's own code failed (`vui_failed`): the host of a phone, once as it begins. None: nobody, as on a desktop.
+void vui_fails_by(void (*tell)(const char *message));
+
 int vui_is_paused(const vui_window *w);
 // Whether `w` takes "back", and the field that is typed into: a VUI_KIND_…, `flags` its VUI_FIELD_…
 int32_t vui_takes_back(const vui_window *w);

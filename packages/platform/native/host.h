@@ -135,6 +135,9 @@ vui_next vui_host_wishes(void);
 // The system's own, not ours: writes a line into its log, as a phone has no terminal. On any thread, also right before the process ends by a
 // fault. Nothing that a user typed, nor a link, is ever in it.
 void vui_host_fault(const char *line);
+// The system's own too: ends the process at once, as one that failed, so that the system knows it for a crash and says so in its
+// own way. After a fault of the app's that `vui_host_fault` wrote down; on any thread. It doesn't come back.
+void vui_host_failed(void);
 
 // What `vui_window_surface` gives on a phone: one that stays while the surfaces come and go. Its `surface` is the one there is, NULL:
 // none; `number` is another with each. packages/gpu, which draws on it, has this struct too, sets `going` and `of`, and makes its own

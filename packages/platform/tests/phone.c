@@ -17,6 +17,9 @@ int vui_has_input(const vui_window *w) { return w != NULL; }
 static int looks;
 void vui_os_paused(vui_window *w) { (void)w, looks++; }
 
+static char fell[64];
+static void falls(const char *message) { snprintf(fell, sizeof fell, "%s", message); }
+
 static int failed;
 #define IS(what) if (!(what)) failed = printf("FAILED line %d: %s\n", __LINE__, #what)
 
@@ -73,6 +76,17 @@ int main(void) {
   IS(!*vui_app_variant() && vui_app_variant_wrong());
   vui_told_variant("store");
   IS(!*vui_app_variant() && vui_app_variant_wrong());
+
+  // An app's own error: to nobody where nobody asked for it, as on a desktop; else to the one who did, and never a NULL.
+  vui_failed("nobody hears");
+  vui_fails_by(falls);
+  vui_failed("Error: it fell");
+  IS(!strcmp(fell, "Error: it fell"));
+  vui_failed(NULL);
+  IS(!*fell);
+  vui_fails_by(NULL);
+  vui_failed("nobody again");
+  IS(!*fell);
 
   rewind(log);
   char line[256];

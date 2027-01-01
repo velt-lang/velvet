@@ -22,6 +22,7 @@ void vui_host_fault(const char *line) {
   fprintf(stderr, "%s\n", line);
   os_log_error(OS_LOG_DEFAULT, "%{public}s", line);
 }
+void vui_host_failed(void) { abort(); }
 double vui_now(void) { return CACurrentMediaTime(); }
 static void wake(void *info) {
   (void)info;
