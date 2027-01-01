@@ -6,19 +6,15 @@ script in the app. A release has no driver, even dormant. This sits beside [the 
 
 ## One conversation
 
-`drive` below is a working name for a command line client. It talks to an app the developer has
-already started under `velt dev` or a development launcher with inspection enabled.
-It never searches for a project, runs a manifest or starts a compiler. Launching in a folder
-is a separate choice requiring the user's permission.
+`drive` is a working name for a client that starts the development program the user chooses.
+It gives that child two private pipes and closes spare ends. No discovery, socket or port.
+No project search or automatic build. Running a program or invoking `velt` in a folder needs
+the user's permission.
 
-Here is a complete example. A line with `>` is input, every other line is the exact reply.
-The first command lists only this login's opted-in sessions. The second keeps one connection
-to the named session and view. There is no implicit choice of the foremost window.
+Drive the child's first view. Lines with `>` are input, the rest are the exact replies.
 
 ```text
-> drive list
-notes-7 window 1 "Notes"
-> drive notes-7 1
+> drive start ./notes
 ready 1 window live
 > tree
 tree 1 320x240 scale=2
@@ -61,9 +57,7 @@ difference 7 7
 closed
 ```
 
-The example app enables Save on input, focuses it on press and announces completion on a later
-turn. Tab goes to the scrollable region. The status goes away after a while. Revision numbers
-belong to this example. Tests assert what is shown, never how many turns it took.
+Save announces completion on a later turn. Tests assert what is shown, never the revision count.
 
 ## What the words promise
 
@@ -100,9 +94,8 @@ belong to this example. Tests assert what is shown, never how many turns it took
 * `picture` takes the app's own last complete frame with its matching tree revision. If another
   frame intervenes, obtain the pair again within the deadline. Animations can change pixels
   without changing that revision. Pair by frame identity, even when revisions match.
-  Return PNG bytes to the client. Only the client writes a new
-  file in its chosen output folder. Reject traversal, links and overwrites. Never capture the desktop.
-* `end` detaches. Only a test that owns a new off-screen instance ends that instance. A disconnect
+  Only the client writes the PNG. Reject traversal, links and overwrites. Never capture the desktop.
+* `end` closes the child this client started. In attach mode it only detaches. A disconnect
   cancels waits, releases held input and drops the baseline. Limit request size, output and outstanding
   work. Report `error too-large` if a complete tree won't fit.
 
@@ -123,15 +116,13 @@ end
 
 Wrap a recording in `start` and `end`. Save actions, waits and clock advances. Omit picture paths
 and inspection. Turn a handle into a unique selector at the time of use or refuse to record it.
-Recording text requires explicit consent. Otherwise stop at `type` and flag the recording as incomplete.
+Recording ordinary text requires consent. Otherwise stop at `type` and flag the recording as incomplete.
 Treat a failed wait as a failed assertion with the line number and last safe difference.
-A server can provide initial markup. Replay input after page takeover.
-Fixture-only answers to fake requests remain in the common test harness.
+Replay after takeover. Answers to fake requests stay in the common test harness.
 
 ## Without a display
 
-A test host can substitute an off-screen stage for the first window at launch. For example, with
-a 320 by 240 view, two pixels per point and virtual time starting at zero:
+Replace the first window with an off-screen stage at launch. Here it starts at virtual time zero.
 
 ```text
 > clock
@@ -148,13 +139,29 @@ sleep. In virtual mode a wait pumps the same clock to the condition or its deadl
 number of turns and keep a real watchdog for a stuck app. External I/O and the OS clock remain
 real. Stub them in deterministic tests. A live window rejects `advance` with `error live-clock`.
 
-## Who can connect
+## A login can be tested
 
-The developer opts in for one launch. The launcher owns the connection to each app, ideally an
-inherited pair of pipes. Give the run a fresh random ID and each view a number. Advertise only
-those IDs, target and a safe app name in a private per-login directory. No window titles from
-documents. List only entries whose owner and live handshake match. A PID or ID alone gives no
-authority. Remove the entry on exit. Never reattach by name after a crash.
+* `type textbox "Password" secret` takes the value once from the caller on a private input,
+  outside the command stream. Recheck that the field is still protected before writing. Reply
+  `ok N` as for any edit. Record exactly `type textbox "Password" secret`. Replay asks the caller
+  anew. Reject a literal for a secret field or a missing value with `error secret`. No echo,
+  command history, argument, trace or error carries the value. Never read the field back.
+* Before serialising, comparing or logging, collapse the protected subtree to one row such as
+  `@6 textbox "Password" secret [16,64,200,32]`. Strip derived labels elsewhere too. The screen
+  reader can receive one bullet per character. Here even length, selection and edits disappear.
+* In the app, before a picture leaves it, paint an opaque rectangle over each secret field's
+  whole box for that frame. Transform to pixels and round outwards. For privacy refuse a picture
+  only if a box cannot be established for that frame or a revealed field lost its secret mark.
+  Keep redacting the node after reveal and drop cached views on a protection change.
+  Try two lengths, scroll, reveal and replay. Check
+  identical masked pixels, no edit in `difference` and no values in any reply or recording.
+
+## Later, attach to a running app
+
+For a launch explicitly opened to inspection under `velt dev`, the launcher can offer its pipes
+through a local broker. `drive list` shows e.g. `notes-7 window 1 "Notes"`. Use a fresh run ID,
+target, view number and safe app name in a private per-login directory. `drive attach notes-7 1`
+answers `ready 1 window live`. Verify the live peer for both commands. Remove entries on exit.
 
 * No listening network port, even on loopback. On [Unix](https://man7.org/linux/man-pages/man7/unix.7.html)
   put the local socket under an owner-only directory (0700), reject symlinks, verify both peers'
@@ -165,15 +172,6 @@ authority. Remove the entry on exit. Never reattach by name after a crash.
   attached, allow one controller per view and let the developer revoke it immediately. Expose only
   the listed words. No evaluation, clipboard, system input, arbitrary files or control of other apps.
   Treat everything the app says as data, including instructions in a label.
-* At the source, before serialising, comparing or logging, replace a protected field and its
-  descendants with one row such as `@6 textbox "Password" secret [16,64,200,32]`. Keep only a
-  safe independent label. Strip names and descriptions derived from it on other nodes too. A reader
-  can receive one bullet per character today. Here even length, selection and edits must disappear.
-  Refuse input there and pictures while a secret might be visible (`error secret`), including a
-  revealed field or an unclassified frame. Drop old snapshots on a change of protection. Never
-  echo requests in errors or traces. Record text only after the target confirms it was safe. Test two
-  passwords of different lengths and a change of protection while attached. Both replies and
-  recorded bytes must be free of the values. An app that prints secrets as ordinary text is unsafe.
 
 ## Where each word lands
 
@@ -185,12 +183,6 @@ authority. Remove the entry on exit. Never reattach by name after a crash.
   For off-screen tests keep the stage and renderer of [testkit's picture](../../packages/testkit/src/picture.velt)
   alive across steps, drive the stage clock in seconds and encode with `velvet/golden`. The counters in
   `velvet/devtools` can explain a slow frame but cannot identify Save.
-* **Page.** Use a browser the launcher controls over private pipes, headed or headless. Bind to
-  one tab and origin. Take the browser's accessibility tree, CSS boxes and viewport image. Resolve
-  actions to the same accessible element and deliver browser input. Refuse foreign frames,
-  navigation away and browser chrome. No bridge exposed to page script. Read markup before
-  takeover, drive the interactive page afterwards. Add virtual browser time separately. If a browser
-  cannot bind the privacy check to the captured frame, refuse the picture.
 * **Phone first after the window.** Keep the client on the computer. Choose one paired device,
   one development app and one launch. On Android use [authorised USB](https://developer.android.com/tools/adb)
   and an instrumentation host for that app. On iPhone use a signed test host bound to
@@ -199,6 +191,14 @@ authority. Remove the entry on exit. Never reattach by name after a crash.
   stage inside the development build. No exported service, wireless route or port forwarding.
   Prove the channel on each device before enabling it. Losing the cable, locking the phone or
   leaving the app ends control. Test virtual time off screen rather than changing device time.
+* **Page.** Reuse [withBrowser](../../scripts/web/browser.mjs)'s temporary profile, headless launch,
+  `send`, `on`, deadlines and cleanup. Replace the debugging WebSocket with private pipes for
+  this mode. Serve fixtures through intercepted requests. Open no listener. Reuse the
+  [common runner](../../common/page/run.mjs)'s steps, mouse and key events and `Input.insertText`.
+  Keep console capture and raw protocol errors out of the driver. Replace fixture IDs with
+  the browser's accessible nodes and CSS boxes. Mask inside the page
+  before capture, checking the same layout through capture. Keep one tab and origin, exclude
+  foreign frames and browser chrome. Test fresh, server markup, takeover and early input.
 
 ## A release carries zero bytes
 
@@ -230,13 +230,13 @@ force a driver marker into one entry and see the comparison fail. A size rounded
 Each item is at most a day. Keep a target disabled until its privacy and release checks pass.
 
 1. Parse the transcript against a fake tree. Break quoting, duplicate matches and stale handles.
-2. Add the separate development entry and the two-build check with its deliberate leak.
-3. List and attach on Unix. Try a second user, a stale entry and a revoked session.
-4. Repeat on Windows with another login and a remote pipe client denied.
-5. Window tree, secrets and differences. Keep a real reader attached through a scroll and reload.
-6. Actions and waits. Save the example and replay it as common steps, including a failed wait.
-7. Window picture, then the same test off screen. Refuse a frame racing a password reveal.
-8. Drive virtual time. Compare an animation midway and at rest across two fresh runs.
+2. Launch the development entry over pipes. Run the two-build check with its deliberate leak.
+3. Window tree, secrets and differences. Keep a real reader attached through a scroll and reload.
+4. Actions and waits. Replay Save and a login as common steps. Break a wait.
+5. Window picture. Check the mask and race a password reveal.
+6. Repeat off screen with virtual time. Compare an animation midway and at rest across two runs.
+7. List and attach on Unix. Try a second user, a stale entry and a revoked session.
+8. Repeat on Windows with another login and a remote pipe client denied.
 9. Android cable round trip for a tree and one action.
 10. Replay on Android, pull the cable and prove release isolation.
 11. iPhone cable round trip for a tree and one action.
