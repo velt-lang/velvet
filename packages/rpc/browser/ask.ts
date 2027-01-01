@@ -1,5 +1,6 @@
 // velvet/rpc, a page's half: a call goes to where the page came from. What it means is explained in src/ask.velt and src/network.velt.
 
+import { refreshLoads } from "velvet/core";
 import { readTrusted, write, WireError } from "velvet/core/wire";
 import { InputError, OutOfDate, ServerFnError, Unreachable } from "./errors";
 import type { Issue } from "./errors";
@@ -20,7 +21,8 @@ const OURS = "x-velvet-rpc";
 /** In milliseconds. The server gives up after as long by itself, and says so. */
 const PATIENCE = 35000;
 
-export async function ask(name: string, input: unknown, signal?: AbortSignal): Promise<unknown> {
+/** `led`: hears where a form's function leads, "n" beside the answer, whatever stands there. */
+export async function ask(name: string, input: unknown, signal?: AbortSignal, led?: (n: unknown) => void): Promise<unknown> {
   // (Before anything is sent: what can't be written is the caller's mistake and no network's.)
   const body = write(input);
   const late = AbortSignal.timeout(PATIENCE);
@@ -45,7 +47,13 @@ export async function ask(name: string, input: unknown, signal?: AbortSignal): P
   if (error === true) {
     try {
       // (204: nothing was to be said.)
-      return [204, 205].includes(answer.status) ? undefined : readTrusted(text);
+      const value = [204, 205].includes(answer.status) ? undefined : readTrusted(text);
+      // (The keys of what is another now; a value's own field may be called so as well. A list, and of it the texts alone, as the program's reader takes them. Before
+      // the caller goes on.)
+      const k: unknown = text.includes('"k":') && JSON.parse(text).k;
+      if (Array.isArray(k)) refreshLoads(k.filter((key) => typeof key === "string"));
+      if (led && text.includes('"n":')) led(JSON.parse(text).n);
+      return value;
     } catch (e) {
       if (!(e instanceof WireError)) throw e;
     }
