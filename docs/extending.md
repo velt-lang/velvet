@@ -511,7 +511,8 @@ async function marks(): Promise<Response> {
 - **Letters for icons** are those that Unicode leaves free (from `\u{E000}` on), not the words that some fonts turn into a picture: a word would be
   seen until the font is there, and read out. Keep the icon `silent`, or `aria-hidden`; the button it stands on has the name.
 - **Which files:** `.ttf` and `.otf`, in a window also `.ttc`, but in a browser. Bring as small a font as your icons need: all of it goes into the app.
-- **The font's licence** goes into the package's notices, as any other's that it holds.
+- **The font's licence**, where it is somebody else's, goes with the package: `export const needs = { notices: [{ title: "…", file: "…" }] };` in
+  `src/app.needs.velt`, and a packed app has it among its notices.
 
 **How others do it.** In Flutter a [package's font](https://docs.flutter.dev/cookbook/design/package-fonts) is listed by the app, and an
 [icon](https://api.flutter.dev/flutter/widgets/IconData-class.html) is a letter, a family and a package. **Taken:** the letter as a constant, and the
