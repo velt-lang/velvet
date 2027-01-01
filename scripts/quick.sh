@@ -10,7 +10,8 @@ root=$PWD; work=$root/target/common; mkdir -p "$work"
 bad=0; begun=$SECONDS
 step() { local name=$1 t=$SECONDS; shift; if "$@"; then echo "ok   $name $((SECONDS-t))s"; else echo "RED  $name $((SECONDS-t))s"; bad=1; return 1; fi; }
 # The package and the folder of target $1.
-target() { local v=${1^^}; [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
+# (No ${1^^}: a Mac has bash 3.2 alone.)
+target() { local v; v=$(printf %s "$1" | tr a-z A-Z); [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
 # velt $1 in package $2, whose output is shown when it isn't well.
 velt_in() {
   local log=$work/$1-$2.log
