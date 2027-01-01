@@ -441,9 +441,9 @@ test("two apps of one origin each keep their own scrolling", async (root) => {
   const end = await at("/shop/", root);
   press(root, "#one");
   await settled();
-  const mine = sessionStorage.getItem("velvet scrolled /shop");
+  const mine = sessionStorage.getItem("velvet /shop");
   dispatchEvent(new Event("pagehide"));
-  same([sessionStorage.getItem("velvet scrolled /shop") !== mine, sessionStorage.getItem("velvet scrolled /admin")], [true, null]);
+  same([sessionStorage.getItem("velvet /shop") !== mine, sessionStorage.getItem("velvet /admin")], [true, null]);
   end();
 });
 
