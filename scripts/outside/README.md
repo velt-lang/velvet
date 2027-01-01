@@ -10,7 +10,7 @@ the compiler of its own in its folder: nothing it installs lies in the user's ca
 `scripts/outside/pack-web.sh <new folder>` tries `velt pack web` in the same way, with `web-app`, an
 app of its own: a quarter of an hour, and Chromium.
 
-The script publishes copies of the Velvet dependencies to a fresh directory
+`--packages` publishes copies of the Velvet dependencies to a fresh directory
 registry, using the workspace version, leaving out development dependencies
 and building native libraries just for this host. It then installs and publishes
 the caption, root label and three icon packages by version alone. The shared
