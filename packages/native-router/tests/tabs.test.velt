@@ -1,0 +1,277 @@
+// velvet/native/router: an app with tabs in a window: each keeps its pages as they were left, with their state, and back leads as it does on a phone.
+
+import { describe, expect, it } from "velt/test";
+import { component, signal, Stage } from "velvet/native";
+import { endApp, NativeOut } from "velvet/native/out";
+import { handle } from "velvet/native/turn";
+import type { Event } from "velvet/platform";
+import { layout, LayoutProps, page, pages, Place, Router, route, router } from "velvet/router";
+import type { Entry, PageProps } from "velvet/router";
+import { tab, tabsOf } from "velvet/router/tabs";
+import { RouterProvider } from "../src/lib";
+
+const books = route("/");
+const book = route("/books/:id");
+const loans = route("/loans");
+const loan = route("/loans/:id");
+const me = route("/me");
+const sign = route("/sign");
+const BACK: Event = { kind: "back", phase: "end", far: 0.0, from: null };
+
+/** What was made and what has ended; what each page counts is pressed on it. */
+class App {
+  readonly made: string[] = [];
+  readonly gone: string[] = [];
+  /** Pages with something that isn't saved. */
+  dirty: string[] = [];
+  asked: string[] = [];
+  r: Router | null = null;
+  bar: Router | null = null;
+  readonly s: Stage;
+
+  constructor(start: Place | null = null, keep: number = 10) {
+    const shows = (name: string) => component<{ params?: { id?: string } }>((
+      { props, inject, onUnmounted },
+    ) => {
+      const own = `${name}${props.params?.id ?? ""}`;
+      const count = signal<i64>(0);
+      const r = inject(router);
+      this.r = r;
+      this.made.push(own);
+      onUnmounted(() => this.gone.push(own));
+      const _ = r.beforeLeave(
+        () => this.dirty.includes(own),
+        () => {
+          this.asked.push(own);
+          return false;
+        },
+      );
+      return () => (
+        <view>
+          <text>{`${own} at ${r.place.href}`}</text>
+          <view
+            label="more"
+            style={{ height: 20.0 }}
+            onPress={() => {
+              count.value += 1;
+            }}
+          />
+          <text>{`count ${count.value}`}</text>
+        </view>
+      );
+    });
+    const Bar = component<LayoutProps>(({ slots, inject }) => {
+      const r = inject(router);
+      this.bar = r;
+      this.made.push("bar");
+      return () => (
+        <view>
+          {(tabsOf(r)?.all ?? []).map((t) => (
+            <view
+              key={t.title}
+              label={`${t.title}${t.open ? " open" : ""}`}
+              onPress={() => t.go()}
+            />
+          ))}
+          {slots.default?.()}
+        </view>
+      );
+    });
+    const all = pages<NativeOut>([
+      layout(Bar, [
+        tab({ title: "Books" }, [page(books, shows("books")), page(book, shows("book"))]),
+        tab({ title: "Loans" }, [page(loans, shows("loans")), page(loan, shows("loan"))]),
+        tab({ title: "Me" }, [page(me, shows("me"))]),
+      ]),
+      page(sign, shows("sign")),
+    ]);
+    this.s = new Stage(200.0, 300.0, 1.0, () => (
+      <RouterProvider pages={all} start={start ?? books.to()} keep={keep} />
+    ));
+    this.frames();
+  }
+  frames(): void {
+    this.s.frame();
+    for (let i = 0; i < 6 && this.s.update(); i++) {
+      this.s.frame();
+    }
+  }
+  async settled(): Promise<string> {
+    this.frames();
+    await this.bar?.settled();
+    this.frames();
+    return this.seen;
+  }
+  /** What is seen: the page, its place and its count, and which tab is open. */
+  get seen(): string {
+    const heard = this.s.heard();
+    const open = ["Books", "Loans", "Me"].filter((t) => heard.includes(`"${t} open"`)).join();
+    const page = /\w+ at \/[\w\/]*/.exec(heard)?.[0] ?? "nothing";
+    return `${page} ${/count \d+/.exec(heard)?.[0] ?? ""} ${open}`;
+  }
+  more(): void {
+    const _ = this.s.act("button", "more", "press");
+    this.frames();
+  }
+  async tab(title: string): Promise<string> {
+    const open = this.s.heard().includes(`"${title} open"`);
+    const _ = this.s.act("button", open ? `${title} open` : title, "press");
+    return await this.settled();
+  }
+  async to(place: Place, replace: boolean = false): Promise<string> {
+    this.r?.go(place, replace, false);
+    return await this.settled();
+  }
+  async back(): Promise<string> {
+    const _ = handle(BACK, this.s);
+    return await this.settled();
+  }
+  end(): void {
+    this.s.dispose();
+    endApp();
+  }
+}
+
+describe("tabs in a window", () => {
+  it("keep each its pages with their state, and are come back to where one was", async () => {
+    const a = new App();
+    expect(a.seen).toBe("books at / count 0 Books");
+    a.more();
+    expect(await a.to(book.to({ id: "7" }))).toBe("book7 at /books/7 count 0 Books");
+    a.more();
+    expect(await a.tab("Loans")).toBe("loans at /loans count 0 Loans");
+    a.more();
+    a.more();
+    expect(await a.tab("Books")).toBe("book7 at /books/7 count 1 Books");
+    expect(await a.tab("Loans")).toBe("loans at /loans count 2 Loans");
+    // Nothing was made twice, and nothing has ended.
+    expect(`${a.made.join()} | ${a.gone.join()}`).toBe("bar,books,book7,loans | ");
+    a.end();
+  });
+
+  it("lead back through the tab, to the first one where it was left, and out of it", async () => {
+    const a = new App();
+    const _ = [await a.to(book.to({ id: "7" })), await a.tab("Loans")];
+    a.more();
+    expect(await a.to(loan.to({ id: "3" }))).toBe("loan3 at /loans/3 count 0 Loans");
+    expect(await a.back()).toBe("loans at /loans count 1 Loans");
+    expect(a.gone.join()).toBe("loan3");
+    expect(await a.back()).toBe("book7 at /books/7 count 0 Books");
+    expect(await a.back()).toBe("books at / count 0 Books");
+    expect(handle(BACK, a.s)).toBe(false);
+    // The other tab is there as before.
+    expect(await a.tab("Loans")).toBe("loans at /loans count 1 Loans");
+    expect(a.gone.join()).toBe("loan3,book7");
+    a.end();
+  });
+
+  it(
+    "lead to their first page by a press on the one that is open, and nowhere from there",
+    async () => {
+      const a = new App();
+      a.more();
+      const _ = [await a.to(book.to({ id: "7" })), await a.to(book.to({ id: "8" }))];
+      expect(await a.tab("Books")).toBe("books at / count 1 Books");
+      expect(a.gone.join()).toBe("book7,book8");
+      expect(await a.tab("Books")).toBe("books at / count 1 Books");
+      expect(a.r?.canGoBack).toBe(false);
+      a.end();
+    },
+  );
+
+  it("are gone to by a link to one of their pages, over those that it has", async () => {
+    const a = new App();
+    const _ = await a.tab("Loans");
+    a.more();
+    const _b = await a.tab("Books");
+    expect(await a.to(loan.to({ id: "3" }))).toBe("loan3 at /loans/3 count 0 Loans");
+    expect(await a.back()).toBe("loans at /loans count 1 Loans");
+    expect(a.made.join()).toBe("bar,books,loans,loan3");
+    // One that nobody was in begins with its first page, made when one gets there.
+    const b = new App(loan.to({ id: "3" }));
+    expect(b.seen).toBe("loan3 at /loans/3 count 0 Loans");
+    expect(`${await b.back()}, ${await b.back()}`).toBe(
+      "loans at /loans count 0 Loans, books at / count 0 Books",
+    );
+    a.end();
+    b.end();
+  });
+
+  it(
+    "stay under a page that lies over them, which ends when a page of a tab is gone to",
+    async () => {
+      const a = new App();
+      const _ = await a.tab("Loans");
+      a.more();
+      const _b = await a.tab("Books");
+      a.more();
+      expect(await a.to(sign.to())).toBe("sign at /sign count 0 ");
+      expect(await a.back()).toBe("books at / count 1 Books");
+      const _c = await a.to(sign.to());
+      expect(await a.to(loans.to())).toBe("loans at /loans count 1 Loans");
+      expect(`${a.made.join()} | ${a.gone.join()}`).toBe("bar,books,loans,sign,sign | sign,sign");
+      expect(await a.back()).toBe("books at / count 1 Books");
+      a.end();
+    },
+  );
+
+  it("ask before something ends that isn't saved, and not when its tab is only left", async () => {
+    const a = new App();
+    const _ = await a.to(book.to({ id: "7" }));
+    a.dirty = ["book7"];
+    expect(await a.tab("Loans")).toBe("loans at /loans count 0 Loans");
+    expect(await a.back()).toBe("book7 at /books/7 count 0 Books");
+    expect(a.asked.join()).toBe("");
+    expect(await a.tab("Books")).toBe("book7 at /books/7 count 0 Books");
+    expect(a.asked.join()).toBe("book7");
+    a.dirty = ["sign"];
+    const _b = await a.to(sign.to());
+    expect(await a.to(loans.to())).toBe("sign at /sign count 0 ");
+    expect(a.asked.join()).toBe("book7,sign");
+    a.end();
+  });
+
+  it(
+    "keep nothing where no page is kept, and say whether a tab has a page before this one",
+    async () => {
+      const a = new App(null, 0);
+      a.more();
+      const _ = await a.tab("Loans");
+      expect(a.gone.join()).toBe("books");
+      expect(await a.tab("Books")).toBe("books at / count 0 Books");
+      const b = new App();
+      const deeper = (): string => `${tabsOf(b.bar!)?.deeper}`;
+      expect(deeper()).toBe("false");
+      const _b = await b.to(book.to({ id: "7" }));
+      expect(deeper()).toBe("true");
+      const _c = await b.tab("Loans");
+      expect(`${deeper()} ${b.r?.canGoBack}`).toBe("false true");
+      a.end();
+      b.end();
+    },
+  );
+});
+
+describe("tabs that can't be", () => {
+  const Any = component(() => () => <view />);
+  const Around = component<LayoutProps>(({ slots }) => () => <view>{slots.default?.()}</view>);
+  const starts = (...all: Entry<NativeOut>[]): () => void => () => {
+    const s = new Stage(100.0, 100.0, 1.0, () => <RouterProvider pages={pages<NativeOut>(all)} />);
+    s.frame();
+  };
+  const one = tab<NativeOut>({ title: "One" }, [page(books, Any)]);
+  const two = tab<NativeOut>({ title: "Two" }, [page(loans, Any)]);
+
+  it(
+    "throw when the app starts: without a layout, in two places, and with a param at the beginning",
+    () => {
+      expect(starts(one, two)).toThrow("stand in one layout");
+      expect(starts(layout(Around, [one]), layout(Around, [two]))).toThrow('"One", "Two"');
+      const param = tab<NativeOut>({ title: "Two" }, [page(loan, Any)]);
+      expect(starts(layout(Around, [one, param]))).toThrow(
+        '"/loans/:id", and a tab\'s first page has no',
+      );
+      endApp();
+    },
+  );
+});

@@ -22,6 +22,14 @@ export type Said = {
   readonly missing?: () => Child;
   /** `Comes`, of a page. */
   readonly comes?: "beside" | "over" | "at once";
+  /** Of a layout that is a tab (`tab`). */
+  readonly tab?: TabSaid;
+};
+/** What an app says of a tab. */
+export type TabSaid = {
+  readonly title: string;
+  /** Made anew for each place that it is shown in. */
+  readonly icon?: () => Child;
 };
 /** What the table says for all of them. */
 export type Usual = {

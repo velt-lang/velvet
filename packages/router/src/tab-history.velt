@@ -1,0 +1,242 @@
+// router (internal): `TabHistory`, the addresses one was at in a target that keeps them itself, a window or a phone: one list for each tab, and the one list
+// that "back" walks. Without tabs it is a list as any.
+//
+// That list has what lay before the tabs (a page for signing in), then the first tab's pages, then those of the tab one is in, then what lies over the tabs.
+// So back leads through the tab, from its first page to the first tab, and from there out. Another tab's pages are put aside, and come back as they were.
+
+import { History } from "./history";
+
+/** What a table's tabs are for a history. Each is known by its number, from 0. */
+export type TabNames = {
+  /** The first page of each. */
+  readonly starts: readonly string[];
+  /** The tab that has the page at `address`; -1: none has it. */
+  readonly of: (address: string) => number;
+};
+
+/** What a level is kept by: which entry of the history one is at, and how it lies to others. */
+export type Chain = {
+  /** The entry one is at. One that came later has the greater number. */
+  readonly at: () => number;
+  /** The one that a step back leads to; -1: none. */
+  readonly below: () => number;
+  /** Whether `entry` is one that back leads to. */
+  readonly under: (entry: number) => boolean;
+  /** Whether `entry` is over when one has gone back to the entry `to`. (Another tab's isn't.) */
+  readonly ends: (entry: number, to: number) => boolean;
+  /** The entry that one is at once `address` is shown, where that is one that is there; else -1. (After a step the history is there already.) */
+  readonly lands: (address: string) => number;
+  /** Whether `entry` is over when one goes on to `address`: it lay over the tabs, and that page is in one. */
+  readonly drops: (entry: number, address: string) => boolean;
+  /** How many steps lead to the first page of the tab one is in: 0 on it, else less. Null: none does. */
+  readonly home: () => number | null;
+  /** Where one was in that tab last; null: nobody knows, or one never was. */
+  readonly where: (tab: number) => string | null;
+};
+
+/** That of a list whose entries are numbered one after the other, and which knows of no tabs: a browser's. */
+export function plainChain(at: () => number): Chain {
+  return {
+    at: () => at(),
+    below: () => at() - 1,
+    under: (entry) => entry < at(),
+    ends: (entry, to) => entry > to,
+    lands: (_) => at(),
+    drops: (_, _a) => false,
+    home: () => null,
+    where: (_) => null,
+  };
+}
+
+/** `tab`: -1 where it is in none. */
+type Entry = { readonly id: number; readonly address: string; readonly tab: number };
+
+const NONE: number = -1;
+
+export class TabHistory extends History {
+  readonly #tabs: TabNames | null;
+  #list: readonly Entry[] = [];
+  #now: number = 0;
+  /** The pages of each tab that aren't in the list. */
+  #aside: (readonly Entry[])[];
+  /** At which entry each tab was left last: what lies ahead of it is over once one goes on elsewhere. */
+  readonly #left: number[];
+  #heard: ((address: string, by: number) => void)[] = [];
+
+  constructor(start: string = "/", tabs: TabNames | null = null) {
+    super();
+    this.#tabs = tabs;
+    this.#aside = (tabs?.starts ?? []).map((_): readonly Entry[] => []);
+    this.#left = (tabs?.starts ?? []).map((_): number => NONE);
+    this.#goesOn([], start);
+  }
+
+  get address(): string {
+    return this.#list[this.#now].address;
+  }
+  get canGoBack(): boolean {
+    return this.#now > 0;
+  }
+  href(address: string): string {
+    return address;
+  }
+
+  push(address: string): void {
+    this.#goesOn(this.#cut(), address);
+  }
+  /** In the same tab it has the entry of the one before; else that one is over, and the other tab is gone to. */
+  replace(address: string): void {
+    const now = this.#list[this.#now];
+    if (this.#tabOf(address) === now.tab) {
+      this.#list = this.#list.map((e, i): Entry => i === this.#now ? { ...now, address } : e);
+    } else {
+      this.#goesOn(this.#cut().slice(0, -1), address);
+    }
+  }
+  /** At once. Beyond either end it does nothing, and nobody hears of it. */
+  go(by: number): boolean {
+    const to = this.#now + Math.trunc(by);
+    // (Asked so that what is no number is beyond the ends too.)
+    if (!(to >= 0 && to < this.#list.length) || to === this.#now) {
+      return false;
+    }
+    const steps = to - this.#now;
+    this.#leaves();
+    this.#now = to;
+    for (const run of [...this.#heard]) {
+      run(this.address, steps);
+    }
+    return true;
+  }
+  listen(run: (address: string, by: number) => void): () => void {
+    // (A function of its own, so that the same one may listen twice and end once.)
+    const one = (address: string, by: number): void => run(address, by);
+    this.#heard = [...this.#heard, one];
+    return () => {
+      this.#heard = this.#heard.filter((x) => x !== one);
+    };
+  }
+
+  /** What a router's levels ask of it. */
+  get chain(): Chain {
+    return {
+      at: () => this.#list[this.#now].id,
+      below: () => this.#now > 0 ? this.#list[this.#now - 1].id : NONE,
+      under: (entry) => this.#list.some((e, i) => e.id === entry && i < this.#now),
+      ends: (entry, to) => this.#ends(entry, to),
+      lands: (address) => this.#lands(address),
+      drops: (entry, address) => this.#tabOf(address) !== NONE && this.#isOver(entry),
+      home: () => this.#home(),
+      where: (tab) => this.#pagesOf(tab).at(-1)?.address ?? null,
+    };
+  }
+
+  #tabOf(address: string): number {
+    return this.#tabs?.of(address) ?? NONE;
+  }
+  /** Each has a greater number than all that are there. */
+  #entry(address: string, among: readonly Entry[]): Entry {
+    const all = [...among, ...this.#aside.flatMap((a) => a)];
+    const id = all.reduce((most, e) => Math.max(most, e.id), NONE) + 1;
+    return { id, address, tab: this.#tabOf(address) };
+  }
+  #leaves(): void {
+    const { tab, id } = this.#list[this.#now];
+    if (tab !== NONE) {
+      this.#left[tab] = id;
+    }
+  }
+
+  /** Up to where one is: what is ahead is over, but for a tab that one came back from. */
+  #cut(): readonly Entry[] {
+    const mine = this.#list[this.#now].tab;
+    const list = this.#list.slice(0, this.#now + 1);
+    for (const e of this.#list.slice(this.#now + 1)) {
+      if (e.tab !== NONE && e.tab !== mine && e.id <= this.#left[e.tab]) {
+        this.#aside[e.tab] = [...this.#aside[e.tab], e];
+      }
+    }
+    return list;
+  }
+
+  /** From the end of `list` to `address`. */
+  #goesOn(list: readonly Entry[], address: string): void {
+    const tab = this.#tabOf(address);
+    const first = list.findIndex((e) => e.tab !== NONE);
+    if (first < 0) {
+      // (The tabs end when one has left them: nothing of them is kept.)
+      this.#aside = this.#aside.map((_): readonly Entry[] => []);
+    }
+    const tabs = this.#tabs;
+    if (tab === NONE || tabs === null || list.at(-1)?.tab === tab) {
+      this.#list = [...list, this.#entry(address, list)];
+      this.#now = this.#list.length - 1;
+      return;
+    }
+    const before = first < 0 ? list : list.slice(0, first);
+    for (const e of first < 0 ? [] : list.slice(first)) {
+      if (e.tab !== NONE) {
+        this.#aside[e.tab] = [...this.#aside[e.tab].filter((a) => a.id !== e.id), e];
+      }
+    }
+    // (In their order, so that the later one has the greater number. A tab begins with its first page, whichever of its pages one came to.)
+    for (const t of [0, tab]) {
+      if (this.#aside[t].length === 0) {
+        this.#aside[t] = [this.#entry(tabs.starts[t], before)];
+      }
+    }
+    if (this.#aside[tab].at(-1)?.address !== address) {
+      this.#aside[tab] = [...this.#aside[tab], this.#entry(address, before)];
+    }
+    this.#list = [...before, ...(tab === 0 ? [] : this.#aside[0]), ...this.#aside[tab]];
+    this.#aside = this.#aside.map((a, t): readonly Entry[] => t === 0 || t === tab ? [] : a);
+    this.#now = this.#list.length - 1;
+  }
+
+  /** The pages of a tab up to where one was in it. */
+  #pagesOf(tab: number): readonly Entry[] {
+    const aside = this.#aside[tab];
+    const now = this.#list[this.#now];
+    const last = now.tab === tab ? now.id : this.#left[tab];
+    return aside.length > 0
+      ? aside
+      : this.#list.filter((e, i) => e.tab === tab && (i <= this.#now || e.id <= last));
+  }
+  /** Whether it lies over the tabs. */
+  #isOver(entry: number): boolean {
+    const first = this.#list.findIndex((e) => e.tab !== NONE);
+    const at = this.#list.findIndex((e) => e.id === entry);
+    return first >= 0 && at > first && this.#list[at].tab === NONE;
+  }
+
+  #ends(entry: number, to: number): boolean {
+    const [at, then] = [
+      this.#list.findIndex((e) => e.id === entry),
+      this.#list.findIndex((e) => e.id === to),
+    ];
+    const { tab } = this.#list[then];
+    if (tab === NONE || at >= 0 && this.#list[at].tab === NONE) {
+      // (Before the tabs: then all of them are over, those put aside too. Over them: what lies higher.)
+      return at > then || at < 0 && !this.#isOver(to);
+    }
+    return at > then && this.#list[at].tab === tab;
+  }
+
+  #lands(address: string): number {
+    const now = this.#list[this.#now];
+    if (now.address === address) {
+      return now.id;
+    }
+    const tab = this.#tabOf(address);
+    const last = tab === NONE || tab === now.tab ? undefined : this.#pagesOf(tab).at(-1);
+    return last?.address === address ? last.id : NONE;
+  }
+
+  #home(): number | null {
+    const { tab } = this.#list[this.#now];
+    const first = this.#list.findIndex((e) => e.tab === tab);
+    return tab !== NONE && this.#list[first].address === this.#tabs?.starts[tab]
+      ? first - this.#now
+      : null;
+  }
+}

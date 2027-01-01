@@ -3,13 +3,15 @@
 
 import { onCleanup, Signal } from "velvet/core";
 import type { Child } from "velvet/core";
+import type { Line } from "./entry";
 import type { Moves } from "./moves";
 import type { Place } from "./route";
 import { Router } from "./router";
 import type { Comes } from "./pages";
 import { Item, Seat } from "./seat";
 import type { Begins } from "./seat";
-import type { Spot } from "./spot";
+import type { Level, Spot } from "./spot";
+import type { Chain } from "./tab-history";
 
 /** A level as a seat gives it: `key` tells it from all others of the router for as long as it lives, `entry` is the one of the history it was last seen at. */
 export type Kept = {
@@ -25,8 +27,8 @@ export type Kept = {
 export type Stack = {
   /** How many levels stay under the one that is seen; the lowest beyond that ends, and is made anew when one gets there. */
   readonly keep: number;
-  /** Which entry of the history one is at, from 0. */
-  readonly at: () => number;
+  /** Which entry of the history one is at, and how the others lie to it. */
+  readonly chain: Chain;
   /**
    * What a seat shows for its levels, the lowest first: one of them isn't `under`, and the others are to be neither seen nor touched. `seat` tells it from
    * the router's other seats.
@@ -44,8 +46,12 @@ export type Stack = {
  */
 export class Going {
   way: "push" | "replace" | "step" = "push";
+  /** Where it leads, when it is no step. */
+  address: string = "";
   /** The entry of what is shown. */
   shown: number = 0;
+  /** Where one was last in each tab. */
+  readonly was: Map<Line, string> = new Map<Line, string>();
   #to: number = 0;
   #named: number = 0;
 
@@ -55,8 +61,9 @@ export class Going {
     return this.#named;
   }
 
-  begins(way: "push" | "replace" | "step"): void {
+  begins(way: "push" | "replace" | "step", address: string = ""): void {
     this.way = way;
+    this.address = address;
   }
   /**
    * The entry that a step leads to; null: it is none. A history that stands elsewhere than what is shown goes by a step, also by one that nobody here
@@ -78,6 +85,8 @@ export class Going {
  */
 export class KeptRouter extends Router {
   readonly #under: Signal<Spot | null> = new Signal<Spot | null>(null, true);
+  /** Its level is begun and isn't shown yet: then it stands where it will be, also in a tab that is still under another. */
+  readonly #ahead: Signal<boolean>;
   /** That of the level around it: when that one is under, all in it are. Null: it is the app's own. */
   readonly #around: Router | null;
   readonly #stack: Stack;
@@ -87,6 +96,7 @@ export class KeptRouter extends Router {
 
   constructor(moves: Moves, ahead: Spot | null, around: Router | null, stack: Stack) {
     super(moves, ahead);
+    this.#ahead = new Signal<boolean>(ahead !== null, true);
     this.#around = around;
     this.#stack = stack;
   }
@@ -109,7 +119,7 @@ export class KeptRouter extends Router {
   }
 
   override go(to: Place, replace: boolean, still: boolean): void {
-    this.#stack.going.begins(replace ? "replace" : "push");
+    this.#stack.going.begins(replace ? "replace" : "push", to.href);
     super.go(to, replace, still);
   }
   override back(): void {
@@ -119,6 +129,19 @@ export class KeptRouter extends Router {
   override forward(): void {
     this.#stack.going.begins("step");
     super.forward();
+  }
+
+  override shown(): void {
+    super.shown();
+    this.#ahead.value = false;
+  }
+  /** So many steps back. */
+  steps(by: number): void {
+    this.#stack.going.begins("step");
+    this.moves.step(by);
+  }
+  get stack(): Stack {
+    return this.#stack;
   }
 
   /** Asked only when the level's entry ends: a level that goes under is not left, and neither is one that stays under. */
@@ -139,10 +162,13 @@ export class KeptRouter extends Router {
 
   /** Whether the change that is asked about ends this level's entry. */
   #ends(): boolean {
-    const { going, at } = this.#stack;
-    const to = going.target(at);
+    const { going, chain } = this.#stack;
+    const to = going.target(chain.at);
     if (to !== null) {
-      return this.entry > to;
+      return chain.ends(this.entry, to);
+    }
+    if (chain.drops(this.entry, going.address)) {
+      return true;
     }
     // What is seen ends when its place is taken, and at a push where nothing is kept; what is under stays.
     return this.seen && (going.way === "replace" || this.#stack.keep <= 0);
@@ -151,12 +177,12 @@ export class KeptRouter extends Router {
   held(): Spot | null {
     const own = this.#under.value;
     const around = this.#around;
-    return own ?? (around instanceof KeptRouter ? around.held() : null);
+    return own ?? (around instanceof KeptRouter && !this.#ahead.value ? around.held() : null);
   }
   override spot(): Spot {
     return this.held() ?? super.spot();
   }
-  /** It goes under at `spot`, or is seen again. */
+  /** That of a level: it goes under at `spot`, or is seen again. */
   hold(spot: Spot | null): void {
     this.#under.value = spot;
   }
@@ -167,27 +193,21 @@ export class KeptRouter extends Router {
  * its query does, so that is not where it was first shown.
  */
 export class KeptItem extends Item {
-  readonly #at: () => number;
+  readonly #stack: Stack;
   /** Which of the router's levels it is. */
   readonly key: number;
   entry: number;
   last: Spot;
   readonly comes: Comes;
 
-  constructor(
-    moves: Moves,
-    spot: Spot,
-    depth: number,
-    router: Router,
-    at: () => number,
-    key: number,
-  ) {
+  constructor(moves: Moves, spot: Spot, depth: number, router: Router, stack: Stack) {
     super(moves, spot, depth, router);
-    this.#at = at;
-    this.key = key;
-    this.entry = at();
+    this.#stack = stack;
+    this.key = stack.going.names();
+    this.entry = stack.chain.at();
     this.last = spot;
-    this.comes = comesOf(spot);
+    // (A tab is changed at once, however its pages come.)
+    this.comes = isTab(this.level) ? "at once" : spot.found.page?.options?.comes ?? "beside";
   }
   override follow(to: Spot): void {
     super.follow(to);
@@ -198,9 +218,12 @@ export class KeptItem extends Item {
   }
   /** It is seen at `spot`, now. */
   seen(spot: Spot): void {
-    this.entry = this.#at();
+    this.entry = this.#stack.chain.at();
     this.last = spot;
-    const { router } = this;
+    const { router, level: { line } } = this;
+    if (line !== null && isTab(this.level)) {
+      this.#stack.going.was.set(line, spot.found.address);
+    }
     if (router instanceof KeptRouter) {
       router.seenAt(this.entry);
     }
@@ -212,8 +235,13 @@ type Stands = { readonly item: KeptItem; readonly child: Child };
 
 /** What a seat shows again in place of beginning something: said by `itemOf`, read by what begins. */
 class Again {
-  child: Child = null;
-  is: boolean = false;
+  is: Stands | null = null;
+  /** In it, where something else is to be begun: the page of a tab that one comes back to. */
+  inner: Seat | null = null;
+
+  sets(is: Stands | null, inner: Seat | null): void {
+    [this.is, this.inner] = [is, inner];
+  }
 }
 
 export class StackSeat extends Seat {
@@ -244,64 +272,77 @@ export class StackSeat extends Seat {
     return this.#under.map((s) => s.item);
   }
 
-  /** The level that was kept for the entry one is at, when it is the one that `next` asks for; else a new one. */
+  /** The level that was kept for the entry one gets to, when it is the one that `next` asks for; else a new one. */
   override itemOf(next: Spot | null): Item {
-    const to = next ?? this.router.spot();
-    const at = this.#stack.at();
-    const was = this.#under.find((s) => s.item.entry === at) ?? null;
-    if (was !== null && next !== null && was.item.last.place.href === to.place.href) {
-      this.#again.child = was.child;
-      this.#again.is = true;
-      return was.item;
+    const was = next === null ? null : this.#keptFor(next);
+    const inner = was === null || next === null ? null : seatFor(was.item, next);
+    this.#again.sets(was, inner);
+    if (was !== null) {
+      return inner !== null ? inner.itemOf(next) : was.item;
     }
-    this.#again.is = false;
+    const to = next ?? this.router.spot();
     const router = new KeptRouter(this.moves, next, this.router, this.#stack);
-    const { going, at: where } = this.#stack;
-    return new KeptItem(this.moves, to, this.depth, router, where, going.names());
+    return new KeptItem(this.moves, to, this.depth, router, this.#stack);
+  }
+  #keptFor(next: Spot): Stands | null {
+    const at = this.#stack.chain.lands(next.found.address);
+    const level = next.levels[this.depth];
+    return (
+      this.#under.find(
+        ({ item }) => item.entry === at && item.last.place.href === next.place.href,
+      ) ??
+      // (There is one of each tab, and of what stands around the tabs, wherever one comes from.)
+      (
+        next.levels.slice(this.depth).some(isTab)
+          ? this.#under.find(({ item }) => item.level.isSame(level)) ?? null
+          : null
+      )
+    );
   }
 
   override show(item: Item, child: Child): void {
-    const at = this.#stack.at();
+    const { is, inner } = this.#again;
+    this.#again.sets(null, null);
+    if (is === null) {
+      this.#puts(item, child, false);
+      return;
+    }
+    // (First it is seen, and then what is new in it: that one's router would say else that it is under.)
+    holds(is.item.router, null);
+    inner?.show(item, child);
+    this.#puts(is.item, is.child, inner === null);
+  }
+
+  /** `again`: all in it is shown as it was. */
+  #puts(item: Item, child: Child, again: boolean): void {
+    const { chain } = this.#stack;
     const was = this.#now;
-    const again = this.#again.is;
-    this.#again.is = false;
-    this.#again.child = null;
-    // What is ahead, and what one comes back from, is given no more: so it ends. (The one that is shown again is among them, and stays.)
-    let under = this.#under.filter((s) => s.item.entry < at);
-    if (was !== null && was.item.entry < at && was.item !== item) {
-      const { router } = was.item;
-      if (router instanceof KeptRouter) {
-        router.hold(was.item.last);
-      }
+    // What is ahead, and what one comes back from, is given no more: so it ends. A tab stays, wherever one goes from it.
+    const stays = (s: Stands): boolean =>
+      s.item !== item && (this.#isKeptTab(s) || chain.under(s.item.entry));
+    let under = this.#under.filter(stays);
+    if (was !== null && stays(was)) {
+      const { router, last } = was.item;
+      holds(router, last);
       under = [...under, was];
     }
-    // The lowest beyond `keep` end, but for one in which something isn't saved: nobody could be asked. (Where none is kept, it was asked as it went.)
-    const { keep } = this.#stack;
-    for (let i: number = 0; under.length > keep && i < under.length;) {
-      const { router: its } = under[i].item;
-      if (keep > 0 && its instanceof KeptRouter && its.unsaved()) {
-        i += 1;
-      } else {
-        under = [...under.slice(0, i), ...under.slice(i + 1)];
-      }
-    }
-    this.#under = under;
-    const { router } = item;
-    if (router instanceof KeptRouter) {
-      router.hold(null);
-    }
+    this.#under = this.#most(under);
+    holds(item.router, null);
     if (item instanceof KeptItem) {
       const now = this.moves.now.peek();
+      // (Another query is told to the page that stays. One that is as it was hears of nothing.)
+      const same = again && item.last.place.href === now.place.href;
+      const tell = (its: KeptItem): void => same ? its.seen(now) : its.follow(now);
       if (again) {
         // (The title that it gave itself, in its setup or while it was under: nobody gives it once more.)
         now.title.value = item.last.title.peek();
       }
-      item.seen(now);
+      tell(item);
       // (What is in a layout was begun with it, while the history was still at the entry before: it is seen at this one as well.)
       for (
         let its = item.seat?.item ?? null; its instanceof KeptItem; its = its.seat?.item ?? null
       ) {
-        its.seen(now);
+        tell(its);
       }
       this.#now = { item, child };
     }
@@ -311,16 +352,36 @@ export class StackSeat extends Seat {
     const key = item instanceof KeptItem ? item.key : 0;
     const comes: Comes = item instanceof KeptItem ? item.comes : "beside";
     this.shows.value = this.#stack.levels(
-      [...this.#under.map((s) => kept(s, true)), { key, child, under: false, entry: at, comes }],
+      [
+        ...this.#under.map((s) => kept(s, true)),
+        { key, child, under: false, entry: chain.at(), comes },
+      ],
       this.#name,
     );
+  }
+
+  #isKeptTab({ item }: Stands): boolean {
+    return this.#stack.keep > 0 && isTab(item.level);
+  }
+  /** The lowest beyond `keep` end, but for one in which something isn't saved: nobody could be asked. (Where none is kept, it was asked as it went.) */
+  #most(all: Stands[]): Stands[] {
+    const { keep } = this.#stack;
+    let more = all.filter((s) => !this.#isKeptTab(s)).length - keep;
+    return all.filter((s) => {
+      const { router } = s.item;
+      const asks = keep > 0 && router instanceof KeptRouter && router.unsaved();
+      if (more <= 0 || this.#isKeptTab(s) || asks) {
+        return true;
+      }
+      more -= 1;
+      return false;
+    });
   }
 
   override end(): void {
     this.#under = [];
     this.#now = null;
-    this.#again.is = false;
-    this.#again.child = null;
+    this.#again.sets(null, null);
     this.#stack.ended(this.#name);
     super.end();
   }
@@ -330,9 +391,28 @@ function kept({ item, child }: Stands, under: boolean): Kept {
   return { key: item.key, child, under, entry: item.entry, comes: item.comes };
 }
 
-/** What the page at `spot` says of how it comes. */
-function comesOf(spot: Spot): Comes {
-  return spot.found.page?.options?.comes ?? "beside";
+/** That of a level: it goes under at `spot`, or is seen again. */
+function holds(router: Router, spot: Spot | null): void {
+  if (router instanceof KeptRouter) {
+    router.hold(spot);
+  }
+}
+
+function isTab({ line }: Level): boolean {
+  return line?.options?.tab !== undefined;
+}
+
+/** In a level that is shown again: the seat whose level is another one in `next`. Null: all in it is the same. */
+function seatFor(item: KeptItem, next: Spot): Seat | null {
+  const same = item.last.common(next);
+  if (same === next.levels.length) {
+    return null;
+  }
+  let at: Item | null = item;
+  while (at !== null && at.depth < same - 1) {
+    at = at.seat?.item ?? null;
+  }
+  return at?.seat ?? null;
 }
 
 /** A seat that keeps its levels. */
@@ -345,7 +425,13 @@ export function stackSeat(
 ): StackSeat {
   // (Apart from the seat, so that what begins holds nothing that holds it.)
   const again = new Again();
-  const begin: Begins = (child) =>
-    again.is ? { ready: () => true, end: () => {}, shown: again.child } : begins(child);
+  const begin: Begins = (child) => {
+    const { is, inner } = again;
+    return is === null
+      ? begins(child)
+      : inner !== null
+        ? inner.begins(child)
+        : { ready: () => true, end: () => {}, shown: is.child };
+  };
   return new StackSeat(moves, router, depth, begin, stack, again);
 }
