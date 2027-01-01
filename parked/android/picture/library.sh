@@ -12,9 +12,12 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   target=${pair%:*} name=${pair#*:}
   [ -f "$wgpu/$target/libwgpu_native.a" ] || continue
   mkdir -p "$out/$name"
+  more=(-Wl,--as-needed)
+  [ -z "${TRY:-}" ] || more+=(-DIN_APP "$here/../tries/fonts.c")
+  [ "$name" != x86_64 ] || more+=("$here/../gpu/emulator.c" -Wl,--wrap=dlsym)
   # (The list of packages/gpu/package.velt, with android.c in the place of linux/vulkan.c.)
   "$tools/${target}29-clang" -shared -fPIC -std=gnu11 -O2 -g -Wall -Wextra -Werror -fvisibility=hidden -ffile-prefix-map="$here/../../.."=/velvet \
-    "$here/../host/host.c" "$here/picture.c" "$here/../gpu/android.c" ${TRY:+-DIN_APP "$here/../tries/fonts.c"} \
+    "$here/../host/host.c" "$here/picture.c" "$here/../gpu/android.c" "${more[@]}" \
     "$native"/{wgpu,limits,layouts,states,passes,idle,wgsl}.c "$native"/none/*.c "$wgpu/$target/libwgpu_native.a" \
     -landroid -llog -lmediandk -ldl -lm -Wl,-z,max-page-size=16384 -Wl,--gc-sections -Wl,--exclude-libs,ALL -Wl,--no-undefined \
     -Wl,-soname,libpicture.so -o "$out/$name/libpicture.so"
