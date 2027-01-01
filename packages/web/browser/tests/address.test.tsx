@@ -2,7 +2,7 @@
 
 import { component } from "velvet/core";
 import { start } from "../lib";
-import { layout, type LayoutProps, page, type PageProps, pages, route, Router, router, text } from "velvet/router";
+import { layout, type LayoutProps, page, type PageProps, pages, route, Router, router, RouterView, text } from "velvet/router";
 import { Link, RouterProvider } from "velvet/web/router";
 import { html, press, same, settled, shown, test } from "./kit";
 
@@ -296,6 +296,47 @@ test("a server's page is taken over: its guards have run there, and its elements
   same([seen(root), document.title], ["book 1", "Book 1"]);
   end();
   history.replaceState(null, "", "/");
+});
+
+test("an id that can't be decoded, on a page that nobody has", async (root) => {
+  let mine!: Router;
+  const Gets = component(({ inject }) => { mine = inject(router); return () => null; });
+  const none = pages([page(home, component(() => () => <p>home</p>))], { missing: component(() => () => <p>nobody</p>) });
+  const Box = component(({ errorScope }) => {
+    errorScope({ fallback: (e) => <b>{e.message}</b> });
+    return () => <RouterProvider pages={none}><Gets /><RouterView /></RouterProvider>;
+  });
+  history.replaceState(null, "", "/nowhere#%zz");
+  const end = await shown(Box, root);
+  const first = [mine.place.href, root.textContent];
+  end();
+  history.replaceState(null, "", "/");
+  same(first, ["/nowhere#%zz", "nobody"]);
+});
+
+test("who is writing in a layout's field goes on writing when the page changes", async (root) => {
+  const end = await at("/shop/", root);
+  const find = root.querySelector("nav")!.appendChild(document.createElement("input"));
+  find.focus();
+  r.replace(book.to({ id: "1" }));
+  await settled();
+  same([seen(root), document.activeElement === find, document.querySelector("[aria-live]")!.textContent], ["book 1", true, "Book 1"]);
+  // A box to tick is no field to write in.
+  find.type = "checkbox";
+  r.replace(book.to({ id: "2" }));
+  await settled();
+  same(document.activeElement === root.querySelector("section"), true);
+  end();
+});
+
+test("two apps of one origin each keep their own scrolling", async (root) => {
+  const end = await at("/shop/", root);
+  press(root, "#one");
+  await settled();
+  const mine = sessionStorage.getItem("velvet scrolled /shop");
+  dispatchEvent(new Event("pagehide"));
+  same([sessionStorage.getItem("velvet scrolled /shop") !== mine, sessionStorage.getItem("velvet scrolled /admin")], [true, null]);
+  end();
 });
 
 // Changes by chance, as packages/router/tests/chance.test.velt has them, over the browser's own history and with real components.
