@@ -38,6 +38,14 @@ int32_t host_edit(int32_t key, int32_t mods); // the VUI_EDIT_… that a key mea
 - (void)again; // the view has another size: the system says soon what the keyboard covers now, and if not it is worked out
 @end
 
+// --- heard.m: the app's tree for VoiceOver and the system's other helpers.
+@interface PhoneReader : NSObject
+- (instancetype)initWithView:(PhoneView *)view;
+- (void)stop;
+- (NSArray *)elements; // what the system asks the view for: one for each node that a reader stops at
+- (void)changed;       // the app said VUI_WANTS_HEARD
+@end
+
 // --- app.m
 void host_run(void); // the system's loop: it never comes back
 extern PhoneView *host_view; // nil: there is none (yet)

@@ -8,7 +8,7 @@ mkdir -p "$app" "$2/objects"
 frameworks=(-framework UIKit -framework QuartzCore -framework Metal -framework Foundation -framework CoreGraphics)
 cc=(xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.4-simulator -O2 -g -Wall -Wextra -Wno-unused-parameter)
 objects=()
-for f in "$platform"/phone/copy.c "$platform"/ios/{app.m,system.m,view.m,text.m,keyboard.m,keys.m} "$here"/play/{play.c,tour.m} \
+for f in "$platform"/phone/copy.c "$platform"/ios/{app.m,system.m,view.m,text.m,keyboard.m,keys.m,heard.m} "$here"/play/{play.c,tour.m} \
   "$gpu"/{wgpu,limits,layouts,states,passes,idle,reads,wgsl}.c "$gpu"/none/*.c "$gpu/mac/metal.m" "$gpu/phone/handle.c" \
   "$platform"/*.c "$platform"/common/*.c "$platform"/{phone/host.c,phone/reader.c,mac/file.c}; do
   o=$2/objects/$(basename "$(dirname "$f")")-$(basename "$f").o
