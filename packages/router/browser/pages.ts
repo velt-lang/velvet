@@ -34,7 +34,7 @@ export function layout(first: any, second: any, third?: any, fourth?: any): Entr
   return (first instanceof AnyRoute ? new Line(first, second, fourth, third) : new Line(null, first, third, second)) as unknown as Entry;
 }
 export function moved<A, Q>(from: Route<A, Q>, to: (at: At<A, Q>) => Place): Entry {
-  return new Line(from, null, null, null, (params, search) => to(from.said(params, search)).href) as unknown as Entry;
+  return new Line(from, null, undefined, null, (params, search) => to(from.said(params, search)).href) as unknown as Entry;
 }
 export type PagesOptions = { missing?: Shows<{}>; failed?: Failed };
 /** What an app's table is, for who shows its pages (`tableOf`). */
