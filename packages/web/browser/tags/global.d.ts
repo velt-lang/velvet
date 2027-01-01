@@ -2,13 +2,14 @@
 
 import type { Ref } from "../index";
 import type { UiElement } from "./element";
-import type { Handler, Style } from "./event";
+import type { Style } from "./event";
+import type { Handlers } from "./handlers";
 
 /**
  * What an element of HTML and one of a picture both may have. An attribute that is `null`, `undefined` or `false` is left out. `E`: the tag's element, which a
  * `ref` on it has: `const box = ref<UiDialog>();` … `<dialog ref={box}>` … `box.current?.showModal()`. In a file for a page alone a `ref<HTMLDialogElement>()` is one too.
  */
-export interface Common<E> {
+export interface Common<E> extends Handlers<E> {
   key?: string | number;
   ref?: Ref<E>;
   id?: string;
@@ -19,10 +20,6 @@ export interface Common<E> {
   autofocus?: boolean;
   nonce?: string;
   role?: string;
-  onClick?: Handler;
-  onKeyDown?: Handler;
-  onFocus?: Handler;
-  onBlur?: Handler;
 }
 
 /**

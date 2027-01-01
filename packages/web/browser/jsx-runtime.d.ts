@@ -3,7 +3,7 @@
 import type { Child, Key, Part } from "./index";
 import type { Tags } from "./tags/lib";
 
-export type { Attributes, Common, Drawn, Handler, InputAttributes, Style, Tags, UiDialog, UiElement, UiEvent, UiForm, UiInput, UiSelect, UiTextarea } from "./tags/lib";
+export type * from "./tags/lib";
 
 export namespace JSX {
   type Element = Part;

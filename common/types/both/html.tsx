@@ -49,6 +49,12 @@ export const Right = component(({ signal }) => {
       <circle hidden />
       {/* @ts-expect-error: no such way to send a form */}
       <button formmethod="put" />
+      {/* @ts-expect-error: a click has no key */}
+      <button onClick={(e) => e.key} />
+      {/* @ts-expect-error: a div has no value: the input in it has one */}
+      <div onInput={(e) => e.currentTarget.value} />
+      {/* @ts-expect-error: no such event */}
+      <div onPress={() => {}} />
       {/* @ts-expect-error: a page in an attribute is left out */}
       <iframe srcdoc="<p>" />
     </main>

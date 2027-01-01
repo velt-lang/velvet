@@ -12,6 +12,11 @@ The types by concern: `global.velt` (every tag's, and the choices that several s
 `event.velt`. `for_tsc.py` writes `packages/web/browser/tags/*.d.ts` from them, a file for a file: run it after every change (`--check` says whether they are up to
 date), and never edit those by hand.
 
+**Done of step 2:** `handlers.velt` has every tag's handlers, each with the event that its name says (`event.velt`: `UiMouseEvent`, `UiKeyEvent`, `UiInputEvent` …), and
+`currentTarget` is the tag's element (`element.velt`). Those that only some tags have stand with those tags. **Left of it:** what is dragged, copied or touched (`dataTransfer`,
+`clipboardData`, `touches`) has no name yet: say which when somebody needs one. A handler that is written apart for a wider event or element than the tag's is taken by
+`tsc` and refused by Velt (README.md, the gaps): give it the element as a parameter, and call it in the tag.
+
 **Done of step 1:** every tag's attributes by the standard's index, choices, numbers and truths. **Left of it:** `rel`, `sandbox` and `sizes` are texts still (a list of
 words needs both writers to join one); a form's `method` is a text until `velvet/rpc` hands it on as a choice; `srcdoc` is left out on purpose.
 
