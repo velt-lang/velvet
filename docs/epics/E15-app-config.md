@@ -201,7 +201,7 @@ the systems' rules.
 
 | Field and scope | When and why | If absent |
 |---|---|---|
-| `title`, `id`, `category`, `opens`, `scheme` | First. The installed name and stable identity are required. The rest tell the desktop or phone what to offer. A system part may replace the defaults. | Refuse a missing title or id. Default to utility. Register no files or schemes. Flag an unsupported association in the plan. |
+| `title`, `id`, `category`, `opens`, `scheme` | First. The installed name and stable identity are required. The rest tell the desktop or phone what to offer. A system part may replace the defaults. | Refuse a missing title or id. Default to utility. Where a system's own list has no word for a category, as the Mac's has none for books, food, magazines, navigation and shopping, write none there and say so in the plan, never the nearest word. Register no files or schemes. Flag an unsupported association in the plan. An ending no table knows, such as `notes`, is the app's own kind of file: the plan says that no system is told of it yet, and nothing is registered until `associations` gives it a name and an owner. |
 | `language`, `locales.<tag>.title` and `.permissions.<name>` | First. The prompt can appear before the app shows a page. Use language tags, [Apple's localised properties](https://developer.apple.com/library/archive/qa/qa1544/_index.html) and [Android resources](https://developer.android.com/training/basics/supporting-devices/languages). | With translations require a default language. Fall back per field from a regional tag to its language to the base text. A translation alone cannot fill a missing base reason. With no translations use the base text. |
 | `build`, optionally replaced by `android.build` or `ios.build` | First on phones. A positive integer becomes [versionCode](https://developer.android.com/studio/publish/versioning) and the decimal [CFBundleVersion](https://developer.apple.com/documentation/bundleresources/information-property-list/cfbundleversion). The publisher or its release job advances it per installed id. Keep the display version from the package. | Require it for a phone store build. Use 1 for a local try. Packing twice never increments it. Validate the target's range and report the number. Only the publisher knows the last upload. |
 | `links[].host`, `.paths` | First with verified links. Generate the matching site entries and app declarations together. Test copies need their own hosts or disjoint paths. | No claim on HTTPS links. An ordinary scheme still works where supported. |
@@ -275,6 +275,20 @@ Print the choice and final id before doing anything.
 |---|---|
 | Local run or build | `dev` if declared, otherwise the base. Stop before installing if the id would replace the store copy. Require an explicit choice then. |
 | Packing or inspecting a package | `store`, the base with any `store` changes. Pass that same choice to the build. |
+
+**Every copy but `dev` is held to what a store asks**: a build's number on
+a phone, Apple's words on data. A store can't be told from a name, and a
+copy called `release` is uploaded as easily as the one called `store`. A
+variant that never goes to a store says so itself:
+
+```ts
+variants: { staging: { store: false, idSuffix: ".staging" } },
+```
+
+The plan then says `not for a store` in one line. The word is the
+variant's own: one that extends `staging` says it again or is held. The
+copy called `store` can't say it, and nothing of it is written into a file
+of the packed app.
 
 This keeps a forgotten option from replacing somebody's installed app.
 An unknown name lists the choices and stops. A debug build can use the store
