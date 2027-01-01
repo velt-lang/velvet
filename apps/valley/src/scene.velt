@@ -17,6 +17,11 @@ import { Air } from "./air";
 import { fernsEnd } from "./earth";
 import { eyeOf } from "./eye";
 import { Grain } from "./grain";
+import { House } from "./houses/house";
+import { Looked } from "./houses/look";
+import { Painting } from "./houses/paint";
+import { firstHole, painted, Plate } from "./houses/plate";
+import { awayFrom, isTaken, Standing, standingOn } from "./houses/places";
 import { Land, Tile } from "./land";
 import { Looks, QUICK } from "./looks";
 import { brook } from "./brook";
@@ -26,16 +31,48 @@ import { meadowOf } from "./meadow";
 import { Rest } from "./rest";
 import { POOL } from "./shape";
 import { placeRocks, RockOptions, RockPlace, rocksOf } from "./rocks";
-import { Under } from "./under";
+import { FEET, Under } from "./under";
 import { TreePlace, trees, treesOf } from "./wood";
 
 /** Where everything stands. */
-type Grown = { stones: RockPlace[]; wood: TreePlace[]; low: FernPlace[] };
+type Places = { stones: RockPlace[]; wood: TreePlace[]; low: FernPlace[]; built: Standing[] };
+
+/** The same, and what comes of it before anything is drawn: what the ground is covered with, and the face of the sign at the tee. */
+type Grown = { places: Places; under: Under; face: Painting | null };
+
+/** So many metres a tree stays away from what is built, and a fern. */
+const AWAY = { tree: 6.0, fern: 0.3 };
+
+/** Without what would stand in a house, on a mat or on the way to a door. */
+function around(
+  built: Standing[],
+  stones: RockPlace[],
+  wood: TreePlace[],
+  low: FernPlace[],
+): Places {
+  return {
+    built,
+    stones: stones.filter((r) => !isTaken(built, r.at.x, r.at.z, r.size)),
+    wood: wood.filter((t) => !isTaken(built, t.at.x, t.at.z, AWAY.tree)),
+    low: low.filter((f) => !isTaken(built, f.at.x, f.at.z, f.size * AWAY.fern)),
+  };
+}
 
 function grownOn(land: Land, bare: bool): Grown {
-  return bare
-    ? { stones: [], wood: [], low: [] }
-    : { stones: rocksOf(land), wood: treesOf(land), low: fernsOf(land) };
+  const places: Places =
+    bare
+      ? { stones: [], wood: [], low: [], built: [] }
+      : around(standingOn(land), rocksOf(land), treesOf(land), fernsOf(land));
+  return { places, under: underOf(places), face: faceOf(places) };
+}
+
+/** (Nobody asks for what is farther from a house than feet tread.) */
+function underOf({ wood, low, built }: Places): Under {
+  return new Under(wood, low, (x, z) => awayFrom(built, x, z, FEET.none));
+}
+
+function faceOf({ wood, built }: Places): Painting | null {
+  return built.some((s) => s.row.kind === "sign") ? painted(firstHole(built), built, wood) : null;
 }
 
 /** The same, while the window is heard. */
@@ -44,7 +81,13 @@ async function growOn(land: Land, rest: Rest): Promise<Grown> {
   await rest.take();
   const wood = treesOf(land);
   await rest.take();
-  return { stones, wood, low: await fernsMade(land, rest) };
+  const low = await fernsMade(land, rest);
+  const built = standingOn(land);
+  await rest.take();
+  const places = around(built, stones, wood, low);
+  const under = underOf(places);
+  await rest.take();
+  return { places, under, face: faceOf(places) };
 }
 
 export class Scene {
@@ -52,6 +95,10 @@ export class Scene {
   readonly land: Land;
   readonly stones: RockPlace[];
   readonly wood: TreePlace[];
+  /** What somebody built. */
+  readonly built: Standing[];
+  readonly houses: House[];
+  readonly #looked: Looked;
   readonly under: Under;
   /** The grass; none in a bare valley. */
   meadow: Grass | null;
@@ -77,6 +124,8 @@ export class Scene {
     wideShadows: false,
     around: 0.1,
   });
+  /** What the sign at the tee tells. */
+  #plate: Plate | null = null;
   #looks: Looks;
   /** The wood of the looks that are being got ready. */
   #next: Forest | null = null;
@@ -90,12 +139,13 @@ export class Scene {
   ) {
     const { world } = this;
     this.land = land;
-    const { stones, wood, low } = grown ?? grownOn(land, bare);
-    [this.stones, this.wood] = [stones, wood];
+    const { places, under, face } = grown ?? grownOn(land, bare);
+    const { stones, wood, low, built } = places;
+    [this.stones, this.wood, this.built] = [stones, wood, built];
     this.air = new Air(world);
     this.#looks = looks;
     this.ferns = new Ferns(world, low, looks);
-    this.under = new Under(wood, low);
+    this.under = under;
     if (grown === null) {
       for (const tile of land.tiles()) {
         this.#lay(tile);
@@ -121,8 +171,24 @@ export class Scene {
     });
     this.forest = trees(world, this.wood, looks);
     this.meadow = bare ? null : meadowOf(world, land, this.under, looks);
+    const looked = new Looked(this.grain.rock);
+    this.#looked = looked;
+    this.houses = built.map((b) => new House(world, b.built, looked, b.place));
+    const sign = built.find((s) => s.row.kind === "sign");
+    if (sign !== undefined && face !== null) {
+      this.#plate = new Plate(world, sign, face);
+    }
+    this.evening(1.0);
     this.lantern = new Lantern(world, land, this.grain.rock);
     this.#wear(looks);
+  }
+
+  /** How much light is in the houses' windows: 0 by day, 1 in the evening, which it is in the valley. */
+  evening(part: f64): void {
+    this.#looked.evening(part);
+    for (const house of this.houses) {
+      house.evening(part);
+    }
   }
 
   get looks(): Looks {
@@ -255,12 +321,16 @@ export class Scene {
   /** For a picture from `eye`, where the camera is as well, `t` of the way from the last step but one to the last. */
   draw(eye: Vec3, seconds: f64, t: f64 = 1.0): void {
     this.grain.keep();
+    this.#plate?.keep();
     this.ripples.draw(t, seconds);
     this.#sheet.draw(t, seconds);
     this.world.time += seconds;
     this.forest.update(eye, seconds);
     this.ferns.look(eye);
     this.meadow?.update(eye);
+    for (const house of this.houses) {
+      house.draw(eye, seconds);
+    }
   }
 
   dispose(): void {
@@ -271,5 +341,6 @@ export class Scene {
     this.ripples.dispose();
     this.world[Symbol.dispose]();
     this.grain.dispose();
+    this.#plate?.dispose();
   }
 }
