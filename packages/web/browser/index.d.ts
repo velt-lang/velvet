@@ -2,7 +2,8 @@
 // core/src/*.velt, where they are explained. tests/ holds a file that both check.
 
 export interface Model<T> { value: T; peek(): T }
-export declare class Signal<T> implements Model<T> { constructor(value: T); value: T; peek(): T }
+/** `followed`: for files that a server runs too, where nothing is; a page follows every one. */
+export declare class Signal<T> implements Model<T> { constructor(value: T, followed?: boolean); value: T; peek(): T }
 export declare class Computed<T> { readonly value: T }
 type Prim = string | number | boolean | bigint | symbol | null | undefined;
 /**
