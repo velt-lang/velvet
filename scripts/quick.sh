@@ -10,7 +10,8 @@ root=$PWD; work=$root/target/common; mkdir -p "$work"
 bad=0; begun=$SECONDS
 step() { local name=$1 t=$SECONDS; shift; if "$@"; then echo "ok   $name $((SECONDS-t))s"; else echo "RED  $name $((SECONDS-t))s"; bad=1; return 1; fi; }
 # The package and the folder of target $1.
-target() { local v=${1^^}; [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
+# (No ${1^^}: a Mac has bash 3.2 alone.)
+target() { local v; v=$(printf %s "$1" | tr a-z A-Z); [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
 # velt $1 in package $2, whose output is shown when it isn't well.
 velt_in() {
   local log=$work/$1-$2.log
@@ -98,6 +99,8 @@ for p in "$@"; do
 done
 # (All packages at once: it takes two seconds, and a place that went has to leave the list in the same change.)
 step "no new any" scripts/any.pl
+# (A Mac has bash 3.2 alone, and its run comes last.)
+step "scripts that an old bash reads" scripts/old-bash.sh
 # (The check above takes the list as it is: a number raised by hand is seen only against what the list was. $ANY_SINCE: another commit.)
 since=${ANY_SINCE:-origin/framework/next}
 ! git rev-parse -q --verify "$since^{commit}" > /dev/null 2>&1 || step "the list of any allows no more than at $since" scripts/any.pl --since "$since"

@@ -25,6 +25,9 @@ places() {
 }
 F=packages/core/src/a.velt
 is "a new one is refused, with its line" "$F: 1 \`any\`, and none is allowed (lines 2)" '' $F $'const a = 1;\nfunction f(x: any): void {}'
+# (A grammar's text: an old perl, as a Mac has it, gave up on it with a warning for each.)
+long=$(printf 'a\\\\%.0s' $(seq 1 70000))
+is "a text longer than 65534 pieces is read whole, and what follows it" "$F: 1 \`any\`, and none is allowed (lines 2)" '' $F "const s = \"$long: any\";"$'\n'"const t = '$long' as any;"
 is "what to do is said" 'Give the type or a type parameter' '' $F 'let x: any = 1;'
 is "one more than the list has is refused" "$F: 2 \`any\`, $L allows 1 (lines 1, 2)" "$F 1"$'\n' $F $'let x: any = 1;\nconst y = x as any;'
 is "as many as the list has are let be" '' "$F 2"$'\n' $F $'let x: any = 1;\nconst y = x as any;'
