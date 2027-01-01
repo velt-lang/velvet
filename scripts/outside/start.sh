@@ -25,7 +25,7 @@ copy_inputs() {
 cd "$root"
 version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
 # With $WINDOW=1 also what a window needs, and step 7: its graphics library is built for this machine, which takes ten minutes more.
-names="reactive core web-html web-ssr web router web-router session rpc"
+names="reactive core web-html web-ssr web router web-router session use rpc"
 steps="1 2 3 4"
 if [ -n "${WINDOW:-}" ]; then
   names="$names a11y layout threads wasm gpu platform text scene native"; steps="$steps 7"
