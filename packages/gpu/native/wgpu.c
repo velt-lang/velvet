@@ -1155,8 +1155,7 @@ static int32_t *ghost_of(void *handle) {
 // sent, as not only the frame may be in it, and the GPU done with it: then nothing uses the surface. The next frame has a new one.
 static void going(void *of) {
   vgpu_surface *s = of;
-  vgpu_pass_end();
-  vgpu_compute_end();
+  vgpu_pass_end(), vgpu_compute_end();
   vgpu_wait();
   frame_end(s, current(s));
   if (s->surface) surface_release(s);
@@ -1169,6 +1168,7 @@ vgpu_surface *vgpu_surface_new(void *handle) {
   if (!s && !shown && !phone) return NULL;
   vgpu_surface *out = calloc(1, sizeof *out);
   *out = (vgpu_surface){.surface = s, .shown = shown, .phone = phone, .frame = {.borrowed = 1}, .handle = handle, .after = surfaces};
+  if (phone && phone->going) phone->going(phone->of); // the window's until now: it hears no more
   if (phone) phone->of = out, phone->going = going;
   if (surfaces) surfaces->before = out;
   surfaces = out;
@@ -1336,7 +1336,7 @@ void vgpu_surface_present(vgpu_surface *s) {
   frame_end(s, !s->shown && current(s) && w.SurfacePresent(s->surface) == WGPUStatus_Success);
 }
 void vgpu_surface_free(vgpu_surface *s) {
-  if (s->phone) s->phone->going = NULL;
+  if (s->phone && s->phone->of == s) s->phone->going = NULL;
   frame_end(s, current(s));
   if (s->before) s->before->after = s->after;
   else surfaces = s->after;
