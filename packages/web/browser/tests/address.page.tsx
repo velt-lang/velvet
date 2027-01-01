@@ -230,6 +230,104 @@ test("the browser's back is undone before one is asked, and gone again after a y
   end();
 });
 
+/** How often a change was tried that `refusing` refused. */
+let tried = 0;
+/** What a browser does past its limit: Safari throws, Chrome drops changes and steps without a word. Gives what ends it. */
+function refusing(how: "throws" | "drops"): () => void {
+  tried = 0;
+  const no = (): void => { tried++; if (how === "throws") throw new DOMException("too many changes", "SecurityError"); };
+  Object.assign(history, { pushState: no, replaceState: no, go: () => {} });
+  return () => { for (const name of ["pushState", "replaceState", "go"]) delete (history as any)[name]; };
+}
+for (const how of ["throws", "drops"] as const) test(`addresses that the browser refuses are written once it takes some again, several new ones as one: it ${how}`, async (root) => {
+  const end = await at("/shop/", root);
+  press(root, "#one");
+  await settled();
+  const places = history.length;
+  const takes = refusing(how);
+  for (const q of ["a", "ab", "abc"]) {
+    r.replace(book.to({ id: "1" }, { q }));
+    await settled();
+    same([seen(root), r.place.href, here()], [`book 1${q}`, `/books/1?q=${q}`, "/shop/books/1"]);
+  }
+  // (Each try counts against the browser's limit: it isn't asked again for each letter.)
+  same(tried, 1);
+  takes();
+  await until(() => here() === "/shop/books/1?q=abc");
+  same([history.state.velvet, history.length], [1, places]);
+  // All taken out again while it refuses: what is written in the end is that, and not the letters.
+  const again = refusing(how);
+  for (const to of [book.to({ id: "1" }, { q: "x" }), book.to({ id: "1" }, { q: "abc" })]) {
+    r.replace(to);
+    await settled();
+  }
+  again();
+  await new Promise((done) => setTimeout(done, 1200));
+  same(here(), "/shop/books/1?q=abc");
+  const last = refusing(how);
+  r.push(form.to());
+  await settled();
+  r.push(book.to({ id: "3" }));
+  await settled();
+  same([seen(root), here(), r.canGoBack], ["book 3", "/shop/books/1?q=abc", true]);
+  last();
+  await until(() => here() === "/shop/books/3");
+  same([history.state.velvet, history.length, seen(root)], [2, places + 1, "book 3"]);
+  await gone(() => history.back());
+  same([seen(root), here()], ["book 1abc", "/shop/books/1?q=abc"]);
+  end();
+});
+
+test("a step from an entry that the browser refused leads to the one before it, whoever takes it", async (root) => {
+  const end = await at("/shop/", root);
+  press(root, "#one");
+  await settled();
+  // (The browser is there already for the router's own: and a step of none would load the page anew.)
+  const still = (): void => {
+    const steps: number[] = [];
+    Object.assign(history, { go: (by: number) => void steps.push(by) });
+    r.back();
+    delete (history as any).go;
+    same(steps, []);
+  };
+  for (const back of [still, () => history.back()]) {
+    const takes = refusing("drops");
+    r.push(form.to());
+    await settled();
+    same([seen(root), here()], ["form", "/shop/books/1"]);
+    takes();
+    back();
+    await until(() => seen(root) === "book 1" && !r.pending && history.state.velvet === 1);
+    same([here(), r.canGoBack], ["/shop/books/1", true]);
+  }
+  end();
+});
+
+test("a step that the browser never takes is given up, and the next one goes", async (root) => {
+  const end = await at("/shop/", root);
+  press(root, "#one");
+  await settled();
+  const takes = refusing("drops");
+  r.back();
+  await until(() => !r.pending);
+  same([seen(root), here()], ["book 1", "/shop/books/1"]);
+  takes();
+  r.back();
+  await until(() => seen(root) === "home" && !r.pending);
+  same([here(), r.canGoBack], ["/shop/", false]);
+  end();
+});
+
+test("an app that has ended writes no address that was refused", async (root) => {
+  const end = await at("/shop/", root), takes = refusing("drops");
+  r.push(form.to());
+  await settled();
+  takes();
+  end();
+  await new Promise((done) => setTimeout(done, 1200));
+  same(here(), "/");
+});
+
 test("two steps back in one turn are two, and one too many leads nowhere that is waited for", async (root) => {
   const end = await at("/shop/", root);
   for (const to of [book.to({ id: "1" }), shut.to(), form.to()]) {
@@ -404,6 +502,14 @@ test("an address stays as it came while one is there, with what its route doesn'
   const other = await at("/shop/books//7/?utm_source=x", root);
   same([r.place.href, here()], ["/books/7", "/shop/books/7?utm_source=x"]);
   other();
+});
+
+test("an id with a percent sign is the same one for who comes there by the address", async (root) => {
+  for (const id of ["100%", "%41", "50%25", "å%"]) {
+    const end = await at(`/shop${book.to({ id }).href}`, root);
+    same([seen(root), r.place.href], [`book ${id}`, book.to({ id }).href]);
+    end();
+  }
 });
 
 test("an id that can't be decoded, on a page that nobody has", async (root) => {

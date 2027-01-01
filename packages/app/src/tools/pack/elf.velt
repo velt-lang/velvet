@@ -2,7 +2,7 @@
 // needs and the versions of them it names. By it the packer refuses a program that a system of the promised age can't start, before
 // anybody is given it. Read as bytes of a stranger: every place is checked against the file's length.
 
-import { utf8DecodeLossy } from "velt/encoding";
+import { Bytes } from "./bytes";
 
 /** What a program asks for. `versions`: as `GLIBC_2.34`, each once. */
 export type Asked = { libraries: string[]; versions: string[] };
@@ -13,7 +13,7 @@ const NEEDED: i64 = 1;
 const STRINGS: i64 = 5;
 const VERSIONS: i64 = 0x6ffffffe;
 const VERSIONS_COUNT: i64 = 0x6fffffff;
-const X86_64: i64 = 62;
+const [X86_64, ARM64]: i64[] = [62, 183];
 /** More entries than any program has: a file that names more is no program. */
 const MOST: i64 = 4096;
 
@@ -29,49 +29,10 @@ const EVERYWHERE: readonly string[] = [
   "libgcc_s",
 ];
 
-/** The bytes of a program with a place to read at, which never reads past the end. */
-class Program {
-  readonly bytes: u8[];
-
-  constructor(bytes: u8[]) {
-    this.bytes = bytes;
-  }
-
-  /** `count` bytes at `at` as a number, the lowest first. */
-  number(at: i64, count: i64): i64 {
-    // (Compared so that a place near the largest number can't run over and pass.)
-    if (at < 0 || at > (this.bytes.length as i64) - count) {
-      throw new Error("app: the program ends inside one of its tables");
-    }
-    let value: i64 = 0;
-    for (let i: i64 = count - 1; i >= 0; i -= 1) {
-      value = value * 256 + (this.bytes[at + i] as i64);
-    }
-    return value;
-  }
-
-  /** The text that ends with a zero byte at `at`. */
-  text(at: i64): string {
-    const n = this.bytes.length as i64;
-    // (Before the walk: a place below zero would be walked from, far outside the file.)
-    if (at < 0 || at >= n) {
-      throw new Error("app: the program names a text outside itself");
-    }
-    let end: i64 = at;
-    while (end < n && this.bytes[end] !== 0) {
-      end += 1;
-    }
-    if (end >= n) {
-      throw new Error("app: the program ends inside one of its names");
-    }
-    return utf8DecodeLossy(this.bytes.slice(at as f64, end as f64));
-  }
-}
-
 /** A part of the file that is loaded: where it lies in memory and in the file. */
-type Part = { kind: i64; offset: i64; address: i64; size: i64 };
+type Part = { kind: i64; offset: i64; address: i64; size: i64; page: i64 };
 
-function partsOf(program: Program): Part[] {
+function partsOf(program: Bytes): Part[] {
   const at = program.number(32, 8);
   const each = program.number(54, 2);
   const count = program.number(56, 2);
@@ -86,6 +47,7 @@ function partsOf(program: Program): Part[] {
       offset: program.number(from + 8, 8),
       address: program.number(from + 16, 8),
       size: program.number(from + 32, 8),
+      page: program.number(from + 48, 8),
     };
     all.push(part);
   }
@@ -103,7 +65,7 @@ function placeOf(parts: readonly Part[], address: i64): i64 {
 }
 
 /** The versions a program names of the libraries it needs. */
-function versionsOf(program: Program, at: i64, count: i64, strings: i64): string[] {
+function versionsOf(program: Bytes, at: i64, count: i64, strings: i64): string[] {
   const all: string[] = [];
   let need: i64 = at;
   for (let i: i64 = 0; i < count && i < MOST; i += 1) {
@@ -135,7 +97,26 @@ function versionsOf(program: Program, at: i64, count: i64, strings: i64): string
  * tables lead out of it. A program that is linked whole, and asks for nothing, gives two empty lists.
  */
 export function askedBy(bytes: u8[]): Asked {
-  const program = new Program(bytes);
+  const program = new Bytes(bytes);
+  checked(program, X86_64, "x86-64");
+  return askedIn(program, partsOf(program));
+}
+
+/** What a library of an Android's app asks for. `page`: the smallest of the pages that its parts are laid out for. */
+export type AskedOfAndroid = { libraries: string[]; page: i64 };
+
+/** What the library in `bytes` asks for; throws for one that isn't for a phone's processor, or a broken one. */
+export function askedOfAndroid(bytes: u8[]): AskedOfAndroid {
+  const program = new Bytes(bytes);
+  checked(program, ARM64, "arm64");
+  const parts = partsOf(program);
+  const pages = parts.filter((part) => part.kind === LOAD).map((part) => part.page as f64);
+  const page = pages.length === 0 ? 0 : (Math.min(...pages) as i64);
+  return { libraries: askedIn(program, parts).libraries, page };
+}
+
+/** Throws unless `program` is one for Linux, of 64 bits and for `processor`, which a message calls `called`. */
+function checked(program: Bytes, processor: i64, called: string): void {
   const magic = [
     program.number(0, 1),
     program.number(1, 1),
@@ -145,10 +126,12 @@ export function askedBy(bytes: u8[]): Asked {
   if (magic.join() !== "127,69,76,70" || program.number(4, 1) !== 2 || program.number(5, 1) !== 1) {
     throw new Error("app: it is no program for Linux with 64 bits");
   }
-  if (program.number(18, 2) !== X86_64) {
-    throw new Error("app: the program is for another processor than x86-64");
+  if (program.number(18, 2) !== processor) {
+    throw new Error(`app: the program is for another processor than ${called}`);
   }
-  const parts = partsOf(program);
+}
+
+function askedIn(program: Bytes, parts: readonly Part[]): Asked {
   const asked: Asked = { libraries: [], versions: [] };
   const dynamic = parts.find((part) => part.kind === DYNAMIC);
   if (dynamic === undefined) {

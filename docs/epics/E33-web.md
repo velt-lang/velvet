@@ -75,7 +75,7 @@ A server that compresses says how large the packed program is, and a page sees t
 
 `assets()` of `velvet/files` is the same seam on every system: the files in `assets` beside the app's `package.velt`, by names with "/", each read whole or as a piece, and awaited. On a page (`packages/files/src/web/`):
 
-- The names and sizes are known before the program starts, from `assets.json` beside the page; a file is loaded when it is read. Nothing is kept: what is read twice is asked for twice, and the browser's own store answers as the server's headers let it.
+- The names and sizes are known before the program starts, from `assets.json` beside `page.mjs`; a file is loaded when it is read. Nothing is kept: what is read twice is asked for twice, and the browser's own store answers as the server's headers let it.
 - A piece is asked for with `Range`. From a server that knows none, and sends the whole file, the piece is taken out of that: right, but as slow as the whole.
 - A file of another size than `assets.json` says is an error that asks to load the page again: a newer version of the app lies on the server then, and pieces of it would be wrong without a word.
 - A server that answers with its first page where there is nothing has no list: such an app has no files, and the console says so.

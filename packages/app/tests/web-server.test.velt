@@ -1,0 +1,110 @@
+// app: the archive of an app whose server writes its pages: what is in it, and what START.txt says to who runs it.
+import { utf8DecodeLossy, utf8Encode } from "velt/encoding";
+import { gunzip } from "velt/compress";
+import { describe, expect, it } from "velt/test";
+import { Program } from "../src/command";
+import { Archive } from "../src/tools/pack/linux";
+import { heldInGz } from "../src/tools/pack/tar";
+import {
+  ServerParts,
+  serverArchive,
+  serverFolder,
+  serverWrong,
+  startText,
+} from "../src/tools/pack/web-server";
+import { entriesOf } from "./made-page";
+import { least, planFor } from "./made-plan";
+import { program } from "./made-program";
+
+const SHELF: Program = { name: "shelf", version: "1.2.0", about: "Books that people lend" };
+const SAID = `web: { environment: { SHELF_KNOWN: "the address people know it by", SHELF_KEYS: "what the cookies\\nare signed with" } }`;
+const PLACES = [{ kind: "the project's folder", path: "/work/ws/" }];
+
+function parts(
+  config: string = SAID,
+  variant: string = "store",
+  of: Program = SHELF,
+  open: Record<string, string> = { "public/shelf.css": "a{}" },
+): ServerParts {
+  return {
+    plan: planFor(least(config), "web", variant),
+    program: of,
+    built: program(["libc.so.6"], [["GLIBC_2.34"]]),
+    assets: entriesOf({ "assets/mail.txt": "Dear", "package-assets/acme.chimes/tap.wav": "ding" }),
+    open: entriesOf(open),
+    licences: "MIT\n",
+  };
+}
+
+const made = (of: ServerParts): Archive => serverArchive(of, PLACES, 0);
+
+describe("the archive of a server", () => {
+  it(
+    "has the program, its files, what anybody may fetch apart from them, and no word of a desktop",
+    () => {
+      const archive = made(parts(`${SAID}, variants: { staging: {} }`, "staging"));
+      expect(archive.wrong.join()).toBe("");
+      const folder = "shelf-1.2.0-web-linux-x86_64";
+      expect(serverFolder(SHELF)).toBe(folder);
+      const all = heldInGz(archive.bytes);
+      const held = all.filter((one) => !all.some((other) => other.path.startsWith(`${one.path}/`)));
+      expect(
+        held
+          .map((one) => `${one.path}${one.rights === 0o755 ? "*" : ""}`)
+          .join("|")
+          .replaceAll(`${folder}/`, ""),
+      ).toBe(
+        "START.txt|bin/shelf*|share/LICENCES.txt|share/assets/mail.txt|share/package-assets/acme.chimes/tap.wav|" +
+          "share/public/shelf.css|share/velvet-variant",
+      );
+      expect(utf8DecodeLossy(gunzip(archive.bytes))).toContain("staging\n");
+    },
+  );
+
+  it("says in START.txt what it has to be given, each on lines of its own", () => {
+    const text = startText(parts());
+    expect(text.startsWith("shelf 1.2.0: Books that people lend\n")).toBe(true);
+    expect(text).toContain(
+      "\nWHAT IT HAS TO BE GIVEN\nThis archive has no key, no password and no data in it. The server reads these from its environment as it starts:\n" +
+        "  SHELF_KNOWN\n      the address people know it by\n  SHELF_KEYS\n      what the cookies are signed with\n\nSTART\n  bin/shelf ",
+    );
+    expect(text).toContain(
+      "  share/public/   what anybody may fetch: every file in it can be read by everybody\n",
+    );
+    expect(text).toContain("nobody is handed one by itself");
+    const silent = startText(parts(""));
+    expect(silent).toContain(
+      "Its author names nothing here. Ask them before others can reach it.\n",
+    );
+    expect(startText(parts("", "store", SHELF, {}))).not.toContain("share/public/");
+  });
+
+  it("isn't made for a program's name or a variable's that is none", () => {
+    expect(made(parts(SAID, "store", { ...SHELF, name: "shelf/1" })).wrong.join()).toContain(
+      "shelf/1 can't be",
+    );
+    expect(serverWrong(parts().plan)).toBe("");
+    for (const [name, what] of [
+      ["1A", "a"],
+      ["A-B", "a"],
+      ["A=B", "a"],
+      ["A", " "],
+    ]) {
+      const plan = planFor(least(`web: { environment: { "${name}": "${what}" } }`), "web");
+      expect(serverWrong(plan)).toContain(`app.web.environment "${name}": a variable's name`);
+    }
+  });
+
+  it(
+    "isn't made when the program needs a newer system, or a file names a folder of this machine",
+    () => {
+      const newer: ServerParts = { ...parts(), built: program(["libc.so.6"], [["GLIBC_2.38"]]) };
+      expect(made(newer).wrong.join()).toBe("shelf needs glibc 2.38, more than 2.35");
+      const named = made(parts(SAID, "store", SHELF, { "public/map.json": "/work/ws/apps/shelf" }));
+      expect(named.wrong.join()).toBe(
+        "share/public/map.json names the project's folder of this machine. A build path remains.",
+      );
+      expect(named.bytes.length).toBe(0);
+    },
+  );
+});

@@ -6,7 +6,7 @@ export { History, MemoryHistory } from "../src/history";
 export { Place, Route, route } from "../src/route";
 export type { At, FixedRoute, PageProps, Params, PathWithMoreThanFourParams, RouteOf, RouteWith } from "../src/route";
 export { layout, moved, page, pages } from "./pages";
-export type { Entry, LayoutOptions, LayoutProps, PageOptions, Pages, PagesOptions, Shows } from "./pages";
+export type { Comes, Entry, LayoutOptions, LayoutProps, PageOptions, Pages, PagesOptions, Shows } from "./pages";
 export type { Answer, Guard, Move, Way } from "../src/guard";
 export { Router, router } from "../src/router";
 export { RouterView } from "./view";
