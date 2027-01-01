@@ -139,11 +139,39 @@ int32_t vsnd_heard(vsnd_mixer *m);
 // How many seconds after `vsnd_time` the device lets that be heard: 0.01 to 0.05 as a rule, 0.1 to 0.2 with
 // wireless headphones; 0: unknown, or no device.
 double vsnd_latency(vsnd_mixer *m);
+// For the system's side of an app, never the app: a phone's host, or this library's own part for a system that tells it there. A
+// host that is built without this library has none of these words: it names them as weak ones, where its linker takes that, and an
+// app without sound links and runs.
+//
+// The system wants silence for the reason `why`, or no more (`on` 0). While any reason holds, no output of this process has a
+// device and no mixer's time that a device drives goes on, so a sound goes on where it was; when the last is gone a device is
+// opened anew and comes up from silence. On any thread; nothing of the wave is given out from the device's next call on, and the
+// device is closed within two tenths of a second.
+enum {
+  VSND_REST_BEHIND = 1, // the app is behind another
+  VSND_REST_OTHER = 2, // a call, or another app that the system gave the sound to
+  // Headphones were pulled out. Over at the person's next touch or key in the app, or when the app comes to the front again: on
+  // every system the same, as the going on is the person's.
+  VSND_REST_LOUD = 4,
+};
+// A reason said twice is said once, and taking one off that isn't on does nothing: so a host may take a reason off whenever it
+// knows that it is over, also where the system never said so (a call that the person left for another app). `on` 0 is the host's
+// promise that a device can be opened: where the system still refuses that, the host leaves the reason on and tries at its next word.
+void vsnd_rest(int32_t why, int32_t on);
+// Whether the app has an output, at rest or not: only then is the system asked for the sound, so that an app that plays
+// nothing never stops the person's music. `tell` is called when that changes, on any thread, and at once when it is 1 already;
+// it asks `vsnd_wanted` at its own time. NULL: nobody.
+int32_t vsnd_wanted(void);
+void vsnd_wanted_by(void (*tell)(void));
+// Tests: how often that was told; the first call begins to count.
+int32_t vsnd_test_told(void);
 // Tests: the device stops without a word, and the next `refusals` tries to open one fail. Each one opened
 // then takes nothing for the first `deaf` tenths of a second, as headphones that wake up.
 void vsnd_test_break(vsnd_mixer *m, int32_t refusals, int32_t deaf);
 // Tests: how many pretended devices were closed in the middle of a wave.
 int32_t vsnd_test_cuts(void);
+// Tests: how many pretended devices are open now.
+int32_t vsnd_test_devices(void);
 
 // Something open that has bytes: a file, or a part of one. velvet/files opens it (`vfiles_source` in its files.h is the same struct) and
 // hands it in by value: from the call on, what is here owns `of` and closes it, once, also when it has no use for it. `size`: how many

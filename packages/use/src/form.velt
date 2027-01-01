@@ -1,14 +1,11 @@
 // use: `useForm`, the state of a form for every target: what stands in its fields, what is wrong with them, and sending it once. It knows no tag, no page and no
 // server: a tag binds a field with its own `model`, and who sends says how.
 
-import type { Model, SignalOf } from "velvet/core";
-import type { InjectFn, SignalFn } from "velvet/core/target";
+import type { Model, Out, Setup, SignalOf } from "velvet/core";
+import { signalOf } from "velvet/core/target";
 import { Issues } from "./issues";
 import type { Issue, Rules } from "./issues";
 import { changed, none } from "./values";
-
-/** What `useForm` needs of a setup: `useForm({ … }, { signal, inject })`. */
-export type FormContext = { signal: SignalFn; inject: InjectFn };
 
 /** What a handler for sending is given, of any target. */
 export interface Sent {
@@ -32,6 +29,15 @@ export type Typed = { field: string; text: string; says: string };
  */
 export interface Unread {
   unread(text: string | null, says?: string): void;
+}
+
+/**
+ * For the tag that binds a field, too: somebody was at it though it was never left in this tag's time. A tag that takes over a field of a page calls it
+ * when the field's text is another than the model's value: what was typed before the page's script came. The field then says what is wrong with it, as one
+ * that was left; nothing else changes. Twice is once.
+ */
+export interface WasAt {
+  wasAt(): void;
 }
 
 /** All that a field's tag needs, in one spread: `<input {...adding.field("title")} />`. */
@@ -65,19 +71,25 @@ export type Over = {
 const NO_FIELDS = "this form has no fields: useForm was given no `first` values";
 
 /** A field as a tag's `model`: reading follows the form's values, writing changes them; and the tag can say that what stands in it is no value (`Unread`). */
-export class FieldModel<V> implements Model<V>, Unread {
+export class FieldModel<V> implements Model<V>, Unread, WasAt {
   readonly #read: (follow: bool) => V;
   readonly #write: (next: V) => void;
   readonly #unread: (text: string | null, says: string) => void;
+  readonly #wasAt: () => void;
 
   constructor(
     read: (follow: bool) => V,
     write: (next: V) => void,
     unread: (text: string | null, says: string) => void,
+    wasAt: () => void,
   ) {
     this.#read = read;
     this.#write = write;
     this.#unread = unread;
+    this.#wasAt = wasAt;
+  }
+  wasAt(): void {
+    this.#wasAt();
   }
   unread(text: string | null, says?: string): void {
     this.#unread(text, says ?? "it isn't what this field takes");
@@ -94,7 +106,7 @@ export class FieldModel<V> implements Model<V>, Unread {
 }
 
 /**
- *     const adding = useForm({ first: { title: "", year: 2027 }, rules: bookRules, send: (book) => keep(book) }, { signal, inject });
+ *     const adding = useForm(c, { first: { title: "", year: 2027 }, rules: bookRules, send: (book) => keep(book) });
  *     return () => (
  *       <form {...adding.form}>
  *         <input {...adding.field("title")} /> {adding.shown("title")}
@@ -128,11 +140,13 @@ export class Form<I, O> {
   readonly #done: SignalOf<boolean>;
   /** Counts the resets: an answer that comes after one belongs to a form that is no more, and is thrown away. */
   #round: number = 0;
+  readonly #out: Out;
 
-  /** `over`: for a package that sends the form somewhere of its own; an app says `useForm`. */
-  constructor(options: FormOptions<I, O>, context: FormContext, over: Over | null = null) {
-    const { signal } = context;
+  /** `out`: the setup's own, `c.out`. `over`: for a package that sends the form somewhere of its own. An app says `useForm`. */
+  constructor(out: Out, options: FormOptions<I, O>, over: Over | null = null) {
+    const signal = signalOf(out);
     const { first } = options;
+    this.#out = out;
     this.#options = options;
     this.#over = over;
     this.#values = first === undefined ? none<I>() : [first];
@@ -165,6 +179,7 @@ export class Form<I, O> {
       },
       (next) => this.write(name, next),
       (text, says) => this.unread(`${name}`, text, says),
+      () => this.leave(`${name}`),
     );
   }
   /** All that the field's tag needs: its name, its model, whether it is wrong, and that it was left. */
@@ -174,7 +189,7 @@ export class Form<I, O> {
       name: text,
       model: this.model(name),
       "aria-invalid": this.seen(text) !== null,
-      onBlur: () => this.leave(text),
+      onBlur: () => this.left(text),
     };
   }
   /** What is wrong with a field: the rule's word; else what was said when it was sent, until the field is changed. Null: nothing. */
@@ -309,6 +324,18 @@ export class Form<I, O> {
       this.#typed.value = others;
     }
   }
+  /**
+   * A field's tag says that it was left. When a press did that, the field counts as left once the press is over: what it says then mustn't move the
+   * button away from under that press. The target says when (`Out.afterPress`): at once by the keyboard. A reset between begins anew.
+   */
+  private left(name: string): void {
+    const [round, out] = [this.#round, this.#out];
+    out.afterPress(() => {
+      if (round === this.#round) {
+        this.leave(name);
+      }
+    });
+  }
   private leave(name: string): void {
     if (!this.#touched.value.includes(name)) {
       this.#touched.value = [...this.#touched.value, name];
@@ -371,7 +398,11 @@ export class Form<I, O> {
   }
 }
 
-/** The state of a form, made in a setup. Over a server's function it is `useForm` of velvet/rpc, which gives the same. */
-export function useForm<I, O>(options: FormOptions<I, O>, context: FormContext): Form<I, O> {
-  return new Form<I, O>(options, context);
+/**
+ * The state of a form, made in a setup: `c` is that setup's context, whole and first. Over a server's function it is `useForm` of velvet/rpc, which gives the
+ * same. Every later function of this package that makes state for a component takes the context the same way.
+ */
+export function useForm<C extends Setup, I, O>(c: C, options: FormOptions<I, O>): Form<I, O> {
+  // (All that is made for each kind of context is this line: the form itself knows the `out` alone.)
+  return new Form<I, O>(c.out, options);
 }

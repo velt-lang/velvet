@@ -3,8 +3,6 @@
 
 import { describe, expect, it } from "velt/test";
 import { Last } from "velvet/core";
-import type { Injectable } from "velvet/core";
-import { signalOf } from "velvet/core/target";
 import { everyone } from "velvet/session";
 import type { Asker } from "velvet/session";
 import { InputError, serverForm, ServerFnError, useForm } from "../src/lib";
@@ -12,6 +10,7 @@ import { createServerApp, handleForm, handlers, ServerApp } from "../src/server"
 import type { ServerAppOptions } from "../src/server";
 import { faultOf } from "../src/unscripted";
 import { HOME, users } from "./asked";
+import { setupOver } from "./setup";
 
 type NewBook = { title: string; year: number; secret: string; next?: string };
 type SignIn = { name: string; password: string };
@@ -100,6 +99,9 @@ class Holder {
   noted: string[] = [];
   /** What the last page carried for its script: "key = text". */
   carried: string[] = [];
+  /** So many pages are written at one time: each waits, its forms made, until all of them are there. 0: each by itself. */
+  together: i64 = 0;
+  made: (() => void)[] = [];
 }
 
 const holder = new Holder();
@@ -119,12 +121,21 @@ async function page(request: Request): Promise<Response> {
   const last = new Last(null);
   const asker: Asker = { request, last, gone: new AbortController().signal };
   return await holder.app!.within(asker, async () => {
-    const context = {
-      signal: signalOf(last),
-      inject: <V>(what: Injectable<V>): V => last.inject(what),
-    };
-    const adding = useForm(forms.add, context, { first: { title: "", year: 2027, secret: "" } });
-    const signing = useForm(forms.signIn, context, { first: { name: "", password: "" } });
+    const c = setupOver(last);
+    const adding = useForm(c, forms.add, { first: { title: "", year: 2027, secret: "" } });
+    const signing = useForm(c, forms.signIn, { first: { name: "", password: "" } });
+    if (holder.together > 0) {
+      // Every page that is written at this time has made its forms before any of them is read.
+      await new Promise<void>((go) => {
+        holder.made.push(go);
+        if (holder.made.length === holder.together) {
+          for (const one of holder.made) {
+            one();
+          }
+          holder.made = [];
+        }
+      });
+    }
     const { pathname, search } = new URL(request.url);
     const text = [
       `${request.method} ${pathname}${search} as ${request.headers.get("cookie") ?? "nobody"}`,
@@ -132,9 +143,10 @@ async function page(request: Request): Promise<Response> {
       `title=${adding.model("title").value} year=${adding.model("year").value} secret=${adding.model("secret").value}`,
       `title: ${adding.issue("title")} year: ${adding.issue("year")} whole: ${adding.error?.message ?? "null"}`,
       `name=${signing.model("name").value} password=${signing.model("password").value} whole: ${signing.error?.message ?? "null"} tried: ${adding.tried} ${signing.tried}`,
+      `action: ${adding.form.action}`,
     ].join("\n");
     // (A second form over the same line, as a page may have one: the script is told once.)
-    const twice = useForm(forms.add, context);
+    const twice = useForm(c, forms.add);
     holder.carried = (last.taken() ?? []).map((it) => `${it.key} = ${it.text} ${twice.tried}`);
     return new Response(text, {
       headers: { "content-type": "text/html; charset=utf-8", "x-page": "1" },
@@ -282,6 +294,7 @@ describe("a form sent without a script", () => {
           "title=  year=1815 secret=",
           "title: A book has a title. year: null whole: null",
           "name= password= whole: null tried: true false",
+          "action: /rpc/books/add?from=%2Fshelf%3Fpage%3D2",
         ].join("\n"),
       );
       expect(count.ran - before).toBe(0);
@@ -321,7 +334,7 @@ describe("a form sent without a script", () => {
       const before = count.ran;
       const told = async (body: string): Promise<string> => {
         const answer = await whole(app, sends("books/add", body));
-        return `${answer.split("\n")[0]} ${answer.split("\n").at(-2)}`;
+        return `${answer.split("\n")[0]} ${answer.split("\n").at(-3)}`;
       };
       // What was typed and is no number stays readable, and the field has its first value.
       const twelve = await whole(app, sends("books/add", "title=Emma&year=twelve&secret=s"));
@@ -540,6 +553,25 @@ function calls(name: string, input: string, more: Record<string, string> = {}): 
   return sends(name, `{"v":${input}}`, { "content-type": "application/json", ...more });
 }
 
+describe("two pages written at one time", () => {
+  it("have a form each, with its own fields and what was wrong with its own", async () => {
+    const app = appOf();
+    holder.together = 2;
+    const both = await Promise.all([
+      whole(app, sends("books/add", "title=&year=1815&secret=a")),
+      whole(app, sends("books/add", "title=Kindred&year=18x5&secret=b")),
+    ]);
+    holder.together = 0;
+    expect(
+      both[0].includes("title= year=1815 secret=\ntitle: A book has a title. year: null"),
+    ).toBe(true);
+    expect(
+      both[1].includes("typed: null 18x5\ntitle=Kindred year=2027 secret=\ntitle: null year: "),
+    ).toBe(true);
+    expect(both[0].includes("Kindred") || both[1].includes("1815")).toBe(false);
+  });
+});
+
 describe("a form that a script sent", () => {
   it("has where it leads beside its answer, and says nothing where nothing leads on", async () => {
     const app = appOf();
@@ -601,6 +633,78 @@ describe("a form that a script sent", () => {
       expect(`${answer?.status} ${answer?.headers.get("set-cookie")}`).toBe("500 null");
       expect(text.includes("It is noted as ") && !text.includes("/var/db")).toBe(true);
       expect(holder.noted.join()).toBe("books/lost: no way on from Emma in /var/db");
+    },
+  );
+});
+
+describe("a form that is sent again from the page that was written again", () => {
+  const STOOD = "/rpc/books/add?from=%2Fshelf%3Fpage%3D2";
+
+  it("says in its own address on which page it stands, and keeps saying it", async () => {
+    const app = appOf();
+    const first = await (await page(new Request(`${HOME}/shelf?page=2`))).text();
+    expect(first.endsWith(`action: ${STOOD}`)).toBe(true);
+    // Wrong, from the page; and wrong once more, from the page that was written again: the browser says then that it comes from the function's address.
+    const wrong = "title=&year=1815&secret=a";
+    const again = await whole(app, sends(STOOD.slice(5), wrong));
+    expect(again.startsWith("422\n") && again.endsWith(`action: ${STOOD}`)).toBe(true);
+    const third = await whole(app, sends(STOOD.slice(5), wrong, { referer: `${HOME}${STOOD}` }));
+    expect(third.startsWith("422\n") && third.endsWith(`action: ${STOOD}`)).toBe(true);
+    expect(third.includes("GET /shelf?page=2 as nobody")).toBe(true);
+  });
+
+  it("is led back to the page it stands on when it is right at last", async () => {
+    const app = appOf();
+    const to = async (name: string, referer: string): Promise<string> => {
+      const answer = await app.answer(sends(name, "title=a", { referer }), { page });
+      return `${answer?.status} ${answer?.headers.get("location")}`;
+    };
+    const stays = "books/stays?from=%2Fshelf%3Fpage%3D2";
+    expect(await to(stays, `${HOME}/rpc/${stays}`)).toBe("303 /shelf?page=2");
+    // What the form says counts before what the browser says.
+    expect(await to(stays, `${HOME}/elsewhere`)).toBe("303 /shelf?page=2");
+    // Nothing said by the form: the browser's word, but never an address of the functions, where no page stands.
+    expect(await to("books/stays", `${HOME}/rpc/books/stays`)).toBe("303 /");
+    expect(await to("books/stays", `${HOME}/shelf`)).toBe("303 /shelf");
+    // What the form says is believed as a path of this app alone, and no function's address is one.
+    for (const said of [
+      "//evil.example",
+      "https://evil.example/",
+      "/\\evil.example",
+      "/%2f%2fevil.example",
+      "javascript:alert(1)",
+      "/rpc/books/stays",
+      "/rpc/books/add?from=/shelf",
+      "evil",
+      "",
+    ]) {
+      expect(await to(`books/stays?from=${encodeURIComponent(said)}`, `${HOME}/shelf`)).toBe(
+        "303 /shelf",
+      );
+    }
+  });
+
+  it(
+    "answers its own address, loaded anew or kept, with the way back and runs nothing",
+    async () => {
+      const app = appOf();
+      const before = count.ran;
+      const asked = async (path: string, method: string = "GET"): Promise<string> => {
+        // (As a browser asks for an address that somebody typed: it says nothing of where it comes from.)
+        const answer = await app.answer(
+          new Request(`${HOME}${path}`, { method, headers: { "sec-fetch-site": "none" } }),
+          { page },
+        );
+        return `${answer?.status} ${answer?.headers.get("location")} ${answer?.headers.get("cache-control")}`;
+      };
+      expect(await asked(STOOD)).toBe("303 /shelf?page=2 no-store");
+      expect(await asked(STOOD, "HEAD")).toBe("303 /shelf?page=2 no-store");
+      expect(await asked("/rpc/books/add")).toBe("303 / no-store");
+      expect(await asked("/rpc/books/add?from=%2F%2Fevil.example")).toBe("303 / no-store");
+      expect(await asked("/rpc/books/add?from=%2Frpc%2Fbooks%2Fadd")).toBe("303 / no-store");
+      expect(count.ran - before).toBe(0);
+      // What is no form has no page to go back to.
+      expect((await asked("/rpc/books/none")).startsWith("403 ")).toBe(true);
     },
   );
 });

@@ -2,7 +2,8 @@
 // makes of it.
 
 import { Event, GAMEPADS, Key, PadAxis, PadButton } from "velvet/platform";
-import { Binding } from "./binding";
+import { Binding, Lean } from "./binding";
+import { Fingers } from "./fingers";
 
 const KEYS: i64 = 360;
 const MOUSE: i64 = 32;
@@ -15,10 +16,7 @@ const OUT: f64 = 0.7;
 /** What makes a notch of a trackpad's scrolling, in points: as much as a wheel's notch. */
 const NOTCH: f64 = 16.0;
 
-/** A direction, and whether it counts as pressed. */
-export type Pull = { x: f64; y: f64; down: bool };
-
-const NONE: Pull = { x: 0.0, y: 0.0, down: false };
+const NONE: Lean = { x: 0.0, y: 0.0, down: false };
 
 /** Whether `e` lets something go. An input that isn't told so goes on holding it. */
 export function letsGo(e: Event): bool {
@@ -62,6 +60,12 @@ export class Devices {
   #scrolled: f64 = 0.0;
   /** Notches of the wheel that this event made, up counting as positive. */
   notches: i64 = 0;
+  /** Whether this event took a finger away (a "cancel"): what it held is over, and was not let go. */
+  taken: bool = false;
+  /** The fingers on a touch screen. */
+  readonly fingers: Fingers = new Fingers();
+  /** Whether the last press was a finger's: a key, a button or a stick pushed out ends it, a mouse that only moves doesn't. */
+  touch: bool = false;
 
   constructor(pad?: i32) {
     this.#from = (pad ?? 0) as i64;
@@ -71,14 +75,17 @@ export class Devices {
   /** Takes `e` in. */
   take(e: Event): void {
     this.notches = 0;
+    this.taken = e.kind === "touch" && e.phase === "cancel";
     switch (e.kind) {
       case "key":
+        this.touch = this.touch && (!e.pressed || e.repeat);
         if (e.key >= 0) {
           this.#keys[e.key] = e.pressed;
           this.#muteKeys[e.key] = this.#muteKeys[e.key] && e.pressed;
         }
         break;
       case "mouseButton":
+        this.touch = this.touch && !e.pressed;
         this.#mouse[e.button] = e.pressed;
         this.#muteMouse[e.button] = this.#muteMouse[e.button] && e.pressed;
         break;
@@ -92,6 +99,7 @@ export class Devices {
         this.#scroll(e.dy);
         break;
       case "gamepadButton": {
+        this.touch = this.touch && !e.pressed;
         const at = partOf(e.pad, BUTTONS, e.button);
         this.#pressed[at] = e.pressed;
         this.#values[at] = e.value;
@@ -99,6 +107,7 @@ export class Devices {
         break;
       }
       case "gamepadAxis": {
+        this.touch = this.touch && Math.abs(e.value) <= OUT;
         this.#axes[partOf(e.pad, AXES, e.axis)] = e.value;
         const at = partOf(e.pad, AXES, e.axis - e.axis % 2);
         const far = Math.max(Math.abs(this.#axes[at]), Math.abs(this.#axes[at + 1]));
@@ -109,6 +118,16 @@ export class Devices {
         if (!e.focused) {
           this.#letGo();
         }
+        break;
+      case "touch":
+        this.touch = this.touch || e.phase === "begin";
+        this.fingers.take(e.finger, e.phase, e.x, e.y);
+        break;
+      case "resize":
+        this.fingers.fit(e.width, e.height);
+        break;
+      case "covered":
+        this.fingers.cover(e.top, e.right, e.bottom, e.left);
         break;
       default:
         break;
@@ -133,6 +152,7 @@ export class Devices {
     this.#muteMouse.fill(false);
     this.#muteButtons.fill(false);
     this.#muteAxes.fill(false);
+    this.fingers.letGo();
   }
 
   /** What `e`, not taken in yet, begins to press, as a binding; null when it was pressed already, or isn't. */
@@ -202,7 +222,12 @@ export class Devices {
         return this.#half(b.axis, b.sign) > (was ? 0.35 : 0.5);
       case "wheel":
       case "mouseMove":
+      case "touchDrag":
         return false;
+      case "touchButton":
+        return this.fingers.button(b);
+      case "touchArea":
+        return this.fingers.area(b.side);
       default:
         return this.pull(b).down;
     }
@@ -220,7 +245,7 @@ export class Devices {
     if (b.kind === "padAxis") {
       return this.#half(b.axis, b.sign);
     }
-    if (b.kind === "keys" || b.kind === "dpad" || b.kind === "stick") {
+    if (b.kind === "keys" || b.kind === "dpad" || b.kind === "stick" || b.kind === "touchStick") {
       const { x, y } = this.pull(b);
       return Math.min(1.0, Math.hypot(x, y));
     }
@@ -228,9 +253,12 @@ export class Devices {
   }
 
   /** The direction `b` gives; `Action.step` makes sure that the sum of all is at most 1 long. */
-  pull(b: Binding): Pull {
+  pull(b: Binding): Lean {
     if (b.kind === "keys") {
       return fourWays(this.#key(b.up), this.#key(b.left), this.#key(b.down), this.#key(b.right));
+    }
+    if (b.kind === "touchStick") {
+      return this.fingers.stick(b.side, b.reach, b.deadZone);
     }
     for (let p = this.#from; p < this.#to; p++) {
       if (b.kind === "dpad") {
@@ -295,7 +323,7 @@ function partOf(pad: i32, each: i64, which: i32): i64 {
   return (pad as i64) * each + (which as i64);
 }
 
-function fourWays(up: bool, left: bool, down: bool, right: bool): Pull {
+function fourWays(up: bool, left: bool, down: bool, right: bool): Lean {
   const x = (right ? 1.0 : 0.0) - (left ? 1.0 : 0.0);
   const y = (down ? 1.0 : 0.0) - (up ? 1.0 : 0.0);
   return { x, y, down: x !== 0.0 || y !== 0.0 };
