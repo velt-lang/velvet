@@ -29,8 +29,8 @@ tools() {
 }
 # The tests of velvet/reactive/frame, on the page's signals.
 signals() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/signals.mjs "$folder"; }
-# The router's tests, on the page's half of it.
-routes() { tools && node packages/router/browser/tests.mjs; }
+# The router's tests, on the page's half of it, and what a released script has of it.
+routes() { tools && node packages/router/browser/tests.mjs && node packages/router/browser/released.mjs; }
 # The page's code against the types that apps are checked with, and its own tests, where it has them.
 page_types() { local folder t; read -r _ folder <<< "$(target web)"; tools && for t in "$folder/types" "$folder/tests"; do [ ! -d "$t" ] || "$COMMON_NODE/node_modules/.bin/tsc" -p "$t" || return 1; done; }
 page_tests() { local folder; read -r _ folder <<< "$(target web)"; tools && { [ ! -d "$folder/tests" ] || node "$folder/tests/run.mjs"; }; }
@@ -48,6 +48,7 @@ apps() { local modes=${MODES:-$1}; SERVER=${2:-} MODES=${modes// /,} node common
 written() { SERVER=$1 MODES=written node common/page/run.mjs "$work/apps.js" ${APPS:-}; }
 types() { tools && common/types/check.sh; }
 rpc_types() { tools && common/types/rpc/check.sh; }
+rpc_page() { tools && node --test --test-reporter=dot packages/rpc/tests/page.test.mjs; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 if [ "$1" = tools ]; then tools; exit; fi
 for p in "$@"; do
@@ -65,13 +66,16 @@ for p in "$@"; do
         step "web: the server's program" program server server/main.velt server &&
         step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
     web-ssr)
+      step "web-ssr: what a page's script is told" node --test --test-reporter=dot packages/web-ssr/tests/script.test.mjs
       step "web-ssr: its program" program server server/main.velt server && step "web-ssr: the common apps" written "$work/server.program"
       step "web-ssr: the program for many" program many server/many.velt server && step "web-ssr: many requests at once" many ;;
     native)
       # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
       step "native: the program of the common apps" program native native/main.velt native &&
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
-    rpc) step "rpc: the types' promises" rpc_types ;;
+    rpc)
+      step "rpc: a page's calls" rpc_page
+      step "rpc: the types' promises" rpc_types ;;
     router)
       step "router: the page's half" routes
       step "router: requests leave nothing" velt run packages/router/tests/blocks.velt ;;

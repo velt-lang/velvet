@@ -14,15 +14,16 @@ export interface Shell {
 }
 
 // Puts late content in its place, and hands a loaded value to the page's script, which may have the page already.
+// (Any text may be a load's key, also a name that objects have of their own: these inherit nothing.)
 const LATE =
-  "<script>__ui={data:{},wait:{},late(i){let t=document.getElementById('ui'+i),w=document.createTreeWalker(document,128),a;" +
+  "<script>__ui={data:{__proto__:null},wait:{__proto__:null},late(i){let t=document.getElementById('ui'+i),w=document.createTreeWalker(document,128),a;" +
   "while((a=w.nextNode())&&a.data!=i);if(!a)return t&&t.remove();for(let n;(n=a.nextSibling).data!='/'+i;)n.remove();" +
   "a.after(t.content);t.remove()}}</script>";
-const START = "<script>__ui={data:{}}</script>";
+const START = "<script>__ui={data:{__proto__:null}}</script>";
 
-/** JSON that may stand in a script: nothing in it ends that, or begins a comment. */
-function inScript(json: string): string {
-  return json.replaceAll("<", "\\u003c");
+/** Values for a script: nothing in them ends that, or begins a comment. (A `<` is never outside of a text there.) */
+function inScript(values: string): string {
+  return values.replaceAll("<", "\\u003c");
 }
 
 function takeData(out: ServerOut): string {
@@ -34,10 +35,9 @@ function takeData(out: ServerOut): string {
   let failed = "";
   for (const load of loaded.failed) {
     const said = inScript(JSON.stringify(load.told ?? "this could not be loaded"));
-    failed += `(__ui.failed??={})[${inScript(JSON.stringify(load.key))}]=${said};`;
+    failed += `(__ui.failed??={__proto__:null})[${inScript(JSON.stringify(load.key))}]=${said};`;
   }
-  const json = inScript(loaded.data.join(","));
-  return json === "" ? failed : `${failed}Object.assign(__ui.data,{${json}});`;
+  return `${failed}${inScript(loaded.data.join(""))}`;
 }
 
 function scriptOf(code: string): string {
@@ -75,6 +75,7 @@ export async function pageResponse(
   const late: Hole[] = [];
   try {
     await settle(app, out, late);
+    keepPrivate(out, late.length > 0);
     if (response.to !== null) {
       response.headers.set("location", response.to);
       out.end();
@@ -100,6 +101,35 @@ export async function pageResponse(
       status: 500,
       headers: { "content-type": "text/html; charset=utf-8" },
     });
+  }
+}
+
+/**
+ * A page that was made for somebody is for no cache on the way, or the next who asks has it. `comes`: parts are still to come, and nobody knows yet whether one of them asks who it
+ * is; then the app's own word counts.
+ */
+function keepPrivate(out: ServerOut, comes: bool): void {
+  const { last, response: { headers } } = out;
+  const said = headers.get("cache-control") ?? "";
+  // (What stands between quotes is another word's: `private="set-cookie"` is private in that header alone. A quote that doesn't end makes all of it unreadable.)
+  const bare = said.replace(/"(\\.|[^"\\])*"/g, "=");
+  const words = bare.split(",").map((word) => word.trim().toLowerCase());
+  const kept = !bare.includes("\"") && (words.includes("private") || words.includes("no-store"));
+  // (Some caches have a word of their own, which counts more for them.)
+  const own = [...headers.keys()].filter(
+    (name) => name === "surrogate-control" || name.endsWith("cdn-cache-control"),
+  );
+  if (!kept && (last.personal || (comes && said === ""))) {
+    headers.set("cache-control", "private, no-cache");
+  } else if (!kept && comes) {
+    last.sent = true;
+  }
+  if (last.personal) {
+    for (const name of own) {
+      headers.delete(name);
+    }
+  } else if (comes && own.length > 0) {
+    last.sent = true;
   }
 }
 
