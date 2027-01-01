@@ -188,8 +188,8 @@
     int32_t key = p.key ? host_key(p.key.keyCode) : 0;
     if (!key) continue;
     int32_t mods = host_mods(p.key.modifierFlags);
-    // (In a field the system makes text of it itself, and text.m tells it.)
-    const char *text = action && !_text.isFirstResponder ? p.key.characters.UTF8String : NULL;
+    // (In a field the system makes text of it itself, which text.m tells: there host.c leaves this text out.)
+    const char *text = action ? p.key.characters.UTF8String : NULL;
     [self next:vui_host_key(self.number, key, action, mods, (int32_t)p.key.keyCode, text)];
   }
 }

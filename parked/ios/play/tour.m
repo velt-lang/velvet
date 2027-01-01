@@ -57,7 +57,7 @@ static PhoneText *t;
 static long mark;
 static double since;
 static int failures;
-static double stood; // the keyboard, before the window was made smaller
+static double stood; // the keyboard, before a step
 // How far what was told is from what UIKit's guide says.
 static double guide_gap_now(void) { return fabs((v.bounds.size.height - CGRectGetMinY(v.keyboardLayoutGuide.layoutFrame)) - play.keyboard); }
 // The script takes a picture, and then says so by a file.
@@ -75,6 +75,7 @@ static void turn(UIInterfaceOrientationMask way) {
 static const step *steps(size_t *count) {
   static step all[48];
   size_t n = 0;
+  const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
 #define STEP(name, does, holds) \
   all[n++] = (step){name, [^{ does; } copy], [^BOOL { return holds; } copy]}
   STEP("in front, with a size and edges, drawn", , play.front == 2 && play.width > 0 && play.edges[0] > 0 && play.pictures > 0);
@@ -111,9 +112,10 @@ static const step *steps(size_t *count) {
   STEP("an arrow of a real keyboard is one command", play.edits = 0; NSSet *p = [NSSet setWithObject:[[[PlayedPress alloc] init] autorelease]];
        UIPressesEvent *e = [[[UIPressesEvent alloc] init] autorelease]; [t pressesBegan:p withEvent:e]; [t pressesEnded:p withEvent:e],
        play.key == 263 && play.edit == VUI_EDIT_LEFT && play.edits == 1);
-  STEP("a field of numbers", play.kind = VUI_KIND_NUMBER; play_text("12"); woken(), t.keyboardType == UIKeyboardTypeDecimalPad && play.keyboard > 0);
+  // (A phone's keys for numbers are lower than those for letters, so there the height says that they came.)
+  STEP("a field of numbers", stood = play.keyboard; play.kind = VUI_KIND_NUMBER; play_text("12"); woken(),
+       t.keyboardType == UIKeyboardTypeDecimalPad && play.keyboard > 0 && (pad || play.keyboard < stood));
   // (iPadOS 26 and later let no app turn the screen; there the window gets another size, with no notice of the keyboard's.)
-  const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
   if (pad) {
     STEP("a smaller window", play.heights = 0; stood = play.keyboard; v.window.frame = CGRectMake(0, 0, 600, v.window.bounds.size.height - 100), play.width == 600);
   } else {
@@ -128,7 +130,7 @@ static const step *steps(size_t *count) {
   if (pad) STEP("its old size", v.window.frame = v.window.windowScene.screen.bounds, play.width > 600);
   else STEP("turned back", turn(UIInterfaceOrientationMaskPortrait), play.width < play.height);
   // (UIKit's own, as the simulator's menu does it: for a program to try itself with, never in an app.)
-  STEP("short of memory", [UIApplication.sharedApplication performSelector:NSSelectorFromString(@"_performMemoryWarning")], play.memory == 1);
+  STEP("short of memory", [UIApplication.sharedApplication performSelector:NSSelectorFromString(@"_performMemoryWarning")], play.memory > 0); // (the system may say so by itself as well)
   STEP("WAITS for behind", , play.front == 0);
   STEP("WAITS for front", mark = play.pictures, play.front == 2 && play.pictures > mark);
   // (From outside the system first asks the user whether it may. An app's own link it opens at once.)
