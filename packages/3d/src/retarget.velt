@@ -1,0 +1,333 @@
+// 3d: turn a movement into an ordinary clip of another model, once at load time.
+import { Quat, Vec3, vec3, ZERO } from "velvet/math";
+import { sample } from "./animator";
+import { Between, Clip, Moves, Track } from "./clip";
+import { Chain, Humanoid } from "./humanoid";
+
+export type RetargetOptions = {
+  /** Keep horizontal travel in the clip. The instance root stays under the game's control. */
+  rootMotion?: bool;
+};
+
+function parentTurn(plan: Humanoid, node: i64): Quat {
+  const parent = plan.model.nodes[node].parent;
+  return parent < 0 ? Quat.none : plan.turns[parent];
+}
+
+function put(values: f32[], q: Quat): void {
+  values.push(q.x as f32, q.y as f32, q.z as f32, q.w as f32);
+}
+
+// For a local key K the change in model space is parentRest * K * inverse(jointRest).
+// Both multipliers are fixed, so the same linear map carries cubic slopes, including zero.
+function direct(track: Track, node: i64, left: Quat, right: Quat): Track {
+  const { times, between } = track;
+  const values: f32[] = [];
+  const v = track.values;
+  for (let i: i64 = 0; i < (v.length as i64); i += 4) {
+    const key: Quat = {
+      x: v[i] as f64,
+      y: v[i + 1] as f64,
+      z: v[i + 2] as f64,
+      w: v[i + 3] as f64,
+    };
+    put(values, left * key * right);
+  }
+  return { node, moves: Moves.Rotation, times, between, values };
+}
+
+// Products of cubic rotations are not cubic. Keep the union of key times and sample
+// between them at 60 Hz. In a mixed track keep both sides of each discontinuity.
+function together(tracks: readonly Track[], stepped: bool): f32[] {
+  const times: f32[] = [];
+  for (const track of tracks) {
+    for (const [i, t] of track.times.entries()) {
+      if (!stepped && track.between === Between.Step && i > 0 && t > 0.0) {
+        times.push(f32.fromBits(t.toBits() - 1));
+      }
+      times.push(t);
+    }
+  }
+  times.sort((a, b) => (a as f64) - (b as f64));
+  const result: f32[] = [];
+  for (const t of times) {
+    if (result.length > 0) {
+      const last = result[result.length - 1];
+      if (last === t) {
+        continue;
+      }
+      if (!stepped) {
+        const span = (t as f64) - (last as f64);
+        const count = Math.ceil(span * 60.0);
+        for (let i = 1; i < count; i++) {
+          result.push(((last as f64) + span * i / count) as f32);
+        }
+      }
+    }
+    result.push(t);
+  }
+  return result;
+}
+
+function combined(source: Humanoid, target: Humanoid, node: i64, tracks: readonly Track[]): Track {
+  const stepped = tracks.every((track) => track.between === Between.Step);
+  const between = stepped ? Between.Step : Between.Straight;
+  const times = together(tracks, stepped);
+  const values: f32[] = [];
+  const v: f64[] = [0.0, 0.0, 0.0, 0.0];
+  const before = tracks.map((track) => parentTurn(source, track.node));
+  const after = tracks.map((track) => source.turns[track.node].inverse());
+  const back = parentTurn(target, node).inverse();
+  for (const t of times) {
+    let turn = back;
+    for (const [i, track] of tracks.entries()) {
+      sample(track, t as f64, v);
+      const q: Quat = { x: v[0], y: v[1], z: v[2], w: v[3] };
+      turn = turn * before[i] * q * after[i];
+    }
+    put(values, (turn * target.turns[node]).normalized());
+  }
+  return { node, moves: Moves.Rotation, times, between, values };
+}
+
+function check(plan: Humanoid): void {
+  if (plan.ambiguous.length > 0) {
+    throw new Error(`3d: ${plan.label}: ambiguous bone for ${plan.ambiguous.join(", ")}`);
+  }
+}
+
+// Keep the authored arm direction, even when the target's rest arms hang lower.
+// The elbow and wrist inherit the alignment, so remove it on the parent side too.
+function direction(plan: Humanoid, arm: Chain): Vec3 {
+  return plan.places[arm.lower] - plan.places[arm.upper];
+}
+
+class Transfer {
+  readonly tracks: Track[] = [];
+  readonly #source: Humanoid;
+  readonly #target: Humanoid;
+  readonly #turns: Map<i64, Track> = new Map<i64, Track>();
+
+  constructor(clip: Clip, source: Humanoid, target: Humanoid) {
+    this.#source = source;
+    this.#target = target;
+    for (const track of clip.tracks) {
+      if (track.node < 0 || track.node >= (source.model.nodes.length as i64)) {
+        throw new Error(`3d: ${source.label}: no node ${track.node} for "${clip.name}"`);
+      }
+      if (track.moves === Moves.Rotation && track.times.length > 0) {
+        if (this.#turns.has(track.node)) {
+          throw new Error(`3d: ${source.label}: two turns for node ${track.node}`);
+        }
+        this.#turns.set(track.node, track);
+      }
+    }
+  }
+
+  joint(from: i64, to: i64, parent: Quat = Quat.none, align: Quat = Quat.none): void {
+    const track = this.#turns.get(from);
+    if (track === undefined || to < 0) {
+      return;
+    }
+    const left =
+      parentTurn(this.#target, to).inverse() * parent.inverse() * parentTurn(this.#source, from);
+    const right = this.#source.turns[from].inverse() * align * this.#target.turns[to];
+    this.tracks.push(direct(track, to, left, right));
+  }
+
+  limb(a: Chain, b: Chain, arm: bool): void {
+    let align = Quat.none;
+    if (arm && this.#turns.has(a.upper)) {
+      align = Quat.between(direction(this.#target, b), direction(this.#source, a));
+    }
+    this.joint(a.upper, b.upper, Quat.none, align);
+    this.joint(a.lower, b.lower, align, align);
+    this.joint(a.end, b.end, align, align);
+  }
+
+  // Some files put the turn on an armature above the pelvis. Keep that turn
+  // even in an in-place clip. rootMotion controls horizontal translation only.
+  hips(): void {
+    const group: Track[] = [];
+    const nodes = this.#source.model.nodes;
+    for (let n = this.#source.hips; n >= 0; n = nodes[n].parent) {
+      const track = this.#turns.get(n);
+      if (track !== undefined) {
+        group.unshift(track);
+      }
+    }
+    this.#fold(group, this.#target.hips);
+  }
+
+  #fold(group: readonly Track[], node: i64): void {
+    if (group.length === 1) {
+      this.joint(group[0].node, node);
+    } else if (group.length > 1) {
+      this.tracks.push(combined(this.#source, this.#target, node, group));
+    }
+  }
+
+  // Divide from hips to chest. Four to two folds 0,1 and 2,3 in parent order.
+  // Two to four keeps 1 and 3. Extra target joints stay in their local rest pose.
+  spine(): void {
+    const [a, b] = [this.#source.spine, this.#target.spine];
+    const [n, m] = [a.length as i64, b.length as i64];
+    for (let j: i64 = 0; j < m; j++) {
+      const group: Track[] = [];
+      for (let i = j * n / m; i < (j + 1) * n / m; i++) {
+        const track = this.#turns.get(a[i]);
+        if (track !== undefined) {
+          group.push(track);
+        }
+      }
+      this.#fold(group, b[j]);
+    }
+  }
+}
+
+// The mean lengths have the same ratio as the sums. Without matching ankles
+// use the thighs on both sides, so the two measures cover the same bones.
+function lengthOf(plan: Humanoid, ankles: bool): f64 {
+  const p = plan.places;
+  let length = 0.0;
+  for (const leg of plan.legs) {
+    length += p[leg.upper].distanceTo(p[leg.lower]);
+    if (ankles) {
+      length += p[leg.lower].distanceTo(p[leg.end]);
+    }
+  }
+  if (!(length > 0.0)) {
+    throw new Error(`3d: ${plan.label}: no leg length for hip movement`);
+  }
+  return length;
+}
+
+// Track coordinates are local to the parent. The lengths above are in model units.
+function units(plan: Humanoid, node: i64): f64 {
+  const nodes = plan.model.nodes;
+  let size = 1.0;
+  for (let n = nodes[node].parent; n >= 0; n = nodes[n].parent) {
+    const { x, y, z } = nodes[n].scale;
+    // Exported uniform scales can differ in their last digits.
+    const mean = (x + y + z) / 3.0;
+    const spread = Math.max(x, Math.max(y, z)) - Math.min(x, Math.min(y, z));
+    if (!(mean > 0.0) || spread > mean * 0.0001) {
+      throw new Error(`3d: ${plan.label}: hip movement needs uniform parent scale`);
+    }
+    size *= mean;
+  }
+  return size;
+}
+
+function position(v: readonly f32[], i: i64): Vec3 {
+  return vec3(v[i] as f64, v[i + 1] as f64, v[i + 2] as f64);
+}
+
+// Work in the model's horizontal plane even if a parent has turned the local axes.
+// Remove the linear path between endpoints, leaving sway and vertical motion.
+// The derivative of that path comes off each cubic tangent too.
+function movement(plan: Humanoid, track: Track, travel: bool): Track {
+  const { node, values, times, between } = track;
+  const rest = plan.model.nodes[node].position;
+  const turn = parentTurn(plan, node);
+  const size = units(plan, node);
+  const smooth = between === Between.Smooth;
+  const stride: i64 = smooth ? 9 : 3;
+  const first: i64 = smooth ? 3 : 0;
+  const last = (times.length as i64) - 1;
+  const duration = (times[last] as f64) - (times[0] as f64);
+  const way = turn.rotate(position(values, last * stride + first) - position(values, first));
+  const speed = travel || duration <= 0.0 ? ZERO : vec3(way.x, 0.0, way.z) * (size / duration);
+  const out: f32[] = [];
+  for (let i: i64 = 0; i < (values.length as i64); i += 3) {
+    const tangent = i % stride !== first;
+    const raw = position(values, i);
+    const local = tangent ? raw : raw - rest;
+    const elapsed = tangent ? 1.0 : (times[i / stride] as f64) - (times[0] as f64);
+    const p = turn.rotate(local) * size - speed * elapsed;
+    out.push(p.x as f32, p.y as f32, p.z as f32);
+  }
+  return { node, times, between, moves: Moves.Position, values: out };
+}
+
+// Some files key a separate root as well as the hips. Combine those displacements
+// at the union of their times with the same rule as a shortened spine.
+function summed(tracks: readonly Track[]): Track {
+  if (tracks.length === 1) {
+    return tracks[0];
+  }
+  const stepped = tracks.every((t) => t.between === Between.Step);
+  const between = stepped ? Between.Step : Between.Straight;
+  const times = together(tracks, stepped);
+  const values: f32[] = [];
+  const v: f64[] = [0.0, 0.0, 0.0];
+  for (const t of times) {
+    let point = ZERO;
+    for (const track of tracks) {
+      sample(track, t as f64, v);
+      point = point + vec3(v[0], v[1], v[2]);
+    }
+    values.push(point.x as f32, point.y as f32, point.z as f32);
+  }
+  return { node: tracks[0].node, times, between, moves: Moves.Position, values };
+}
+
+function hipTrack(clip: Clip, source: Humanoid, target: Humanoid, travel: bool): Track | null {
+  const parts: Track[] = [];
+  for (let n = source.hips; n >= 0; n = source.model.nodes[n].parent) {
+    const track = clip.tracks.find((t) => t.node === n && t.moves === Moves.Position);
+    if (track !== undefined && track.times.length > 0) {
+      parts.push(movement(source, track, travel));
+    }
+  }
+  if (parts.length === 0) {
+    return null;
+  }
+  const ankles = source.legs.every((l) => l.end >= 0) && target.legs.every((l) => l.end >= 0);
+  const node = target.hips;
+  const ratio = lengthOf(target, ankles) / lengthOf(source, ankles) / units(target, node);
+  const rest = target.model.nodes[node].position;
+  const turn = parentTurn(target, node).inverse();
+  const track = summed(parts);
+  const { times, between } = track;
+  const values: f32[] = [];
+  for (let i: i64 = 0; i < (track.values.length as i64); i += 3) {
+    const tangent = between === Between.Smooth && i % 9 !== 3;
+    const offset = turn.rotate(position(track.values, i)) * ratio;
+    const p = tangent ? offset : rest + offset;
+    values.push(p.x as f32, p.y as f32, p.z as f32);
+  }
+  return { node, times, between, moves: Moves.Position, values };
+}
+
+/**
+ * Borrow a clip between upright humanoids facing the same way. Run once when loading.
+ * Only named joint turns and hip movement go across. Untracked joints keep their rest
+ * transforms. Add Feet on the target to place the soles on the game's ground.
+ *
+ *     const walk = retarget(clip, findBones(dancer, "dancer"), findBones(hero, "hero"));
+ *     animator.play(walk, { loop: true });
+ */
+export function retarget(
+  clip: Clip,
+  source: Humanoid,
+  target: Humanoid,
+  options: RetargetOptions = {},
+): Clip {
+  check(source);
+  check(target);
+  const into = new Transfer(clip, source, target);
+  into.hips();
+  into.spine();
+  into.joint(source.neck, target.neck);
+  into.joint(source.head, target.head);
+  for (let side: i64 = 0; side < 2; side++) {
+    into.limb(source.arms[side], target.arms[side], true);
+    into.limb(source.legs[side], target.legs[side], false);
+  }
+  const motion = hipTrack(clip, source, target, options.rootMotion ?? false);
+  if (motion !== null) {
+    into.tracks.push(motion);
+  }
+  return new Clip(clip.name, into.tracks, clip.duration);
+}
