@@ -6,7 +6,9 @@ import { component } from "velvet/web/ssr";
 /** What the page's script is handed. */
 type Parcel = { text: string; list: string[]; named: Record<string, string> };
 
-const Head = component<{ text: string }>(({ props, response }) => {
+const Head = component<{ text: string }>(({ props, response, out }) => {
+  // (What code without an `out` hands to the page's script: under a key and as a text that are somebody else's.)
+  out.last.carry(props.text, props.text);
   response.title = props.text;
   response.meta("description", props.text);
   response.meta(props.text, "named");
@@ -78,6 +80,10 @@ const Fields = component<{ text: string }>(({ props, signal }) => {
         <optgroup id="group" label={props.text}>
           <option id="grouped" value="grouped">grouped</option>
         </optgroup>
+      </select>
+      <select id="texts-for-values" model={text}>
+        <option id="first" value="zzz first">first</option>
+        <option id="bare">{props.text}</option>
       </select>
     </section>
   );

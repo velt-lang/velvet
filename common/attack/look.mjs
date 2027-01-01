@@ -75,6 +75,8 @@ export async function look(page, given, shape, run) {
     is("choice: its options", [...$("choice").querySelectorAll("option")].map((o) => o.id).join(" ") === "valued plain grouped");
     is("choice: the chosen", $("valued").hasAttribute("selected") && $("plain").hasAttribute("selected") === (T === "other") && !$("grouped").hasAttribute("selected"));
     is("choice: the text", text("plain") === left && attr("group", "label") === put);
+    // An option without a value has its text for one, as the browser itself reads it: chosen when that is the model's text, and not otherwise. (Not with the sign 0 in it, which a browser leaves out of a text and the server does not: the first pull request of this attack says so.)
+    is(`bare: its value is ${JSON.stringify($("bare").value)} and it is ${$("bare").hasAttribute("selected") ? "" : "not "}chosen`, T.includes("\0") || $("bare").hasAttribute("selected") === ($("bare").value === T));
     // (The late parts have to be in their places whatever these two are called: `late` and `failed` below say so.)
     const [anchor, named] = [...$("anchors").children];
     is("anchors", anchor?.id === put && named?.getAttribute("name") === put);
@@ -110,6 +112,8 @@ export async function look(page, given, shape, run) {
   is(`data: the needed is ${JSON.stringify(parcel)}`, parcel?.text === given && same(parcel.list, [given, given]) && same(Object.keys(parcel.named), [given]) && parcel.named[given] === given);
   is("data: what it inherits from", parcel?.named !== undefined && [w.Object.prototype, null].includes(Object.getPrototypeOf(parcel.named)) && Object.hasOwn(parcel.named, given));
   is(`data: the late is ${JSON.stringify(data[under("late")])}`, data[under("late")] === given);
+  const carried = w.__ui?.carried;
+  is(`carried is ${JSON.stringify(carried)}`, carried !== undefined && Object.getPrototypeOf(carried) === null && same(Object.keys(carried), [given]) && carried[given] === given);
   is("data: what failed", Object.values(w.__ui?.failed ?? {}).every((said) => said === given || said === "this could not be loaded"));
   for (let i = before; i < wrong.length; i++) wrong[i] = `with its scripts: ${wrong[i]}`;
   frame.remove();
