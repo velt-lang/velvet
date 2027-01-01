@@ -235,6 +235,34 @@ void vui_told_unmark(vui_window *w) {
   free(text);
 }
 
+// The place `n` steps before (`n` < 0) or after `at` in what is known of the text, and never between the two halves of a letter.
+static int64_t stepped(const vui_ime *m, int64_t at, int64_t n, int points) {
+  const uint16_t *u = m->context.at;
+  int64_t i = at - m->start, end = m->context.n, back = n < 0;
+  #define PAIR(i) ((i) > 0 && (i) < end && u[(i) - 1] >= 0xD800 && u[(i) - 1] < 0xDC00 && u[i] >= 0xDC00 && u[i] < 0xE000)
+  for (; n < 0 && i > 0; n++) i -= points && PAIR(i - 1) ? 2 : 1;
+  for (; n > 0 && i < end; n--) i += points && PAIR(i + 1) ? 2 : 1;
+  if (PAIR(i)) i += back ? -1 : 1;
+  #undef PAIR
+  return m->start + i;
+}
+void vui_told_delete(vui_window *w, int64_t before, int64_t after, int points) {
+  vui_ime *m = of(w);
+  if (!m->on) return;
+  vui_told_unmark(w);
+  if (!m->knows) {
+    vui_event e = vui_event_of(w, VUI_EDIT);
+    for (int i = 0; i < 64 && i < after; i++) e.a = VUI_EDIT_DELETE_FORWARD, emit(e);
+    for (int i = 0; i < 64 && i < before; i++) e.a = VUI_EDIT_DELETE_BACK, emit(e);
+    return;
+  }
+  vui_span s = m->selection;
+  int64_t to = stepped(m, s.to, most(after, 0), points), from = stepped(m, s.from, -most(before, 0), points);
+  // The later one first, so that the other's places hold.
+  if (to > s.to) vui_told_insert(w, "", (vui_span){s.to, to});
+  if (from < s.from) vui_told_insert(w, "", (vui_span){from, s.from});
+}
+
 char *vui_ime_around(vui_window *w, int64_t room, vui_span *selected) {
   const vui_ime *m = of(w);
   if (!m->knows) return NULL;
