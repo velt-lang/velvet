@@ -17,7 +17,7 @@ const behind = (hash) => {
   const address = hash.slice(1);
   if (!address.startsWith("/")) return "";
   try {
-    return decodeURI(address);
+    return decodeURI(address.replaceAll("%25", "%2525"));
   } catch {
     return address;
   }
