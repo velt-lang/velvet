@@ -80,6 +80,7 @@ static double share(double hue, double at) { // one of red, green, blue of a col
 static void tell_text(void) {
   vui_window_set_text_input(window, writes, x * width, y * height, 1, 20, typed, 0, from, to);
 }
+static int secret;
 static void write_or_not(void) {
   writes = !writes;
   tell_text();
@@ -160,6 +161,13 @@ static void key(const vui_event *e) {
   SAY("a key: %d, mods %d", e->b, e->c);
   if (e->b != 1) return;
   if (e->a == 'K') write_or_not();
+  if (e->a == 'P') { // the field is a password, or no longer: another field, which begins empty
+    secret = !secret;
+    typed[0] = 0;
+    from = to = 0;
+    vui_window_set_text_kind(window, VUI_KIND_TEXT, secret ? VUI_FIELD_SECRET : 0);
+    tell_text();
+  }
   if (e->a == 'Q') over = 1;
 }
 static void hear(const vui_event *e) {

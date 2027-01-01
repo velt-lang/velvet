@@ -59,6 +59,21 @@ int main(void) {
   IS(!*all());
   free(text);
 
+  // The packed copy's name: a word that could be a folder's, told once. What isn't is let go, and the log doesn't repeat it.
+  IS(!*vui_app_variant());
+  vui_told_variant("");
+  vui_told_variant("Xxxstore");
+  vui_told_variant("xxx/store");
+  char long_one[66];
+  memset(long_one, 'x', 65);
+  long_one[65] = 0;
+  vui_told_variant(long_one);
+  IS(!*vui_app_variant());
+  vui_told_variant("staging-2");
+  IS(!strcmp(vui_app_variant(), "staging-2"));
+  vui_told_variant("store");
+  IS(!strcmp(vui_app_variant(), "staging-2"));
+
   rewind(log);
   char line[256];
   int lines = 0;
@@ -68,7 +83,7 @@ int main(void) {
   }
   fclose(log);
   remove("phone-log.tmp");
-  IS(lines == 5); // four that were too many, and the long one
+  IS(lines == 10); // four links that were too many, and the long one; four variants that are no name, and the second
 
   // A window's end forgets what was said of it: the next may have its address.
   vui_told_paused(a, 1);
@@ -77,8 +92,12 @@ int main(void) {
   vui_window_set_takes_back(a, 1);
   vui_window_set_text_kind(a, VUI_KIND_MAIL, VUI_FIELD_SECRET);
   vui_told_covered(a, (double[]){1, 2, 3, 4, 5}, 0);
-  vui_forget(a);
   int32_t flags;
+  // A secret that is made now is a secret, also when only that is said.
+  vui_window_set_text_kind(b, VUI_KIND_TEXT, VUI_FIELD_FRESH);
+  IS(vui_text_kind(b, &flags) == VUI_KIND_TEXT && flags == (VUI_FIELD_FRESH | VUI_FIELD_SECRET));
+  vui_window_set_text_kind(b, VUI_KIND_TEXT, 0);
+  vui_forget(a);
   double covered[5];
   vui_window_covered(a, covered);
   IS(!vui_is_paused(a) && !vui_takes_back(a) && vui_text_kind(a, &flags) == VUI_KIND_TEXT && !flags && !covered[4]);

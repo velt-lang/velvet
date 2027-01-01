@@ -167,6 +167,7 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
   private void show() {
     InputMethodManager all = getContext().getSystemService(InputMethodManager.class);
     if (!keyboardUp) {
+      typing.gone();
       all.hideSoftInputFromWindow(getWindowToken(), 0);
       all.restartInput(this);
       return;

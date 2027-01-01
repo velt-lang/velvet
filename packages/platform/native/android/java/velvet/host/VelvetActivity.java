@@ -27,17 +27,18 @@ public class VelvetActivity extends Activity {
     wholeScreen();
     setContentView(view);
     view.requestFocus();
-    Host.enter(this, library());
+    Host.enter(this, named("velvet.library", "app"), named("velvet.variant", null));
     // (Made anew from what was saved, or opened from the list of recent apps, it has the address of then once more.)
     if (saved == null) link(getIntent());
   }
 
-  // The name of the app's library, as the manifest has it.
-  private String library() {
+  // What the manifest says by that name: the app's library, and which copy of the app was packed, which the packer wrote there as it
+  // writes a small file beside the program elsewhere.
+  private String named(String what, String without) {
     try {
       ActivityInfo info = getPackageManager().getActivityInfo(getComponentName(), PackageManager.GET_META_DATA);
-      String name = info.metaData == null ? null : info.metaData.getString("velvet.library");
-      return name == null ? "app" : name;
+      String name = info.metaData == null ? null : info.metaData.getString(what);
+      return name == null ? without : name;
     } catch (PackageManager.NameNotFoundException e) {
       throw new IllegalStateException(e);
     }
