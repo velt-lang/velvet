@@ -129,13 +129,14 @@ where the focus belongs, the target puts it there.
 
 | | |
 |---|---|
-| `ids` | the tabs, by a name each that stays its own when they change |
-| `model` | the open tab's id: a signal, or a function that reads one field. Never null: one is always open |
+| `ids` | the tabs, by a name each that stays its own when they change, in the order they are shown in: the arrows go by it |
+| `off` | `(id) => boolean`: a tab that can't be used now. The arrows, Home and End pass it by and a press on it does nothing; it is still there, and open if the model names it |
+| `model` | the open tab's id: a signal, or a function that reads one field. Never null: one is always open, the first that can be used where the model names none |
 | `vertical` | the tabs stand one under the other: up and down move, not left and right |
 | `manual` | the arrows only move, Enter or a space opens: for panels that take a while. Else the tab the keys come to is opened at once |
 | `wrap` | the arrows go round at the ends; true when not said |
 | `keepPanels` | every panel is shown and told whether it is the open one (`selected`), so that what was typed or scrolled in it stays: hide the others |
-| slot `tab` | one tab: `id`, `index`, `selected` (it is open), `active` (the keys are on it), `tabStop` (0 or -1), `choose()` for a press |
+| slot `tab` | one tab: `id`, `index`, `selected` (it is open), `active` (the keys are on it), `tabStop` (0 or -1), `off`, `choose()` for a press |
 | slot `list` | `tabs`, to stand in the element that is the row of them, and `list`: `next`, `previous`, `first`, `last`, `choose`, `press(name)`, `open`, `active`, `tabStop(id)` |
 | slot `panel` | a panel: `id`, `selected` |
 
