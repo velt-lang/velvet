@@ -34,7 +34,8 @@ code: no model, image or sound from elsewhere.
 
 What a picture costs is said in one place, `src/looks.velt`: plain numbers in four sets. The valley begins with `quick`. Tab, or a gamepad's menu
 button, opens a page over the picture (`src/page.velt`), on which one chooses a level, single values by hand on top of it, how many
-pictures a second there are, and full screen; it is kept for the next start (`src/settings.velt`). The key L goes from `quick` to `fine` and back.
+pictures a second there are, and full screen; it is kept for the next start (`src/settings.velt`).
+The levels are those of the engine's graphics settings, with the valley's own beside them (`src/levels.velt`): samples, corners, mirrors and detail the renderer does by itself. The key L goes from `quick` to `fine` and back.
 No code asks for a system or a card.
 
 ![The valley's page of settings](../images/valley-settings.png)
@@ -51,8 +52,8 @@ No code asks for a system or a card.
 | The pool's mirror | 0.35 of the picture | 0.5 | 0.75 | 1 |
 | Rocks may be off by | 2 pixels | 1.5 | 1 pixel | 0.5 |
 
-`Pace` finds the size, by the screen's own rate or the part of it that was chosen; words and figures over the picture stay sharp. Other samples need
-another renderer, and other shadows or corners other shaders: they are made ready while pictures go on in the old looks (`src/sight.velt`). Half or a third of
+The renderer finds the size, for 60 pictures a second or as many as were chosen; words and figures over the picture stay sharp. What needs other shaders or
+another wood is made ready while pictures go on in the old looks (by the renderer, and in `src/sight.velt`). Half or a third of
 the screen's pictures are those that the window says are due, each second or third one (`src/beat.velt`): nothing waits by a clock of its own.
 
 ## Steps
