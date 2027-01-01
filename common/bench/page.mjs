@@ -14,7 +14,7 @@ const folder = new URL("./", import.meta.url).pathname;
 const bench = `${work}/bench.js`, hello = `${work}/hello.js`;
 await bundle({ contents: 'import { start } from "velvet"; import { Rows } from "./rows.tsx"; Object.assign(window, { start, Rows });', folder, ui, outfile: bench, });
 const size = await bundle({ contents: 'import { start } from "velvet"; import { App } from "../apps/counter.tsx"; start(App, document.getElementById("app"));', folder, ui, outfile: hello });
-const routed = await bundle({ contents: 'import { start } from "velvet"; import { App } from "./pages.tsx"; start(App, document.getElementById("app"));', folder, ui, outfile: bench.replace(/\.js$/, "-pages.js") });
+const routed = await bundle({ contents: 'import { start } from "velvet"; import { App } from "./routed.tsx"; start(App, document.getElementById("app"));', folder, ui, outfile: bench.replace(/\.js$/, "-routed.js") });
 
 /** Runs in the page. */
 async function round(who, n) {
