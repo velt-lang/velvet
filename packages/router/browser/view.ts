@@ -22,6 +22,9 @@ export class PageHalf extends Half {
   override tag(show: any, props: any): Child {
     return this.made(show, props);
   }
+  override says(it: any): Child {
+    return it;
+  }
   override around(item: Item): Child {
     return this.made(Around, { item });
   }

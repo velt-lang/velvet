@@ -49,9 +49,9 @@ const all = pages([
   ]),
 ], { missing: component(() => () => <h1>nowhere</h1>) });
 
-const at = (address: string, more?: (r: Router) => void) => component(({ provide, ...cx }) => {
-  last = createRouter({ provide, ...cx } as any, { pages: all, history: new MemoryHistory(address) });
-  provide(router, last);
+const at = (address: string, more?: (r: Router) => void) => component((cx) => {
+  last = createRouter(cx as any, { pages: all, history: new MemoryHistory(address) });
+  cx.provide(router, last);
   more?.(last);
   return () => <main><RouterView /></main>;
 });

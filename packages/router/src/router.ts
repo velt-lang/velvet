@@ -114,7 +114,7 @@ export class Router {
     for (let i = levels.length - 2; i >= 0; i--) {
       const missing: any = levels[i].line?.options?.missing;
       if (missing !== undefined) {
-        return (missing as () => Child)();
+        return half.says(missing());
       }
     }
     return options.missing === undefined ? null : half.tag(options.missing, {});

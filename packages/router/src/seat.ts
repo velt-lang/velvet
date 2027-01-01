@@ -22,8 +22,6 @@ export function startedBy(begin: (child: Child) => Begun): Begins {
   };
 }
 
-export type Failed = (error: Error, retry: () => void) => Child;
-
 /** A level as it is shown. */
 export class Item {
   readonly moves: Moves;
@@ -35,8 +33,8 @@ export class Item {
   readonly at: Signal<any>;
   /** The last level: the page, or what says that nobody has it. */
   readonly isPage: boolean;
-  /** What is shown in its place when it fails: the page's own, else that of the nearest layout around it, else the table's. */
-  readonly failed: Failed | undefined;
+  /** `(error, retry) => …`, shown in its place when it fails: the page's own, else that of the nearest layout around it, else the table's, else `undefined`. */
+  readonly failed: any;
   /** Of a layout: where it shows the next level; null while it shows none. */
   seat: Seat | null = null;
 
@@ -47,7 +45,7 @@ export class Item {
     this.router = router;
     this.at = new Signal<any>(spot.at);
     this.isPage = depth === spot.levels.length - 1;
-    this.failed = failedOf(spot.levels, depth) ?? last(moves.all.options.failed);
+    this.failed = failedOf(spot.levels, depth, moves.all.options.failed);
   }
 
   /** The app is at `to`: this level stays there, or ends in this same turn. */
@@ -72,22 +70,18 @@ export class Item {
   }
 }
 
-function last(failed: any): Failed | undefined {
-  return failed === undefined ? undefined : (failed as Failed);
-}
-
-function failedOf(levels: readonly Level[], depth: number): Failed | undefined {
+function failedOf(levels: readonly Level[], depth: number, last: any): any {
   const own: any = depth === levels.length - 1 ? levels[depth].line?.options?.failed : undefined;
   if (own !== undefined) {
-    return own as Failed;
+    return own;
   }
   for (let i = depth - 1; i >= 0; i--) {
     const around: any = levels[i].line?.options?.failed;
     if (around !== undefined) {
-      return around as Failed;
+      return around;
     }
   }
-  return undefined;
+  return last;
 }
 
 export class Seat {

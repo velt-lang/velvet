@@ -16,6 +16,8 @@ export abstract class Half {
   abstract get stays(): boolean;
   /** `show` with these props, as something to show. */
   abstract tag(show: any, props: any): Child;
+  /** What a function of the table gave, as something to show. */
+  abstract says(it: any): Child;
   /** The component around a level: see `Item`. */
   abstract around(item: Item): Child;
   /** What a layout has in its slot: the next level. */
