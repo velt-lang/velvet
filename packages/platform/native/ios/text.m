@@ -69,7 +69,6 @@ static const vui_places *at(span selected, span replace) {
 @implementation PhoneText {
   PhoneView *view; // not held: it holds this
   copy text;
-  CGRect caret;
   int32_t kind, flags;
   UITextInputStringTokenizer *words;
   id listens; // weak: the system's own
@@ -110,14 +109,17 @@ static const vui_places *at(span selected, span replace) {
 - (void)told {
   const vui_host_field *f = view ? vui_host_field_now(view.number) : NULL;
   if (!f) return; // (the focus goes with VUI_WANTS_KEYBOARD)
-  caret = CGRectMake(f->x, f->y, f->width, f->height);
   BOOL other = kind != f->kind || flags != f->flags;
   kind = f->kind, flags = f->flags;
   // What the system typed itself stands in the copy already, and then it hears nothing. It would begin its composing and its suggestions anew.
   int what = copy_against(&text, f->text, f->start, f->from, f->to);
+  // (Whoever hears of it may ask for the caret at once: then `f` is no longer good.)
+  char *now = strdup(f->text);
+  int64_t start = f->start, from = f->from, to = f->to;
   if (what == COPY_TEXT) [self.inputDelegate textWillChange:self];
   if (what) [self.inputDelegate selectionWillChange:self];
-  copy_told(&text, f->text, f->start, f->from, f->to);
+  copy_told(&text, now, start, from, to);
+  free(now);
   if (what) [self.inputDelegate selectionDidChange:self];
   if (what == COPY_TEXT) [self.inputDelegate textDidChange:self];
   if (other && self.isFirstResponder) [self reloadInputViews];
@@ -150,12 +152,18 @@ static const vui_places *at(span selected, span replace) {
 
 // --- What the user does.
 
+// (Also what it doesn't know of can be deleted.)
 - (BOOL)hasText {
-  return text.count > 0;
+  return text.count > 0 || text.start > 0 || (flags & VUI_FIELD_SECRET);
+}
+// Of a secret nothing stays here: the system could ask for it.
+- (void)forget {
+  if (flags & VUI_FIELD_SECRET) copy_told(&text, "", 0, 0, 0);
 }
 - (void)type:(NSString *)typed at:(span)there {
   const char *utf8 = typed.UTF8String ?: "";
   span gone = copy_type(&text, utf8, there);
+  [self forget];
   [view next:vui_host_text(view.number, VUI_TEXT_INSERT, utf8, at((span){-1, -1}, gone))];
 }
 - (void)insertText:(NSString *)typed {
@@ -169,7 +177,8 @@ static const vui_places *at(span selected, span replace) {
 - (void)deleteBackward {
   span s = text.composed.from >= 0 ? text.composed : text.selected;
   if (s.from == s.to) {
-    if (s.from <= text.start) return;
+    // It knows nothing before the caret, the app may: a password, or the rest of a long text.
+    if (s.from <= text.start) return [self edit:VUI_EDIT_DELETE_BACK];
     // One letter as the user sees it, an emoji of several with it.
     char *before = copy_text(&text, (span){text.start, s.from});
     NSString *known = @(before);
@@ -191,6 +200,7 @@ static const vui_places *at(span selected, span replace) {
 - (void)unmarkText {
   if (text.composed.from < 0) return;
   copy_settle(&text);
+  [self forget];
   [view next:vui_host_text(view.number, VUI_TEXT_UNMARK, "", at((span){-1, -1}, (span){-1, -1}))];
 }
 - (void)setSelectedTextRange:(UITextRange *)r {
@@ -289,12 +299,17 @@ static const vui_places *at(span selected, span replace) {
 }
 - (void)setBaseWritingDirection:(NSWritingDirection)d forRange:(UITextRange *)r {
 }
-// Of all places only the caret's is known: an input method's list of words appears there.
+// Of all places only the caret's is known: an input method's list of words appears there. Asked for anew each time: it moves with the
+// page too, as when the phone is turned, and of that alone nobody is told.
+- (CGRect)caret {
+  const vui_host_field *f = view ? vui_host_field_now(view.number) : NULL;
+  return f ? [self convertRect:CGRectMake(f->x, f->y, f->width, f->height) fromView:view] : CGRectZero;
+}
 - (CGRect)firstRectForRange:(UITextRange *)r {
-  return [self convertRect:caret fromView:view];
+  return [self caret];
 }
 - (CGRect)caretRectForPosition:(UITextPosition *)p {
-  return [self convertRect:caret fromView:view];
+  return [self caret];
 }
 - (NSArray<UITextSelectionRect *> *)selectionRectsForRange:(UITextRange *)r {
   return @[];

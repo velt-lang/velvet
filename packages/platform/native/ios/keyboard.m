@@ -40,6 +40,7 @@
   UIScreen *screen = [n.object isKindOfClass:[UIScreen class]] ? n.object : view.window.windowScene.screen;
   [space release];
   space = [screen.coordinateSpace retain];
+  if ([self askew]) return [self wait];
   // (`late` looks again, if nothing comes that says more.)
   if (turning && [self covers] == 0) return;
   turning = NO;
@@ -53,9 +54,18 @@
   if (CGSizeEqualToSize(size, view.bounds.size)) return;
   size = view.bounds.size;
   if (!height && CGRectIsNull(frame)) return;
+  [self wait];
+}
+- (void)wait {
   turning = YES;
   [NSObject cancelPreviousPerformRequestsWithTarget:self];
   [self performSelector:@selector(late) withObject:nil afterDelay:0.25 inModes:@[ NSRunLoopCommonModes ]];
+}
+// The system is turning the window just now: a place on the screen is none in the view then, neither the old nor the new one.
+- (BOOL)askew {
+  if (!view.window || CGRectIsNull(frame)) return NO;
+  CGSize at = [view convertRect:frame fromCoordinateSpace:space].size;
+  return fabs(at.width - frame.size.width) > 1 || fabs(at.height - frame.size.height) > 1;
 }
 - (void)late {
   turning = NO;

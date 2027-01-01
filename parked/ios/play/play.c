@@ -143,7 +143,8 @@ static void tell_input(void) {
   double b[4];
   box(b);
   vui_window_set_text_kind(window, play.kind, (play.secret ? VUI_FIELD_SECRET : 0) | (play.lines ? VUI_FIELD_LINES : 0));
-  vui_window_set_text_input(window, play.focused, b[0] + 7 + 10 * (double)text.selected.to, b[1] + 6, 2, 32, all, 0, text.selected.from, text.selected.to);
+  // (Of a secret the platform is told nothing, as every field of Velvet's has it.)
+  vui_window_set_text_input(window, play.focused, b[0] + 7 + 10 * (double)text.selected.to, b[1] + 6, 2, 32, play.secret ? "" : all, play.secret ? -1 : 0, text.selected.from, text.selected.to);
   free(before), free(after), free(all), free(chosen);
   changed = 1;
 }

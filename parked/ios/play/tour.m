@@ -114,8 +114,11 @@ static const step *steps(size_t *count) {
   STEP("an arrow of a real keyboard is one command", play.edits = 0; NSSet *p = [NSSet setWithObject:[[[PlayedPress alloc] init] autorelease]];
        UIPressesEvent *e = [[[UIPressesEvent alloc] init] autorelease]; [t pressesBegan:p withEvent:e]; [t pressesEnded:p withEvent:e],
        play.key == 263 && play.edit == VUI_EDIT_LEFT && play.edits == 1);
+  STEP("a secret stays the app's, also what is typed of it", stood = play.keyboard; play.secret = 1; play_text("ab"); woken(), t.isSecureTextEntry);
+  STEP("typed into it", [t insertText:@"c"], [@(play_shown()) isEqualToString:@"abc"] && t.hasText && [[t textInRange:[t textRangeFromPosition:t.beginningOfDocument toPosition:t.endOfDocument]] isEqualToString:@""]);
+  STEP("deleting in a secret is a command", play.edit = 0; [t deleteBackward], play.edit == VUI_EDIT_DELETE_BACK);
   // (A phone's keys for numbers are lower than those for letters, so there the height says that they came.)
-  STEP("a field of numbers", stood = play.keyboard; play.kind = VUI_KIND_NUMBER; play_text("12"); woken(),
+  STEP("a field of numbers", play.secret = 0; play.kind = VUI_KIND_NUMBER; play_text("12"); woken(),
        t.keyboardType == UIKeyboardTypeDecimalPad && play.keyboard > 0 && (pad || play.keyboard < stood));
   // (iPadOS 26 and later let no app turn the screen; there the window gets another size, with no notice of the keyboard's.)
   if (pad) {
@@ -126,7 +129,14 @@ static const step *steps(size_t *count) {
   // (The guide isn't told of such a window: it keeps to what was. The window's lower edge went up by 100, the keyboard stands where it stood.)
   if (pad) STEP("the keyboard covers as much less", , fabs(stood - 100 - play.keyboard) < 1);
   else STEP("the keyboard's new height is the guide's", , play.keyboard > 0 && play.heights > 0 && guide_gap_now() < 1);
+  // (54: play.c's field stands 16 above the edge, is 44 high, and its caret begins 6 below its top.)
+  STEP("the caret's place is the one it has now", , fabs([t convertRect:[t caretRectForPosition:t.endOfDocument] toView:v].origin.y - (play.height - fmax(play.edges[2], play.keyboard) - 54)) < 1);
   STEP("and was told once", since = CACurrentMediaTime(), CACurrentMediaTime() - since > 0.5 && play.heights == 1);
+  // (As it comes on a slow phone: the notice is there before the window stands still.)
+  STEP("a notice while the window turns is not believed", play.heights = 0; since = CACurrentMediaTime(); UIWindow *o = v.window;
+       CGRect f = [v convertRect:v.keyboardLayoutGuide.layoutFrame toCoordinateSpace:o.windowScene.screen.coordinateSpace]; o.transform = CGAffineTransformMakeRotation(0.4);
+       [NSNotificationCenter.defaultCenter postNotificationName:UIKeyboardWillChangeFrameNotification object:o.windowScene.screen userInfo:@{UIKeyboardFrameEndUserInfoKey: @(f)}];
+       o.transform = CGAffineTransformIdentity, CACurrentMediaTime() - since > 0.5 && play.heights == 0);
   STEP("SHOT turned", , pictured());
   STEP("the keyboard goes", play_focus(0); woken(), play.keyboard == 0 && !t.isFirstResponder);
   if (pad) STEP("its old size", v.window.frame = v.window.windowScene.screen.bounds, play.width > 600);
