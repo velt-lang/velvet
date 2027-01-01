@@ -60,17 +60,15 @@ export class Moves {
   /** Where one is. */
   readonly now: Signal<Spot>;
   /** A change is under way. */
-  readonly under: Signal<boolean> = new Signal<boolean>(false);
+  readonly under: Signal<boolean>;
   /** What a guard threw: for the error scope around the pages. */
-  readonly fault: Signal<Error | null> = new Signal<Error | null>(null);
+  readonly fault: Signal<Error | null>;
   /** Where the outermost level is shown; null: nowhere yet. */
   root: Seat | null = null;
-  readonly before: Signal<readonly Guard<Move>[]> = new Signal<readonly Guard<Move>[]>([]);
+  readonly before: Signal<readonly Guard<Move>[]>;
   /** (Followed, for who wants to know whether something isn't saved.) */
-  readonly leaving: Signal<readonly Leaving[]> = new Signal<readonly Leaving[]>([]);
-  readonly after: Signal<readonly ((move: Move) => void)[]> = new Signal<readonly ((move: Move) => void)[]>(
-    [],
-  );
+  readonly leaving: Signal<readonly Leaving[]>;
+  readonly after: Signal<readonly ((move: Move) => void)[]>;
   #ended: boolean = false;
   /** Whether the first page has been let in. */
   isOpen: boolean = false;
@@ -93,7 +91,14 @@ export class Moves {
     this.#steps = new Steps(history);
     this.half = half;
     this.stores = stores;
-    this.now = new Signal<Spot>(new Spot(all.table.reach(history.address)));
+    // (A server shows once: nothing there follows a signal, so these are plain fields there.)
+    const { stays } = half;
+    this.now = new Signal<Spot>(new Spot(all.table.reach(history.address), null, stays), stays);
+    this.under = new Signal<boolean>(false, stays);
+    this.fault = new Signal<Error | null>(null, stays);
+    this.before = new Signal<readonly Guard<Move>[]>([], stays);
+    this.leaving = new Signal<readonly Leaving[]>([], stays);
+    this.after = new Signal<readonly ((move: Move) => void)[]>([], stays);
   }
 
   /** The first page may be shown: who stands around the pages has been set up, and has said what it asks. True: now. */
@@ -106,7 +111,11 @@ export class Moves {
     }
     const told = this.half.told();
     if (told === "missing") {
-      this.now.value = new Spot(this.all.table.find(this.history.address, true));
+      this.now.value = new Spot(
+        this.all.table.find(this.history.address, true),
+        null,
+        this.half.stays,
+      );
     }
     const first = this.now.peek();
     // (Nothing of a page is shown that only might have been let in.)
@@ -341,10 +350,10 @@ export class Moves {
         return to;
       }
       if (answer === "missing") {
-        return new Spot(table.find(to.found.address, true), from);
+        return new Spot(table.find(to.found.address, true), from, this.half.stays);
       }
       last = to;
-      to = new Spot(table.reach(answer.href), from);
+      to = new Spot(table.reach(answer.href), from, this.half.stays);
       if (from !== null && to.place.href === from.place.href) {
         return to;
       }

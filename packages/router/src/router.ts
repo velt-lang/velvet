@@ -35,7 +35,7 @@ export class Router {
   /** (This package only: `createRouter` and a target's `RouterProvider` make it.) */
   constructor(moves: Moves, ahead: Spot | null = null) {
     this.#moves = moves;
-    this.#ahead = new Signal<Spot | null>(ahead);
+    this.#ahead = new Signal<Spot | null>(ahead, moves.half.stays);
   }
   /** (This package only.) */
   spot(): Spot {

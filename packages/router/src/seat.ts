@@ -43,7 +43,7 @@ export class Item {
     this.level = spot.levels[depth];
     this.depth = depth;
     this.router = router;
-    this.at = new Signal<any>(spot.at);
+    this.at = new Signal<any>(spot.at, moves.half.stays);
     this.isPage = depth === spot.levels.length - 1;
     // (What a layout says is for what is in it, not for itself.)
     this.failed =
@@ -80,12 +80,14 @@ export class Seat {
   /** What `Out.begins()` gave where it stands. */
   readonly begins: Begins;
   item: Item | null = null;
-  readonly shows: Signal<Child> = new Signal<Child>(null);
+  readonly shows: Signal<Child>;
   /** What is begun here and isn't ready yet. */
-  readonly waits: Signal<Started | null> = new Signal<Started | null>(null);
+  readonly waits: Signal<Started | null>;
 
   constructor(moves: Moves, router: Router, depth: number, begins: Begins) {
     this.moves = moves;
+    this.shows = new Signal<Child>(null, moves.half.stays);
+    this.waits = new Signal<Started | null>(null, moves.half.stays);
     this.router = router;
     this.depth = depth;
     this.begins = begins;
