@@ -8,6 +8,9 @@ const BUTTONS = [0, 2, 1, 3, 4];
 /** After so many ms without a step two fingers on a trackpad are said to be lifted: no browser tells. */
 const PINCH_OVER = 200;
 
+/** For a program in which nothing is ever typed, as a game: its page has no typing.mjs, and no field. */
+const NO_TYPING = { on: false, field: null, open() {}, pressed() {}, take() {} };
+
 /** All of it is the page's half (platform.mjs says what that is). */
 export default function inputHost() {
   // (A page has only the modules that its program calls: so each window asks for this one.)
@@ -24,7 +27,8 @@ inputHost.page = (page) => {
 
 /** `say(event)`: an event happened. `signal`: ends it all. */
 function listen(page, say, mac, signal) {
-  const { canvas, typing } = page;
+  const { canvas, typing = NO_TYPING } = page;
+  page.mine ??= (e) => e === canvas || (e !== null && page.heard?.contains(e) === true); // (typing.mjs has a field besides)
   const on = (target, name, fn) => target.addEventListener(name, fn, { signal, passive: false });
   const down = new Map(); // keys: the browser's code, and ours
   const pressed = new Map(); // buttons: the browser's number, and how it was told
@@ -167,7 +171,7 @@ function listen(page, say, mac, signal) {
   const stops = ["before", "after"].map((where, i) => {
     const stop = document.createElement("div");
     stop.style.cssText = "position: absolute; width: 1px; height: 1px; outline: 0; overflow: hidden;";
-    (i === 0 ? canvas : field)[where](stop);
+    (i === 0 ? canvas : field ?? canvas)[where](stop);
     on(stop, "focus", () => {
       from = i + 1;
       canvas.focus({ preventScroll: true });
