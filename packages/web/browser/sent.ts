@@ -10,6 +10,8 @@ interface Page {
   wait?: Record<string, number>;
   /** Loads that failed on the server, with what may be said of it. */
   failed?: Record<string, string>;
+  /** What code on the server carried for the script, by key (`Last.carry`): a table that inherits from nothing. */
+  carried?: Record<string, string>;
   /** Puts late content in its place. */
   late?: (id: number | string) => void;
   /**
