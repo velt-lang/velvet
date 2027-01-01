@@ -2,7 +2,8 @@
 // core/src/*.velt, where they are explained. tests/ holds a file that both check.
 
 export interface Model<T> { value: T; peek(): T }
-export declare class Signal<T> implements Model<T> { constructor(value: T); value: T; peek(): T }
+/** `followed`: for files that a server runs too, where nothing is; a page follows every one. */
+export declare class Signal<T> implements Model<T> { constructor(value: T, followed?: boolean); value: T; peek(): T }
 export declare class Computed<T> { readonly value: T }
 type Prim = string | number | boolean | bigint | symbol | null | undefined;
 /**
@@ -82,9 +83,18 @@ export interface WebContext<P> extends Context<P> { readonly root: HTMLElement }
 
 export declare function component<P = {}>(setup: (context: Context<P>) => () => Child): (props: Tag<P>) => Part;
 export declare function webComponent<P = {}>(setup: (context: WebContext<P>) => () => Child): (props: Tag<P>) => Part;
+/**
+ * `<Portal to="#layer">…</Portal>`: what is between the tags stands at the end of the element that `to` finds, a selector; without one, at the end of
+ * the body. It lives and ends with the place where it is written, and its errors go to the scope around that. A server writes nothing for it.
+ * The place is looked for once, when the portal is shown, and has to outlive what is put there: one that goes takes the content along, and one that
+ * comes in its stead isn't asked for. Two portals to one place stand in the order in which they were made, not in which they are written.
+ */
+export declare function Portal(props: { to?: string; children?: Child }): Part;
 /** `address` itself when it is a path of this app, else null: for a `next`, a link, a Referer that somebody else wrote. */
 export declare function ownPath(address: string): string | null;
 export declare function untrack<T>(read: () => T): T;
+/** Every field of `state`, an object that `signal` gave as itself, as in `next`, and none that `next` hasn't. A list, a `Map` or a `Set` is in a `Signal`: set its `.value`. */
+export declare function replace<T extends object>(state: T, next: T): void;
 /** `run` when what is made now ends. For a package such as a router, whose calls in a setup end with the component. */
 export declare function onCleanup(run: () => void): void;
 export declare function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B>;

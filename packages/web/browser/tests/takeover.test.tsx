@@ -85,6 +85,34 @@ test("takeover: an attribute that the app doesn't give goes", async (root) => {
   same(html(root), "<input>");
 });
 
+test("a truth in an aria attribute is its word: at first, after a change, out of a spread, and the bare name", async (root) => {
+  const on = new Signal(true);
+  const Said = component(() => () => <p aria-busy={on.value} aria-pressed={!on.value} aria-hidden hidden={on.value}><i {...{ "aria-expanded": on.value, "ARIA-Live": !on.value }} aria-atomic /></p>);
+  const end = await shown(Said, root);
+  const first = html(root);
+  on.value = false;
+  await settled();
+  same([first, html(root)], [
+    '<p aria-hidden="true" aria-busy="true" aria-pressed="false" hidden=""><i aria-expanded="true" aria-live="false" aria-atomic="true"></i></p>',
+    '<p aria-hidden="true" aria-busy="false" aria-pressed="true"><i aria-expanded="false" aria-live="true" aria-atomic="true"></i></p>',
+  ]);
+  end();
+});
+
+test("takeover: an aria attribute that a server wrote as its word is right, and a bare one is mended", async (root) => {
+  const Said = component(() => () => <p aria-busy={true} aria-pressed={false} aria-hidden />);
+  const differs: unknown[] = [], { warn } = console;
+  console.warn = (...all: unknown[]) => { differs.push(all); };
+  root.innerHTML = '<p aria-busy="true" aria-pressed="false" aria-hidden="true"></p>';
+  hydrate(Said, root);
+  const right = differs.length;
+  root.innerHTML = "<p aria-busy aria-hidden></p>";
+  hydrate(Said, root);
+  console.warn = warn;
+  await settled();
+  same([right, differs.length > 0, html(root)], [0, true, '<p aria-busy="true" aria-hidden="true" aria-pressed="false"></p>']);
+});
+
 test("takeover: what was typed and opened before the script came counts, and isn't mended", async (root) => {
   const Box = component(({ signal }) => {
     const text = signal("a");

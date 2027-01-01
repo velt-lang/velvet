@@ -87,7 +87,7 @@ export class BrowserHistory extends History {
   }
 }
 
-const KEPT = "velvet scrolled ";
+const KEPT = "velvet ";
 /** What another load of this tab's page left, of this app and no other of the same origin: the last entry, and how far each was scrolled. */
 function kept(base: string, at: number): [last: number, Map<number, [number, number]>] {
   try {

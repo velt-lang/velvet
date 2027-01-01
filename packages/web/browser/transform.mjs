@@ -77,7 +77,8 @@ export function transform(path, text) {
         all.push(`${JSON.stringify(name)}: ${value(a)}`);
         continue;
       }
-      if (a.initializer === undefined) fixed[name] = "";
+      // (A bare `aria-…` is "true", as place.ts writes a truth there.)
+      if (a.initializer === undefined) fixed[name] = /^aria-./i.test(name) ? "true" : "";
       else if (ts.isStringLiteral(a.initializer)) fixed[name] = decode(a.initializer.text);
       else {
         live.push([name, holes.length]);

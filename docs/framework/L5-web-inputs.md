@@ -3,7 +3,7 @@
 **Goal.** Forms as one expects them: every kind of input bound to a value, validation, focus, dialogs through a portal, SVG.
 
 **Folder:** `packages/web/browser`, the files for inputs, portal and focus; the rest there is [L4](L4-web.md)'s.
-**Check:** `APPS="form model kinds foreign" scripts/quick.sh web`.
+**Check:** `APPS="form model kinds portal foreign" scripts/quick.sh web`.
 
 ## What is there
 
@@ -11,7 +11,7 @@
 `range` as a number, on `select multiple` as the list of what is chosen (in the options' order once somebody chose; options that come later are chosen
 when they come). **A file's input has no `model`:** a browser lets nobody set it, so it would be half of one. Its files are read in `onChange`, from
 the event's target; a development build says so. An element with `contenteditable` is left alone: what somebody wrote in it stays through every render
-that doesn't change what the app itself put there. `portal.ts`: content whose place is elsewhere, without a component for it yet.
+that doesn't change what the app itself put there. `portal.ts`: `Portal`, content whose place is elsewhere.
 
 ## What to do
 
@@ -26,16 +26,23 @@ that doesn't change what the app itself put there. `portal.ts`: content whose pl
    Left: a common app for it, once the core has the two names on every target.
 3. **A form:** what is wrong and since when it is said (touched, tried), the whole form's state, sending once however often one presses, what a server answers
    beside each field. As a store of its own over signals, with nothing in the core. Propose its types before you write it.
-4. **Portal** as a component; on a server it writes nothing. **Dialog:** the element `<dialog>` first; focus goes in, stays in, and comes back.
+4. **Portal** as a component (there, `portal.ts`, `browser/tests/portal.test.tsx` and the common app `portal`): `<Portal to="#layer">`, a selector, and
+   without one the end of the body. A place that the same render brings is found when the render is done; one that is nowhere is an error in a
+   development build, and the body otherwise. In what is made before it is shown (a router's next page) the content comes when that is shown, and never
+   when it is given up. The place is looked for once and has to outlive what is put there; two portals to one place stand in the order in which they
+   were made. On a server it writes nothing. **Dialog:** the element `<dialog>` first; focus goes in, stays in, and
+   comes back: `showModal()` for `open` beside a new attribute `modal`, which waits for the tag's type (L6).
 5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.test.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
    tag itself, one out of a spread isn't taken). Left: a common app for it, which waits for `ref` and the element's type in the server's half; focus on the
    first field that is wrong, which waits for the form.
-6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too.
+6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too (there: `nodes.ts` and the common app `icon`, fresh and takeover).
 
-**Common apps:** `form`, `model`, `kinds`, and new ones you add with their steps: `dialog`, `svg`. A step the runners can't do yet goes into
+**Common apps:** `form`, `model`, `kinds`, `portal`, and new ones you add with their steps: `dialog`, `svg`. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
-**Budget:** a key in a form of 10 inputs renders only what shows it; the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
+**Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`: no other field is written, and one text changes.
+What shows a field is what renders: a form that shows `{form.name}` itself beside `model={() => form.name}` renders at each key, rightly, and none of
+the components in it does); the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
 
 ## Traps
 
