@@ -26,8 +26,10 @@ export const untrack = unread;
 export function start(app: any, root: HTMLElement, props: Record<string, unknown> = {}): () => void {
   const found = root.firstChild !== null, own = new Owner(null);
   own.root = root;
-  const show = () => build(() => owned(own, () => part(child(app, props), new Cursor(root, root.firstChild, found))));
+  const at = new Cursor(root, root.firstChild, found), show = () => build(() => owned(own, () => part(child(app, props), at)));
   const all = found ? takeover(show) : show();
+  // (What follows an app in the page's own body may be anybody's.)
+  if (root !== document.body) at.rest(null);
   return () => {
     all.end();
     own.end();

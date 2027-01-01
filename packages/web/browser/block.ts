@@ -4,14 +4,14 @@
 import { Handler } from "./handler";
 import { edge, Part, textOf, TextPart, type Key, type N } from "./part";
 import { part, patched } from "./place-part";
-import { Cursor } from "./cursor";
+import { Cursor, differs } from "./cursor";
 import { make, put, shape, type Shape } from "./nodes";
-import { setAttr } from "./place";
+import { isAttr, setAttr } from "./place";
 
 /** An element of a template: tag ("" for a fragment), fixed attributes, holes in attributes, children. */
 type Spec = [tag: string, fixed: Record<string, string>, live: [name: string, hole: number][], children: (string | number | Spec)[]];
 
-const TEXT = 1, HANDLER = 3, MODEL = 4;
+const TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4;
 /** What does the holes of one kind: to an element, the value of now and that of the last render. A `model` is told instead whether the element was there. */
 type Does = (el: any, now: any, was: any) => void;
 
@@ -76,6 +76,13 @@ export class Block {
 }
 export const template = (spec: Spec, kinds: number[], more?: Record<number, Does>): Template => new Template(spec, kinds, more);
 export const block = (t: Template, values: unknown[], key?: Key): Block => new Block(t, values, key);
+
+/** Whether an element that was there has another attribute than the app gives it. */
+function wrong(el: HTMLElement, name: string, value: unknown): boolean {
+  if (isAttr(el, name, value)) return false;
+  differs(el, `${name}=${value}`);
+  return true;
+}
 
 export class BlockPart extends Part {
   private t: Template;
@@ -158,7 +165,7 @@ export class BlockPart extends Part {
       const got = at.element(tag);
       el = got.el;
       if (top) this.one = el;
-      if (!got.found) for (const name in fixed) setAttr(el, name, fixed[name]);
+      for (const name in fixed) if (!got.found || wrong(el, name, fixed[name])) setAttr(el, name, fixed[name]);
       inner = new Cursor(el, got.found ? el.firstChild : null, got.found);
       for (const [, hole] of live) this.attr(hole, el, got.found);
     }
@@ -170,6 +177,8 @@ export class BlockPart extends Part {
       from ??= to;
     }
     if (tag === "") this.edges = [from, to];
+    // (What is in an element that is empty in the app is somebody else's, or the text that was typed.)
+    else if (children.length > 0) inner.rest(null);
     return el;
   }
 
@@ -179,7 +188,7 @@ export class BlockPart extends Part {
     else if (kind === MODEL) this.t.more[kind](el, v, found);
     else {
       this.holes[i] = el;
-      if (!found && v != null && v !== false) this.set(i, v, undefined);
+      if (found ? kind === ATTR && wrong(el, this.t.names[i], v) : v != null && v !== false) this.set(i, v, undefined);
     }
   }
 

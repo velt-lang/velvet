@@ -1,0 +1,96 @@
+// web: the page isn't what the app would write: a browser's extension or a translator has been at it, or the server knew something else. It is mended, what fits
+// is kept, one line says so, and nothing is thrown.
+
+import { type Child, hydrate } from "velvet/core";
+import { component } from "velvet/web/page";
+import { said } from "../cursor";
+import { html, press, same, settled, test } from "./kit";
+
+const Row = component<{ of: string }>(({ props }) => () => <li class="row">{props.of}</li>);
+const App = component(({ signal }) => {
+  const n = signal(1);
+  return () => (
+    <main title={`n ${n.value}`} lang="en">
+      <h1>Hello {n.value}!</h1>
+      <ul>{["a", "b", "c"].map((x) => <Row key={x} of={x} />)}</ul>
+      <p>{n.value > 1 && <b>more</b>}<button onClick={() => { n.value += 1; }}>add</button></p>
+    </main>
+  );
+});
+const right = (n: number, more = ""): string =>
+  `<main lang="en" title="n ${n}"><h1>Hello ${n}!</h1><ul><li class="row">a</li><li class="row">b</li><li class="row">c</li></ul><p>${more}<button>add</button></p></main>`;
+const shape = (root: HTMLElement): string => {
+  const main = root.querySelector("main")!, { title } = main;
+  main.removeAttribute("title");
+  main.title = title;
+  return html(root);
+};
+
+/** Takes over `page`, looks at what came of it, and that it is alive. Gives how many of the elements are those that were there, and what was said. */
+async function over(root: HTMLElement, page: string): Promise<[kept: number, lines: number]> {
+  root.innerHTML = page;
+  const were = new Set(root.querySelectorAll("*")), { warn } = console;
+  let lines = 0;
+  said.once = false;
+  console.warn = () => { lines++; };
+  try {
+    hydrate(App, root);
+    await settled();
+  } finally {
+    console.warn = warn;
+  }
+  same(shape(root), right(1));
+  const kept = [...root.querySelectorAll("*")].filter((e) => were.has(e)).length;
+  press(root);
+  await settled();
+  same(shape(root), right(2, "<b>more</b>"));
+  return [kept, lines];
+}
+
+const all = 8;
+const pages: [what: string, page: (right: string) => string, kept: number, lines: number][] = [
+  ["as it was written", (p) => p, all, 0],
+  ["another text", (p) => p.replace("Hello 1!", "Hello 27 times"), all, 1],
+  ["a text that goes on", (p) => p.replace("Hello 1!", "Hello 1! And more"), all, 1],
+  ["a text that is missing", (p) => p.replace("Hello 1!", ""), all, 1],
+  ["an element in between", (p) => p.replace("<ul>", "<aside>buy <i>this</i></aside><ul>"), all, 1],
+  ["an element before all", (p) => p.replace("<h1>", "<span></span><h1>"), all, 1],
+  ["an element at the end, a text and a comment", (p) => p.replace("</main>", "<div>x</div> y<!--z--></main>"), all, 1],
+  ["a row too many", (p) => p.replace("</ul>", '<li class="row">d</li></ul>'), all, 1],
+  ["a row that is missing", (p) => p.replace('<li class="row">b</li>', ""), all - 1, 1],
+  ["another tag", (p) => p.replace("<h1>", "<h2>").replace("</h1>", "</h2>"), all - 1, 1],
+  ["another attribute, and one that is missing", (p) => p.replace("n 1", "n 5").replace(' lang="en"', ""), all, 1],
+  ["texts in elements of a translator", (p) => p.replace("Hello 1!", "<font><font>Bonjour 1 !</font></font>"), all, 1],
+  ["another thing altogether", () => "<table><tr><td>1</table>", 0, 1],
+  ["a text alone", () => "down for maintenance", 0, 1],
+];
+for (const [what, page, kept, lines] of pages) test(`takeover: ${what}`, async (root) => same(await over(root, page(right(1))), [kept, lines]));
+
+test("takeover: what the app knows nothing of stays: an element that is left empty, and what follows the app in the page's body", async (root) => {
+  const Empty = component(() => () => <section><div class="map" /></section>);
+  root.innerHTML = '<section><div class="map"><canvas></canvas></div></section>';
+  hydrate(Empty, root);
+  await settled();
+  same(root.querySelectorAll("canvas").length, 1);
+});
+
+test("takeover: an attribute that the app doesn't give goes", async (root) => {
+  const Box = component(() => () => <input disabled={false} title={null as unknown as string} />);
+  root.innerHTML = '<input disabled title="x">';
+  hydrate(Box, root);
+  await settled();
+  same(html(root), "<input>");
+});
+
+test("takeover: what was typed and opened before the script came counts, and isn't mended", async (root) => {
+  const Box = component(({ signal }) => {
+    const text = signal("a");
+    return (): Child => <form><details open={false}><summary>s</summary></details><textarea model={text} /><i>{text.value}</i></form>;
+  });
+  root.innerHTML = "<form><details><summary>s</summary></details><textarea>a</textarea><i>a</i></form>";
+  root.querySelector("details")!.open = true;
+  root.querySelector("textarea")!.value = "typed";
+  hydrate(Box, root);
+  await settled();
+  same([root.querySelector("details")!.open, root.querySelector("textarea")!.value, root.querySelector("i")!.textContent], [true, "typed", "typed"]);
+});
