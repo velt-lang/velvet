@@ -15,8 +15,9 @@ function both(refuses = () => "") {
   };
   const write = (state, url, push) => {
     // "throws": as Safari past its limit; "drops": as Chrome past its own, without a word.
-    if (refuses() === "throws") throw new DOMException("too many changes of the address", "SecurityError");
-    if (refuses() === "drops") return;
+    const refused = refuses();
+    if (refused === "throws") throw new DOMException("too many changes of the address", "SecurityError");
+    if (refused === "drops") return;
     if (push) list.splice(++now, list.length, { state, url: url ?? list[now - 1].url });
     else list[now] = { state, url: url ?? list[now].url };
     show();
@@ -91,35 +92,87 @@ test("a step that is heard in time is told with the places written by then, and 
 });
 
 for (const how of ["throws", "drops"]) {
-  test(`a change of the address that the browser refuses (it ${how}) leaves the page where it was, and the program hears so`, async () => {
+  test(`letters into the address past what the browser takes (it ${how}): the app keeps them all, and the address is right in the end`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let taken = 0;
+    const { program, pageHears, programHears } = await both(() => (taken++ < 6 ? "" : how));
+    // (One change is the page's own at its start: so five of the program's are taken.)
+    let typed = "";
+    for (let i = 0; i < 30; i++) {
+      typed += "abcdefghijklmnopqrstuvwxyz0123"[i];
+      program.way_put(`#/?q=${typed}`, true);
+      pageHears();
+      programHears();
+      // The app is where the person brought it, whatever the browser took.
+      assert.equal(program.way_address(), `/?q=${typed}`);
+      assert.equal(program.way_at(), 0);
+    }
+    assert.equal(location.hash, "#/?q=abcde");
+    // Still refusing: it is tried again, and stays owed.
+    t.mock.timers.tick(1000);
+    assert.equal(location.hash, "#/?q=abcde");
+    taken = 0;
+    t.mock.timers.tick(1000);
+    assert.equal(location.hash, `#/?q=${typed}`);
+    assert.equal(history.state.velvet, 0);
+    programHears();
+    assert.equal(program.way_address(), `/?q=${typed}`);
+    assert.equal(program.way_at(), 0);
+    // Only the number was told, once: nothing is owed any more.
+    assert.equal(await program.way_came(), "2");
+    taken = 100;
+    t.mock.timers.tick(5000);
+    assert.equal(location.hash, `#/?q=${typed}`);
+  });
+
+  test(`places that the browser refuses (it ${how}) become one place once it takes changes again, and a step comes first`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let refused = "";
-    const { program, pageHears, programHears } = await both(() => refused);
+    const { program, step, pageHears, programHears } = await both(() => refused);
     program.way_put("#/a", false);
     pageHears();
     refused = how;
-    // A new place, and another address for the one that is: neither is taken.
     program.way_put("#/b", false);
-    assert.equal(program.way_at(), 2);
-    pageHears();
-    assert.equal(location.hash, "#/a");
-    assert.equal(history.state.velvet, 1);
-    programHears();
-    assert.equal(program.way_at(), 1);
-    assert.equal(program.way_address(), "/a");
-    assert.equal(await program.way_came(), "0");
-    program.way_put("#/c", true);
+    program.way_put("#/c", false);
+    program.way_put("#/d", true);
     pageHears();
     programHears();
+    assert.equal(program.way_address(), "/d");
+    assert.equal(program.way_at(), 3);
     assert.equal(location.hash, "#/a");
-    assert.equal(program.way_address(), "/a");
-    assert.equal(program.way_at(), 1);
-    // Once the browser takes changes again, the next place is the one after where the page is.
     refused = "";
-    program.way_put("#/d", false);
-    pageHears();
+    t.mock.timers.tick(1000);
     programHears();
+    // One new place, with the last address, though that one was another address for a place; the program's number is the page's again.
     assert.equal(location.hash, "#/d");
     assert.equal(history.state.velvet, 2);
     assert.equal(program.way_at(), 2);
+    assert.equal(await program.way_came(), "2");
+
+    // Owed again, and the program steps back: the place it leaves was never written, so it ends where the browser is.
+    refused = how;
+    program.way_put("#/e", false);
+    pageHears();
+    program.way_go(-1);
+    pageHears();
+    programHears();
+    assert.equal(program.way_address(), "/d");
+    assert.equal(program.way_at(), 2);
+    assert.equal(await program.way_came(), "0");
+    refused = "";
+    t.mock.timers.tick(1000);
+    assert.equal(location.hash, "#/d");
+
+    // Owed, and the browser's own back comes first: what was owed is dropped.
+    refused = how;
+    program.way_put("#/f", true);
+    pageHears();
+    refused = "";
+    step(-1);
+    programHears();
+    t.mock.timers.tick(1000);
+    assert.equal(location.hash, "#/a");
+    assert.equal(program.way_address(), "/a");
+    assert.equal(program.way_at(), 1);
   });
 }
