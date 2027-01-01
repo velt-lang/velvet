@@ -24,7 +24,11 @@ The types are frozen and most of the code behind them is written: `component.vel
 the purpose it was green.
 
 **Data that is another one now:** `refreshLoads(["books"])` (`refresh.velt`) asks anew for what is shown and covered by a key. A target that keeps what it shows tells it of each
-load with `addLive`; a server tells it of none. Two components with one key still ask twice: sharing a question by its key is the next piece, for all targets, and `Last.loads` waits for it.
+load with `addLive`; a server tells it of none.
+
+**One question for a key.** Who wants the same key (and type) at one time waits for one question, in an app or in one request (`question.velt`, `Last.loads`). The loader of who came first is
+asked. Nothing is kept: one that comes after the answer asks anew. A `refresh()` of one replaces the question for all who wait, and who waits no more leaves it; with the last of them it is
+aborted. So a component that goes and comes back at once asks twice, and the first question is aborted.
 
 **Common apps:** all of them, through the targets. Yours by name: `slots`, `props`, `model`, `inject`, `store`, `children`, `faults`, `late`.
 
