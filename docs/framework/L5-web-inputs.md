@@ -3,16 +3,20 @@
 **Goal.** Forms as one expects them: every kind of input bound to a value, validation, focus, dialogs through a portal, SVG.
 
 **Folder:** `packages/web/browser`, the files for inputs, portal and focus; the rest there is [L4](L4-web.md)'s.
-**Check:** `APPS="form model foreign" scripts/quick.sh web`.
+**Check:** `APPS="form model kinds foreign" scripts/quick.sh web`.
 
 ## What is there
 
-`model.ts`: `model` on text, number, checkbox (true or false, or one of a list), radio, select, textarea. `portal.ts`: content whose place is
-elsewhere, without a component for it yet.
+`model.ts`: `model` on text, number, checkbox (true or false, or one of a list), radio, select, textarea; on `date`, `time` and `color` as a text, on
+`range` as a number, on `select multiple` as the list of what is chosen (in the options' order once somebody chose; options that come later are chosen
+when they come). **A file's input has no `model`:** a browser lets nobody set it, so it would be half of one. Its files are read in `onChange`, from
+the event's target; a development build says so. An element with `contenteditable` is left alone: what somebody wrote in it stays through every render
+that doesn't change what the app itself put there. `portal.ts`: content whose place is elsewhere, without a component for it yet.
 
 ## What to do
 
-1. **All kinds:** `select multiple`, `date`, `time`, `range`, `color`, `file` (read only), and `contenteditable` left alone.
+1. **All kinds** (there; the common app `kinds`, and `browser/tests/kinds.test.tsx`): `select multiple`, `date`, `time`, `range`, `color`; `file` and
+   `contenteditable` left alone.
 2. **Views of a value:** `trimmed`, `numeric` and one's own (`view`) are in the core's types. New: later (`lazy`, on leaving the field) and `debounce`.
 3. **A form:** what is wrong and since when it is said (touched, tried), the whole form's state, sending once however often one presses, what a server answers
    beside each field. As a store of its own over signals, with nothing in the core. Propose its types before you write it.
@@ -20,7 +24,7 @@ elsewhere, without a component for it yet.
 5. **Focus:** `ref` to an element, focus on the first field that is wrong.
 6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too.
 
-**Common apps:** `form`, `model`, and new ones you add with their steps: `dialog`, `svg`, `many-kinds`. A step the runners can't do yet goes into
+**Common apps:** `form`, `model`, `kinds`, and new ones you add with their steps: `dialog`, `svg`. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
 **Budget:** a key in a form of 10 inputs renders only what shows it; the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
