@@ -306,6 +306,108 @@ import { CustomElement, element } from "velvet/native/custom-element";
 import type { Seat, Tagged } from "velvet/native/custom-element";
 ```
 
+### A set of icons by their outlines
+
+The kite above is five by five squares, to keep the three kinds short. A real set of icons comes as SVG path data, and it is kind C once
+more, three packages: `outlines` without a target, `outlines/web` and `outlines/native`. The shared one has the type, the marks, and what
+reads path data, which is numbers alone.
+
+**`scripts/outside/outlines/src/lib.velt`**
+```ts
+export type Outline = { box: number; d: string };
+export type IconProps = { outline: Outline; size: number };
+```
+
+**`scripts/outside/outlines/src/set.velt`**
+```ts
+export const ring: Outline = {
+  box: 24,
+  d: "M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2Zm0 5a5 5 0 1 0 0 10a5 5 0 1 0 0-10z",
+};
+```
+
+A page draws path data itself: its half is one picture, in the colour of the text around it.
+
+**`scripts/outside/outlines-web/src/lib.velt`**
+```tsx
+export const Icon = component<IconProps>(
+  ({ props }) => () => (
+    <svg
+      viewBox={`0 0 ${props.outline.box} ${props.outline.box}`}
+      width={props.size}
+      height={props.size}
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d={props.outline.d} />
+    </svg>
+  ),
+);
+```
+
+A window's scene has boxes, texts and pictures, and no filled path. So the window's half makes a picture: the shared package reads the
+path into closed lines (`M L H V C S Q T A Z`, in both cases) and says how much of each pixel they cover. Path data is a stranger's
+text, so the reader refuses what is broken with the place, takes no number beyond a million and none with an exponent, and cuts a
+curve into 256 pieces at most: no text makes it take memory without an end.
+
+**`scripts/outside/outlines/src/path.velt`**
+```ts
+export function lines(d: string, tolerance: number): number[][] {
+```
+
+**`scripts/outside/outlines/src/cover.velt`**
+```ts
+export function cover(shape: readonly number[][], box: number, px: i64): number[] {
+```
+
+The picture is white, with the outline's share in its alpha, and the scene tints it: a change of colour needs no new picture. It has as
+many pixels as the mark has on this screen (`on.scale` is pixels a point), so it is sharp at every scale. And it belongs to the package,
+not to one element: a hundred rows with the same mark hold one, and the last to go frees it.
+
+**`scripts/outside/outlines-native/src/lib.velt`**
+```ts
+  override paint(on: Painting): void {
+    // As many pixels as it has on this screen: sharp at every scale, and a new picture only when that number changes.
+    // (A mark larger than LARGEST pixels is a picture of that many, drawn larger: an icon is small, and a picture's memory goes by its square.)
+    const px = Math.min(LARGEST, Math.max(1.0, Math.round(on.width * on.scale))) as i64;
+    const key = `${px} ${this.props.outline.box} ${this.props.outline.d}`;
+    if (key !== this.#key) {
+      const image = take(key, this.props.outline, px);
+      this.#leave();
+      [this.#key, this.#image] = [key, image];
+    }
+    const image = this.#image;
+    if (image !== null) {
+      const tint = elements.color(this.place.id);
+      on.scene.image(image, on.x, on.y, on.width, on.height, { tint });
+    }
+  }
+```
+
+```ts
+function take(key: string, outline: Outline, px: i64): Image {
+  let have = held.get(key);
+  if (have === undefined) {
+    have = { image: draw(outline, px), users: 0 };
+    held.set(key, have);
+  }
+  have.users += 1;
+  return have.image;
+}
+```
+
+What it took of Velvet is public, all of it: `Image`, `Painting` with its `scale`, `Scene.image` with a `tint`, `elements.color`, and the
+typed element above.
+
+**How others do it.** A page's browser fills a path by the rule the file names, non-zero unless it says otherwise
+([`d`](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/d),
+[`fill-rule`](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/fill-rule)), and SVG's
+[notes for implementers](https://www.w3.org/TR/SVG2/implnote.html) say how an arc's middle is found from its two ends. **Taken:** both,
+as they are. Qt Quick's [`Image`](https://doc.qt.io/qt-6/qml-qtquick-image.html) draws a scalable file once at its `sourceSize` and warns
+that drawing it is slow beside showing a picture. **Taken:** a picture for each size in pixels, kept. Flutter's
+[`Icon`](https://api.flutter.dev/flutter/widgets/Icon-class.html) is a glyph of a font, drawn by what draws text. **Not taken:** a set
+would have to come as a font, and a mark of two colours could not be one.
+
 ## What an app's author writes
 
 The packages by version, and the half for the target:
