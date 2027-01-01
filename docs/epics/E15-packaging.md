@@ -42,7 +42,7 @@ opens: wav flac mp3 m4a
 |---|---|---|
 | Graphics library | In the program | Nothing |
 | Shaders | In the program | Nothing |
-| An app's files | In the folder `assets` beside its `package.velt`, always: `assets()` of `velvet-files` finds them beside the program where it is packed (`assets`, `../share/assets`, `../Resources/assets`), and else going up from the program to the folder with `package.velt`; never where it was started. `package.sh` takes them along by itself | Nothing. No line in `app.txt`, no function in `vui.h` |
+| An app's files | In the folder `assets` beside its `package.velt`, always: `assets()` of `velvet/files` finds them beside the program where it is packed (`assets`, `../share/assets`, `../Resources/assets`), and else going up from the program to the folder with `package.velt`; never where it was started. `package.sh` takes them along by itself | Nothing. No line in `app.txt`, no function in `vui.h` |
 | The city's people (`apps/neon/src/files.velt`) | `assets/people`, fetched, not in Git | Nothing |
 | glTF files with pictures beside them | By the path given | By name, `loadGltf(name, { from: assets() })` |
 | Settings | The user's folder; `scripts/env.sh` turns them off here | Nothing |
@@ -78,7 +78,7 @@ graphics card's driver gives X its pictures in another way, so there it should n
 ## Making one on Linux
 
 ```sh
-VELVET_PACKAGE_TOOLCHAIN=velvet-kit scripts/package.sh hello
+VELVET_PACKAGE_TOOLCHAIN=velvet/kit scripts/package.sh hello
 scripts/package/try-linux.sh target/package/Hello-0.1.0-linux-x86_64.tar.gz
 ```
 
@@ -91,7 +91,7 @@ The toolchain with Velt's own linker, beside the pinned one, from the folder whe
 host=x86_64-unknown-linux-gnu
 cp -r dist/velt-0.6.0-$host ../kit && mkdir -p ../kit/lib/velt && cp -L "$(command -v lld)" ../kit/lib/velt/lld
 target/release/velt-kit build --target $host --lld ../kit/lib/velt/lld --out ../kit/lib/targets/$host
-velt toolchain link velvet-kit "$PWD/../kit"
+velt toolchain link velvet/kit "$PWD/../kit"
 ```
 
 ## Making one on a Mac

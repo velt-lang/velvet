@@ -1,7 +1,7 @@
 // text, in a browser: letters by the browser's own canvas: `native_web.velt` calls these. (docs/epics/E33-web.md; what it can't do stands in
 // native_web.velt.)
 //
-// Its default export is what `hostModules` of package.velt names. Of `host` (velvet-platform's platform.mjs) it takes `memory`, the program's.
+// Its default export is what `hostModules` of package.velt names. Of `host` (velvet/platform's platform.mjs) it takes `memory`, the program's.
 // A "glyph" is a grapheme, numbered in the order they come.
 
 /** Widths are measured at this size and taken in proportion: nothing is hinted. */

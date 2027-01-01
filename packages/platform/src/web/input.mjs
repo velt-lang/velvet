@@ -236,7 +236,7 @@ function listen(page, say, mac, signal) {
   return { tabOut, focused: () => focus(page.mine(document.activeElement) && document.hasFocus()) };
 }
 
-// What a key is called (velvet-platform's `Key`, GLFW's numbers), what it means to whoever edits text (vui.h's VUI_EDIT_…; as
+// What a key is called (velvet/platform's `Key`, GLFW's numbers), what it means to whoever edits text (vui.h's VUI_EDIT_…; as
 // native/common/edit.c has it, and on a Mac as AppKit does), and which keys stay the browser's.
 
 const PLACES = { Space: 32, Quote: 39, Comma: 44, Minus: 45, Period: 46, Slash: 47, Semicolon: 59, Equal: 61, BracketLeft: 91,

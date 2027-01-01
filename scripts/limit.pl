@@ -20,8 +20,8 @@ my $windows = $^O =~ /^(?:msys|cygwin)$/; my ($told, $tell); # what limit-window
 my $compilers = 'veltc?|velt-compile|opt|llc|zig|cc|ld|lld|lld-link|ld\\.lld|ld64\\.lld|clang(?:\\+\\+)?(?:-\\d+)?';
 # What runs, and of which package: by its name, or by the folder where it is started.
 my $what = "@ARGV" . (Cwd::getcwd() =~ m{/packages/([\w-]+)$} ? " -p velvet-$1" : '');
-# (On the Mac a test of velvet-files reads 2 GB at once and has them twice for a moment.)
-my $most = $ENV{VELVET_MEMORY} // ($^O eq 'darwin' && $what =~ m{-p velvet-files\b|\btests/files\.test\.velt} ? 5 : 1.5); my $largest = $windows && $what =~ /-p velvet-core\b|--release\b/;
+# (On the Mac a test of velvet/files reads 2 GB at once and has them twice for a moment.)
+my $most = $ENV{VELVET_MEMORY} // ($^O eq 'darwin' && $what =~ m{-p velvet/files\b|\btests/files\.test\.velt} ? 5 : 1.5); my $largest = $windows && $what =~ /-p velvet/native\b|--release\b/;
 my $large = $largest ? 14 : $what =~ /-p velvet-(?:core|kit|heapcount)\b|--release\b/ ? 10 : 8;
 $large = 10 if $windows && $large < 10 && $what =~ /\bvelt build\b|\btune\.sh test\b/;
 $large = $ENV{VELVET_COMPILER_MEMORY} // $large;
