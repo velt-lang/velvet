@@ -3,6 +3,7 @@
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
+import { fileURLToPath } from "node:url";
 import { until, withBrowser } from "./browser.mjs";
 
 const program = process.argv[2];
@@ -20,8 +21,12 @@ const freePort = () => new Promise((resolve, reject) => {
 async function walk(tab, at) {
   let loads = 0;
   const statuses = [];
+  const sheets = [];
   tab.on("Page.loadEventFired", () => { loads += 1; });
-  tab.on("Network.responseReceived", ({ type, response }) => { if (type === "Document") statuses.push(response.status); });
+  tab.on("Network.responseReceived", ({ type, response }) => {
+    if (type === "Document") statuses.push(response.status);
+    if (type === "Stylesheet") sheets.push(`${response.status} ${response.mimeType} ${new URL(response.url).pathname}`);
+  });
   await tab.send("Page.enable");
   await tab.send("Network.enable");
   await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
@@ -37,6 +42,7 @@ async function walk(tab, at) {
 
   await go("/");
   check("a stranger is led to signing in", (await url()) === `${at}/sign-in`);
+  check("  the page has its stylesheet, a file as it is", sheets.join() === "200 text/css /shelf.css" && (await tab.evaluate("getComputedStyle(document.querySelector('main')).maxWidth")) === "640px");
 
   await fill("#name", "ann");
   await fill("#password", "not-her-secret");
@@ -92,7 +98,7 @@ const port = await freePort();
 const at = `http://localhost:${port}`;
 const server = spawn(program, [], {
   stdio: ["ignore", "inherit", "inherit"],
-  env: { ...process.env, SHELF_PORT: String(port), SHELF_KNOWN: at, SHELF_PEOPLE: "ann:anns-secret ben:bens-secret", VELT_THREADS: process.env.WORKERS ?? "4" },
+  env: { ...process.env, SHELF_PORT: String(port), SHELF_KNOWN: at, SHELF_PEOPLE: "ann:anns-secret ben:bens-secret", SHELF_FILES: fileURLToPath(new URL("../../apps/shelf/public", import.meta.url)), VELT_THREADS: process.env.WORKERS ?? "4" },
 });
 let failed = null;
 try {

@@ -8,7 +8,7 @@ same page again and what was wrong (422).
 
 ```
 velt install
-velt test                                   # 27 tests, none needs a network
+velt test                                   # 28 tests, none needs a network
 SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 ```
 
@@ -22,8 +22,14 @@ of your own each of those lines names the framework's version, `"velvet/web": "0
 because it is in no registry before Velt 0.7.0; after that it is a version too.
 
 **What it doesn't have yet:** the shelf is kept in memory and begins anew with each start (`src/server/store.velt` is the one file that changes when
-it goes into a database); there is no page's script, no stylesheet, and no window beside it. There is no router either: two pages are told apart
+it goes into a database); there is no page's script and no window beside it. There is no router either: two pages are told apart
 by hand in `src/server/site.velt`, which shows how little is needed; a third page is the moment for `velvet/web/router`.
+
+## How it looks
+
+`public/shelf.css`, an ordinary stylesheet: no bundler, no plugin, nothing made by a program. The server reads it once when it starts and hands it
+out at `/shelf.css` (`SHELF_FILES` names another folder than `public`); after a change to it the server is started again. What is wrong with a
+field has its place beside the field also while it says nothing, so that no button moves under the mouse that presses it.
 
 ## The order in which it was written
 
@@ -38,7 +44,8 @@ by hand in `src/server/site.velt`, which shows how little is needed; a third pag
 6. **The pages** (`src/pages.velt`): components with `useForm` for each form and `useData` for the list. They ask the server's functions as if those
    stood there.
 7. **The site** (`src/server/site.velt`): which address is which page, who is led where, and the headers of every page.
-8. **The main program** (`src/server/main.velt`) last: it reads the surroundings and listens. The app (`createServerApp`) is a constant of the module.
+8. **The stylesheet** (`public/shelf.css`), when every step worked without it.
+9. **The main program** (`src/server/main.velt`) last: it reads the surroundings and listens. The app (`createServerApp`) is a constant of the module.
 
 The tests came in the same order, and each was seen failing once (`mutations.txt`).
 
