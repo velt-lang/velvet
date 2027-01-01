@@ -27,7 +27,7 @@ public class VelvetActivity extends Activity {
     wholeScreen();
     setContentView(view);
     view.requestFocus();
-    Host.enter(this, named("velvet.library", "app"), variant());
+    Host.enter(this, named("velvet.library", "app"), packed("velvet.variant"), packed("velvet.allows"));
     // (Made anew from what was saved, or opened from the list of recent apps, it has the address of then once more.)
     if (saved == null) link(getIntent());
   }
@@ -43,12 +43,13 @@ public class VelvetActivity extends Activity {
     }
   }
 
-  // Which copy was packed: "=" and the name, as the packer writes it. (Without the "=" the tools that pack would read a name of digits
-  // as a number, and 007 would be 7.) Null: none is there. What is there and isn't so is told as it is not: as no name.
-  private String variant() {
+  // What the packer wrote by that name: which copy this is, or what the app said yes to. It is "=" and the text. (Without the "=" the
+  // tools that pack would read a name of digits as a number, and 007 would be 7.) Null: none is there. What is there and isn't so is told
+  // as nothing: no name, and no yes.
+  private String packed(String what) {
     try {
       ActivityInfo info = getPackageManager().getActivityInfo(getComponentName(), PackageManager.GET_META_DATA);
-      Object value = info.metaData == null ? null : info.metaData.get("velvet.variant");
+      Object value = info.metaData == null ? null : info.metaData.get(what);
       if (value == null) return null;
       return value instanceof String && ((String) value).startsWith("=") ? ((String) value).substring(1) : "";
     } catch (PackageManager.NameNotFoundException e) {

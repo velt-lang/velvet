@@ -22,6 +22,8 @@ final class Native {
 
   // Which copy of the app was packed; before `begin`, or not at all.
   static native void variant(String name);
+  // What the app said yes to, names with a blank between them; the same.
+  static native void allows(String names);
   // The app's package, a file: its own files lie in it (packages/files). Before `begin`.
   static native void packed(String path);
   static native long begin();
