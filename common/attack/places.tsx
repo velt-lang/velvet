@@ -6,7 +6,11 @@ import { component } from "velvet/web/ssr";
 /** What the page's script is handed. */
 type Parcel = { text: string; list: string[]; named: Record<string, string> };
 
-const Head = component<{ text: string }>(({ props, response, out }) => {
+const Head = component<{ text: string; nonce: string }>(({ props, response, out }) => {
+  // (With a nonce the page is read under a policy that lets only scripts with it run: main.velt.)
+  if (props.nonce !== "") {
+    response.nonce = props.nonce;
+  }
   // (What code without an `out` hands to the page's script: under a key and as a text that are somebody else's.)
   out.last.carry(props.text, props.text);
   response.title = props.text;
@@ -136,9 +140,38 @@ const Anchors = component<{ text: string }>(({ props }) => () => (
   </div>
 ));
 
-export const Places = component<{ text: string }>(({ props }) => () => (
+/**
+ * A style and a script whose tags have a spread, so that the server writes their children by the tags' own rule: the text whole, the text in two pieces, and
+ * in a script that runs, where a worked-out text is left out.
+ */
+const Raw = component<{ text: string }>(({ props }) => {
+  const none: Record<string, string> = {};
+  const half = Math.floor(props.text.length / 2);
+  return () => (
+    <>
+      <style {...none}>{props.text}</style>
+      <style {...none}>
+        {props.text.slice(0, half)}
+        {props.text.slice(half)}
+      </style>
+      <script {...none}>{props.text}</script>
+    </>
+  );
+});
+
+/** Once as they are, and once inside a picture that a parent wrote: there a browser reads a style as markup. */
+const Raws = component<{ text: string }>(({ props }) => () => (
+  <div id="raws">
+    <Raw text={props.text} />
+    <svg viewBox="0 0 1 1">
+      <Raw text={props.text} />
+    </svg>
+  </div>
+));
+
+export const Places = component<{ text: string; nonce: string }>(({ props }) => () => (
   <main id="places">
-    <Head text={props.text} />
+    <Head text={props.text} nonce={props.nonce} />
     <Texts text={props.text} />
     <Attributes text={props.text} />
     <Fields text={props.text} />
@@ -146,6 +179,7 @@ export const Places = component<{ text: string }>(({ props }) => () => (
     <Late text={props.text} />
     <Fails text={props.text} />
     <p id="last">last</p>
+    <Raws text={props.text} />
     <Anchors text={props.text} />
   </main>
 ));
