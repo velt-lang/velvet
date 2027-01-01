@@ -237,6 +237,15 @@ are written in different places and must say the same. The packer and
 `velt dev` say so when a link that the system would hand over is one the
 router would refuse, or the other way round.
 
+The app writes the router's list once, as a constant, and gives it to
+the provider. `unlikeLinks(plan, list)` of `velvet/app/links` compares
+it with the copy's plan: the copy's own scheme and each host it claims,
+in the router's words. `unreached(plan, pathsOf(pages))` names each page
+that no link of a claimed host opens, because the file claims only some
+paths there. The other way round is no fault: under its own links the
+router takes every path and shows what is missing. Until the packer
+has the app's table, an app's own test calls the two.
+
 **Who uses the data?** Each `needs.velt` lists its own
 `privacy.accessed` by API category and [approved reason codes](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api)
 inside the relevant Apple part. Include any collection by that package.
