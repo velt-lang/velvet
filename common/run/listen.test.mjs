@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 
@@ -85,4 +86,56 @@ test("many at once are each answered, and each change counts once", async () => 
   const all = await Promise.all(Array.from({ length: 40 }, (_, i) => call("calls/add", `{"v":{"title":"Book ${i % 20}"}}`)));
   assert.deepEqual([all.filter((a) => a.status === 200).length, all.filter((a) => a.status === 409).length], [20, 20]);
   assert.equal(JSON.parse(await books()).v.length, 21);
+});
+
+/**
+ * A call over a socket of its own, whose body comes in two halves: the second when `go` says so, or never when that gives false, and the line is cut instead.
+ * `half` is through once the head and the first half are out. The answer's status and text, or null for a line that was cut.
+ */
+function slowly(name, body, go) {
+  const line = connect(Number(port), "127.0.0.1");
+  const cut = Math.floor(body.length / 2);
+  let heard = "";
+  line.setEncoding("utf8").on("data", (piece) => (heard += piece));
+  const half = new Promise((out) => {
+    line.once("connect", () => {
+      const head = `POST /rpc/${name} HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\ncontent-type: application/json\r\nx-velvet-rpc: \r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n`;
+      line.write(head + body.slice(0, cut), out);
+    });
+  });
+  const answer = new Promise((done, failed) => {
+    line.once("error", failed);
+    line.once("close", () => {
+      const [head, ...rest] = heard.split("\r\n\r\n");
+      done(heard === "" ? null : { status: Number(head.split(" ")[1]), text: rest.join("\r\n\r\n") });
+    });
+  });
+  half.then(go).then((rest) => (rest ? line.write(body.slice(cut)) : line.destroy()));
+  return { half, answer };
+}
+
+test("forty whose bodies come slowly are each answered once, and nobody quick waits for them", async () => {
+  await forget();
+  let open = () => {};
+  const gate = new Promise((done) => (open = () => done(true)));
+  const slow = Array.from({ length: 40 }, (_, i) => slowly("calls/add", `{"v":{"title":"Slow ${i}"}}`, () => gate));
+  await Promise.all(slow.map((one) => one.half));
+  // All forty have said half of what they send, and hold their lines. Somebody else is served meanwhile, and sees nothing of them.
+  assert.equal(await books(), '{"v":["Kindred"]}');
+  assert.equal((await call("calls/add", '{"v":{"title":"Quick"}}')).status, 200);
+  open();
+  const answers = await Promise.all(slow.map((one) => one.answer));
+  assert.deepEqual(answers.map((a) => a?.status), Array(40).fill(200));
+  assert.ok(answers.every((a) => a.text.includes('"k":["books"]')));
+  const all = JSON.parse(await books()).v;
+  assert.equal(all.length, 42);
+  assert.equal(new Set(all).size, 42);
+});
+
+test("one who goes in the middle of what they send has changed nothing, and holds nobody up", async () => {
+  await forget();
+  const gone = Array.from({ length: 10 }, (_, i) => slowly("calls/add", `{"v":{"title":"Gone ${i}"}}`, () => false));
+  assert.deepEqual(await Promise.all(gone.map((one) => one.answer)), Array(10).fill(null));
+  assert.equal((await call("calls/add", '{"v":{"title":"Emma"}}')).status, 200);
+  assert.equal(await books(), '{"v":["Kindred","Emma"]}');
 });
