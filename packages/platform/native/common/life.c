@@ -18,10 +18,11 @@ void vui_life_begin(vui_life *l) {
   memset(l, 0, sizeof *l);
   l->how = VUI_LIFE_NEW;
 }
-int32_t vui_life_draws(const vui_life *l) { return l->open && l->surface && l->how >= VUI_LIFE_SEEN && !l->ended; }
-int32_t vui_life_wants(const vui_life *l) {
-  int32_t front = l->open && l->how == VUI_LIFE_FRONT && !l->ended;
-  return (l->asks && vui_life_draws(l) ? VUI_WANTS_PICTURE : 0) | (front && l->types && !l->away ? VUI_WANTS_KEYBOARD : 0) |
+int32_t vui_life_draws(const vui_life *l) { return l->open && l->surface && l->how >= VUI_HOST_SEEN && !l->ended; }
+int32_t vui_life_wants(vui_life *l) {
+  int32_t front = l->open && l->how == VUI_HOST_FRONT && !l->ended, wrote = l->open && l->wrote;
+  l->wrote = 0;
+  return (wrote ? VUI_WANTS_TEXT : 0) | (l->asks && vui_life_draws(l) ? VUI_WANTS_PICTURE : 0) | (front && l->types && !l->away ? VUI_WANTS_KEYBOARD : 0) |
          (front && l->takes_back ? VUI_WANTS_BACK : 0);
 }
 
@@ -48,7 +49,7 @@ static int covers(vui_life *l) {
 // Tells the program what it doesn't know. Gives whether it has another size. `seconds`: the keyboard's.
 static int settle(vui_life *l, out *o, double seconds) {
   if (!l->open) return 0;
-  if (l->how == VUI_LIFE_BEHIND) {
+  if (l->how == VUI_HOST_BEHIND) {
     // Until it is back it hears of nothing else: a phone turned over while the app is stopped is no work for it.
     if (l->paused) return 0;
     if (l->focused) interrupt(l, o);
@@ -57,7 +58,7 @@ static int settle(vui_life *l, out *o, double seconds) {
     add(o, VUI_DO_TELL_PAUSED, 1, 0, 0);
     return 0;
   }
-  if (l->focused && l->how != VUI_LIFE_FRONT) interrupt(l, o);
+  if (l->focused && l->how != VUI_HOST_FRONT) interrupt(l, o);
   int sized = l->size[0] > 0 && (!l->sized || memcmp(l->size, l->told_size, sizeof l->size));
   if (sized) {
     l->sized = 1;
@@ -69,11 +70,11 @@ static int settle(vui_life *l, out *o, double seconds) {
     l->paused = 0;
     add(o, VUI_DO_TELL_PAUSED, 0, 0, 0);
   }
-  if (!l->focused && l->how == VUI_LIFE_FRONT) {
+  if (!l->focused && l->how == VUI_HOST_FRONT) {
     l->focused = 1;
     add(o, VUI_DO_TELL_FOCUS, 1, 0, 0);
   }
-  if (l->links && l->how >= VUI_LIFE_SEEN) {
+  if (l->links && l->how >= VUI_HOST_SEEN) {
     l->links = 0;
     add(o, VUI_DO_TELL_LINKS, 0, 0, 0);
   }
@@ -95,7 +96,7 @@ static void surface(vui_life *l, const vui_life_event *e, out *o) {
 
 static void keyboard(vui_life *l, double height) {
   // It went though it was to be there: the user's doing.
-  if (l->keyboard > 0 && !(height > 0) && l->how == VUI_LIFE_FRONT) l->away = l->types;
+  if (l->keyboard > 0 && !(height > 0) && l->how == VUI_HOST_FRONT) l->away = l->types;
   l->keyboard = height > 0 ? height : 0;
 }
 
@@ -106,7 +107,7 @@ static void back(vui_life *l, const vui_life_event *e, out *o) {
   if (e->a == VUI_TOUCH_BEGIN && l->back == PROGRAMS) add(o, VUI_DO_TELL_BACK, VUI_TOUCH_CANCEL, 0, 0);
   if (e->a == VUI_TOUCH_BEGIN || alone) {
     // Whose it is is settled as it begins. A keyboard that is going already has had its own.
-    l->back = l->how != VUI_LIFE_FRONT ? REFUSED : l->keyboard > 0 && !l->away ? KEYBOARDS : l->takes_back ? PROGRAMS : REFUSED;
+    l->back = l->how != VUI_HOST_FRONT ? REFUSED : l->keyboard > 0 && !l->away ? KEYBOARDS : l->takes_back ? PROGRAMS : REFUSED;
   }
   if (l->back == PROGRAMS) add(o, VUI_DO_TELL_BACK, e->a, e->b, e->x);
   if (l->back == KEYBOARDS && e->a == VUI_TOUCH_END) {
@@ -117,7 +118,7 @@ static void back(vui_life *l, const vui_life_event *e, out *o) {
 }
 
 static void end(vui_life *l, out *o) {
-  l->how = VUI_LIFE_BEHIND;
+  l->how = VUI_HOST_BEHIND;
   settle(l, o, 0);
   if (l->open) {
     add(o, VUI_DO_TELL_CLOSE, 0, 0, 0);
@@ -137,7 +138,7 @@ static void program(vui_life *l, const vui_life_event *e, out *o) {
       settle(l, o, 0);
       break;
     case VUI_LIFE_CLOSED:
-      l->open = l->asks = l->takes_back = l->types = l->away = 0;
+      l->open = l->asks = l->takes_back = l->types = l->wrote = l->away = 0;
       l->paused = l->focused = l->sized = 0;
       l->back = l->back == NOBODYS ? NOBODYS : REFUSED;
       memset(l->covered, 0, sizeof l->covered);
@@ -151,6 +152,9 @@ static void program(vui_life *l, const vui_life_event *e, out *o) {
     case VUI_LIFE_TYPES:
       if (!e->a || !l->types) l->away = 0;
       l->types = !!e->a;
+      break;
+    case VUI_LIFE_WROTE:
+      l->wrote = 1;
       break;
   }
 }
@@ -179,15 +183,15 @@ int32_t vui_life_told(vui_life *l, const vui_life_event *e, vui_step steps[VUI_S
   int sized = settle(l, &o, seconds);
   if (e->kind == VUI_LIFE_BACK) back(l, e, &o);
   if (e->kind == VUI_LIFE_MEMORY && l->open) add(&o, VUI_DO_TELL_MEMORY, 0, 0, 0);
-  if (e->kind == VUI_LIFE_FINGERS && l->open && l->how >= VUI_LIFE_SEEN) add(&o, VUI_DO_TELL_FINGERS, 0, 0, 0);
-  if (e->kind == VUI_LIFE_TYPED && l->open && l->how == VUI_LIFE_FRONT) add(&o, VUI_DO_TELL_TYPED, 0, 0, 0);
+  if (e->kind == VUI_LIFE_FINGERS && l->open && l->how >= VUI_HOST_SEEN) add(&o, VUI_DO_TELL_FINGERS, 0, 0, 0);
+  if (e->kind == VUI_LIFE_TYPED && l->open && l->how == VUI_HOST_FRONT) add(&o, VUI_DO_TELL_TYPED, 0, 0, 0);
   // It may have been away for long, and what the display shows of it then is the system's affair.
   if (!drew && vui_life_draws(l)) l->asks = 1;
-  if (e->kind == VUI_LIFE_PICTURE && l->asks && vui_life_draws(l)) {
+  if (e->kind == VUI_LIFE_PICTURE && vui_life_draws(l)) {
     l->asks = 0;
     add(&o, VUI_DO_TELL_FRAME, 0, 0, 0);
   }
   if (o.n > before || e->kind == VUI_LIFE_TURN) add(&o, VUI_DO_TURN, sized && vui_life_draws(l), 0, 0);
-  if (was != VUI_LIFE_BEHIND && l->how == VUI_LIFE_BEHIND) add(&o, VUI_DO_REST, 0, 0, 0);
+  if (was != VUI_HOST_BEHIND && l->how == VUI_HOST_BEHIND) add(&o, VUI_DO_REST, 0, 0, 0);
   return o.n;
 }
