@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 if [ $# -gt 0 ]; then files=("$@"); else
-  files=(); while read -r f; do files+=("$f"); done < <(git ls-files -- '*.sh' 'scripts/hooks/*' | grep -vx scripts/old-bash.sh)
+  files=(); while read -r f; do files+=("$f"); done < <(git ls-files -- '*.sh' 'scripts/hooks/*' | grep -vxE "scripts/old-bash(-test)?\.sh")
 fi
 found=$(grep -nE '\$\{[A-Za-z_0-9@*!]+(\[[^]]*\])?(\^|,)|declare +-[a-zA-Z]*A|(^|[^a-zA-Z_])(mapfile|readarray)([^a-zA-Z_]|$)' "${files[@]}" /dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#')
 [ -z "$found" ] && exit 0
