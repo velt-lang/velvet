@@ -133,27 +133,29 @@
   }
   // (The app hears that it is seen before it gets its size: what it draws then is shown.)
   [self next:vui_host_front(self.number, now)];
-  if (was == VUI_HOST_BEHIND) [self measure];
+  if (was != VUI_HOST_BEHIND) return;
+  [self next:vui_host_turn()]; // what fell due behind
+  [self measure];
 }
 
 // --- Fingers. A UITouch is the same object from its beginning to its end.
 
 - (void)fingers:(NSSet<UITouch *> *)touches what:(int32_t)what event:(UIEvent *)event {
   vui_finger some[64];
-  int32_t n = 0;
+  int32_t n = 0, mods = host_mods(event.modifierFlags);
   for (UITouch *t in touches) {
     // All that the display measured since the last picture, not only the newest.
     NSArray<UITouch *> *all = what == VUI_TOUCH_MOVE ? [event coalescedTouchesForTouch:t] : nil;
     for (UITouch *one in all.count ? all : @[ t ]) {
       if (n == sizeof some / sizeof *some) {
-        [self next:vui_host_fingers(self.number, some, n)];
+        [self next:vui_host_fingers(self.number, some, n, mods)];
         n = 0;
       }
       CGPoint at = [one preciseLocationInView:self];
       some[n++] = (vui_finger){(int64_t)(intptr_t)t, what, at.x, at.y, 2 * one.majorRadius, one.timestamp};
     }
   }
-  if (n) [self next:vui_host_fingers(self.number, some, n)];
+  if (n) [self next:vui_host_fingers(self.number, some, n, mods)];
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
   [self fingers:touches what:VUI_TOUCH_BEGIN event:event];

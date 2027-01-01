@@ -70,8 +70,7 @@ static const vui_places *at(span selected, span replace) {
   PhoneView *view; // not held: it holds this
   copy text;
   CGRect caret;
-  int32_t kind;
-  BOOL secret, lines;
+  int32_t kind, flags;
   UITextInputStringTokenizer *words;
   id listens; // weak: the system's own
 }
@@ -112,8 +111,8 @@ static const vui_places *at(span selected, span replace) {
   const vui_host_field *f = view ? vui_host_field_now(view.number) : NULL;
   if (!f) return; // (the focus goes with VUI_WANTS_KEYBOARD)
   caret = CGRectMake(f->x, f->y, f->width, f->height);
-  BOOL other = kind != f->kind || secret != (f->secret != 0) || lines != (f->lines != 0);
-  kind = f->kind, secret = f->secret != 0, lines = f->lines != 0;
+  BOOL other = kind != f->kind || flags != f->flags;
+  kind = f->kind, flags = f->flags;
   // What the system typed itself stands in the copy already, and then it hears nothing. It would begin its composing and its suggestions anew.
   int what = copy_against(&text, f->text, f->start, f->from, f->to);
   if (what == COPY_TEXT) [self.inputDelegate textWillChange:self];
@@ -129,19 +128,24 @@ static const vui_places *at(span selected, span replace) {
 - (UIKeyboardType)keyboardType {
   static const UIKeyboardType types[] = {UIKeyboardTypeDefault,    UIKeyboardTypeEmailAddress, UIKeyboardTypeURL,
                                          UIKeyboardTypeDecimalPad, UIKeyboardTypePhonePad,     UIKeyboardTypeWebSearch};
-  return kind >= 0 && kind <= VUI_FIELD_SEARCH ? types[kind] : UIKeyboardTypeDefault;
+  return kind >= 0 && kind <= VUI_KIND_SEARCH ? types[kind] : UIKeyboardTypeDefault;
 }
 - (BOOL)isSecureTextEntry {
-  return secret;
+  return (flags & VUI_FIELD_SECRET) != 0;
 }
 - (UITextAutocorrectionType)autocorrectionType {
   return UITextAutocorrectionTypeNo;
 }
 - (UITextAutocapitalizationType)autocapitalizationType {
-  return kind == VUI_FIELD_TEXT && !secret ? UITextAutocapitalizationTypeSentences : UITextAutocapitalizationTypeNone;
+  return kind == VUI_KIND_TEXT && !(flags & VUI_FIELD_SECRET) ? UITextAutocapitalizationTypeSentences : UITextAutocapitalizationTypeNone;
 }
 - (UIReturnKeyType)returnKeyType {
-  return lines ? UIReturnKeyDefault : kind == VUI_FIELD_SEARCH ? UIReturnKeySearch : UIReturnKeyDone;
+  if (flags & VUI_FIELD_GO) return UIReturnKeyGo;
+  if (flags & VUI_FIELD_FIND) return UIReturnKeySearch;
+  if (flags & VUI_FIELD_SEND) return UIReturnKeySend;
+  if (flags & VUI_FIELD_NEXT) return UIReturnKeyNext;
+  if (flags & VUI_FIELD_DONE) return UIReturnKeyDone;
+  return kind == VUI_KIND_SEARCH ? UIReturnKeySearch : UIReturnKeyDefault;
 }
 
 // --- What the user does.
@@ -155,7 +159,7 @@ static const vui_places *at(span selected, span replace) {
   [view next:vui_host_text(view.number, VUI_TEXT_INSERT, utf8, at((span){-1, -1}, gone))];
 }
 - (void)insertText:(NSString *)typed {
-  if ([typed isEqualToString:@"\n"] && !lines) {
+  if ([typed isEqualToString:@"\n"] && !(flags & VUI_FIELD_LINES)) {
     if (text.composed.from >= 0) [self unmarkText];
     [view next:vui_host_edit(view.number, VUI_EDIT_NEWLINE)];
     return;
@@ -199,7 +203,7 @@ static const vui_places *at(span selected, span replace) {
 // The system's menu, and the shortcuts of a keyboard with keys.
 - (BOOL)canPerformAction:(SEL)action withSender:(id)sender {
   BOOL some = text.selected.from != text.selected.to;
-  if (action == @selector(copy:) || action == @selector(cut:)) return some && !secret;
+  if (action == @selector(copy:) || action == @selector(cut:)) return some && !(flags & VUI_FIELD_SECRET);
   if (action == @selector(paste:)) return UIPasteboard.generalPasteboard.hasStrings;
   if (action == @selector(selectAll:)) return text.count > 0;
   return NO;

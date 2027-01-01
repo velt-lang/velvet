@@ -6,7 +6,7 @@
 
 #include "copy.h"
 #include "field.h"
-#include "vui_host.h"
+#include "../../../packages/platform/native/host.h"
 
 @class PhoneText;
 

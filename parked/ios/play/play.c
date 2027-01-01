@@ -21,11 +21,11 @@ static vui_host_field field;
 static int changed, told_text, calling;
 static FILE *says;
 
+static vui_phone_surface window_is; // as the platform package has it: the handle that stays
 static vgpu_surface *surface;
 static vgpu_pipeline *pipeline;
 static vgpu_buffer *numbers;
 static vgpu_bindings *bound;
-static void *layer;
 
 typedef struct {
   float x, y, w, h, r, g, b, a;
@@ -135,7 +135,7 @@ static void draw(void) {
 
 static void graphics(void) {
   if (vgpu_open("")) must(NULL, "the graphics library");
-  must(surface = vgpu_surface_new(layer), "surface");
+  must(surface = vgpu_surface_new(&window_is), "surface");
   vgpu_shader *s = vgpu_shader_new(shader, strlen(shader));
   must(s, "shader");
   vgpu_pipeline_desc d = {.color_format = VGPU_FORMAT_BGRA8, .samples = 1, .strip = 1};
@@ -173,13 +173,13 @@ vui_next vui_host_surface(int32_t window, void *on, double width, double height,
   (void)window;
   if (!on) {
     say("surface gone");
-    vgpu_wait();
-    layer = NULL;
+    if (window_is.going) window_is.going(window_is.of);
+    window_is.surface = NULL;
     return next();
   }
   play.width = width, play.height = height;
   memcpy(play.edges, edges, sizeof play.edges);
-  layer = on;
+  if (on != window_is.surface) window_is.surface = on, window_is.number++;
   if (!surface) graphics();
   int32_t w = (int32_t)round(width * scale), h = (int32_t)round(height * scale);
   if (vgpu_surface_configure(surface, w, h, VGPU_FORMAT_BGRA8, 1, 2, 0)) say("FAILED configure: %s", vgpu_error());
@@ -198,9 +198,9 @@ vui_next vui_host_picture(int32_t window, double time, double interval) {
   return next();
 }
 
-vui_next vui_host_fingers(int32_t window, const vui_finger *all, int32_t n) {
+vui_next vui_host_fingers(int32_t window, const vui_finger *all, int32_t n, int32_t mods) {
   enter();
-  (void)window;
+  (void)window, (void)mods;
   for (int32_t i = 0; i < n; i++) {
     int at = -1, room = -1;
     for (int k = 0; k < FINGERS; k++) {
@@ -269,7 +269,7 @@ vui_next vui_host_front(int32_t window, int32_t how) {
   play.front = how;
   say("front %d after %ld pictures", how, play.pictures);
   // (Settings would be written here.)
-  if (how == VUI_HOST_BEHIND && surface) vgpu_wait();
+  if (how == VUI_HOST_BEHIND && window_is.going) window_is.going(window_is.of);
   else changed = 1;
   return next();
 }
@@ -293,7 +293,8 @@ const vui_host_field *vui_host_field_now(int32_t window) {
   double b[4];
   box(b);
   field = (vui_host_field){.text = shown, .from = text.selected.from, .to = text.selected.to, .x = b[0] + 7 + 10 * (double)text.selected.to,
-                           .y = b[1] + 6, .width = 2, .height = 32, .kind = play.kind, .secret = play.secret, .lines = play.lines};
+                           .y = b[1] + 6, .width = 2, .height = 32, .kind = play.kind,
+                           .flags = (play.secret ? VUI_FIELD_SECRET : 0) | (play.lines ? VUI_FIELD_LINES : 0)};
   return &field;
 }
 

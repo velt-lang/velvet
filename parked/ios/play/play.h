@@ -3,7 +3,7 @@
 #define PLAY_H
 
 #include "../host/field.h"
-#include "../host/vui_host.h"
+#include "../../../packages/platform/native/host.h"
 
 typedef struct {
   double width, height, edges[4], keyboard, picture_time, interval;

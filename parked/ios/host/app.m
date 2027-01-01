@@ -1,4 +1,4 @@
-// The app, its one scene, and its life. iOS has one loop, UIApplicationMain's, which never returns; on it come all calls of vui_host.h.
+// The app, its one scene, and its life. iOS has one loop, UIApplicationMain's, which never returns; on it come all calls of host.h.
 #import "ios.h"
 
 #import <QuartzCore/QuartzCore.h>
