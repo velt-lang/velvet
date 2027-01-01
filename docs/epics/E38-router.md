@@ -85,7 +85,7 @@ export const App = component(() => () => (
 | `/books/%zz`, `%00` | the table's `missing` | 404 | as in a browser |
 | no such page, `missing()` | the table's `missing` | the same, 404 | the same |
 | `redirect()`, a guard's place | `replace` | 303; `moved` 308 | `replace` |
-| back | the page is made anew and scrolled to where it was, once its data is there | | it is to be kept: state, scrolling, focus. **Not yet:** today the page is made anew, as in a browser, and is not scrolled to where it was; a layout that stays keeps its state and its focus |
+| back | the page is made anew and scrolled to where it was, once its data is there | | it was kept: its state, its scrolling and its focus, and its effects ran meanwhile. Its guards are asked again, and one that says no ends it unseen. What one comes back from ends. `keep` (10) pages stay under the one that is seen; the lowest beyond that ends, and is made anew when one gets there |
 | at the first page | the browser leaves | | a phone's system has it, and leaves the app |
 | an address from outside | the browser's | the request's | followed when it begins with one of the provider's `links`, a scheme (`shop:`) or an origin (`https://shop.example`), exactly, capitals too, and a page has it; else dropped without a word. An entry of `links` that is neither throws when the provider is made. The one that opened the app is its first page |
 
@@ -129,6 +129,7 @@ an own question is for a change within the app. Nobody is asked for another quer
 | [SvelteKit](https://svelte.dev/docs/kit/accessibility) | the title read out, the focus set back, `autofocus`; [all loads at once](https://svelte.dev/docs/kit/load) | routes from folders; [the page is kept](https://svelte.dev/docs/kit/state-management) when a param changes |
 | [.NET MAUI Shell](https://learn.microsoft.com/en-us/dotnet/maui/fundamentals/shell/navigation) | addresses in an app without an address bar; a stack; leaving can be put off until somebody has answered | addresses are texts, a wrong one throws when it runs |
 | [React Navigation](https://reactnavigation.org/docs/deep-linking/), [Android's app links](https://developer.android.com/training/app-links) | the app names the beginnings of the addresses that are its own, a scheme of its own and its site's origin; what stands behind is the path; the system is told of them apart, in the app's settings | no `*` in a host: each origin is written out. A scheme's address has no host: `shop://books/7` is `/books/7` |
+| [React Navigation's stack](https://reactnavigation.org/docs/navigation-lifecycle/), [SwiftUI's NavigationStack](https://developer.apple.com/documentation/swiftui/navigationstack), [Android's Navigation](https://developer.android.com/guide/navigation/backstack) | a screen that another is pushed onto stays as it is and is shown again by back; what is popped ends; each screen has a container of its own | React Navigation keeps every screen of a stack and tells it of focus and blur; here a number of them, `keep`. Android's fragments lose their views under another and get saved state back; here the elements themselves stay. No event for "seen again" yet |
 
 The browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API) does the focus and the scrolling itself, but is new in 2026: the history API first.
 
