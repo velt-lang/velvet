@@ -95,7 +95,7 @@ needed.
 
 Today their texts are read from files of this checkout. Outside it the
 only source is the packages an app has. Proposed: a package that brings
-something with a notice of its own says so in its `needs.velt`, and
+something with a notice of its own says so in its `app.needs.velt`, and
 ships the text:
 
 ```ts
@@ -108,7 +108,7 @@ Read as data like the rest of that file, for every package the lock
 reaches, also those that come through another. A named file that is
 missing stops the pack. Velvet's own two licences and Velt's come with
 `velvet/app`. What is reached goes along: a package has no way to say
-"only sometimes". The line in `needs.velt` is agreed.
+"only sometimes". The line in `app.needs.velt` is agreed.
 
 ## What it needs of Velt
 
@@ -161,7 +161,7 @@ program serves every copy.
    compared entry by entry with what `linux.sh` makes, then
    `try-linux.sh` on a clean system. `package.sh` calls it; `linux.sh`
    goes.
-3. The notices from packages, once the line in `needs.velt` is agreed.
+3. The notices from packages, once the line in `app.needs.velt` is agreed.
 4. An app in an empty folder outside the checkout, when Velt has what
    points 1 and 2 above ask: both spellings of the command, a stray file
    beside the program that must stay behind, a path from
@@ -174,5 +174,5 @@ program serves every copy.
 
 - The tar is written in Velt, and the program's dynamic part is read in
   Velt: no GNU `tar`, no `objdump`.
-- `notices` in `needs.velt`, without a condition.
+- `notices` in `app.needs.velt`, without a condition.
 - The AppImage is a later part.
