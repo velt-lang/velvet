@@ -509,7 +509,7 @@ beside.leave = (why) => { if (why === "outside") { return false; } told?.hide();
 - **One at a time.** All tooltips of an app know of each other: one that opens closes the one before, and within 300 ms after one the next
   opens without waiting, so that a row of buttons can be read along.
 - **The pointer** may go from the thing onto the words: they stay while it is on either.
-- **The keys:** a focus that shows opens it at once, its leaving closes it. Escape closes it; `press` is true for Escape only while it is
+- **The keys:** a focus that shows opens it at once and keeps it open, also when a pointer comes and goes; its leaving closes it. Escape closes it; `press` is true for Escape only while it is
   open, so that a dialog around it still closes at the next one.
 - **A finger opens none.** It rests on nothing, and a long press belongs to the thing. So nothing may be in a tooltip alone that somebody
   must know: the thing has a name of its own, and the words say more.
@@ -525,8 +525,9 @@ beside.leave = (why) => { if (why === "outside") { return false; } told?.hide();
 
 - The [tooltip pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/tooltip/) (a draft, as it says itself): opened by
   the focus and by the pointer after a while, closed by Escape, by the focus' leaving and by the pointer's, open while the pointer is on
-  the thing or the words, never focused itself. **Taken:** all of it but one: one that the focus opened also closes here when the pointer was on
-  the thing and leaves, as the window's own does; there the focus' leaving alone closes it.
+  the thing or the words, never focused itself. **Taken:** all of it, and with
+  [WCAG 1.4.13](https://www.w3.org/WAI/WCAG22/Understanding/content-on-hover-or-focus.html) that what the focus opened stays until the focus goes,
+  another one opens or it is sent away.
 - [MDN on the role `tooltip`](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/tooltip_role): the words describe the
   thing by `aria-describedby`, they don't name it, and nothing in them can be used. **Taken:** as the rule for what stands in the slots.
 - [Radix's Tooltip](https://www.radix-ui.com/primitives/docs/components/tooltip) waits 700 ms, and not at all within 300 ms after another, by a
