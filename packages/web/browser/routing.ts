@@ -72,7 +72,7 @@ const setup = (cx: Context) => {
   const arrival = (half.arrival = new Arrival(history));
   half.title = () => r.title;
   // A server asked its guards before it wrote the page that is taken over now.
-  moves.taken = taking !== null;
+  moves.taken = taking;
   provide(router as any, r);
   effect(() => {
     const { title } = r;
