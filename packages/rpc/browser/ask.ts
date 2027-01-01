@@ -47,9 +47,10 @@ export async function ask(name: string, input: unknown, signal?: AbortSignal): P
     try {
       // (204: nothing was to be said.)
       const value = [204, 205].includes(answer.status) ? undefined : readTrusted(text);
-      // (The keys of what is another now; a value's own field may be called so as well. Before the caller goes on.)
-      const k = text.includes('"k":') && (JSON.parse(text) as { k?: string[] }).k;
-      if (k) refreshLoads(k);
+      // (The keys of what is another now; a value's own field may be called so as well. A list, and of it the texts alone, as the program's reader takes them. Before
+      // the caller goes on.)
+      const k: unknown = text.includes('"k":') && JSON.parse(text).k;
+      if (Array.isArray(k)) refreshLoads(k.filter((key) => typeof key === "string"));
       return value;
     } catch (e) {
       if (!(e instanceof WireError)) throw e;

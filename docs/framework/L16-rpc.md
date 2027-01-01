@@ -26,7 +26,7 @@ those that say `lane forms` are L17's.
    has `browser/ask.ts`. An answer that isn't the app's, a redirect too, is `Unreachable`; nothing is sent a second time by itself. `invalidates`: the server writes each key beside the answer as the text that `refreshLoads` takes (`"k"`; a list as
    its JSON, none for null), and the caller gives them to it once the answer is read and before whoever called goes on. A program that is a server too refreshes nothing, and a call in place doesn't either. The page's
    version comes from the server that wrote it (`__ui.version`, a `Shell`'s `version` in `velvet/web/ssr`).
-6. **`TestAsker`: done** (`testing.velt`). Left: a page in the README for whoever writes functions.
+6. **`TestAsker`: done** (`testing.velt`). Whoever writes functions reads `packages/rpc/README.md`: keep it true when something here changes.
 
 **Common apps:** `calls`: a list, a change that has it asked for again, an error that was meant for the caller and one that wasn't, a stranger who may not. Its lines are
 `common/apps/lines.ts`, the answers `common/server/answers.velt`; another app's functions go into the same two. A page has it in every way it runs: `common/page/run.mjs` gives each request for `/rpc/…` to the
