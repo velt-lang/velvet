@@ -1,8 +1,8 @@
 # E40: one class Signal
 
 A program has one `Signal`, one `Computed` and one `signal()`, whoever it is shown by. Today a window has two of each: `velvet/reactive`'s, which an app imports, and the
-framework's (`velvet/reactive/frame`), which a component of the core and a store get. They look the same and aren't: a store's signal that is given to a prop typed with the
-other is refused. The lane: [L2](../framework/L2-reactive.md).
+framework's (`velvet/reactive/frame`), which a component of the core and a store get. They look the same and aren't: a signal of the one that is
+given to a prop typed with the other is refused. The lane: [L2](../framework/L2-reactive.md).
 
 ## What it is afterwards
 
@@ -17,7 +17,7 @@ other is refused. The lane: [L2](../framework/L2-reactive.md).
 
 | | today | afterwards, everywhere |
 |---|---|---|
-| a signal from a store, for a prop `Signal<T>` | refused in a window | taken |
+| a signal of `velvet/core`, for a prop `Signal<T>` of `velvet/native` | refused | taken |
 | `signal(record)`, a `Record<string, T>` | a window and a page give the record itself, the framework's Velt half a `Signal` around it | the record itself |
 | all fields of an object at once | `state.$set(next)`, in a window alone | `replace(state, next)` |
 | `signal([ … ])` | a `Signal`, `.value` | the same |
@@ -59,9 +59,9 @@ in one turn; ours does too.
 
 Not before the window shows components of the core and the two changes of `useData` are in: they touch the same lines.
 
-1. **Tests first.** Common apps, on the server, the page and the window: `record` (a `Record` as state: a name comes, changes, goes; its keys walked) and `shared` (a store's
-   signal and a component's own, each given to a prop and a `model` of another component). Today `shared` doesn't compile in a
-   window, and `record` not in the framework's Velt half.
+1. **Tests first.** Common apps, on the server, the page and the window: `shared` (a store's signal and a component's own, each given to the same component), and `record` (a `Record`
+   as state: a name comes, changes, goes; its keys walked), which doesn't compile in the framework's Velt half before step 2 and comes with it. `shared` is green in a window
+   already, as an app there has one import and so one class. What is refused today is a file with `velvet/core`'s signal beside one with `velvet/native`'s: a test in the window's package.
 2. **`signal(record)`** gives the record itself in the framework's half: its type and `isLiteral` in `frame/cells.velt`; the types' promises in `common/types`.
 3. **One `Signal`:** the hook hands out what is held, `src/signal.velt` keeps `signal()` alone. `Dep` stays for the fields of objects.
 4. **One `Computed`,** with the window's promise. Tried: cheaper to read and to keep up to date, a little dearer to make, as the hook for objects puts a second function around the

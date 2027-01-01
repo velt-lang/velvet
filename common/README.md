@@ -21,6 +21,8 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `named` | the slot between the tags, given by name too |
 | `life` | an app is started, ended and started again |
 | `attributes` | a spread and a style that change: what is no longer given goes, and nothing in them runs |
+| `shared` | a signal is a signal, whoever made it: a component, its parent or the store |
+| `gone` | what a cleanup reads of a computed value whose source is gone |
 | `foreign` | text that others wrote, in every place it can stand |
 | `comments` | a component that uses itself, three deep and deeper; one comes in between two others |
 

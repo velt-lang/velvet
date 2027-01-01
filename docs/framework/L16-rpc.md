@@ -20,8 +20,8 @@ those that say `lane forms` are L17's.
    What `handle` gives reads what was sent itself, as only it knows the type: `Handled` gets the members for it.
 3. **Whose call it is:** `within` and `answer` run in an `AsyncLocalStorage`, which holds the asker, with its `gone`: a page that ends early stops the calls made in place. A constant of the module that is no variable (rule 8). Two pages written at once, each with a slow function, never see each other's user.
    `answer` makes a `Last` and ends it, on every way out (rule 9).
-4. **`velvet/session`:** the cookie's text, HMAC, several keys, the session's name and the time in it, `__Host-` with `secure`, comparing in constant time; a key that is too short throws at the first use. `People.of` finds a user once for a `Last`: an `Injectable` of it, and no
-   table beside it.
+4. **`velvet/session`: done.** The cookie's text is in `signed.velt`: when it ends, what it holds (written by `velvet/core/wire`), and the signature of both with the cookie's whole name. Nothing of it is looked at before the signature is right.
+   `People.of` finds a user once for a `Last`; `People.set` says who it is after signing in or out. In the server's way call `set` nowhere: only the app knows.
 5. **The call** (`src/ask.velt`): inside of `within`, or of a call that is being answered, the function runs in place, found by its name in the app's list, through the same checks; one that isn't there is an error that names it. The table
    holds answers of many types, so what is found there is cast once, in one file, and checked when it runs: two lines with one name and different types give an error and never a wrong value. The answer stands in the app's
    table and not in the line: two apps in one program would share it. **The answer in place is a copy by the type.** Two tests: a component changes the list that it got, and the next call has the server's as it was; a row has a field that
