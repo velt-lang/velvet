@@ -20,6 +20,8 @@ final class Native {
   static final int FIELD_SECRET = 1, FIELD_LINES = 2, FIELD_GO = 4, FIELD_FIND = 8, FIELD_SEND = 16, FIELD_NEXT = 32, FIELD_DONE = 64;
   static final int FIELD_NUMBERS = 5; // where its text begins, selected from and to, kind, flags
 
+  // Which copy of the app was packed; before `begin`, or not at all.
+  static native void variant(String name);
   static native long begin();
   static native long turn();
   // `surface` null: it is gone, and nothing uses it once this returns. Size and edges in points.

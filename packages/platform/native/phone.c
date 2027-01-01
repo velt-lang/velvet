@@ -102,6 +102,30 @@ void vui_window_set_text_kind(vui_window *w, int32_t kind, int32_t flags) {
   p->flags = flags;
 }
 
+// Which copy of the app was packed. A name is a word that a folder could have, and the log has nothing of what was told.
+enum { VARIANT_MOST = 64 };
+static char variant[VARIANT_MOST + 1];
+static int variant_told, variant_wrong;
+int32_t vui_is_variant_name(const char *name) {
+  size_t n = strlen(name);
+  return n > 0 && n <= VARIANT_MOST && strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_") == n;
+}
+const char *vui_app_variant(void) { return variant; }
+int32_t vui_app_variant_wrong(void) { return variant_wrong; }
+void vui_told_variant(const char *name) {
+  if (variant_told) {
+    fputs("velvet: the packed app's variant was told twice: the first holds\n", stderr);
+    return;
+  }
+  variant_told = 1;
+  if (vui_is_variant_name(name)) {
+    memcpy(variant, name, strlen(name) + 1);
+  } else {
+    variant_wrong = 1;
+    fputs("velvet: the packed app's variant is no name: the app was packed wrongly\n", stderr);
+  }
+}
+
 // What came before there was a window.
 enum { KEPT = 16 };
 static char *kept[KEPT];
