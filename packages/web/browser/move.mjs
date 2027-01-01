@@ -1,6 +1,6 @@
 // web: the move of docs/framework/page-half-plan.md, step 2, as one command for any head: the page's signals go to packages/reactive/src/page, the page's
 // core to packages/core/src/page (the lists are sides.mjs's). It changes no line but imports: one that crosses a border becomes
-// `velvet/reactive/page/<file>` or `velvet/core/page/<file>`; the lines of common/breaks.txt and scripts/any-places.txt get the new paths. All else (the
+// `velvet/reactive/page/<file>` or `velvet/core/page/<file>`; the lines of common/breaks.txt and scripts/any-places.txt get the new paths, and so does who else names a file by its path. All else (the
 // joiner, the checks, tsc) reads a file where it is already. Works everything out first and stops before it has changed anything if something is not as
 // expected. usage: node move.mjs, in a clean checkout; then scripts/quick.sh web router web-router rpc.
 import { execFileSync } from "node:child_process";
@@ -54,9 +54,19 @@ function renamed(list) {
   return lines;
 }
 const breaks = renamed("common/breaks.txt"), any = renamed("scripts/any-places.txt");
+/** Who else names one of the files by its path: a test that takes it in, a comment, a page of the docs. (A tsconfig.json names both places already.) */
+const PATH = new RegExp(`\\bweb/browser/(${[...REACTIVE, ...CORE].join("|")})\\.ts\\b`, "g");
+const done = new Set([...writes.map(([path]) => path), `${here}/move.mjs`]);
+let others = 0;
+for (const file of execFileSync("git", ["-C", root, "grep", "-lE", "web/browser/[a-z-]+\\.ts", "--", ".", ":!*tsconfig.json"], { encoding: "utf8" }).split("\n").filter((f) => f !== "")) {
+  const path = `${root}${file}`, was = readFileSync(path, "utf8"), now = was.replace(PATH, (all, name) => `${home(name)}/src/page/${name}.ts`);
+  if (done.has(path) || was === now) continue;
+  others++;
+  writes.push([path, now]);
+}
 if (moves.length !== REACTIVE.length + CORE.length) stop(`${moves.length} files to move, and the lists name ${REACTIVE.length + CORE.length}`);
 
 for (const side of ["reactive", "core"]) mkdirSync(`${root}${folderOf(side)}`, { recursive: true });
 for (const [from, to] of moves) execFileSync("git", ["-C", root, "mv", from, to]);
 for (const [path, text] of writes) writeFileSync(path, text);
-console.log(`move: ${moves.length} files moved, ${crossings} imports cross a border now, ${breaks} lines of common/breaks.txt and ${any} of scripts/any-places.txt renamed`);
+console.log(`move: ${moves.length} files moved, ${crossings} imports cross a border now, ${breaks} lines of common/breaks.txt and ${any} of scripts/any-places.txt renamed, and the paths in ${others} other files`);
