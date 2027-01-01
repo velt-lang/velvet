@@ -2,7 +2,7 @@
 
 **Can someone publish an icon package?** Yes. A window already lets a package paint its own element.
 Make the icon our proof of that contract. Keep its path reader and drawing code in the outside package.
-The browser handles SVG nodes today. The shared HTML types still need `svg` and `path`.
+On the web the same shape goes into an inline SVG.
 
 ## Four packages an author can write
 
@@ -68,6 +68,7 @@ export const RootLabel = component<{}>(({ root }) => () => (
 ```
 
 ```tsx
+/** @jsxImportSource velvet/web/page */
 // In the page's entry
 import { component } from "velvet/web/page";
 import { RootLabel } from "root-label";
@@ -75,7 +76,9 @@ import { RootLabel } from "root-label";
 export const Details = component<{}>(() => () => <RootLabel />);
 ```
 
-Using `<RootLabel />` directly in shared HTML, on a server or in a window must fail at check time.
+The package can keep `velvet/web` as its JSX source because it only writes a `<span>`.
+The app's entry uses `velvet/web/page` because it writes the page-only tag `<RootLabel />`.
+Using that tag directly in shared HTML, on a server or in a window must fail at check time.
 Likewise for a native component on the web. A slot can carry a value already widened to `Child`.
 If misplaced, display stops before writing it and names the element and both targets.
 
@@ -368,7 +371,7 @@ Each row is at most a day. Start with a failing case and keep the proof outside 
 |---|---|---|
 | 1 | Publish A and B locally and check the consumers and refusals | 0.7.0 |
 | 2 | Publish C as three packages. Prove native isolation and show a fixed-size mark | 0.7.0 |
-| 3 | Type the SVG tags and check server markup, page creation and takeover | 0.7.0 |
+| 3 | Check SVG server markup, page creation and takeover | 0.7.0 |
 | 4 | Measure the one and fifty icon builds and prove unused shapes absent | 0.7.0 |
 | 5 | Expose inherited colour on `Custom` and test repaint | 0.7.0 |
 | 6 | Read bounded paths in the outside package and test winding | 0.7.0 |
