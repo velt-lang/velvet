@@ -319,7 +319,7 @@ list beside its button, closing it at a press elsewhere and putting the focus wh
   ),
   list: (f) => (
     <ul id="more-menu" role="menu" aria-labelledby="more" tabIndex={-1}
-      onKeyDown={(e) => f.menu.press(e.key, e.timeStamp / 1000) && e.preventDefault()}>{f.items}</ul>
+      onKeyDown={(e) => { if (f.menu.press(e.key, e.timeStamp / 1000)) { e.preventDefault(); e.stopPropagation(); } }}>{f.items}</ul>
   ),
   item: (i) => (
     <li role="menuitem" tabIndex={i.active ? 0 : -1} aria-disabled={i.off}
@@ -346,8 +346,8 @@ list beside its button, closing it at a press elsewhere and putting the focus wh
 }} />
 ```
 
-(The window's code above is untried until it is used in an app; `velvet/native` has a Menu of its own, with menus in it, which the kit
-shows. The two do the same at every key: the menu's rows of `tests/keys-table.velt`.)
+(In a window the list may be a layer that has the focus and the keys: whole, with a menu in it and a tick, in `apps/shop-window/tests/menu.test.velt`.
+`velvet/native` has a Menu of its own, which the kit shows. The two do the same at every key: the menus' rows of `tests/keys-table.velt`.)
 
 | | |
 |---|---|
@@ -357,7 +357,9 @@ shows. The two do the same at every key: the menu's rows of `tests/keys-table.ve
 | `label` | `(id) => string`: what an item says, for whoever types to find it; its id when not given |
 | `wrap` | the arrows go round at the ends; true when not said |
 | `onChoose` | `(id) => void`: an item was chosen. The menu has closed already |
-| `onClose` | `(why) => void`: it closed by one of its own ways: `"chosen"`, `"escape"`, `"tab"`, `"outside"` |
+| `stays` | `(id) => boolean`: the menu stays open when that item is chosen, with the keys on it |
+| `of` | for a menu in a menu: the item that opens it, as the other's slot `item` was given it |
+| `onClose` | `(why) => void`: it closed by one of its own ways: `"chosen"`, `"escape"`, `"tab"`, `"outside"`, and `"back"` for a menu in a menu that closed alone |
 | slot `button` | is given the menu: `open`, `active`, `toggle()`, `show()`, `showFirst()`, `showLast()`, `close(why)`, `pressButton(name)` |
 | slot `list` | `items`, to put into the element that is the menu, and `menu`, to hand its keys to: `press(name, seconds)` or the moves `next()`, `previous()`, `first()`, `last()`, `choose()`, `type(text, seconds)` |
 | slot `item` | `id`, `index`, `active`, `off`, `choose()`, `point()` |
@@ -378,7 +380,44 @@ shows. The two do the same at every key: the menu's rows of `tests/keys-table.ve
 - **A target whose menu is written in parts** (a root, a button and items as children, with lines and names between them) makes a
   `MenuState` itself, from a `MenuGiven`, and leaves the component: its items name themselves to `ids` as they are made, and what stands
   between two items never comes into `ids`.
-- **Not there yet:** menus in menus, and items that stay when they are chosen (a tick, one of several).
+- **An item that stays** (`stays`) is for what is ticked and for one of several. What is ticked is the app's: it writes `aria-checked` (or
+  `checked`) itself, and changes it in `onChoose`.
+
+### A menu in a menu
+
+It stands in the slot `item`, where its button is the item:
+
+```tsx
+item: (i) => i.id === "share" ? (
+  <Menu of={i} ids={["mail", "post"]} model={shares} onChoose={(id) => act(id)} onClose={(why) => { if (why === "back") share.focus(); }} slots={{
+    button: (m) => <div id="share" role="menuitem" aria-haspopup="menu" aria-expanded={m.open} tabIndex={i.active ? 0 : -1} onClick={() => i.choose()}>Share</div>,
+    list: …, item: …,
+  }} />
+) : …
+```
+
+- **The keys:** the arrow right, Enter and a space on its item open it with the keys on its first item; the arrow left and Escape close it
+  alone, and the keys are on its item again. `press` does all of this; a window calls `inward()` for the arrow right.
+- **A press** on its item is `i.choose()`, as on any other: it opens it. `m.show()` opens it with the keys on none: for a pointer that has
+  rested on the item, after as long as the target likes.
+- Only one is open in a menu at a time, and it closes when the keys or the pointer come to another item. So the way of a pointer across the
+  items to the open menu closes it, unless the target calls `point()` a little later; the window's own Menu waits there by itself.
+- What is chosen in it closes all of them, from within, each told `"chosen"`; then the `onChoose` of the menu it was in is told, no other's. Tab
+  closes them all too, and so does `close("outside")` of the outermost.
+- **In a page** its list lies in the other's: a key that `press` took goes no further (`stopPropagation`), or the other would hear it too.
+- **Where the focus belongs** is said in each as in one alone, and after `"back"` it is the item. An item takes it as soon as it is there and
+  when it becomes `active` later:
+
+```tsx
+const Line = component<{ item: MenuItem; id: string }>(({ props, onMounted, watch }) => {
+  const take = (active: boolean): void => { if (active) document.getElementById(props.id)?.focus(); };
+  onMounted(() => take(props.item.active));
+  watch(() => props.item.active, (active) => take(active));
+  return () => <div id={props.id} role="menuitem" tabIndex={props.item.active ? 0 : -1} onClick={() => props.item.choose()}>…</div>;
+});
+```
+
+- **Whoever makes a `MenuState` without the component** gives it that item as its third argument, and calls `end()` when what shows it goes.
 
 ### How others do it
 
