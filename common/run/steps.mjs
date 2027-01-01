@@ -63,7 +63,7 @@ export function steps(text, file) {
       return;
     }
     if (now === null) throw new Error(`${where}: before the first step`);
-    const rest = line.slice(2), sign = /^([>+?~*]) (.*)$/.exec(rest);
+    const rest = line.slice(2), sign = /^([>+?~*&]) (.*)$/.exec(rest);
     if (sign?.[1] === "*") now.last = sign[2];
     else if (sign) now.said.push({ sign: sign[1], line: sign[2] });
     else if (rest === "=") now.same = true;
@@ -79,11 +79,23 @@ export function faults(step, seen, said, signs) {
   const out = [];
   const want = step.tree ?? seen;
   if (want.join("\n") !== seen.join("\n")) out.push(...differing(want, seen));
-  const lines = step.said.filter((s) => signs.includes(s.sign)).map((s) => s.line);
+  const wanted = step.said.filter((s) => signs.includes(s.sign)), lines = wanted.map((s) => s.line);
   if (step.last !== null) {
     if (said.at(-1) !== step.last) out.push(`    said last: ${said.at(-1) ?? "nothing"}`, `    wanted:    ${step.last}`);
-  } else if (step.tree !== null && lines.join("\n") !== said.join("\n")) {
+  } else if (step.tree !== null && eitherWay(wanted, lines).join("\n") !== eitherWay(wanted, said).join("\n")) {
     out.push(`    said:   ${said.join(" / ") || "nothing"}`, `    wanted: ${lines.join(" / ") || "nothing"}`);
+  }
+  return out;
+}
+
+/** `lines` with each stretch sorted where the wanted ones side by side have `&`: those may be said in either order. */
+export function eitherWay(wanted, lines) {
+  const out = lines.slice();
+  for (let i = 0; i < wanted.length; i++) {
+    let j = i;
+    while (j < wanted.length && wanted[j].sign === "&") j++;
+    if (j > i + 1 && j <= out.length) out.splice(i, j - i, ...out.slice(i, j).sort());
+    i = Math.max(i, j - 1);
   }
   return out;
 }

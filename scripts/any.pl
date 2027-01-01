@@ -125,6 +125,8 @@ if ($mode eq 'since') {
   my $then = `git show $base:$list 2>/dev/null`;
   exit 0 if $? != 0;
   for (split /\n/, $then) { $was{$1} = $2 if /^(\S+) (\d+)/ }
+  # A file that was moved since keeps what the list allowed it where it was: git says which that was.
+  for (split /\n/, `git diff --name-status -M $base 2>/dev/null`) { $was{$2} //= $was{$1} if /^R\d*\t(\S+)\t(\S+)$/ && defined $was{$1} }
   for (sort keys %allowed) {
     next if $allowed{$_} <= ($was{$_} // 0);
     my $says = "$_: the list allows $allowed{$_}, and " . ($was{$_} // 'none') . " at $since";

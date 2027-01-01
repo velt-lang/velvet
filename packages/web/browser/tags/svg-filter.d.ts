@@ -1,13 +1,26 @@
 // Made from packages/web-html/src/svg-filter.velt by packages/web-html/for_tsc.py: change it there.
 
 import type { UiElement } from "./element";
-import type { Common } from "./global";
+import type { Style } from "./event";
+import type { Ref } from "../index";
 
 type Length = number | string;
 type Units = "userSpaceOnUse" | "objectBoundingBox";
 type Channel = "R" | "G" | "B" | "A";
 
-export interface FilterTag<C> extends Common<UiElement> {
+/**
+ * What a filter and its steps have of what every element has. None of them is ever drawn by itself, so no pointer finds one and nobody reads one aloud: there
+ * is no handler and no `aria-…` here. (That keeps them cheap as well: each app's check reads these types.)
+ */
+export interface Unseen {
+  key?: string | number;
+  ref?: Ref<UiElement>;
+  id?: string;
+  class?: string;
+  style?: Style | string;
+}
+
+export interface FilterTag<C> extends Unseen {
   x?: Length;
   y?: Length;
   width?: Length;
@@ -21,7 +34,7 @@ export interface FilterTag<C> extends Common<UiElement> {
  * What every step of a filter may have: where it works, what it takes (`in`: "SourceGraphic", "SourceAlpha" or another step's `result`) and the name
  * of what it gives. `feImage` isn't among the steps: it loads an address. Nor are the lights and `feConvolveMatrix`, until somebody needs them.
  */
-export interface FilterStep extends Common<UiElement> {
+export interface FilterStep extends Unseen {
   x?: Length;
   y?: Length;
   width?: Length;
@@ -108,7 +121,7 @@ export interface FeDisplacementMapTag<C> extends FilterStep {
 }
 
 /** `feFuncR`, `feFuncG`, `feFuncB` and `feFuncA`: how one channel is changed, inside `feComponentTransfer`. */
-export interface FeFuncTag<C> extends Common<UiElement> {
+export interface FeFuncTag<C> extends Unseen {
   type?: "identity" | "table" | "discrete" | "linear" | "gamma";
   tableValues?: Length;
   slope?: number;

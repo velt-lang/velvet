@@ -28,7 +28,7 @@ function taker() {
   };
   return it;
 }
-const made = (it, over = null) => useForm({ first: FIRST, rules, send: it.take }, context, over);
+const made = (it, over = null) => useForm(context, { first: FIRST, rules, send: it.take }, over);
 
 test("fields have the first values and change through their models; the app's own stay", () => {
   const adding = made(taker());
@@ -130,7 +130,7 @@ test("it never rejects, and is as at first after a reset", async () => {
 
 test("without first values it has no fields, and takes an input that is checked as well", async () => {
   const it = taker();
-  const bare = useForm({ rules, send: it.take }, context);
+  const bare = useForm(context, { rules, send: it.take });
   assert.throws(() => bare.field("title"), /no `first` values/);
   // (Sending never throws: without fields and without an input nothing is sent, as a button alone does, and who takes it says whether that will do.)
   it.fails = new Error("A book, please.");

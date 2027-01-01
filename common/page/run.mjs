@@ -4,10 +4,12 @@
 //   written:  only what the server wrote is looked at, without any script.
 //   early:    the same as takeover, but what the first steps type, choose and tick is done before the script is there.
 //   answered: the same as early, and what the outside answers to the server next comes before the script too.
+//   plain:    without the script, for an app that has `<app>.plain` beside its steps: the browser sends its forms by itself and the server writes the
+//             page again; where those steps say `start` a second time the script comes and takes over what stands there.
 // The apps' server functions (/rpc/…) are answered by the same program, also for a fresh page; without $SERVER an app that calls one is left out.
 // $MODES: some of them ("fresh,early"). $BROWSER: the browser. No network: everything comes from this program, at 127.0.0.1.
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename } from "node:path";
 import { withBrowser } from "../../scripts/web/browser.mjs";
@@ -24,15 +26,21 @@ const server = process.env.SERVER ? await startServer(process.env.SERVER) : null
 /** Whether an app calls functions of a server. */
 const calls = (app) => /from "velvet\/rpc"|from "\.\/lines"/.test(readFileSync(new URL(`${app}.tsx`, folder), "utf8"));
 
+/** What stands before every page of a run: the tree's reader. */
+const HEAD = '<!doctype html><meta charset="utf-8"><title>common</title><script src="/look.js"></script>';
+/** How the pages that are asked for now are written: "fresh", an empty one; "server", by the server; "held", by the server, and not ended before the run says so. */
+let way = "fresh";
 /** Ends a page that waits for its script. */
 let held = null;
 const page = createServer((request, response) => {
   // (An app lies at the same address whichever way it runs, as its links say where they lead.)
   if (request.url.startsWith("/rpc/")) return void passOn(request, response);
-  const [, app, mode] = /^\/([^/?]*)\??(.*)$/.exec(request.url) ?? [];
+  const [, app] = /^\/([^/?]*)/.exec(request.url) ?? [];
+  // (How the page is written is the run's to say, and no part of the address: an app sees the address a visitor would have.)
+  const mode = way;
   if (app === "apps.js" || app === "look.js") return response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(app === "apps.js" ? code : look);
-  if (!mode) return response.writeHead(404).end();
-  const head = `<!doctype html><meta charset="utf-8"><title>${app}</title><script src="/look.js"></script>`;
+  if (!apps.includes(app)) return response.writeHead(404).end();
+  const head = HEAD;
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   if (mode === "fresh") return response.end(`${head}<body><div id="app"></div>`);
   response.write(`${head}<body>`);
@@ -49,7 +57,10 @@ async function passOn(request, response) {
   const body = [];
   for await (const piece of request) body.push(piece);
   const { status, headers, text } = await server.call(`${origin}${request.url}`, request.method, Object.entries(request.headers), Buffer.concat(body).toString());
-  response.writeHead(status, headers).end(text);
+  // (A page that the server writes again for a form that had something wrong in it: in the same document as every page of this run.)
+  const html = headers.some(([name, value]) => name.toLowerCase() === "content-type" && value.startsWith("text/html"));
+  const given = headers.filter(([name]) => !["content-length", "transfer-encoding"].includes(name.toLowerCase()));
+  response.writeHead(status, given).end(html ? `${HEAD}<body>${text}` : text);
 }
 
 /** What something else does to a server's page before its script is there ($CHANGE names one); each runs in the page, with the app's element. */
@@ -152,7 +163,7 @@ await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === 
     for (const mode of modes) {
       heard.length = 0;
       server?.forget();
-      const begun = Date.now(), wrong = await one(tab, ask, app, mode, all, heard, file).catch((e) => [`${file}: ${e.message}`]);
+      const begun = Date.now(), wrong = await (mode === "plain" ? plain(tab, ask, app, heard) : one(tab, ask, app, mode, all, heard, file)).catch((e) => [`${file}: ${e.message}`]);
       if (wrong === null) continue;
       if (wrong.length === 0) green++;
       else red++;
@@ -185,14 +196,15 @@ async function one(tab, ask, app, mode, all, heard, file) {
     if (!all.slice(1, from).some((step) => step.deeds.some(answers))) return null;
   }
   held = null;
-  await tab.send("Page.navigate", { url: `${origin}/${app}?${mode === "fresh" ? "fresh" : mode === "answered" ? "held" : "server"}` });
+  way = mode === "fresh" ? "fresh" : mode === "answered" ? "held" : "server";
+  await tab.send("Page.navigate", { url: `${origin}/${app}` });
   await until(() => ask(`location.pathname.endsWith("/${app}") && globalThis.common !== undefined && document.getElementById("app") !== null ? 1 : 0`));
   const wrong = [], tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
   if (mode !== "fresh") {
     await until(() => ask(`common.look().length`));
     tell(all[0], faults({ ...all[0], said: [] }, await ask("common.look()"), [], ""));
     if (mode === "written") {
-      const said = server.said(app), wanted = all[0].said.filter((s) => ">?~".includes(s.sign)).map((s) => s.line);
+      const said = server.said(app), wanted = all[0].said.filter((s) => ">?~&".includes(s.sign)).map((s) => s.line);
       if (said.join("\n") !== wanted.join("\n")) tell(all[0], [`    said:   ${said.join(" / ") || "nothing"}`, `    wanted: ${wanted.join(" / ") || "nothing"}`]);
     }
     if (wrong.length > 0) return ["  what the server wrote:", ...wrong];
@@ -212,7 +224,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
     if (step.tree !== null) {
       const want = i === 0 ? all[from - 1] : step;
       // (What a server began it asks for itself, also later: for what is late in something that came late.)
-      const signs = mode !== "fresh" ? ">+~" : ">+?~";
+      const signs = mode !== "fresh" ? ">+~&" : ">+?~&";
       // The condition, then once more after everything that was asked for has run: nothing may follow.
       await until(async () => (await ask("common.look()")).join("\n") === want.tree.join("\n"), false);
       await ask("new Promise((done) => setTimeout(done, 0))");
@@ -240,6 +252,38 @@ async function one(tab, ask, app, mode, all, heard, file) {
   const told = heard.filter((l) => mode !== "changed" || !l.startsWith("takeover: "));
   if (mode === "changed" && heard.length - told.length > 1) wrong.push(`    the page said ${heard.length - told.length} times what it found instead`);
   if (told.length > 0) wrong.push("  the page said:", ...told.slice(0, 5).map((l) => `    ${l}`));
+  return wrong;
+}
+
+/**
+ * Runs the steps of `<app>.plain` without the page's script; null when the app has none, or no server writes its page. Each step is done with the browser's own
+ * events, and is over when its tree stands there, in whatever document the browser is by then. A second `start` brings the script, which has to take over what
+ * stands there without making one element anew.
+ */
+async function plain(tab, ask, app, heard) {
+  const source = new URL(`${app}.plain`, folder), file = `common/apps/${app}.plain`;
+  if (server === null || !existsSync(source)) return null;
+  const all = steps(readFileSync(source, "utf8"), file), wrong = [];
+  way = "server";
+  await tab.send("Page.navigate", { url: `${origin}/${app}` });
+  for (const [i, step] of all.entries()) {
+    const [{ verb }] = step.deeds;
+    if (i > 0 && verb === "start") {
+      await ask("common.note()");
+      await ask(`common.script("/apps.js").then(() => { globalThis.stop = start(apps.${app}, document.getElementById("app")); })`);
+    } else if (i > 0) {
+      for (const deed of step.deeds) await act(tab, ask, deed);
+    }
+    if (step.tree === null) continue;
+    // (While the browser is on its way to another document, asking fails: that is "not yet".)
+    const seen = () => ask("globalThis.common && document.getElementById('app') ? common.look() : []");
+    await until(async () => (await seen()).join("\n") === step.tree.join("\n"), false);
+    const lines = faults({ ...step, said: [] }, await seen(), [], "");
+    if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines, `    the browser is at ${await ask("location.pathname + location.search").catch(() => "no page")}, which says: ${(await ask("document.body.innerText.slice(0, 200)").catch(() => "")).replace(/\s+/g, " ")}`);
+    if (i > 0 && verb === "start" && (await ask("common.lost()")) > 0) wrong.push(`${file}:${step.at}: ${step.words}`, `    ${await ask("common.lost()")} of the server's elements were made anew`);
+    if (wrong.length > 0) break;
+  }
+  if (heard.length > 0) wrong.push("  the page said:", ...heard.slice(0, 5).map((l) => `    ${l}`));
   return wrong;
 }
 

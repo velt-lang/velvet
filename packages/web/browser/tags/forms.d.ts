@@ -2,7 +2,7 @@
 
 import type { Bound } from "../index";
 import type { UiElement, UiForm, UiInput, UiSelect, UiTextarea } from "./element";
-import type { Handler } from "./event";
+import type { On, UiEvent, UiSubmitEvent } from "./event";
 import type { Attributes, Enctype, Method } from "./global";
 
 export interface FormTag<C> extends Attributes<UiForm> {
@@ -16,8 +16,8 @@ export interface FormTag<C> extends Attributes<UiForm> {
   target?: string;
   name?: string;
   rel?: string;
-  onSubmit?: Handler;
-  onReset?: Handler;
+  onSubmit?: On<UiSubmitEvent<UiForm>>;
+  onReset?: On<UiEvent<UiForm>>;
   children?: C;
 }
 
@@ -91,8 +91,10 @@ export interface InputTag extends Sends<UiInput> {
   dirname?: string;
   alpha?: boolean;
   colorspace?: "limited-srgb" | "display-p3";
-  onInput?: Handler;
-  onChange?: Handler;
+  /** It doesn't hold what it may, and was asked. */
+  onInvalid?: On<UiEvent<UiInput>>;
+  /** Some of its text was marked. */
+  onSelect?: On<UiEvent<UiInput>>;
 }
 
 /** An input's attributes, under the name that they had for all three kinds of field. */
@@ -108,8 +110,7 @@ export interface SelectTag<C> extends Attributes<UiSelect> {
   size?: number;
   autocomplete?: string;
   form?: string;
-  onInput?: Handler;
-  onChange?: Handler;
+  onInvalid?: On<UiEvent<UiSelect>>;
   children?: C;
 }
 
@@ -129,8 +130,8 @@ export interface TextareaTag extends Attributes<UiTextarea> {
   autocomplete?: string;
   dirname?: string;
   form?: string;
-  onInput?: Handler;
-  onChange?: Handler;
+  onInvalid?: On<UiEvent<UiTextarea>>;
+  onSelect?: On<UiEvent<UiTextarea>>;
 }
 
 export interface OptgroupTag<C> extends Attributes<UiElement> {

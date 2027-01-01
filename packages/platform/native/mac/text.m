@@ -283,6 +283,31 @@ NSString *vui_string(const char *text) {
   }
 }
 
+// A place of the program's text that is known and cuts no letter in two: one in the middle goes to the letter's start.
+- (NSUInteger)whole:(int64_t)at {
+  NSUInteger i = (NSUInteger)MIN(MAX(at, (int64_t)start), (int64_t)(start + context.length)) - start;
+  if (i > 0 && i < context.length && CFStringIsSurrogateHighCharacter([context characterAtIndex:i - 1]) &&
+      CFStringIsSurrogateLowCharacter([context characterAtIndex:i])) {
+    i--;
+  }
+  return start + i;
+}
+// No input method of a Mac puts the caret by itself, as a phone's keyboard does; the tests' stand-in does, so that a program is
+// tried with it here too. Only in a text that the program told: of a secret's it told none.
+- (void)selectFrom:(int64_t)from to:(int64_t)to {
+  if (!input || !context || from < 0 || to < 0) {
+    return;
+  }
+  [self unmarkText];
+  NSUInteger a = [self whole:from], b = [self whole:to];
+  // (Here at once, so that an input method is answered with it before the program has read the event.)
+  selection = NSMakeRange(MIN(a, b), MAX(a, b) - MIN(a, b));
+  vui_event e = vui_event_of(w, VUI_SELECT);
+  e.c = (int32_t)a;
+  e.d = (int32_t)b;
+  [self emit:e];
+}
+
 - (void)doCommandBySelector:(SEL)selector {
   // One that nobody knows is nothing, and no beep.
   given_back = YES;
