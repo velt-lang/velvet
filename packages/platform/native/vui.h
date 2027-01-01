@@ -467,6 +467,8 @@ void vui_test_memory(vui_window *w);
 void vui_test_covered(vui_window *w, const double all[5], double seconds);
 int32_t vui_test_back(vui_window *w, int32_t what, double how_far, int32_t edge);
 void vui_test_link_in(vui_window *w, const char *url);
+// Tests: the name that a phone's view was given with the packed app, as its host tells it: once in a process, before anything asks.
+void vui_test_variant(const char *name);
 int32_t vui_test_takes_back(vui_window *w);
 int32_t vui_test_text_kind(vui_window *w);
 // Tests: the shape the pointer would have over the content, by CSS's name.
