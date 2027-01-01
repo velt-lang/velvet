@@ -22,6 +22,8 @@ export type Key = string | number;
 export type Hook = () => unknown;
 export declare class Ref<T> { current: T | null }
 export declare function ref<T>(): Ref<T>;
+// (The class itself, and no second description of it: so that for tsc too only what `trustedHtml` made is one.)
+export { TrustedHtml, trustedHtml } from "./trusted";
 
 export declare namespace Define {
   type Slot<N extends string, V = void> = { __slots?: { [K in N]?: [V] extends [void] ? () => Child : (value: V) => Child } };
