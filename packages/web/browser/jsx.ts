@@ -10,8 +10,8 @@
 //
 //     template(["input", {}, [["...", 0], ["model", 1]], []], [6, 4], { 4: model, 6: attributes })
 //
-// A tag with a spread has one hole of kind 6 for all of its attributes but `key`, `model` and handlers, an object in the order of the source, so that what
-// stands later wins: `<a title="x" {...others} href={to}>` gives `{ "title": "x", ...others, "href": to }`. It is the
+// A tag with a spread has one hole of kind 6 for all of its attributes, handlers among them, but `key` and `model`: an object in the order of the source,
+// so that what stands later wins: `<a title="x" {...others} href={to}>` gives `{ "title": "x", ...others, "href": to }`. It is the
 // first of the tag's holes, so that an input has its `type` and its `value` before its `model` is bound. A `style` is of kind 5 only when its value is an
 // expression; a text is a fixed attribute as any.
 

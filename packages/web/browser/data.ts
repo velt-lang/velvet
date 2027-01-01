@@ -2,7 +2,7 @@
 
 import type { Context } from "./cx";
 import type { Cursor } from "./cursor";
-import { awaited, sent, wait, waitNoMore } from "./sent";
+import { awaited, leave, sent, wait, waitNoMore } from "./sent";
 import { Signal, unread } from "./signal";
 
 export type DataKey = string | (string | number | boolean | null)[] | null;
@@ -28,6 +28,14 @@ interface Now<T> {
   error: Error | null;
 }
 
+/** What is asked under one key, for all who wait for it. The rules: packages/core/src/question.velt. */
+export interface Question {
+  who: Set<AsyncState<any>>;
+  under: AbortController;
+  /** It is another thing now: who wants it next asks anew, for all who wait. */
+  old?: boolean;
+}
+
 /** The load of the key of now: an answer to an older key, or to an older question, is nobody's. */
 export class AsyncState<T> {
   /** Of the question of now; "": none, also after the end. */
@@ -35,10 +43,9 @@ export class AsyncState<T> {
   /** What is shown: a value that is asked for once more is shown until the new one is there. */
   private now = new Signal<Now<T>>({ is: "idle", error: null });
   private asks = new Signal(false);
-  /** Ends the question that is under way. */
-  private under: AbortController | null = null;
 
-  constructor(private keyed: Keyed, private load: Load<T>, private told: () => void) {
+  /** `all`: what the app asks now, by its keys. */
+  constructor(private keyed: Keyed, private load: Load<T>, private all: Map<string, Question>, private told: () => void) {
     this.follow();
   }
 
@@ -80,27 +87,44 @@ export class AsyncState<T> {
   }
 
   refresh = (): void => {
-    if (this.key === "") return;
-    waitNoMore(this);
+    this.spoil();
+    this.again();
+  };
+  spoil(): void {
+    const q = this.all.get(this.key);
+    if (q) q.old = true;
+  }
+  /** Asks once more, or waits with who has done so since it was spoilt. */
+  again(): void {
+    const { key } = this;
+    if (key === "") return;
     const { is, value, error } = this.now.peek();
     if (is !== "ready") this.put("pending", value, error);
     this.ask();
-  };
+    // Nobody takes the server's answer any more.
+    for (const other of waitNoMore(key)) other.ask();
+  }
 
-  private ask(): void {
-    this.under?.abort();
-    const mine = (this.under = new AbortController());
+  ask(): void {
+    const { all, key } = this, was = all.get(key), who = was?.who ?? new Set();
+    who.add(this);
     this.asks.value = true;
+    if (was && !was.old) return;
+    was?.under.abort();
+    const mine: Question = { who, under: new AbortController() };
+    all.set(key, mine);
     const answer = (is: Is, value?: T, error?: Error): void => {
-      if (this.under !== mine) return;
-      this.under = null;
-      this.put(is, value, error);
-      this.told();
+      if (all.get(key) !== mine) return;
+      all.delete(key);
+      for (const a of who) {
+        a.put(is, error ? a.now.peek().value : value, error);
+        a.told();
+      }
     };
     // (What throws at once has failed as what is refused later.)
-    unread(async () => this.load({ signal: mine.signal })).then(
+    unread(async () => this.load({ signal: mine.under.signal })).then(
       (v) => answer("ready", v),
-      (e) => answer("errored", this.now.peek().value, e instanceof Error ? e : new Error(String(e))),
+      (e) => answer("errored", undefined, e instanceof Error ? e : new Error(String(e))),
     );
   }
 
@@ -109,13 +133,15 @@ export class AsyncState<T> {
     this.asks.value = false;
   }
 
-  /** Nobody wants an answer any more. */
+  /** It wants no answer any more. The question ends with the last who did. */
   end(): void {
-    waitNoMore(this);
+    const { all, key } = this, q = all.get(key);
+    leave(this);
     this.key = "";
-    const { under } = this;
-    this.under = null;
-    under?.abort();
+    if (q?.who.delete(this) && q.who.size === 0) {
+      all.delete(key);
+      q.under.abort();
+    }
   }
 
   match<R>(arms: Arms<T, R>): R | undefined {
@@ -137,7 +163,9 @@ const begins = (key: string): string => `${(/^\[.*\]$/s.test(key) ? key : JSON.s
 /** The rules: packages/core/src/refresh.velt. */
 export function refreshLoads(keys: string[]): void {
   // (A load that has no key asks for nothing.)
-  for (const data of [...live]) if (keys.some((key) => key !== "" && begins(data.key).startsWith(begins(key)))) data.refresh();
+  const all = [...live].filter((data) => keys.some((key) => key !== "" && begins(data.key).startsWith(begins(key))));
+  for (const data of all) data.spoil();
+  for (const data of all) data.again();
 }
 
 /** The loads of one component. */
@@ -147,7 +175,7 @@ export class Loads {
 
   add<T>(key: Keyed, load: Load<T>, late = false): AsyncState<T> {
     const { cx } = this, { own } = cx, unseen = own.within;
-    const data = new AsyncState<T>(key, load, () => unseen?.look());
+    const data = new AsyncState<T>(key, load, (own.app.asked ??= new Map()), () => unseen?.look());
     if (!late) unseen?.load(() => data.there);
     if (data.state !== "idle") this.all.push(data);
     live.add(data);
