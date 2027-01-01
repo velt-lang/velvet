@@ -31,6 +31,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `attributes` | a spread and a style that change: what is no longer given goes, and nothing in them runs |
 | `visits` | pages by their address: a layout that stays, a page that loads, a load that fails, a guard, a question before leaving, and back |
 | `foreign` | text that others wrote, in every place it can stand |
+| `inlate` | data that comes later inside of what came late: asked for once |
 | `comments` | a component that uses itself, three deep and deeper; one comes in between two others |
 
 The apps are written in a few of HTML's tags (`main section div h1 h2 p ul li b i em u span label form input textarea select option button a`). A
