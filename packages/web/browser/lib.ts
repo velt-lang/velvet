@@ -7,7 +7,6 @@ import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
 import { ErrorPart } from "./errors";
-import { gone } from "./late";
 import { Scoped } from "./scope";
 import { onSeen } from "./sleep";
 import { page } from "./sent";
@@ -28,9 +27,6 @@ export { debounce, numberOrNull, numeric, trimmed, view, whenLeft } from "./view
 Object.assign(target, {
   shown: (was: Part | null, v: unknown, at: Cursor) => (was === null ? part(v, at) : patched(was, v)),
   seen: onSeen,
-  loading: () => document.readyState === "loading",
-  gone,
-  atEnd: (run: () => void) => document.addEventListener("DOMContentLoaded", run),
 });
 Scoped.part = ErrorPart;
 
