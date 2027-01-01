@@ -105,20 +105,30 @@ size divided by 16.
 
 ## 2. Zoom
 
-`<Scale zoom={1.25}>…</Scale>`: inside it a point means 1.25 of the window's points. It is **not** a picture made larger: every length of a
-style in it (text, room, widths, lines, radii, shadows) is multiplied where it becomes layout's, which is the same place and the same one
-multiplication as for the text size. So:
+`<Scale zoom={1.25}>…</Scale>`: inside it a point means 1.25 of the window's points. It is **not** a picture made larger, and it is not a
+number at every element either: a stage already takes a width, a height and a scale, and all in it is right in its own points. So there
+are two cases of one component.
 
-- layout, wrapping, scrolling, the caret, text input's place for the system's keyboard and candidates, and the accessibility tree's frames
-  are right with no work of their own: they are all in the window's points already;
-- text is shaped and drawn at its real size, with its own hinting and its own glyphs, never stretched;
-- what a component is **told** is in its own points again: the pointer's place in an event, a measured size, a scroll offset, a `Custom`'s
-  box are divided by the zoom on the way in, so a slider or a canvas written for 1 is right at 2. (`scale` in a style stays what it is: the
-  painter's, for motion.)
-- a zoom is held between 0.25 and 8, and a number that is none (NaN) throws; nested zooms multiply; the person's text size is applied first and is not undone by a zoom below 1;
-- what is opened over the page (a menu, a dialog, a tooltip, a toast) has the zoom, and the highest text size, of the element that opened it;
-- a `Scale` around the whole app divides the window's width for `narrow`; a `Scale` around a part doesn't change `narrow`, which is the
-  window's.
+- **Around the whole app it costs nothing.** The window's stage is laid out at the window's width and height divided by the zoom, and
+  drawn at the screen's scale times the zoom, as Ctrl + in a browser is a scale of the device. The pointer's place, the caret's place for the
+  system's keyboard and candidates, and the accessibility tree's frames are converted once, at the window's edge. `narrow` sees the divided
+  width by itself.
+- **Around a part it is a stage of its own in that element** (the stage in a stage that `velvet/native` has for such things): laid out in
+  its own points and drawn into a picture of the screen's own pixels, so its text is shaped and drawn at its real size. Keys, the wheel,
+  fingers, the focus, what is brought into view and a screen reader's frames already go through. It costs a picture of the part's size
+  and one more pass when the part changes. What is opened over the page in it has its zoom and stays inside its box; what is provided around
+  it (a theme, a router) is handed in.
+
+In both:
+
+- layout, wrapping, scrolling and the caret are right with no work of their own, as the part's points are simply its own;
+- a zoom is held between 0.25 and 8, and a number that is none (NaN) throws; nested zooms multiply by themselves; the person's text size is
+  applied first and is not undone by a zoom below 1;
+- a style's `scale` stays what it is: the painter's, for motion.
+
+Why not a factor at every length of a style, as this plan said first: it would be a number for each element in the two largest files of
+`velvet/native`, and painting, hit, scrolling and the heard frames each multiplied or divided: a change of every element in every app for what
+a stage does already.
 
 **Keys** are something an app turns on, never there by themselves: `const zoom = useZoomKeys()` (second name: `zoomKeys()`) gives a signal
 that Ctrl or Cmd with +, - and 0 change in steps of 0.1 from 0.5 to 3, to be written into `<Scale zoom={zoom.value}>` and kept by the app where
@@ -174,9 +184,10 @@ sessions have.
 |---|---|---|
 | 1 | The header's word and its test word on every system (Linux reads the portal; the others answer 1 until their sessions build theirs), the event, the stage's number | a test: the platform tells a change, the window hears it |
 | 2 | The curve, and the fields that grow; `textSizeMost`; the kit's `height` to `minHeight` | the gallery at 1, 1.3 and 2 in pictures; at 1 every old picture and cost unchanged; no text cut at 2 |
-| 3 | `<Scale zoom>`: lengths, then what a component is told; what is opened over the page | one page at 1 and inside a zoom of 2 on a stage twice as large: the same picture; presses, scrolling, caret and heard frames at their places |
+| 3 | `<Scale zoom>` and `fit` around the whole app: the window's stage at another scale, and what is converted at the window's edge | one page at 1 and at a zoom of 2 in a window twice as large: the same picture; presses, scrolling, caret and heard frames at their places |
+| 3b | `<Scale>` around a part: a stage of its own | a part at 2 beside one at 1; a menu opened in it |
 | 4 | `textMost` at a part; the keys | |
-| 5 | `<Scale fit>` with `side` and `bars`; a phone's covered room | a menu for 1280 by 720 on `PhoneStage` tall and wide, and on a desktop |
+| 5 | `fit` with `side` and `bars`; a phone's covered room | a menu for 1280 by 720 on `PhoneStage` tall and wide, and on a desktop |
 | 6 | Windows, iOS, Android: their reading of the setting, by their sessions | each system's own change, seen in a running app |
 | 7 | A page: the kit's sizes as `rem` | with the web target, when it takes the kit |
 
