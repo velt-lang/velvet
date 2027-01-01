@@ -7,13 +7,18 @@ that come late, a basket shared by all, an order with a form, an account.
 
 ## What is there
 
-The basket (`src/basket.velt`), a store with its tests, and what a browser keeps of it between pages (ids and counts in a cookie; names and prices are
-the shop's to say). The books behind an interface that waits (`src/books.velt`). The addresses (`src/routes.velt`), the pages for a page and a server
-both (`src/pages.velt`: the list with its search, one book with reviews that come late, the basket, 404), the app and a server's answer to a request
-(`src/app.velt`, `answer(request, gone)`), and a `main` that listens with Velt's own server, a dependency by git at the compiler's commit. A stylesheet by hand (`assets/shop.css`), which `src/files.velt` serves.
-The basket's form (`POST /basket`, one more of a book or one fewer) answers with the way to the basket and with what the browser is to keep; only the
-shop's own pages may send it. `tests/pages.test.velt` asks `answer` as a listener would. `tools/way.mjs` goes the way through it in Chromium with scripts off
-(`velt build -o <program>` in `apps/shop`, then `node tools/way.mjs <program>`): come in, search, a book, two into the basket, one more, one fewer.
+**For a page and a server both** (no import of Velt's own modules, none of a server's: `tests/shared.test.velt` holds that until the page's script is
+built from these files): the addresses (`src/routes.velt`); what a book is and the interface behind which the books are (`src/catalogue.velt`: nobody
+has them by default, who has them is said where the app starts); the basket, a store, and what a browser keeps of it (`src/basket.velt`: ids and counts
+in a cookie; names and prices are the shop's to say); the pages (`src/pages.velt`: the list with its search, one book with reviews that come late, the
+basket with its form, 404); which address has which page (`src/site.velt`); `src/money.velt`.
+
+**A server's alone:** the books in memory, which wait as a database would (`src/shelf.velt`); the answer to a request (`src/server.velt`,
+`answer(request, gone)`: a page, or what comes of the basket's form, `POST /basket`, which only the shop's own pages may send); the stylesheet by hand
+(`assets/shop.css`) and what serves it (`src/files.velt`); a `main` that listens with Velt's own server, a dependency by git at the compiler's commit.
+
+`tests/pages.test.velt` asks `answer` as a listener would. `tools/way.mjs` goes the way through it in Chromium with scripts off (`velt build -o
+<program>` in `apps/shop`, then `node tools/way.mjs <program>`): come in, search, a book, two into the basket, one more, one fewer.
 
 ## Found so far
 
@@ -32,6 +37,8 @@ that hides it: the line that stands there has a comment with the date.
 | `sleep(2)` wants an `i64`: a field written as `number` is refused two lines further on | Velt | a `number` that is whole taken where an `i64` is asked |
 | A request that is no page (`POST /basket`) makes a `ServerOut` for its stores and has to end it by hand, in a `finally`; forgotten, the request leaves something | L3 | `await withRequest(request, (out) => …)`, which ends it on every way out |
 | What comes late (`useData(…, { late: true })`) is put in its place by a few lines of script that the server sends with it: with scripts off the reader sees "…" for good, though the answer has it all | L3 | nothing to write: a way that needs no script, or a word in the docs that `late` asks for one |
+| A store's maker is one for every target: the books' default would have been the server's shelf, and a page would have got the database with it. So the store throws by default and the server provides its shelf | L1 | `defineInjectable<Catalogue>("catalogue")` without a maker: it has to be provided, and asking without is an error that says where |
+| Which page an address has (`pages(...)`, `App`) is for both, and its natural place was beside `answer`: nothing says that a file with `velvet/web/ssr` in it can't go to a page until the build refuses it | L6 | the build's word, early: `velt check` for the page's half too |
 | `found.match({ ready })` without `pending` shows nothing while it waits, and that is right on a server; on a page the list flickers away at each key of a search | L1, L4 | to be tried in step 2: the data of the key before, shown until the next is there |
 
 ## What to do
