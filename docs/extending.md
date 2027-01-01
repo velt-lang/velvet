@@ -644,7 +644,7 @@ export function microphones(): number | null {
 - **It is a hint for what to show, and protects nothing.** The app's yes isn't the person's: the system asks them at the first use, and they may say
   no, then or later. Take that as an ordinary answer, and never ask at the start or when a package is imported.
 - **Under `velt dev` and `velt run` it is always true,** for nobody packed the app. Try the other answer with a packed copy.
-- **On a phone and for a window in a page it is false for now:** their hosts don't hand the app's answer over yet.
+- **On a phone it comes with the phones:** an app that is packed for one today says no. A window in a page knows it.
 - There is no function of Velvet's yet that asks the person. The package's own C does it, by what each system has for it.
 - **What the systems do with the answer.** A Mac and an iPhone get the sentence, and a Mac's app the right that goes with it. Android gets the
   permission, without the sentence. Windows and Linux are told nothing: there the person's own settings decide, where there are any.
