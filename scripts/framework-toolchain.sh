@@ -9,7 +9,7 @@
 # before Velt 0.7.0. scripts/env.sh names them. Where the compiler is there without them, only they are fetched.
 # Needs: Linux or macOS, rustup, clang 16 or newer, git, 6 GB of room. $VELVET_BUILT: the folder where it is built and stays (~/.cache/velvet/toolchains).
 set -euo pipefail
-commit=42d93977c23872f90067e469f7f7a9f1264483be # the only line to change for another one
+commit=42d93977c23872f90067e469f7f7a9f1264483be # another one: here, and where scripts/velt-rev.pl says
 source_of=https://github.com/velt-lang/velt
 name=velvet-${commit:0:4}
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -28,7 +28,10 @@ right() { local says; says=$(version | sed -n 's/.*(\([0-9a-f]\{7,\}\) .*/\1/p')
 built=${VELVET_BUILT:-$HOME/.cache/velvet/toolchains}
 mkdir -p "$built"
 # The folder that the name leads to, wherever it was built; nothing: there is none.
-linked() { cat "${VELT_HOME:-$HOME/.velt}/links/$name" 2> /dev/null || true; }
+# (On Windows Velt's folder is among the programs' data, as scripts/env.sh says: there a finished compiler is linked by hand, and only the packages are fetched here.)
+links=${VELT_HOME:-$HOME/.velt}/links
+[ -n "${VELT_HOME:-}" ] || [ -z "${LOCALAPPDATA:-}" ] || ! command -v cygpath > /dev/null || links=$(cygpath -m "$LOCALAPPDATA")/velt/links
+linked() { { cat "$links/$name" 2> /dev/null || true; } | tr '\\' /; }
 # Velt's packages/ of the commit into the compiler's folder $1, out of a clone that has nothing else. They are taken out beside their place and put there
 # whole: what was begun and not ended is never taken for them.
 fetch_packages() {

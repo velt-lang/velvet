@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
-# scripts/package-mac-test.sh: what scripts/package/mac.sh makes of a program and what it refuses, on every system: the program
-# is made up, and so are macOS' own tools, which write down what they are asked. Then each of these things is taken out in a
+# scripts/package-mac-test.sh: what scripts/package/mac.sh makes of a program and what it refuses, on a Mac and on Linux: the
+# program is made up, and so are macOS' own tools, which write down what they are asked. Then each of these things is taken out in a
 # copy, and this test must notice it. (That a package runs: scripts/package/try-mac.sh.)
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# (Git Bash makes no link to a folder that isn't there, as /Applications isn't; nobody packs for a Mac there.)
+case "$(uname -s)" in MINGW*|MSYS*) echo "left out: a Mac's package has a symbolic link in it, which Git Bash can't make"; exit 0 ;; esac
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tools" "$work/out" "$work/root/scripts" "$work/source/apps/one"
 mkdir -p "$work/source/scripts/wgpu-native" "$work/source/packages/gpu"; cp packages/gpu/LICENCE-wgpu-native.txt "$work/source/packages/gpu/"
 cp scripts/wgpu-native/source.sh "$work/source/scripts/wgpu-native/"
 cp -R scripts/package "$work/root/scripts/"
+mkdir -p "$work/root/packages/app/src/tools"; cp -R packages/app/src/tools/notices "$work/root/packages/app/src/tools/"
 echo '  allowNative: [],' > "$work/source/apps/one/package.velt"
 cp LICENSE-MIT LICENSE-APACHE "$work/source/"; cp apps/hello/icon.png "$work/source/apps/one/"
 export ASKED=$work/asked

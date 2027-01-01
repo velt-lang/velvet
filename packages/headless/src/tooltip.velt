@@ -1,0 +1,223 @@
+// velvet/headless (internal): `Tooltip`, a few words on a thing while the pointer rests on it or the keys are at it. It has whether it is
+// open, and the waiting before it opens and closes; the thing and the words are the app's, by two slots. Placing them is the target's own.
+
+import { component, Define, defineInjectable } from "velvet/core";
+import type { Model } from "velvet/core";
+
+/** Milliseconds until it opens, until it closes (the way from the thing to the words), and in which the next one opens at once. */
+export const OPEN_DELAY: number = 600;
+export const CLOSE_DELAY: number = 120;
+export const SKIP_DELAY: number = 300;
+
+/** Something that waits, in milliseconds. `after` runs `run` once, and gives what calls it off. */
+export type TooltipClock = {
+  readonly now: () => number;
+  readonly after: (ms: number, run: () => void) => () => void;
+};
+
+export type TooltipProps = {
+  /** Milliseconds the pointer rests on the thing before it opens; `OPEN_DELAY` when not said. */
+  openDelay?: number;
+  /** Milliseconds from the pointer's leaving until it closes, for the way onto the words; `CLOSE_DELAY` when not said. */
+  closeDelay?: number;
+  /** Who waits: the timers every target has when not said. A window gives its own, which stands still with it and which its tests set. */
+  clock?: TooltipClock;
+} & Define.Slot<"trigger", TooltipState> & Define.Slot<"content", TooltipState>;
+
+/** What the tooltip reads of its tag, the newest each time. Whoever opens it from elsewhere too makes a `TooltipState` with a model of their own. */
+export type TooltipGiven = {
+  readonly open: () => Model<boolean>;
+  readonly openDelay: () => number;
+  readonly closeDelay: () => number;
+  readonly clock: () => TooltipClock;
+};
+
+/** The timers of the language, which a page and a program both have. */
+function timers(): TooltipClock {
+  return {
+    now: () => performance.now(),
+    after: (ms, run) => {
+      const timer = setTimeout(run, Math.ceil(ms) as i64);
+      return () => clearTimeout(timer);
+    },
+  };
+}
+
+/** What all tooltips of an app share: one is open at a time, and soon after one the next needs no waiting. */
+export class Tooltips {
+  /** The clock of those that are given none. */
+  readonly clock: TooltipClock = timers();
+  /** The one that opened last, by a way of its own. Null once it has closed by one; one that has ended says that it is closed. */
+  shown: TooltipState | null = null;
+  closedAt: number = -Infinity;
+}
+
+const tooltips = defineInjectable<Tooltips>("velvet/headless: tooltips", () => new Tooltips());
+
+/**
+ * The tooltip's state, which both slots are given. The target tells it what happens to the thing and to the words: `enter`, `leave`, `focus`,
+ * `blur`, `pressed`, `press` and `stay`.
+ */
+export class TooltipState {
+  /** Null after its end: an app's slots may hold this state, and the state would hold them by the tag. */
+  #given: TooltipGiven | null;
+  readonly #all: Tooltips;
+  /** Calls off what it waits for; null: it waits for nothing. */
+  #waits: (() => void) | null = null;
+  /** A focus that shows came to the thing while it was open, or opened it: the pointer's leaving closes nothing until it has closed by another way. */
+  #held: boolean = false;
+
+  constructor(given: TooltipGiven, all: Tooltips) {
+    this.#given = given;
+    this.#all = all;
+  }
+
+  get open(): boolean {
+    return this.#given?.open().value ?? false;
+  }
+
+  /**
+   * The pointer came over the thing: it opens after `openDelay`, or at once while another is open or closed just now. `by`: the event's
+   * `pointerType`. A finger ("touch") opens none: it rests on nothing, and its tap is a press.
+   */
+  enter(by: string = "mouse"): void {
+    const given = this.#given;
+    if (given !== null && by !== "touch") {
+      this.#in(this.#warm(given) ? 0 : given.openDelay(), true);
+    }
+  }
+  /**
+   * The pointer left the thing, or the words: it closes after `closeDelay`, unless the pointer comes to the other of the two before, or the focus
+   * holds it: what a key opened stays until the focus goes.
+   */
+  leave(): void {
+    if (this.#held) {
+      this.stay();
+    } else {
+      this.#in(this.#given?.closeDelay() ?? 0, false);
+    }
+  }
+  /** The pointer came over the words: it stays as it is. */
+  stay(): void {
+    const waits = this.#waits;
+    this.#waits = null;
+    waits?.();
+  }
+  /** The thing has the focus: it opens at once, if the focus is one that shows (`visible`): a key brought it, and no press. */
+  focus(visible: boolean): void {
+    if (visible) {
+      this.show();
+      this.#held = true;
+    }
+  }
+  /** The focus left the thing: it closes at once. */
+  blur(): void {
+    // (Also when it is closed already: an app's model may open it again, and then no focus holds it.)
+    this.#held = false;
+    this.hide();
+  }
+  /** The thing is pressed: it closes at once, and one that waits never opens. What the press leads to isn't to be covered. */
+  pressed(): void {
+    this.hide();
+  }
+  /** A key by the name a page gives it (`KeyboardEvent.key`): Escape closes it, and is its own only while it is open. */
+  press(key: string): boolean {
+    if (key !== "Escape") {
+      return false;
+    }
+    const open = this.#is();
+    this.hide();
+    return open;
+  }
+
+  /** Opens it now, and closes the one that is open. */
+  show(): void {
+    this.#in(0, true);
+  }
+  hide(): void {
+    this.#in(0, false);
+  }
+  /** What shows it is gone: it is closed and waits for nothing, and what is told of it from now on, as by an event that comes late, does nothing. */
+  end(): void {
+    this.stay();
+    this.#given = null;
+  }
+
+  /** Whether it is open, read without following: an effect that opens or closes it is not run again each time it changes. */
+  #is(): boolean {
+    return this.#given?.open().peek() ?? false;
+  }
+  /** Another is open, or was until just now. */
+  #warm(given: TooltipGiven): boolean {
+    const { shown, closedAt } = this.#all;
+    // (Less than 0: the one that closed went by another clock, a second window's, which is ahead of this.)
+    const since = given.clock().now() - closedAt;
+    return (shown !== null && shown.#is()) || (since >= 0 && since < SKIP_DELAY);
+  }
+  /** Opens or closes it in so many milliseconds. What it waited for before is called off, also when it is so already. */
+  #in(ms: number, open: boolean): void {
+    this.stay();
+    const given = this.#given;
+    if (given === null || this.#is() === open) {
+      return;
+    }
+    if (ms <= 0) {
+      this.#set(given, open);
+    } else {
+      this.#waits = given.clock().after(ms, () => {
+        this.#waits = null;
+        this.#set(given, open);
+      });
+    }
+  }
+  #set(given: TooltipGiven, open: boolean): void {
+    const all = this.#all;
+    if (open) {
+      const { shown } = all;
+      if (shown !== null && shown !== this) {
+        shown.hide();
+      }
+      all.shown = this;
+      // (`focus` says so after this.)
+      this.#held = false;
+    } else {
+      all.closedAt = given.clock().now();
+      if (all.shown === this) {
+        all.shown = null;
+      }
+    }
+    given.open().value = open;
+  }
+}
+
+/**
+ * A tooltip:
+ *
+ *     <Tooltip slots={{
+ *       trigger: (t) => <button aria-describedby={t.open ? "save-tip" : undefined} onPointerEnter={(e) => t.enter(e.pointerType)}
+ *                         onPointerLeave={() => t.leave()} onPointerDown={() => t.pressed()} …>Save</button>,
+ *       content: (t) => t.open && <div id="save-tip" role="tooltip" onPointerEnter={() => t.stay()} onPointerLeave={() => t.leave()}>…</div>,
+ *     }} />
+ *
+ * Both slots are shown whether it is open or not, and told which. A server's HTML has it closed.
+ */
+export const Tooltip = component<TooltipProps>(({ props, slots, signal, inject, onUnmounted }) => {
+  const all = inject(tooltips);
+  const open = signal<boolean>(false);
+  const state = new TooltipState(
+    {
+      open: () => open,
+      openDelay: () => props.openDelay ?? OPEN_DELAY,
+      closeDelay: () => props.closeDelay ?? CLOSE_DELAY,
+      clock: () => props.clock ?? all.clock,
+    },
+    all,
+  );
+  onUnmounted(() => state.end());
+  return () => (
+    <>
+      {slots.trigger?.(state)}
+      {slots.content?.(state)}
+    </>
+  );
+});

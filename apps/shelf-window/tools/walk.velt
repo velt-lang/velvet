@@ -1,0 +1,156 @@
+// shelf-window: `SHELF=http://localhost:<port> velt run tools/walk.velt`: walks through the window as somebody would, over the real server that runs there, in a
+// window that is never shown (it takes a graphics adapter, one in software will do): signing in, a book, lending it, taking it back, finding, signing
+// out, somebody else, and a server that was started anew. With `nobody` as its word it walks where no server is. scripts/shelf-window-walk.mjs starts
+// the server and this. (No test of `velt test`: a program that serves keeps no cookies for its own calls, so the server has to be another program.)
+
+import { flush } from "velvet/reactive";
+import { Key } from "velvet/platform";
+import { Stage } from "velvet/native";
+import { connectTo } from "velvet/rpc/connect";
+import { ShelfWindow } from "../src/shelf";
+
+// How long an answer may take, in milliseconds. (Each signing in costs the server a core for a moment, and a slow machine more.)
+const PATIENCE = 30000.0;
+
+/** The window on a stage, and what was found in it. */
+class Walk {
+  readonly #stage: Stage = new Stage(720.0, 520.0, 1.0, () => <ShelfWindow />);
+  failed: i64 = 0;
+
+  /** What it shows at the next picture. */
+  #next(): string {
+    flush();
+    this.#stage.frame();
+    return this.#stage.dump();
+  }
+  check(what: string, good: bool): void {
+    if (!good) {
+      this.failed += 1;
+      console.log(this.#next());
+    }
+    console.log(`${good ? "ok  " : "RED "} ${what}`);
+  }
+  /** Waits until `shown` is there and `gone`, if it is said, isn't. */
+  async until(what: string, shown: string, gone: string | null = null): Promise<void> {
+    const end = performance.now() + PATIENCE;
+    while (!this.#is(shown, gone) && performance.now() < end) {
+      await sleep(1);
+    }
+    this.check(what, this.#is(shown, gone));
+  }
+  #is(shown: string, gone: string | null): bool {
+    const now = this.#next();
+    return now.includes(shown) && (gone === null || !now.includes(gone));
+  }
+  shows(words: string): bool {
+    return this.#next().includes(words);
+  }
+  /** False: it can't be pressed. (That there is no such button is an error.) */
+  press(name: string): bool {
+    const _ = this.#next();
+    return this.#stage.act("button", name, "press");
+  }
+  write(name: string, text: string): void {
+    const _ = this.#next();
+    if (!this.#stage.act("textbox", name, "setText", { text })) {
+      this.check(`there is a field "${name}"`, false);
+    }
+  }
+  /** Presses again and again until `shown` is there: what answers is starting. `before`: what is done before each press. */
+  async pressUntil(what: string, name: string, shown: string, before: () => void): Promise<void> {
+    const end = performance.now() + PATIENCE;
+    while (!this.shows(shown) && performance.now() < end) {
+      before();
+      const _ = this.press(name);
+      await sleep(20);
+    }
+    this.check(what, this.shows(shown));
+  }
+  enterIn(name: string): void {
+    const _ = this.#stage.act("textbox", name, "focus");
+    const _ = this.#stage.keyDown(Key.Enter, false, 0);
+  }
+  signIn(name: string, password: string): void {
+    this.write("Name", name);
+    this.write("Password", password);
+    this.check(`${name} presses Sign in`, this.press("Sign in"));
+  }
+}
+
+async function overTheServer(walk: Walk): Promise<void> {
+  walk.signIn("ann", "not-her-secret");
+  await walk.until(
+    "a wrong password: one sentence, and still at signing in",
+    "The name or the password isn't right.",
+  );
+  walk.signIn("ann", "anns-secret");
+  await walk.until("the right one leads to the shelf", "A new book", "Looking");
+
+  walk.write("Title", "   ");
+  const _ = walk.press("Add");
+  await walk.until("a book without a title is told so", "A book has a title.");
+  walk.write("Title", "Kindred");
+  walk.write("Year", "1979");
+  const _ = walk.press("Add");
+  await walk.until("a book is added and stands in the list", "1979, ann", "A book has a title.");
+
+  walk.write("Lend Kindred to", "nobody");
+  const _ = walk.press("Lend Kindred");
+  await walk.until("lent to somebody who isn't there: told so", "Nobody else here has that name.");
+  walk.check("  and the book is still hers", !walk.shows("(with nobody)"));
+  walk.write("Title", "Emma");
+  walk.write("Lend Kindred to", "ben");
+  const _ = walk.press("Lend Kindred");
+  await walk.until("lent to ben", "(with ben)");
+  const _ = walk.press("Add");
+  await walk.until(
+    "  and the title that was being written is still there, and is added",
+    "text(Emma)",
+  );
+
+  walk.write("Find", "zzz");
+  await walk.until("what nobody has isn't found", "A new book", "1979, ann");
+  walk.write("Find", "kind");
+  await walk.until("what is there is found", "1979, ann");
+  const _ = walk.press("Sign out");
+  await walk.until("signed out", "Sign in", "A new book");
+
+  walk.signIn("ben", "bens-secret");
+  await walk.until("ben sees the book that he has", "(with ben)");
+  walk.check("  and can't say that it is back: it isn't his", !walk.shows("Kindred is back"));
+  const _ = walk.press("Sign out");
+  await walk.until("ben signed out", "Sign in", "A new book");
+
+  walk.write("Name", "ann");
+  walk.write("Password", "anns-secret");
+  walk.enterIn("Password");
+  await walk.until("ann again, by Enter in the field", "(with ben)");
+  const _ = walk.press("Kindred is back");
+  await walk.until("the book is back", "1979, ann", "(with ben)");
+
+  // Whoever started this hears that line and starts the server anew: it knows none of its sessions any more.
+  console.log("walk: the server starts anew");
+  await walk.pressUntil(
+    "a server that knows nobody any more: a book that is added says so",
+    "Add",
+    "Sign in again",
+    () => {
+      walk.write("Title", "Persuasion");
+    },
+  );
+  const _ = walk.press("Sign out");
+  await walk.until("  and signing out leads to signing in all the same", "Sign in", "A new book");
+}
+
+async function main() {
+  connectTo({ url: process.env["SHELF"] ?? "http://localhost:3000" });
+  const walk = new Walk();
+  if ((process.argv[2] ?? "") === "nobody") {
+    walk.signIn("ann", "anns-secret");
+    await walk.until("where no server is the window says that there is no network", "No network: ");
+    walk.check("  and one can try again", walk.press("Sign in"));
+  } else {
+    await overTheServer(walk);
+  }
+  process.exit(walk.failed === 0 ? 0 : 1);
+}

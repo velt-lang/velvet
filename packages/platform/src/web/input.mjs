@@ -24,7 +24,12 @@ inputHost.page = (page) => {
 
 /** `say(event)`: an event happened. `signal`: ends it all. */
 function listen(page, say, mac, signal) {
-  const { canvas, typing } = page;
+  const { canvas } = page;
+  // In a program in which nothing is ever typed there is no typing.mjs, and no field: what the program means has the page's focus, or else the canvas.
+  const take = () => (page.meant ?? canvas).focus({ preventScroll: true });
+  page.typing ??= { on: false, field: null, open() {}, pressed: take, take };
+  page.mine ??= (e) => e === canvas || (e !== null && page.heard?.contains(e) === true);
+  const { typing } = page;
   const on = (target, name, fn) => target.addEventListener(name, fn, { signal, passive: false });
   const down = new Map(); // keys: the browser's code, and ours
   const pressed = new Map(); // buttons: the browser's number, and how it was told
@@ -167,7 +172,7 @@ function listen(page, say, mac, signal) {
   const stops = ["before", "after"].map((where, i) => {
     const stop = document.createElement("div");
     stop.style.cssText = "position: absolute; width: 1px; height: 1px; outline: 0; overflow: hidden;";
-    (i === 0 ? page.around ?? canvas : field)[where](stop);
+    (i === 0 ? page.around ?? canvas : field ?? page.around ?? canvas)[where](stop);
     on(stop, "focus", () => {
       from = i + 1;
       canvas.focus({ preventScroll: true });

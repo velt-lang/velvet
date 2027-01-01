@@ -1,0 +1,278 @@
+// web/ssr: the options of a select that come later than the select: late, waited for, out of an error scope. Each is chosen by the model of the select it stands in.
+
+import { describe, expect, it } from "velt/test";
+import { component, pageResponse, pageText, ServerOut } from "../src/lib";
+import type { Child } from "velvet/core";
+import type { Shell } from "../src/lib";
+
+const SHELL: Shell = { html: "<!doctype html><title></title><body><!--app--></body>" };
+
+const out = (path: string): ServerOut => new ServerOut(
+  new Request(`http://x${path}`),
+  new AbortController().signal,
+);
+
+/** The answer's parts, as they came. */
+async function parts(r: Response): Promise<string[]> {
+  const all: string[] = [];
+  const text = new TextDecoder();
+  if (r.body !== null) {
+    for await (const chunk of r.body) {
+      all.push(text.decode(chunk));
+    }
+  }
+  return all;
+}
+
+describe("options that come later than their select", () => {
+  it(
+    "options of a select that come late are chosen where they come, by the select's model",
+    async () => {
+      const Options = component<{ of: string[] }>(({ props, useData }) => {
+        const data = useData(() => props.of.join(), async () => props.of, { late: true });
+        return () => (data.value ?? []).map((o) => <option value={o}>{o}</option>);
+      });
+      const Form = component<{ one: string; several: string[] }>(({ props, signal }) => {
+        const one = signal(props.one);
+        const several = signal(props.several);
+        return () => (
+          <form>
+            <select model={one}>
+              <option value="">none</option>
+              <Options of={["a", "b", "b"]} />
+            </select>
+            <select multiple model={several}>
+              <Options of={["x", "y", "y", "z"]} />
+            </select>
+          </form>
+        );
+      });
+      const marks = (html: string): string => html
+        .split("<option")
+        .slice(1)
+        .map((o) => o.includes(" selected>") ? "1" : "0")
+        .join("");
+      const all = await parts(
+        await pageResponse((out) => Form({ one: "b", several: ["y", "z"] }, out), out("/"), SHELL),
+      );
+      expect(all.length).toBe(3);
+      // The first part has the option that is there, not chosen; each late part its own, as its select's model says: of one value the first, of several all.
+      expect([marks(all[0]), marks(all[1]), marks(all[2])]).toEqual(["0", "010", "0111"]);
+      // What waits in a late part again stands in the same select.
+      const Deep = component(({ useData }) => {
+        const data = useData("deep", async () => "k", { late: true });
+        return () => <option value={data.value ?? ""}>{data.value ?? "…"}</option>;
+      });
+      const Outer = component(({ useData }) => {
+        const data = useData("outer-options", async () => "a", { late: true });
+        return () => data.match({
+          pending: () => <option value="">…</option>,
+          ready: (v) => [<option value={v}>{v}</option>, <Deep />],
+        });
+      });
+      const One = component<{ now: string }>(({ props, signal }) => {
+        const now = signal(props.now);
+        return () => (
+          <select model={now}>
+            <Outer />
+          </select>
+        );
+      });
+      const deep = await parts(
+        await pageResponse((out) => One({ now: "k" }, out), out("/"), SHELL),
+      );
+      expect(deep.map(marks)).toEqual(["0", "00", "1"]);
+    },
+  );
+
+  it("an error scope in a select, or around one, leaves each select its own model", async () => {
+    const Options = component<{ of: string[] }>(({ props, useData }) => {
+      const data = useData(() => props.of.join(), async () => props.of);
+      return () => (data.value ?? []).map((o) => <option value={o}>{o}</option>);
+    });
+    const Throws = component(
+      () => (): Child => {
+        throw new Error("no more");
+      },
+    );
+    // (What it shows when something in it fails: an option, as it stands in a select.)
+    const Scope = component<{ children?: Child }>(({ props, errorScope }) => {
+      errorScope({ fallback: () => <option value="b">failed</option> });
+      return () => props.children;
+    });
+    const Page = component(({ signal }) => {
+      const one = signal("b");
+      const two = signal("x");
+      const both = signal(["b", "x"]);
+      return () => (
+        <main>
+          <Scope>
+            <select model={one}>
+              <Options of={["a", "b"]} />
+              <Throws />
+            </select>
+          </Scope>
+          <select model={two}>
+            <option value="x">x</option>
+            <option value="b">b</option>
+          </select>
+          <select multiple model={both}>
+            <Options of={["a", "b"]} />
+            <Scope>
+              <Throws />
+            </Scope>
+            <option value="x">last</option>
+            <option value="b">more</option>
+          </select>
+          <select model={two}>
+            <Options of={["a", "b"]} />
+            <Scope>
+              <option value="x">within</option>
+            </Scope>
+          </select>
+        </main>
+      );
+    });
+    const html = await pageText((out) => Page({}, out), out("/"));
+    expect(html).toContain(
+      "<select><option value=\"x\" selected>x</option><option value=\"b\">b</option></select>",
+    );
+    expect(html).toContain(
+      "<option value=\"x\" selected>last</option><option value=\"b\" selected>more</option></select>",
+    );
+    expect(html).toContain("<option value=\"x\" selected>within</option>");
+    // (Of the one with several its waited-for `b` and what the scope shows are the other two.)
+    expect(html.split(" selected").length).toBe(7);
+  });
+
+  it(
+    "what an error scope shows in place of a select has its own select chosen by its own model",
+    async () => {
+      const Waits = component<{ fails: boolean }>(({ props, useData }) => {
+        const data = useData(() => `waits ${props.fails}`, async () => "b");
+        return (): Child => {
+          if (props.fails && data.value === "b") {
+            throw new Error("no more");
+          }
+          return <option value="b">b</option>;
+        };
+      });
+      const Throws = component(
+        () => (): Child => {
+          throw new Error("no more");
+        },
+      );
+      // `later`: what fails does so once its data has come; else at once, after a place that waits.
+      const Page = component<{ later: boolean }>(({ props, signal, errorScope }) => {
+        const one = signal("b");
+        const two = signal("x");
+        errorScope({
+          fallback: () => (
+            <select model={two}>
+              <option value="x">x</option>
+              <option value="b">b</option>
+            </select>
+          ),
+        });
+        return () => (
+          <select model={one}>
+            <Waits fails={props.later} />
+            {!props.later && <Throws />}
+          </select>
+        );
+      });
+      for (const later of [true, false]) {
+        expect(await pageText((out) => Page({ later }, out), out("/"))).toContain(
+          "<select><option value=\"x\" selected>x</option><option value=\"b\">b</option></select>",
+        );
+      }
+    },
+  );
+
+  it(
+    "a place after a select that is closed isn't in it: nothing there is chosen by its model",
+    async () => {
+      const Other = component<{ late: boolean }>(({ props, useData }) => {
+        const data = useData("other", async () => ["a", "x"], { late: props.late });
+        return () => (
+          <select>
+            {(data.value ?? []).map((o) => (
+              <option value={o}>{o}</option>
+            ))}
+          </select>
+        );
+      });
+      const Two = component<{ late: boolean }>(({ props, signal }) => {
+        const now = signal("x");
+        return () => (
+          <main>
+            <select model={now}>
+              <option value="x">x</option>
+              <option value="b">b</option>
+            </select>
+            <Other late={props.late} />
+          </main>
+        );
+      });
+      for (const late of [true, false]) {
+        const all = await pageResponse((out) => Two({ late }, out), out("/"), SHELL);
+        const html = (await parts(all)).join("");
+        expect(html.split(" selected").length).toBe(2);
+        expect(html).toContain("<option value=\"x\" selected>x</option><option value=\"b\">");
+      }
+    },
+  );
+
+  it(
+    "options that the page waits for are chosen too, before, in and after their place",
+    async () => {
+      const Options = component<{ of: string[] }>(({ props, useData }) => {
+        const data = useData(() => props.of.join(), async () => props.of);
+        return () => (data.value ?? []).map((o) => <option value={o}>{o}</option>);
+      });
+      const Form = component<{ one: string; several: string[] }>(({ props, signal }) => {
+        const one = signal(props.one);
+        const several = signal(props.several);
+        return () => (
+          <form>
+            <select model={one}>
+              <option value="">none</option>
+              <Options of={["a", "b"]} />
+              <option value="c">c</option>
+            </select>
+            <select multiple model={several}>
+              <option value="w">w</option>
+              <Options of={["x", "y"]} />
+              <option value="z">z</option>
+            </select>
+          </form>
+        );
+      });
+      const marks = (html: string): string => html
+        .split("<option")
+        .slice(1)
+        .map((o) => o.includes(" selected>") ? "1" : "0")
+        .join("");
+      const seen = async (one: string, several: string[]): Promise<string> => marks(
+        await pageText((out) => Form({ one, several }, out), out("/")),
+      );
+      expect(await seen("b", ["w", "y", "z"])).toBe("00101011");
+      expect(await seen("c", ["x"])).toBe("00010100");
+      expect(await seen("", ["w"])).toBe("10001000");
+      // A second place in the select: its beginning, with `multiple` on it, went away with the first.
+      const Twice = component<{ now: string[] }>(({ props, signal }) => {
+        const now = signal(props.now);
+        return () => (
+          <select multiple model={now}>
+            <Options of={["a", "b"]} />
+            <option value="c">c</option>
+            <Options of={["d", "e"]} />
+            <option value="f">f</option>
+          </select>
+        );
+      });
+      const twice = await pageText((out) => Twice({ now: ["b", "c", "e", "f"] }, out), out("/"));
+      expect(marks(twice)).toBe("011011");
+    },
+  );
+});

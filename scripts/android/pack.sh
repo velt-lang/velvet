@@ -5,8 +5,8 @@
 # KEYSTORE names another (its password in the file KEYSTORE_PASSWORD_FILE).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# = 4 ] || { echo "usage: pack.sh <SDK> <AndroidManifest.xml> <folder of libraries> <file.apk>" >&2; exit 2; }
-sdk=$1 manifest=$2 libraries=$3 apk=$4
+[ $# -ge 4 ] && [ $# -le 6 ] || { echo "usage: pack.sh <SDK> <AndroidManifest.xml> <folder of libraries> <file.apk> [<the app's assets> [<icon.png>]]" >&2; exit 2; }
+sdk=$1 manifest=$2 libraries=$3 apk=$4 assets=${5:-} icon=${6:-}
 platform=$sdk/platforms/android-36/android.jar
 tools=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
 strip=$(ls "$sdk"/ndk/*/toolchains/llvm/prebuilt/*/bin/llvm-strip 2>/dev/null | tail -1)
@@ -16,8 +16,15 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes" "$work/apk"
 javac -nowarn --release 17 -cp "$platform" -d "$work/classes" "$here"/../../packages/platform/native/android/java/velvet/host/*.java
 "$tools/d8" --release --min-api 29 --lib "$platform" --output "$work/apk" $(find "$work/classes" -name '*.class')
-# 2. The manifest in Android's binary form. (An icon and the app's name in more languages would be compiled and linked here too.)
-"$tools/aapt2" link --manifest "$manifest" -I "$platform" -o "$work/plain.apk"
+# 2. The manifest in Android's binary form, and the icon it names as @mipmap/icon, one picture for every screen. (The app's name in more
+# languages would be compiled and linked here too.)
+flat=()
+if [ -n "$icon" ]; then
+  mkdir -p "$work/res/mipmap-xxxhdpi" "$work/flat" && cp "$icon" "$work/res/mipmap-xxxhdpi/icon.png"
+  "$tools/aapt2" compile "$work/res/mipmap-xxxhdpi/icon.png" -o "$work/flat"
+  flat=("$work/flat"/*.flat)
+fi
+"$tools/aapt2" link --manifest "$manifest" -I "$platform" -o "$work/plain.apk" ${flat[@]+"${flat[@]}"}
 # 3. The libraries and the classes beside it. Stored as they are: the system maps them out of the .apk without unpacking.
 for from in "$libraries"/*/; do
   name=$(basename "$from")
@@ -28,6 +35,12 @@ for from in "$libraries"/*/; do
   done
 done
 (cd "$work/apk" && zip -q -X -0 -r "$work/plain.apk" lib && zip -q -X "$work/plain.apk" classes.dex)
+# The app's own files, as they are too: `assets()` of velvet/files reads each where it lies in the .apk (packages/files/src/stored.velt),
+# and one that is packed smaller it refuses.
+if [ -n "$assets" ] && [ -d "$assets" ]; then
+  mkdir "$work/own" && "$here/assets.sh" "$assets" "$work/own/assets"
+  (cd "$work/own" && zip -q -X -0 -r "$work/plain.apk" assets)
+fi
 # 4. Each library at a multiple of 16 KB in the file, as pages of that size want it.
 "$tools/zipalign" -P 16 -f 4 "$work/plain.apk" "$work/aligned.apk"
 "$tools/zipalign" -c -P 16 4 "$work/aligned.apk"
@@ -41,4 +54,6 @@ else
 fi
 "$tools/apksigner" sign --min-sdk-version 29 --ks "$key" --ks-pass "$word" --out "$apk" "$work/aligned.apk"
 "$tools/apksigner" verify --min-sdk-version 29 "$apk"
+# (Looked at once more: a signer that lays the libraries at another place, for smaller pages, would undo step 4 without a word.)
+"$tools/zipalign" -c -P 16 4 "$apk" || { echo "pack.sh: signed, and no longer laid out for pages of 16 KB: take newer build-tools than $tools" >&2; exit 1; }
 ls -l "$apk"

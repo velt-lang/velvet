@@ -34,7 +34,8 @@ const LATE = 250;
 /** The clipboard's answer comes within this (ms), or there is none; and so long is a `paste` waited for after its key. */
 const [ANSWER, PASTE] = [2000, 100];
 const MOST = 64 << 20;
-const [DARKER, STILLER] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce"];
+/** (Coarse: what one points with first here is a finger, as on a tablet; with a mouse at it some browsers say it is fine.) */
+const [DARKER, STILLER, COARSE] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce", "pointer: coarse"];
 
 const mac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -49,7 +50,7 @@ function cannot(what) {
 /** The program's half. `start`: what the page's gave. */
 export default function platformHost(host, page, start) {
   const { Deferred } = host;
-  let { size: [width, height, scale], seen, dark, still } = start;
+  let { size: [width, height, scale], seen, dark, still, touched } = start;
   const queue = [];
   let [rt, window, windows] = [null, 0, 0];
   let [shown, resizing] = [false, false];
@@ -152,6 +153,7 @@ export default function platformHost(host, page, start) {
     },
     dark: (on) => say({ kind: DARK, a: (dark = on) }),
     still: (on) => say({ kind: LESS_MOTION, a: (still = on) }),
+    touched: (on) => void (touched = on),
   };
 
   const open = (title) => {
@@ -179,6 +181,7 @@ export default function platformHost(host, page, start) {
     now: () => performance.now() / 1000,
     less_motion: () => still,
     dark: () => dark,
+    types_on_screen: () => touched,
     main_modifier: () => (mac() ? 8 : 2),
     window_open: (title) => (window === 0 ? open(title) : 0),
     window_close: close,
@@ -229,7 +232,7 @@ platformHost.page = (page, program) => {
   observer.observe(canvas);
   const density = () => wants(`resolution: ${devicePixelRatio}dppx`).addEventListener("change", () => (sized(), density()), { once: true });
   density();
-  for (const [what, name] of [[DARKER, "dark"], [STILLER, "still"]]) {
+  for (const [what, name] of [[DARKER, "dark"], [STILLER, "still"], [COARSE, "touched"]]) {
     wants(what).addEventListener("change", (e) => program.tell(name, e.matches ? 1 : 0));
   }
   document.addEventListener("visibilitychange", () => program.tell("seen", !document.hidden));
@@ -307,5 +310,5 @@ platformHost.page = (page, program) => {
     paste: askClipboard,
     follow: (url) => location.assign(url),
   };
-  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER) };
+  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), touched: wish(COARSE) };
 };

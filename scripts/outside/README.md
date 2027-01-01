@@ -24,7 +24,8 @@ No path into the checkout is available to the app.
   both cases, and the pixels covered are each shape's area, the ring's hole left out (`outline.velt`). A server writes the path into
   a picture of the page (`outline-server.velt`). A window's renderer shows it with no pixel between ink and paper at one and at two
   pixels a point, holds one picture for two marks that are the same, draws none for another colour and holds none when the window
-  is gone (`outline-window.velt`). In the browser's page the ring is a real element of SVG, filled in the colour of the text
+  is gone (`outline-window.velt`). Four thousand marks are one call to draw with a picture for each
+  outline, and come back after other pictures took all of the card's room and after the card was lost, a large one too (`outline-many.velt`). In the browser's page the ring is a real element of SVG, filled in the colour of the text
   around it, and larger after the press. All of it by Velvet's public names.
 * Check each file in `app/wrong` separately. Its one `// refused:` line is
   a regular expression for the error message. Every error must match it

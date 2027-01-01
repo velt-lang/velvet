@@ -27,7 +27,7 @@ one() {
   fi
   # (What doesn't build proves nothing.)
   if ! grep -qE '^(ok|FAILED) ' <<<"$said" && grep -E '\.velt:[0-9]+:[0-9]+: error:' <<<"$said" | head -1 | cut -c1-250 | sed "s#^#UNBUILT ${row%% |*}: #" | grep .; then return 1; fi
-  failed=$(grep -E '^FAILED|deadline|error:' <<<"$said" | head -1 | cut -c1-150)
+  failed=$(grep -E '^FAILED|deadline|left the page|error:' <<<"$said" | head -1 | cut -c1-150)
   echo "noticed ${row:0:110} -> ${failed:-$(tail -1 <<<"$said")}"
   rm -rf "$copy"
 }

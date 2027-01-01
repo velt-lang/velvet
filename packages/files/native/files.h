@@ -56,6 +56,11 @@ int64_t vfiles_got(const vfiles_job *job);
 // Frees it. `into`, unless NULL, has room for what `vfiles_got` says and gets that.
 void vfiles_end(vfiles_job *job, uint8_t *into);
 
+// Android alone (native/android/packed.c): the file that is the app's package, in which its own files lie; "": nobody said. The system's
+// side of the app says it by `vfiles_packed_in`, once, before the app begins.
+const char *vfiles_packed(void);
+void vfiles_packed_in(const char *path);
+
 // A file, or a part of one, that is open: for the C of another package, which can't call this one's by name (on Windows each package's is
 // a library of its own). It is handed over by value, by Velt. Whoever has it closes it, once; `read` and `size` are as above, and are
 // called by one at a time, on any thread. The functions live as long as the program. velvet/sound has the same struct, `vsnd_source`.

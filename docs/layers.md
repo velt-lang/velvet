@@ -9,7 +9,7 @@ never in a circle.
 | 2a | **Ground:** no window, no GPU: works something out, reads files, keeps threads busy | `math` `threads` `layout` `a11y` `files` `packs` `app` | 1, 2a |
 | 2b | **Platforms:** where an app of ours runs: what macOS, Windows, Linux or a page of a browser gives it, in Velt's words; iOS and Android come here | `platform` `wasm` | 1 to 2b |
 | 3a | **Engine:** with code of a system: the card, letters, images and sound | `gpu` `text` `media` `sound` | 1, 2a, 3a |
-| 3b | **Engine, what a frame shows:** in two dimensions | `scene` | 1, 2a, 3a, 3b |
+| 3b | **Engine, what a frame shows:** in two dimensions | `scene` `pictures` | 1, 2a, 3a, 3b |
 | 4a | **3D, the ground:** no window, no GPU | `scene3d/fine` `scene3d/physics` `scene3d/ways` `scene3d/levels` | 1, 2a, 4a |
 | 4b | **3D, pictures:** a world and what one puts into it; knows no page and no window | `scene3d` `scene3d/materials` `scene3d/particles` `scene3d/plants` `scene3d/ragdoll` `scene3d/characters` `scene3d/sequences` `scene3d/level-view` | 1, 2a, 3a to 4b |
 | 4c | **Games** | `scene3d/game` `scene3d/game/thumbs` `scene3d/crowd` `scene3d/figure` `scene3d/water` | 1 to 4c |

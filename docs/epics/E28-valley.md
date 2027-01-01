@@ -28,6 +28,7 @@ code: no model, image or sound from elsewhere.
 | Water | the stream is a sheet that falls with its banks and is lost in the pool, the pool a mirror with rings where one wades, where something falls in and where the stream does | `velvet/scene3d`, `velvet/scene3d/water` |
 | The raft and stones | at the far shore lies a raft that floats, carries whoever steps onto it and glides on when they come with a run; near the water F throws a stone | `velvet/scene3d/physics`, `velvet/scene3d/water` |
 | Walking | a body that climbs steps and slides along walls, a head that sways, keys, mouse and pad, and a pilot | `velvet/scene3d/physics`, `velvet/scene3d/game` |
+| Dawn | C plays the flight. C again gives the view back. The walker waits while the eye crosses the valley. Tab returns to the walk and opens settings. C has no effect there. | `velvet/scene3d/sequences` |
 | Light | one low sun with soft shadows, a sky, mist in the hollow | `velvet/scene3d` |
 
 ## Four looks
@@ -47,6 +48,7 @@ No code asks for a system or a card.
 | Darker corners | no | no | yes | yes |
 | Edges of shadows | all as sharp | all as sharp | softer the farther from what throws them | as `fine` |
 | Shadows end at | 90 m | 130 m | 170 m | 240 m |
+| Their maps | 2 of 1024 | 4 of 1024 | 4 of 2048 | 4 of 2048 |
 | Trees have all twigs to, and are cards from | 14 m, 45 m | 19 m, 57 m | 25 m, 70 m | 40 m, 110 m |
 | Ferns end at | 35 to 60 m | 55 to 85 m | 75 to 110 m | 105 to 150 m |
 | The pool's mirror | 0.35 of the picture | 0.5 | 0.75 | 1 |

@@ -33,7 +33,7 @@ assets() {
 # licences <file>: the licences of what every package holds. Refused when their list was made for another graphics library than
 # the one that goes along: then scripts/package/licences.py writes it anew.
 licences() {
-  local texts=$root/scripts/package/licences graphics=$source/packages/gpu/LICENCE-wgpu-native.txt has made
+  local graphics=$source/packages/gpu/LICENCE-wgpu-native.txt has made
   has=$(sed -n 's/^version=\([^ ]*\).*/\1/p' "$source/scripts/wgpu-native/source.sh")
   made=$(sed -n '1s/^wgpu-native \([^,]*\),.*/\1/p' "$graphics")
   [ "$has" = "$made" ] || { echo "package: the licences are those of wgpu-native $made, and $has goes along: run scripts/package/licences.py" >&2; exit 1; }
@@ -41,12 +41,8 @@ licences() {
     echo "$title is made with Velvet, https://github.com/velt-lang/velvet: MIT or Apache 2.0. These are its licence and those of"
     echo "what is inside it."
     part Velvet; cat "$source/LICENSE-MIT"; echo; cat "$source/LICENSE-APACHE"
-    part Velt; cat "$texts/velt.txt"
-    part wgpu-native
-    echo "Not as its makers released it: built for Velvet from their source of $has with one later change of their own,"
-    echo "https://github.com/gfx-rs/wgpu-native/pull/619, by which a program can ask for small blocks of memory."
-    echo
-    cat "$graphics"
+    part Velt; cat "$root/packages/app/src/tools/notices/velt.txt"
+    part wgpu-native; cat "$graphics"
     if grep -q '"velvet/sound"' "$source/apps/$app/package.velt"; then
       part "dr_libs, https://github.com/mackron/dr_libs"; cat "$source/packages/sound/native/common/dr_libs/LICENSE"
     fi
