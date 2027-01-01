@@ -21,7 +21,7 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   if [ -d "$app" ]; then
     [ -d "$app/$name" ] || continue
     program=("$app/$name"/lib*.a "${with[@]}"); so=$(basename "${program[0]}" .a).so
-    program+=("${TEXT:?the folder that text.sh made}/$target"/lib{harfbuzz,freetype}.a)
+    program+=("${TEXT:?the folder that text.sh made}/$target"/libtext.a -lz)
   else program=("$app"); so=lib$(basename "$app" .c).so; fi
   mkdir -p "$out/$name"
   more=(-Wl,--as-needed)

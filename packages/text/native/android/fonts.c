@@ -153,7 +153,9 @@ static void enter(list *to, const char *file, int32_t index, int32_t weight, int
 // The system's fonts by name: some hundred files, looked into once, when somebody asks for a family by its name.
 static const list *system_fonts(void) {
   static list all;
-  if (all.count) return &all;
+  static bool tried;
+  if (tried) return &all;
+  tried = true;
   ASystemFontIterator *i = ASystemFontIterator_open();
   for (AFont *a; (a = ASystemFontIterator_next(i)); AFont_close(a))
     enter(&all, AFont_getFontFilePath(a), (int32_t)AFont_getCollectionIndex(a), AFont_getWeight(a), AFont_isItalic(a));
