@@ -215,3 +215,22 @@ test("a form that is a button alone takes nothing", async () => {
   await leaving.send();
   assert.deepEqual([sent.body, leaving.error, leaving.pending], ["{}", null, false]);
 });
+
+test("a form begins with what the server found wrong when a browser had sent it by itself, and takes that once", () => {
+  const fault = { issues: [{ field: "year", says: "it should be a number" }], error: "Not now.", refill: ["title", "year", "lent", "tags"], fields: [["title", ["Emma"]], ["year", ["18x5"]], ["tags", ["old", "dear"]], ["secret", ["never"]]] };
+  globalThis.__ui = { carried: { "velvet/rpc form books/add": JSON.stringify(fault), "velvet/rpc form other": "{" } };
+  const first = { title: "", year: 2027, lent: true, tags: [], secret: "" };
+  const adding = useForm(add, context, { first });
+  assert.deepEqual(adding.values, { title: "Emma", year: 2027, lent: false, tags: ["old", "dear"], secret: "" });
+  assert.deepEqual([adding.tried, adding.shown("year"), adding.text("year"), adding.text("title"), adding.error.message], [true, "it should be a number", "18x5", null, "Not now."]);
+  assert.deepEqual(Object.keys(globalThis.__ui.carried), ["velvet/rpc form other"]);
+  // One that is made anew begins as new; what can't be read is nothing.
+  const again = useForm(add, context, { first });
+  assert.deepEqual([again.values.title, again.tried, again.error], ["", false, null]);
+  assert.equal(useForm(serverForm("other"), context, { first }).tried, false);
+  // A number that is one is the value, and no text beside it.
+  globalThis.__ui = { carried: { "velvet/rpc form books/add": JSON.stringify({ ...fault, issues: [], fields: [["year", [" 1815 "]]] }) } };
+  const right = useForm(add, context, { first });
+  assert.deepEqual([right.values.year, right.text("year"), right.values.title], [1815, null, ""]);
+  delete globalThis.__ui;
+});
