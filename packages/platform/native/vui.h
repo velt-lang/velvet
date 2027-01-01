@@ -119,7 +119,13 @@ enum {
   VUI_BACK = 37,
   // text: the address that opened the app, or that came while it ran. Each comes, in order, the first ones once there is a window.
   // It is from outside, from anybody: nothing of it is checked, and it goes into no log. At most VUI_LINK_MOST bytes.
-  VUI_LINK = 38
+  VUI_LINK = 38,
+  // The system's input puts the caret, as a keyboard on the screen does when its own cursor is moved: c, d: the selection's two ends
+  // in the program's text, UTF-16 units, counted as a VUI_COMMIT's. d is where the caret is drawn and typing goes on, which is all
+  // a program may count on; c is the other end, c == d: nothing is selected. Only while text input is on and the program told its
+  // text: both are in what it told, and cut no letter of two units. What was composed counted as typed before it. Never of a secret
+  // field. The program sets its caret and tells its text again, as after a VUI_COMMIT.
+  VUI_SELECT = 39
 };
 // NONE: the user chose nothing. CANNOT: the system has no such dialog, or it failed: the program may ask in a way of its own.
 enum { VUI_CHOSEN_PATHS = 1, VUI_CHOSEN_NONE = 2, VUI_CHOSEN_CANNOT = 3 };

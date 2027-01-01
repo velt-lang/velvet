@@ -72,7 +72,7 @@ vui_next vui_host_key(int32_t window, int32_t key, int32_t action, int32_t mods,
 //   MARK: `text` is being composed, `from` to `to` of it selected, and `clause_from` to `clause_to` of it converted.
 //   INSERT: `text` is typed. An empty one is told too: it takes away what it replaces, also where nothing is selected.
 //   UNMARK: what is composed counts as typed.
-//   SELECT: the caret goes to `to`, and `from` to `to` is selected.
+//   SELECT: the caret goes to `to`, and `from` to `to` is selected: the program hears a VUI_SELECT. Not in a secret field.
 // With MARK and INSERT the text from `replace_from` to `replace_to` gives way, -1: what is composed or else selected.
 enum { VUI_TEXT_MARK = 0, VUI_TEXT_INSERT = 1, VUI_TEXT_UNMARK = 2, VUI_TEXT_SELECT = 3 };
 typedef struct {
