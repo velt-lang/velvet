@@ -9,9 +9,16 @@ import { after, test } from "node:test";
 
 const server = spawn(process.env.LISTEN, [], { stdio: ["ignore", "pipe", "inherit"] });
 after(() => server.kill());
+/** So long a test waits for something that should come at once. */
+const PATIENCE = 10000;
 const port = await new Promise((done, failed) => {
   createInterface({ input: server.stdout }).once("line", done);
   server.once("exit", () => failed(new Error("the server ended before it said its port")));
+  server.once("error", failed);
+  setTimeout(() => failed(new Error("the server didn't say its port")), PATIENCE).unref();
+}).catch((e) => {
+  server.kill();
+  throw e;
 });
 const at = `http://127.0.0.1:${port}`;
 
@@ -19,7 +26,7 @@ const at = `http://127.0.0.1:${port}`;
 async function call(name, body = "{}", more = {}) {
   const headers = { "content-type": "application/json", "x-velvet-rpc": "", ...more };
   for (const [key, value] of Object.entries(headers)) if (value === null) delete headers[key];
-  const answer = await fetch(`${at}/rpc/${name}`, { method: "POST", headers, body });
+  const answer = await fetch(`${at}/rpc/${name}`, { method: "POST", headers, body, signal: AbortSignal.timeout(PATIENCE) });
   return { status: answer.status, text: await answer.text(), headers: answer.headers };
 }
 const forget = async () => assert.equal((await fetch(`${at}/forget`, { method: "POST" })).status, 204);
@@ -81,61 +88,82 @@ test("what is no function of the app's isn't there, whatever is asked", async ()
   assert.equal((await fetch(`${at}/elsewhere`)).status, 404);
 });
 
-test("many at once are each answered, and each change counts once", async () => {
+test("many at once are each answered, and of two who add the same one does", async () => {
   await forget();
-  const all = await Promise.all(Array.from({ length: 40 }, (_, i) => call("calls/add", `{"v":{"title":"Book ${i % 20}"}}`)));
-  assert.deepEqual([all.filter((a) => a.status === 200).length, all.filter((a) => a.status === 409).length], [20, 20]);
-  assert.equal(JSON.parse(await books()).v.length, 21);
+  const titles = Array.from({ length: 20 }, (_, i) => `Book ${i}`);
+  const all = await Promise.all([...titles, ...titles].map((title) => call("calls/add", `{"v":{"title":"${title}"}}`)));
+  // For each title one was first and the other was told so: never two of one and none of another.
+  for (const [i, title] of titles.entries()) {
+    assert.deepEqual([title, ...[all[i].status, all[i + 20].status].sort()], [title, 200, 409]);
+  }
+  assert.deepEqual(JSON.parse(await books()).v.sort(), ["Kindred", ...titles].sort());
 });
+
+/** The lines that a test has open, so that none is left when it ends, however it ends. */
+const lines = new Set();
 
 /**
  * A call over a socket of its own, whose body comes in two halves: the second when `go` says so, or never when that gives false, and the line is cut instead.
- * `half` is through once the head and the first half are out. The answer's status and text, or null for a line that was cut.
+ * `half` is through once the head and the first half are out. The answer's status and text, or null for a line that was cut. A line that can't be made fails both.
  */
 function slowly(name, body, go) {
   const line = connect(Number(port), "127.0.0.1");
+  lines.add(line);
   const cut = Math.floor(body.length / 2);
   let heard = "";
   line.setEncoding("utf8").on("data", (piece) => (heard += piece));
-  const half = new Promise((out) => {
+  const broke = new Promise((_, failed) => line.once("error", failed));
+  const half = Promise.race([broke, new Promise((out) => {
     line.once("connect", () => {
       const head = `POST /rpc/${name} HTTP/1.1\r\nhost: 127.0.0.1:${port}\r\ncontent-type: application/json\r\nx-velvet-rpc: \r\ncontent-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n`;
       line.write(head + body.slice(0, cut), out);
     });
-  });
-  const answer = new Promise((done, failed) => {
-    line.once("error", failed);
+  })]);
+  const answer = Promise.race([broke, new Promise((done) => {
     line.once("close", () => {
+      lines.delete(line);
       const [head, ...rest] = heard.split("\r\n\r\n");
       done(heard === "" ? null : { status: Number(head.split(" ")[1]), text: rest.join("\r\n\r\n") });
     });
-  });
-  half.then(go).then((rest) => (rest ? line.write(body.slice(cut)) : line.destroy()));
+  })]);
+  half.then(go).then((rest) => (rest ? line.write(body.slice(cut)) : line.destroy()), () => line.destroy());
   return { half, answer };
 }
+
+/** `what`, or an error when it takes longer than a test waits. */
+const within = (what, says) => Promise.race([what, new Promise((_, failed) => setTimeout(() => failed(new Error(says)), PATIENCE).unref())]);
 
 test("forty whose bodies come slowly are each answered once, and nobody quick waits for them", async () => {
   await forget();
   let open = () => {};
   const gate = new Promise((done) => (open = () => done(true)));
-  const slow = Array.from({ length: 40 }, (_, i) => slowly("calls/add", `{"v":{"title":"Slow ${i}"}}`, () => gate));
-  await Promise.all(slow.map((one) => one.half));
-  // All forty have said half of what they send, and hold their lines. Somebody else is served meanwhile, and sees nothing of them.
-  assert.equal(await books(), '{"v":["Kindred"]}');
-  assert.equal((await call("calls/add", '{"v":{"title":"Quick"}}')).status, 200);
-  open();
-  const answers = await Promise.all(slow.map((one) => one.answer));
-  assert.deepEqual(answers.map((a) => a?.status), Array(40).fill(200));
-  assert.ok(answers.every((a) => a.text.includes('"k":["books"]')));
-  const all = JSON.parse(await books()).v;
-  assert.equal(all.length, 42);
-  assert.equal(new Set(all).size, 42);
+  try {
+    const slow = Array.from({ length: 40 }, (_, i) => slowly("calls/add", `{"v":{"title":"Slow ${i}"}}`, () => gate));
+    await within(Promise.all(slow.map((one) => one.half)), "the forty didn't get half of what they send out");
+    // All forty have said half of what they send, and hold their lines. Somebody else is served meanwhile, and sees nothing of them. (Each call gives up by itself
+    // when no answer comes: the gate is still shut then, and the test is red, not waiting.)
+    assert.equal(await books(), '{"v":["Kindred"]}');
+    assert.equal((await call("calls/add", '{"v":{"title":"Quick"}}')).status, 200);
+    open();
+    const answers = await within(Promise.all(slow.map((one) => one.answer)), "the forty weren't all answered");
+    assert.deepEqual(answers.map((a) => a?.status), Array(40).fill(200));
+    assert.ok(answers.every((a) => a.text.includes('"k":["books"]')));
+    const all = JSON.parse(await books()).v;
+    assert.deepEqual(all.sort(), ["Kindred", "Quick", ...Array.from({ length: 40 }, (_, i) => `Slow ${i}`)].sort());
+  } finally {
+    open();
+    for (const line of lines) line.destroy();
+  }
 });
 
 test("one who goes in the middle of what they send has changed nothing, and holds nobody up", async () => {
   await forget();
-  const gone = Array.from({ length: 10 }, (_, i) => slowly("calls/add", `{"v":{"title":"Gone ${i}"}}`, () => false));
-  assert.deepEqual(await Promise.all(gone.map((one) => one.answer)), Array(10).fill(null));
-  assert.equal((await call("calls/add", '{"v":{"title":"Emma"}}')).status, 200);
-  assert.equal(await books(), '{"v":["Kindred","Emma"]}');
+  try {
+    const gone = Array.from({ length: 10 }, (_, i) => slowly("calls/add", `{"v":{"title":"Gone ${i}"}}`, () => false));
+    assert.deepEqual(await within(Promise.all(gone.map((one) => one.answer)), "the lines that were cut didn't close"), Array(10).fill(null));
+    assert.equal((await call("calls/add", '{"v":{"title":"Emma"}}')).status, 200);
+    assert.equal(await books(), '{"v":["Kindred","Emma"]}');
+  } finally {
+    for (const line of lines) line.destroy();
+  }
 });
