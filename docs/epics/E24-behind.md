@@ -125,8 +125,9 @@ owns the system's task handles. No platform choice reaches the app.
 
 ## What goes into the package
 
-In `app.config.velt` the app names the work once. These proposed fields
-extend E15's app settings plan. Field Notes declares both names in its
+In `app.config.velt` the app names the work once. E15's app settings
+fields are still under discussion, so the spellings in both examples
+may change. Field Notes declares both names in its
 app record.
 
 ```ts
