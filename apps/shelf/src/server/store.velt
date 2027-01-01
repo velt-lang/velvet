@@ -22,11 +22,19 @@ export type Kept = {
 
 type Row = { id: number; name: string; password: string };
 
+/** Somebody signed in: who, and since when, in milliseconds. */
+type Signed = { person: number; begun: number };
+
+/** How long a session lasts on the server, in milliseconds: as long as its cookie, two weeks. A kept copy of the cookie ends with it. */
+export const SESSION_LASTS = 1209600000;
+/** So many sessions one person has at a time, one for each browser: with one more, their oldest ends. */
+export const SESSIONS_FOR_ONE = 10;
+
 class Rows {
   people: Row[] = [];
   books: Kept[] = [];
   /** Who is signed in, by the id that their cookie holds. */
-  sessions: Map<string, number> = new Map<string, number>();
+  sessions: Map<string, Signed> = new Map<string, Signed>();
   next: number = 1;
 }
 
@@ -48,6 +56,27 @@ function numbered(rows: Rows, id: number): i64 {
     }
   }
   return -1;
+}
+
+/**
+ * The sessions that go when `person` begins one more at `now`: all that are too old, whoever's, and the oldest of this person's own past what one may have.
+ * (Their ids first, then they go: nothing is taken out of what is being gone through.)
+ */
+function outdated(rows: Rows, person: number, now: number): string[] {
+  const old: string[] = [];
+  const own: string[] = [];
+  for (const id of rows.sessions.keys()) {
+    const it = rows.sessions.get(id);
+    if (it === undefined || it.begun + SESSION_LASTS <= now) {
+      old.push(id);
+    } else if (it.person === person) {
+      own.push(id);
+    }
+  }
+  for (let i: i64 = 0; i <= (own.length as i64) - SESSIONS_FOR_ONE; i++) {
+    old.push(own[i]);
+  }
+  return old;
 }
 
 /** Where the book of this number stands; -1: there is none. */
@@ -114,21 +143,35 @@ export class Store {
     });
     return id === 0 ? null : { id, name };
   }
-  /** A new session for somebody, whatever they had: its id is chance, and what the cookie holds. */
-  begin(person: number): string {
+  /**
+   * A new session for somebody, whatever they had: its id is chance, and what the cookie holds. Those that are too old go now, and this person's oldest when
+   * they have as many as one may: so the list doesn't grow with every signing in. `now`: the time, in milliseconds; a test says its own.
+   */
+  begin(person: number, now: number = Date.now()): string {
     const id = hexEncode(randomBytes(16));
     this.#rows.with((rows) => {
-      rows.sessions.set(id, person);
+      for (const old of outdated(rows, person, now)) {
+        rows.sessions.delete(old);
+      }
+      rows.sessions.set(id, { person, begun: now });
     });
     return id;
   }
-  /** Whose session it is; null: it has ended, or never was. */
-  who(session: string): Person | null {
+  /** Whose session it is; null: it has ended, is too old, or never was. */
+  who(session: string, now: number = Date.now()): Person | null {
     const [id, name] = this.#rows.with((rows): [number, string] => {
-      const at = numbered(rows, rows.sessions.get(session) ?? 0);
+      const it = rows.sessions.get(session);
+      if (it === undefined || now >= it.begun + SESSION_LASTS) {
+        return [0, ""];
+      }
+      const at = numbered(rows, it.person);
       return at < 0 ? [0, ""] : [rows.people[at].id, rows.people[at].name];
     });
     return id === 0 ? null : { id, name };
+  }
+  /** How many sessions are kept, for a test. */
+  get sessions(): number {
+    return this.#rows.with((rows): number => rows.sessions.size);
   }
   /** Signed out: the cookie that somebody may have kept is nobody's from now on. */
   end(session: string): void {

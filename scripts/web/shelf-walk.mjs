@@ -56,7 +56,8 @@ async function walk(tab, at) {
   await press("#enter");
   check("the right one leads to the shelf (303 followed)", (await url()) === `${at}/` && (await shown("#who")) === "ann");
   const { cookies } = await tab.send("Network.getCookies", { urls: [at] });
-  check("  the cookie is HttpOnly, Secure, SameSite=Lax", cookies.length === 1 && cookies[0].httpOnly && cookies[0].secure && cookies[0].sameSite === "Lax");
+  // (Two: the session, and what this browser is known by at its next signing in.)
+  check("  the cookies are HttpOnly, Secure, SameSite=Lax", cookies.map((cookie) => cookie.name).sort().join() === "__Host-known,__Host-session" && cookies.every((cookie) => cookie.httpOnly && cookie.secure && cookie.sameSite === "Lax"));
 
   const hostile = "\"><script>document.title=\"got in\"</script><img src=x onerror=\"document.title=1\">";
   await fill("#title", hostile);
