@@ -22,8 +22,9 @@ velt test                              # tests/window.test.velt opens a window t
   other threads; 240 are kept. What draws reads nothing of a module but functions, so the window never waits for it.
 - `src/busy.velt`: heavy work beside it. One half adds up three million numbers on another thread, again and again; the other gives
   500 cards a new number for each picture, on the app's own thread, of which only the cards that show render.
-- `src/played.velt`, `src/measure.velt`, `src/result.velt`: the run that plays itself, about half a minute: the same fingers at the
-  same moments (the wall thrown, caught, thrown back, then with 2000 small things and with each half of the switch), each part
+- `src/played.velt`, `src/measure.velt`, `src/result.velt`: the run that plays itself, about forty seconds: the same fingers at the
+  same moments (the wall thrown, caught, thrown back, then with 2000 small things and with each half of the switch, then the sheet
+  and a card), each part
   measured from its beginning to its end, written as one line and shown on a sheet of glass.
 - `src/motes.velt`, `src/controls.velt`: the small things that rise over the wall, 0, 200 or 2000 of them, each by a spring of its own:
   none costs a render or a layout, and none takes a press.
