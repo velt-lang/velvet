@@ -341,7 +341,7 @@ export class Moves {
         return to;
       }
       if (answer === "missing") {
-        return new Spot(table.find(to.place.href, true), from);
+        return new Spot(table.find(to.found.address, true), from);
       }
       last = to;
       to = new Spot(table.reach(answer.href), from);
@@ -412,11 +412,12 @@ export class Moves {
     if (from !== null) {
       this.half.leaves();
     }
-    const { href } = to.place;
+    // (Not the place's own: what the route doesn't know of the query may be for somebody else, who reads it later.)
+    const { address } = to.found;
     if (way === "push") {
-      this.history.push(href);
-    } else if (this.history.address !== href && href !== "") {
-      this.history.replace(href);
+      this.history.push(address);
+    } else if (this.history.address !== address) {
+      this.history.replace(address);
     }
     this.isOpen = true;
     this.#steps.shown();

@@ -354,6 +354,25 @@ for (const [what, sends] of [
   same([before, after], [["", "/shop/shut", "guard"], ["home", "/shop/", "guard"]]);
 });
 
+test("an address stays as it came while one is there, with what its route doesn't know of the query", async (root) => {
+  const end = await at("/shop/books/7?utm_source=x&q=a", root);
+  same([r.place.href, here()], ["/books/7?q=a", "/shop/books/7?utm_source=x&q=a"]);
+  r.push(home.to());
+  await settled();
+  same(here(), "/shop/");
+  // Back to it as well; and with it goes nothing anywhere else.
+  await gone(() => history.back());
+  same([r.place.href, here()], ["/books/7?q=a", "/shop/books/7?utm_source=x&q=a"]);
+  r.replace(book.to({ id: "8" }));
+  await settled();
+  same(here(), "/shop/books/8");
+  end();
+  // Other slashes are put right, and the query is kept by that.
+  const other = await at("/shop/books//7/?utm_source=x", root);
+  same([r.place.href, here()], ["/books/7", "/shop/books/7?utm_source=x"]);
+  other();
+});
+
 test("an id that can't be decoded, on a page that nobody has", async (root) => {
   let mine!: Router;
   const Gets = component(({ inject }) => { mine = inject(router); return () => null; });
