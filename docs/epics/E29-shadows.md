@@ -20,6 +20,10 @@ graphics.set({ shadows: "low", softShadows: false }); // as every other setting:
 
 `softShadows`, `true` or `false`: edges as wide as their light is large (`Light.size`), or all as sharp.
 
+![The four steps in the valley, at its level fine](../images/shadows-valley.jpg)
+
+![The four steps in Lamplight](../images/shadows-lamplight.jpg)
+
 The numbers are a first guess. They stay when the pictures of each step have been looked at and the steps are measured; else they change, and the names don't.
 
 - **Graphics only take away.** The scene says how far its shadows reach and how large its light is; a light without shadows gets none. The values are factors, never metres.
@@ -50,7 +54,7 @@ The numbers are a first guess. They stay when the pictures of each step have bee
 
 | # | Piece | How it is tested |
 |---|---|---|
-| 1 | `shadows` in the engine | each step against a picture made by hand with a light and maps of that kind; `high` is the picture without a `Graphics`; `off` is the picture without shadows, for a sun and a spot; there and back leaves the same picture and no memory |
+| 1 | `shadows` in the engine | how many maps each step draws; where its shadows end, and that they fade there; `high` is the picture without a `Graphics`; `off` is the picture without shadows, for a sun and a spot; there and back leaves the same picture and no memory |
 | 2 | `softShadows` | `false` is the picture of a light without a size; a renderer that begins without never asks for the long shader; the picture stays until it is there |
 | 3 | The valley and Lamplight use them | their pages and levels; a picture of each level, looked at |
 | 4 | Measured | passes, draws and triangles of the maps (counted); then ms on a real card, one program in turns: old, new, old. Linux here draws on the processor and says nothing of a card |
