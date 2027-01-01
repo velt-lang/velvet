@@ -1,5 +1,5 @@
 // web/html: which values and names of a style are whole. For both halves: a server writes a style as one text, where what isn't whole would go on into the
-// next property; a page sets each property by itself, and has to leave out the same ones. So nothing stands here that TypeScript doesn't have.
+// next property; a page sets each property by itself, and has to leave out the same ones. Velt and the page's bundler read this one file.
 
 /** Whether `name` is the name of a property and nothing else: letters, digits, `-` and `_`. */
 export function isProperty(name: string): boolean {
