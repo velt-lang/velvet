@@ -70,5 +70,7 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
   every read is refused with its line.
 - **The finished `classes.dex` is in Git**, so that `velt pack android` needs no Java compiler and no `d8`. Whoever changes the Java runs
   `scripts/android/classes.sh <SDK>` and commits `classes.dex` and `classes.sums` with it; `velvet/platform`'s tests say when that was forgotten.
+- **What a package brings** (`packageAssets()`) is read the same way, from `package-assets/<name>/` at the root of the .apk, where `velt pack android`
+  puts it; `pack.sh` doesn't. No device has seen it yet.
 - **Java and not Kotlin**: the host is some 850 lines over the system's own classes, and Kotlin would bring a compiler and a library for nothing
   that is used here.

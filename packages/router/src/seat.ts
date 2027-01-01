@@ -34,7 +34,7 @@ export class Item {
   /** The last level: the page, or what says that nobody has it. */
   readonly isPage: boolean;
   /** `(error, retry) => …`, shown in its place when it fails: the page's own, else that of the nearest layout around it, else the table's, else `undefined`. */
-  readonly failed: any;
+  readonly failed: ((error: Error, retry: () => void) => Child) | undefined;
   /** Of a layout: where it shows the next level; null while it shows none. */
   seat: Seat | null = null;
 
@@ -47,7 +47,8 @@ export class Item {
     this.isPage = depth === spot.levels.length - 1;
     // (What a layout says is for what is in it, not for itself.)
     this.failed =
-      nearest(spot.levels, this.isPage ? depth : depth - 1, "failed") ?? moves.all.options.failed;
+      nearest(spot.levels, this.isPage ? depth : depth - 1, (said) => said.failed) ??
+      moves.all.options.failed;
   }
 
   /** The app is at `to`: this level stays there, or ends in this same turn. */
