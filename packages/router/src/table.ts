@@ -43,7 +43,7 @@ export class Table {
     take(entries, [], rows, missing);
     this.#rows = [
       ...rows.sort((a, b) => a.route.form.order < b.route.form.order ? -1 : 1),
-      ...missing.sort((a, b) => b.route.form.parts.length - a.route.form.parts.length),
+      ...missing.sort((a, b) => b.route.form.count - a.route.form.count),
     ];
   }
 
