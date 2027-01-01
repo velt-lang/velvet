@@ -16,6 +16,7 @@ export type { Begun } from "./begins";
 export { refreshLoads } from "./refresh";
 export { ownPath } from "./own-path";
 export { Portal } from "./portal";
+export { focusWrong } from "./wrong";
 export { Ref, ref } from "./ref";
 export { replace } from "./replace";
 export { Computed, Signal } from "./signal";

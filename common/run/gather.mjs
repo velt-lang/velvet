@@ -16,6 +16,13 @@ const copy = (from, file) => put(file, readFileSync(from, "utf8").replace(/from 
 
 // What the program itself needs beside the framework, and the apps it can't have yet, with the reason: program.json.
 const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {};
+// What one main file alone needs or can't have stands beside it, under its name: bench/server.json.
+const own = `${common}${main.replace(/\.velt$/, ".json")}`;
+if (existsSync(own)) {
+  const mine = JSON.parse(readFileSync(own, "utf8"));
+  more.velt = { ...more.velt, ...mine.velt };
+  more.without = { ...more.without, ...mine.without };
+}
 const apps = readdirSync(`${common}apps`).filter((f) => /\.tsx?$/.test(f) && !(basename(f, ".tsx") in (more.without ?? {})));
 for (const f of apps) copy(`${common}apps/${f}`, `${to}/src/${f}`);
 for (const f of readdirSync(`${common}${dirname(main)}`)) if (/\.(velt|tsx)$/.test(f)) copy(`${common}${dirname(main)}/${f}`, `${to}/${f}`);
