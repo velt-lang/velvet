@@ -1,5 +1,5 @@
 // JSX of a render function as blocks: each JSX place is one template, made once, and an array of
-// the values of its holes, in source order. A small stand-in for a compiler, on TypeScript's
+// the values of its holes, in source order (jsx.ts has the form). A small stand-in for a compiler, on TypeScript's
 // parser; esbuild calls it for .tsx. The library's side is block.ts.
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
@@ -42,7 +42,7 @@ export function transform(path, text) {
     const holes = [], kinds = [];
     const spec = ts.isJsxFragment(n) ? ["", {}, [], children(n, holes, kinds)] : host(n, holes, kinds);
     const name = `_t${templates.length}`;
-    templates.push(`const ${name} = _tpl(${JSON.stringify(spec)}, ${JSON.stringify(kinds)});`);
+    templates.push(`const ${name} = _tpl(${JSON.stringify(spec)}, ${JSON.stringify(kinds)}${kinds.includes(MODEL) ? ", _m" : ""});`);
     const key = keyOf(n);
     return holes.length === 0 && !key ? `${name}.still` : `_b(${name}, [${holes.join(", ")}]${key ? `, ${key}` : ""})`;
   }
@@ -120,7 +120,8 @@ export function transform(path, text) {
   }
 
   const body = source(file);
-  return `import { block as _b, template as _tpl } from "ui/block"; import { child as _c } from "ui/part"; import { spread as _s } from "ui/props";\n${templates.join("\n")}\n${body}`;
+  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m"];
+  return `import { ${names.join(", ")} } from "ui/jsx";\n${templates.join("\n")}\n${body}`;
 }
 
 /** JSX's rule for white space: lines are trimmed and joined with one space. */

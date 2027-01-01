@@ -11,6 +11,17 @@ for (const line of readFileSync(new URL("../budgets.txt", import.meta.url), "utf
   if (got === undefined) continue;
   delete seen[what];
   const [ours, hand] = got;
+  // A gain: to be more, not less. Where the same by hand gains little either, the machine was busy or has too few cores, and it says nothing of ours.
+  const least = /^at least x ([\d.]+)$/.exec(most);
+  if (least) {
+    const limit = least[1] * hand, said = `${show(ours)}, at least ${show(limit)}; by hand ${show(hand)}, ${unit}`;
+    if (hand < 2.5) console.log(`LEFT OUT ${what}: not measured, the machine is busy or has too few cores (${said})`);
+    else {
+      if (ours < limit) red++;
+      console.log(`${ours < limit ? "RED " : "ok  "} ${what.padEnd(33)} ${said}`);
+    }
+    continue;
+  }
   const worth = (text) => {
     const m = /^x ([\d.]+)(?: \+ ([\d.]+))?$/.exec(text), n = m ? m[1] * hand + Number(m[2] ?? 0) : Number(text);
     if (Number.isNaN(n)) throw new Error(`budgets.txt: what is "${text}"?`);

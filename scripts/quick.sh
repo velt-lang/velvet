@@ -31,6 +31,9 @@ tools() {
 signals() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/signals.mjs "$folder"; }
 # The router's tests, on the page's half of it.
 routes() { tools && node packages/router/browser/tests.mjs; }
+# The page's code against the types that apps are checked with, and its own tests, where it has them.
+page_types() { local folder t; read -r _ folder <<< "$(target web)"; tools && for t in "$folder/types" "$folder/tests"; do [ ! -d "$t" ] || "$COMMON_NODE/node_modules/.bin/tsc" -p "$t" || return 1; done; }
+page_tests() { local folder; read -r _ folder <<< "$(target web)"; tools && { [ ! -d "$folder/tests" ] || node "$folder/tests/run.mjs"; }; }
 script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
 # A program of the common apps: $1 its folder under target/common, $2 its main file in common/, $3 its target.
 program() {
@@ -52,7 +55,9 @@ for p in "$@"; do
   fi
   case $p in
     web)
+      step "web: the page's types" page_types
       step "web: its signals" signals
+      step "web: the page's own tests" page_tests
       step "web: the apps' script" script &&
         step "web: the server's program" program server server/main.velt server &&
         step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
@@ -68,6 +73,7 @@ for p in "$@"; do
       step "router: the page's half" routes ;;
     core)
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
+      step "core: a component in itself" velt run packages/core/tests/self.velt
       step "core: the types' promises" types ;;
   esac
 done

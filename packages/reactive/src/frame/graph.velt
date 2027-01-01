@@ -1,5 +1,5 @@
-// Who follows what, and what waits to run, for the ONE thread that a window, a page or a terminal is drawn on. It
-// is a variable of the module, touched only by signals that are followed: a server's never are, so its
+// velvet/reactive/frame: owners, effects and the clock, over the graph's tables (../graph.velt), for the ONE thread that a window, a page or
+// a terminal is drawn on. The tables are a variable of the module, touched only by signals that are followed: a server's never are, so its
 // requests don't meet here. (Velt refuses a followed or unfollowed signal under a server's lock all the same.)
 // Nothing here or in cells.velt may import objects.velt: one `new Proxy` in a program changes how all its
 // objects are read.
@@ -7,70 +7,228 @@
 // WHEN: after the running code has ended, once, parents first. The target's clock says when that is.
 // - What an effect changes itself doesn't run it again.
 // - What still finds something new after 100 rounds is an error, thrown by the flush.
+// - Parents first goes by depth: how many owners and effects of the frame are around. A target that keeps its components apart from the
+//   effect that renders, as a page does, makes that effect in an owner of its own inside the component's: it runs after the component's
+//   effects then, and before those of the components in it. (An effect ends all that it made before it runs again. A window's components are
+//   made in their render and stay: so that is a `View`, ../view.velt, which reads the frame's signals too.)
+
+import { track } from "../edges";
+import { dispose, enter, leave, onCleanup as cleanup, unheld, untrack as untracked } from "../ends";
+import {
+  ask,
+  changed as tellReaders,
+  flush as flushAll,
+  onSchedule,
+  report,
+  waits,
+} from "../flush";
+import {
+  alive,
+  COMPUTED,
+  DIRTY,
+  g,
+  generationOf,
+  KEY,
+  loose,
+  mayChange,
+  node,
+  NONE,
+  owned,
+  ownerOf,
+  reading,
+  SCOPE,
+  setTag,
+  TURN,
+  usable,
+} from "../graph";
+import { execute, followedHere, update } from "../runs";
+import { Run } from "../tables";
 
 /** What signals, effects and cleanups made now belong to: they end with it. */
 export abstract class Owner {
   abstract get active(): bool;
-  /** Runs `run` as if it were called there. For what goes on after an `await`. */
+  /** Runs `run` as if it were called there. For what goes on after an `await`. Once it has ended, what `run` makes ends when `run` does. */
   abstract within(run: () => void): void;
   /** Ends all that was made in it. What is further in first: the cleanups of its effects, then its own (a component's
-   * onUnmounted), in each the last asked for first; then the same for this one. A cleanup that throws stops none of the others. */
+   * onUnmounted), in each the last asked for first; then the same for this one. A cleanup that throws stops none of the others: its
+   * error is the flush's. */
   abstract end(): void;
+}
+
+class Scope extends Owner {
+  readonly #id: i32;
+  readonly #generation: i32;
+
+  constructor(id: i32) {
+    super();
+    this.#id = id;
+    this.#generation = generationOf(id);
+  }
+
+  override get active(): bool {
+    return alive(this.#id, this.#generation);
+  }
+
+  override within(run: () => void): void {
+    if (usable(this.#id, this.#generation)) {
+      inside(this.#id, run);
+      return;
+    }
+    const short = loose(SCOPE, null);
+    try {
+      inside(short, run);
+    } finally {
+      finish(short);
+    }
+  }
+
+  override end(): void {
+    if (this.active) {
+      finish(this.#id);
+    }
+  }
+}
+
+/** Runs `run` with what it makes owned by `id`. Who reads stays who it was. */
+function inside(id: i32, run: () => void): void {
+  const parent = g.parent;
+  enter(id);
+  try {
+    run();
+  } finally {
+    leave(id, parent);
+  }
+}
+
+function finish(id: i32): void {
+  const around = ownerOf(id);
+  const broken = dispose(id);
+  if (broken !== null) {
+    report(around, broken);
+  }
+}
+
+/** How many of the frame's are around what is made now; what is a window's own in between counts too. */
+function depthHere(): i32 {
+  let between: i32 = 0;
+  for (let n = g.parent; n !== NONE; n = g.owner[n]) {
+    between += 1;
+    if (g.tag[n] !== NONE) {
+      return g.tag[n] + between;
+    }
+  }
+  return between;
 }
 
 /** An owner of its own, that ends with the one here. */
 export function owner(): Owner {
-  throw new Error("stub: lane reactive");
+  const depth = depthHere();
+  const id = node(SCOPE, null);
+  setTag(id, depth);
+  return new Scope(id);
 }
 
 /** An owner that belongs to nothing: it lasts until its `end()`. */
 export function root(): Owner {
-  throw new Error("stub: lane reactive");
+  const id = loose(SCOPE, null);
+  setTag(id, 0);
+  return new Scope(id);
 }
 
-/** Runs `run` when what is made now ends, or before the effect it is called in runs again. */
+/** Runs `run` when what is made now ends, or before the effect it is called in runs again. Where nothing would ever end it, never. */
 export function onCleanup(run: () => void): void {
-  throw new Error("stub: lane reactive");
+  if (owned()) {
+    cleanup(run);
+  }
+}
+
+/** `run` for the graph, where nothing is changed in place. */
+function alone(run: () => void): Run {
+  return () => {
+    run();
+    return false;
+  };
 }
 
 /** Runs `run` now, and again when something it read has changed, until its owner ends. */
 export function effect(run: () => void): void {
-  throw new Error("stub: lane reactive");
+  const depth = depthHere();
+  const id = node(TURN, g.inPlace?.effect(run) ?? alone(run));
+  setTag(id, depth);
+  execute(id);
 }
 
 /** What `read` reads isn't followed. */
 export function untrack<T>(read: () => T): T {
-  throw new Error("stub: lane reactive");
+  // (Where nothing ever followed anything there is nothing to stop, and a server's requests don't meet at the graph for it.)
+  return followedHere() ? untracked<T>(read) : read();
 }
 
 /** `later` is given `flush` when the first thing starts to wait, and calls it once. */
 export function clock(later: (flush: () => void) => void): void {
-  throw new Error("stub: lane reactive");
+  onSchedule(() => later(flush));
+  if (waits()) {
+    ask();
+  }
 }
 
 /** Runs what waits, now. Its first error that nobody took is thrown when all have run. */
 export function flush(): void {
-  throw new Error("stub: lane reactive");
+  const _ = flushAll();
 }
 
-// For cells.velt.
+// For cells.velt. What it holds is a place's number in the graph with that number's generation: numbers are given out again.
 
-/** What runs now follows the place with this number from here on; the number, given at the first time. */
-export function follow(id: i32): i32 {
-  throw new Error("stub: lane reactive");
+/** Followed, but nothing has read it yet. */
+export const UNREAD: i64 = -1;
+
+function placeOf(id: i32): i64 {
+  return ((generationOf(id) as i64) << 32) | (id as i64);
+}
+
+function idOf(place: i64): i32 {
+  return (place & 0xffffffff) as i32;
+}
+
+function there(place: i64): bool {
+  return place !== UNREAD && alive(idOf(place), (place >> 32) as i32);
+}
+
+/** What runs now follows the place from here on; the place, which is another one when nothing had read it for a while. */
+export function follow(place: i64): i64 {
+  if (!reading()) {
+    return place;
+  }
+  const now = there(place) ? place : placeOf(loose(KEY, null));
+  const _ = track(idOf(now));
+  return now;
 }
 
 /** What follows the place runs after the code that runs now. */
-export function changed(id: i32): void {
-  throw new Error("stub: lane reactive");
+export function changed(place: i64): void {
+  if (there(place)) {
+    tellReaders(idOf(place));
+  }
 }
 
-/** A value made from others: `run` works it out and says whether it differs from before. */
-export function work(run: () => bool): i32 {
-  throw new Error("stub: lane reactive");
+/** A value made from others: `run` works it out and says whether it differs from before. It lasts until `dropped`. */
+export function work(run: () => bool): i64 {
+  const id = loose(COMPUTED, g.inPlace?.value(run) ?? run);
+  g.state[id] = DIRTY;
+  return placeOf(id);
 }
 
 /** Works it out if something has changed; what runs now follows it. */
-export function upToDate(id: i32): void {
-  throw new Error("stub: lane reactive");
+export function upToDate(place: i64): void {
+  const id = idOf(place);
+  if (mayChange()) {
+    g.inPlace?.lookFor(id);
+  }
+  update(id, false);
+  const _ = track(id);
+}
+
+/** Nothing holds the value any more: it goes when nothing follows it either. */
+export function dropped(place: i64): void {
+  unheld(idOf(place), (place >> 32) as i32);
 }
