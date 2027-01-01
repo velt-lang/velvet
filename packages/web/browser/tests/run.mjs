@@ -36,10 +36,18 @@ function refusals() {
   const both = said('const a = <div html={h}>more</div>;'), kid = said('const a = <div html={h}><i /></div>;'), alone = said('const a = [<div html={h} />, <div html={h}></div>];');
   return ["html beside children is refused when the script is built", both.includes("this <div> has children as well") && kid.includes("this <div> has children as well") && alone === "taken" ? null : `${both} / ${kid} / ${alone}`];
 }
+/** The tags that can't have `html` are one list, written twice: the page's and the server's. */
+function lists() {
+  const page = readFileSync(new URL("../trusted.ts", import.meta.url), "utf8").match(/const REFUSES = \/\^\((.*?)\)\$\//)[1].split("|").sort();
+  const velt = readFileSync(here("packages/web-ssr/src/raw.velt"), "utf8"), from = velt.indexOf("function refuses");
+  const server = [...velt.slice(from, velt.indexOf("default:", from)).matchAll(/case "([a-z]+)":/g)].map((m) => m[1]).sort();
+  return ["the tags that can't have html are the same on a page and on a server", page.length > 5 && `${page}` === `${server}` ? null : `the page has ${page}, the server ${server}`];
+}
 let red = 0, all = [];
 try {
   all.push(await plain());
   all.push(refusals());
+  all.push(lists());
   const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true) };
   const server = createServer(({ url }, response) => {
     const code = scripts[url];

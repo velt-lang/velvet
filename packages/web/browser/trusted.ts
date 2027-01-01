@@ -29,8 +29,8 @@ export class TrustedHtml {
 /** Vouches for `text` as HTML. A script in it doesn't run when a page sets it; in what a server wrote a browser runs it, unless the page's policy says no. */
 export const trustedHtml = (text: string): TrustedHtml => new TrustedHtml(text);
 
-/** The tags that can't have it: what is in them is no HTML for a browser, or they have no end. (raw.velt of the server has the same.) */
-const REFUSES = /^(script|style|textarea|title|template|noscript|iframe|area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/;
+/** The tags that can't have it: what is in them is no HTML for a browser, or they have no end; a select's is its `model`'s. (raw.velt of the server has the same list: run.mjs compares them.) */
+const REFUSES = /^(script|style|textarea|title|template|noscript|iframe|select|area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/;
 
 function write(el: HTMLElement, text: string): void {
   try {

@@ -166,6 +166,30 @@ test("a tag out of a spread that can't have html refuses it", async (root) => {
   end();
 });
 
+test("a tag with children takes no html out of its spread: the children stand, as on a server", async (root) => {
+  const more = new Signal<Record<string, unknown>>({ html: trustedHtml("<b>raw</b>"), title: "t" });
+  const end = await shown(component(() => () => <article {...more.value}><i>kid</i></article>), root);
+  same(html(root), '<article title="t"><i>kid</i></article>');
+  more.value = { html: trustedHtml("<b>other</b>") };
+  await settled();
+  same(html(root), "<article><i>kid</i></article>");
+  end();
+});
+
+test("a select has none, on the tag or out of a spread: what is in it is its model's", async (root) => {
+  const chosen = new Signal("a"), options = trustedHtml("<option>a</option><option>b</option>");
+  for (const app of [
+    // @ts-expect-error no `html` on a select
+    () => <p><select model={chosen} html={options} /></p>,
+    () => <p><select model={chosen} {...({ html: options } as object)} /></p>,
+    () => <p><select {...({ html: options, model: chosen } as object)} /></p>,
+  ]) {
+    const end = await shown(saying(app), root);
+    same(html(root), "<i>html: a &lt;select&gt; can't have it: what is in one is no HTML for a browser, or it has no end</i>");
+    end();
+  }
+});
+
 test("a line feed at the start of a pre stays, as a server's page shows it", async (root) => {
   const end = await shown(component(() => () => <pre html={trustedHtml("\n a\n")} />), root);
   same(root.querySelector("pre")!.textContent, "\n a\n");

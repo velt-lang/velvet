@@ -102,8 +102,11 @@ export function transform(path, text) {
         holes.push(value(a));
       }
     }
-    if (spreads) holes[first] = `{ ${all.join(", ")} }`;
-    return [parts(n).tagName.getText(file), fixed, live, ts.isJsxSelfClosingElement(n) ? [] : children(n, holes, kinds)];
+    // (Set once the children are known; they are written after it, so the order of the holes stays.)
+    const kids = ts.isJsxSelfClosingElement(n) ? [] : children(n, holes, kinds);
+    // A tag with children takes no `html` out of its spread: it is one or the other, and the children stand in the source.
+    if (spreads) holes[first] = `{ ${[...all, ...(kids.length > 0 ? ['"html": false'] : [])].join(", ")} }`;
+    return [parts(n).tagName.getText(file), fixed, live, kids];
   }
 
   /** Children of a template: texts, holes by number, elements. */

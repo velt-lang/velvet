@@ -71,9 +71,10 @@ the components in it does); the script may grow by 1 KB with gzip, and by nothin
   the page's policy says no: the page's nonce and policy aren't touched, and no nonce is added. An `onerror="…"` runs in both.
 - **Trusted Types.** On a page with `require-trusted-types-for 'script'` a browser takes no text as HTML. The page says so in plain words and names
   what is missing (a default policy of the page's own); it makes no policy itself.
-- **Where.** On ordinary tags of HTML. Not on `script`, `style`, `textarea`, `title`, `template`, `noscript`, `iframe`, nor on a tag without an end
+- **Where.** On ordinary tags of HTML. Not on `script`, `style`, `textarea`, `title`, `template`, `noscript`, `iframe`, `select`, nor on a tag without an end
   (`img`, `br`, …): the types have no `html` there, and a tag that gets one all the same is refused when it is written. Not beside children (refused when
-  a page's script is built, and when a server writes it), and not beside a `model`.
+  a page's script is built, and when a server writes it; one out of a spread beside children is left out on both halves, and the children stand), and
+  not beside a `model` (a select, the one tag that could hold both, has none; the two lists of tags are compared by the page's tests).
 - **A spread.** Out of a spread it is the same rule: what `trustedHtml` made is HTML; another object, as a request's JSON may bring
   one, is left out and the page stands (a server tells its log once, a development build of the page says why); and a text is an attribute like any other, escaped, which means nothing to a browser.
 - **A `<pre>`.** A line feed at the start of the text stays on both halves (the server doubles it, as a browser drops the first).
