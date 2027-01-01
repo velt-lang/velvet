@@ -369,8 +369,13 @@ shows. The two do the same at every key: the menu's rows of `tests/keys-table.ve
   word, a space is one of them, and the item the keys are on stays while the word still fits it; the same letter again and again goes from
   one item that begins with it to the next. Without `seconds` every letter begins anew.
 - **Where the focus belongs:** on the item that is `active`; on the list while it is open and none is; on the button again after it closed
-  as `"chosen"` or `"escape"`. The part moves no focus.
-- `close("outside")` is for the target to call at a press beside the menu.
+  as `"chosen"` or `"escape"`; on the list too when the item the keys were on has gone. The part moves no focus.
+- `close("outside")` is for the target to call at a press beside the menu. The button counts as inside: where the target closes on the
+  press going down and the button toggles on its release, a press on the button that is not left out closes the menu and opens it again.
+- After `"outside"` and `"tab"` the focus stays where that press or Tab put it; it does not go back to the button.
+- **A target whose menu is written in parts** (a root, a button and items as children, with lines and names between them) makes a
+  `MenuState` itself, from a `MenuGiven`, and leaves the component: its items name themselves to `ids` as they are made, and what stands
+  between two items never comes into `ids`.
 - **Not there yet:** menus in menus, and items that stay when they are chosen (a tick, one of several).
 
 ### How others do it
