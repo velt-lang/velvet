@@ -30,6 +30,17 @@ load with `addLive`; a server tells it of none.
 asked. Nothing is kept: one that comes after the answer asks anew. A `refresh()` of one replaces the question for all who wait, and who waits no more leaves it; with the last of them it is
 aborted. So a component that goes and comes back at once asks twice, and the first question is aborted.
 
+**Whose JSX a file is.** What a component is made with says for whom it is, and the JSX source (`jsx.importSource` of the package, or `/** @jsxImportSource … */` at the top of a
+file) says which components may be tags in it:
+
+| Source | Tags | Components that may be tags |
+|---|---|---|
+| `velvet/core` | none | the core's |
+| `velvet/web` | HTML's | the core's, `velvet/web`'s: for a page and a server |
+| `velvet/web/page` | HTML's | these, and a page's own, `velvet/web/page`'s |
+| `velvet/web/ssr` | HTML's | the core's, `velvet/web`'s, and a server's own |
+| `velvet/native` | a window's | the core's and a window's |
+
 **Common apps:** all of them, through the targets. Yours by name: `slots`, `props`, `model`, `inject`, `store`, `children`, `faults`, `late`.
 
 **Budget:** what `velvet/native` uses of it costs nothing against today's window, in sum with L2 and the window's own lane. `server small` and `server deep` in `common/budgets.txt`. A component costs what it takes out of its context, nothing more: a new name in the

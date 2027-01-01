@@ -1,4 +1,4 @@
-// A page's tags, for tsc: made from web-html/src/lib.velt by html/for_tsc.py; how the script itself is written is the writer's.
+// A page's tags, for tsc, of the JSX sources velvet/web and velvet/web/page: made from web-html/src/lib.velt by html/for_tsc.py; how the script itself is written is the writer's.
 import type { Bound, Child, Key, Part, Ref } from "./index";
 
 export interface UiEvent { readonly currentTarget: { value: string; checked: boolean }; readonly key: string; preventDefault(): void; stopPropagation(): void }
