@@ -8,9 +8,17 @@ function runs(el: Element, address: string): boolean {
   return seen.startsWith("javascript:") || seen.startsWith("vbscript:") || (seen.startsWith("data:") && el.localName !== "img");
 }
 
-/** What a server would write, and nothing for anything else: a text, a number, true. */
+/** What an attribute is for a value, as a server writes it: a text, a number, true. Null: it isn't there. */
+const textOf = (el: HTMLElement, name: string, value: unknown): string | null =>
+  value === true ? "" : typeof value === "number" || (typeof value === "string" && !(LINKS.has(name) && runs(el, value))) ? String(value) : null;
+
 export function setAttr(el: HTMLElement, name: string, value: unknown): void {
-  if (value === true) el.setAttribute(name, "");
-  else if ((typeof value === "string" && !(LINKS.has(name) && runs(el, value))) || typeof value === "number") el.setAttribute(name, String(value));
-  else el.removeAttribute(name);
+  const text = textOf(el, name, value);
+  if (text === null) el.removeAttribute(name);
+  else el.setAttribute(name, text);
+}
+
+/** Whether the server wrote what `setAttr` sets. (`open` may be another one since: somebody has opened it.) */
+export function isAttr(el: HTMLElement, name: string, value: unknown): boolean {
+  return name === "open" || el.getAttribute(name) === textOf(el, name, value);
 }

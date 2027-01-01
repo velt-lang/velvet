@@ -22,21 +22,12 @@ export class ChildPart extends Part {
     const c = (this.c = v.c as any);
     this.key = v.key;
     const Class: PropsClass = (c.props ??= propsClass());
-    const given = bound(c, v.props);
+    const given = bound(v.props);
     fieldsOf(Class, given);
     const props = (this.props = new Class(given));
-    const setup = c.setup as ((cx: Context) => () => unknown) | undefined;
-    // One without a setup has no life of its own, but its turn is after its parent's.
     const own = (this.own = new Owner(owner));
-    if (setup === undefined) {
-      this.effect = new Effect(guarded(own, () => {
-        const v = c(props);
-        build(() => owned(own, () => this.show(v)));
-      }), own.depth, true, (e) => this.made(e));
-      return;
-    }
     const cx = new Context(props, own);
-    const render = build(() => owned(own, () => setup(cx)));
+    const render = build(() => owned(own, () => (c.setup ? c.setup(cx) : () => c(props)) as () => unknown));
     unread(() => { for (const f of cx.created) f(); });
     const more = cx.loads?.halves(at);
     let first = true;
@@ -75,7 +66,7 @@ export class ChildPart extends Part {
 
   patch(v: unknown): boolean {
     if (!(v instanceof Child) || v.c !== this.c || v.key !== this.key) return false;
-    const { props } = this, old = props.$now, now = bound(this.c, v.props, old);
+    const { props } = this, old = props.$now, now = bound(v.props, old);
     let same = true;
     // A new function in an `on…` prop is there for who calls it, and no reason to render.
     for (const name in now) if (now[name] !== old[name] && !(ON.test(name) && typeof now[name] === "function" && typeof old[name] === "function")) same = false;
