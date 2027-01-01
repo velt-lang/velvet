@@ -211,6 +211,9 @@ void vgpu_bindings_free(vgpu_bindings *b);
 // premultiplied); an error where this window can't. A ghost takes both. (On X11 a window that has an
 // alpha shows it without `clear` too.)
 vgpu_surface *vgpu_surface_new(void *handle);
+// The format to give `vgpu_surface_configure`, and to make pipelines with that draw into a window: BGRA8 on the desktops and on
+// iOS, RGBA8 on Android, which has no other of the two. Also before `vgpu_open`.
+int32_t vgpu_window_format(void);
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                                int32_t latency, int32_t clear);
 // The frame's texture, never by `vgpu_texture_free` but by `vgpu_surface_present`; NULL: skip this frame (configure again).
@@ -267,6 +270,8 @@ int32_t vgpu_test_opaque(void *layer); // whether it hides what is behind it (-1
 int32_t vgpu_test_remove(void); // the system takes the device away; 0: that can't be asked of it here
 // Test support: called before opening (or `vgpu_reopen`), the next device gives no more than WebGPU promises on every card.
 void vgpu_test_least(int32_t on);
+// Test support: `vgpu_window_format` gives this one from now on, as on another system; 0: the system's own again.
+void vgpu_test_window_format(int32_t format);
 // Test support: a ghost's handle, or with one that number of it; and what was drawn into its surface last (NULL: nothing).
 void *vgpu_test_ghost(void *handle, int32_t shown);
 vgpu_read *vgpu_test_ghost_read(vgpu_surface *s);
