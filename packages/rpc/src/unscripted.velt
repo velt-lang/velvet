@@ -1,13 +1,15 @@
 // rpc (internal): the answer to a form that a browser sent by itself, before the page's script was there or without it: on to another page when it went well, else the
 // page of the form once more, with what was wrong in it.
 
+import { randomBytes } from "velt/crypto";
+import { hexEncode } from "velt/encoding";
 import { ownPath } from "velvet/core";
 import { InputError } from "./errors";
 import type { ServerFnError } from "./errors";
 import { fieldsOf } from "./fields";
 import type { Handled } from "./handle";
 import type { FormFault } from "./here";
-import type { Page } from "./options";
+import type { Page, ServerAppOptions } from "./options";
 import type { Ended } from "./run";
 
 /** What a browser says it sends when a `<form method="post">` is sent. (Files, `multipart/form-data`, are no part of a form's type yet.) */
@@ -47,22 +49,46 @@ function plain(status: number, says: string, headers: Headers): Response {
 }
 
 /**
+ * Something failed here that wasn't meant for the caller: it goes the way of such an error of the function, into the log under a number, and the caller is told the
+ * number and no more.
+ */
+function failed(options: ServerAppOptions, handled: Handled, e: unknown): Response {
+  const id = hexEncode(randomBytes(4));
+  const error = e instanceof Error ? e : new Error(`${e}`);
+  const { name } = handled.route;
+  if (options.onError !== undefined) {
+    options.onError(error, name, id);
+  } else {
+    console.error(`${id}: the form "${name}" failed: ${error}`);
+  }
+  return plain(500, `Something went wrong here. It is noted as ${id}.`, bare(new Headers()));
+}
+
+/**
  * It went well: 303, so that the browser asks for the next page and sending isn't repeated when somebody loads that anew. To `next`, else to the page of the form, else to
- * "/". A `next` that leads out of the app is the function's error, however it is written: its text may come from what was sent.
+ * "/". A `next` that leads out of the app is the function's error, however it is written: its text may come from what was sent. So is a `next` that throws: the
+ * function has run by then, and nothing that it set for the browser goes out with an error.
  */
 export function onwards(
+  options: ServerAppOptions,
   handled: Handled,
   ended: Ended,
   set: Headers,
   back: string | null,
 ): Response {
-  const said = ended.leads();
+  let said: string | null = null;
+  try {
+    said = ended.leads();
+  } catch (e) {
+    return failed(options, handled, e);
+  }
   const to = said === null ? back ?? "/" : ownPath(said);
   if (to === null) {
-    console.error(
-      `the form "${handled.route.name}" says a \`next\` that is no path of this app; nobody is sent there`,
+    return failed(
+      options,
+      handled,
+      new Error("its `next` is no path of this app; nobody is sent there"),
     );
-    return plain(500, "Something went wrong here.", bare(new Headers()));
   }
   const headers = bare(set);
   headers.set("location", to);
@@ -91,9 +117,13 @@ export function faultOf(handled: Handled, error: ServerFnError, body: string | n
 
 /**
  * Something was wrong: the page of the form once more, with 422 for a mistake in the fields and the error's own status otherwise. `written` writes the page for that
- * address while its forms find `fault`. Where no page can be written, because nothing says which it was or the server gave none, the error stands there as a text.
+ * address while its forms find `fault`. Where no page can be written, because nothing says which it was, the server gave none or writing it failed, the error of the
+ * form stands there as a text: that is what somebody needs then, and the page's own error is for the log. A page that leads elsewhere, as one does whose reader's
+ * signing in has run out, is followed there with 303, as asking for that page would have led; nothing of the form is in that address.
  */
 export async function again(
+  options: ServerAppOptions,
+  handled: Handled,
   request: Request,
   error: ServerFnError,
   back: string | null,
@@ -110,8 +140,25 @@ export async function again(
     headers.delete(name);
   }
   const { origin } = new URL(request.url);
-  const answer = await written(page, new Request(`${origin}${back}`, { headers }));
+  let text = "";
+  const answer = await written(page, new Request(`${origin}${back}`, { headers }))
+    .then(async (given): Promise<Response | null> => {
+      text = await given.text();
+      return given;
+    })
+    .catch((e: unknown): Response | null => {
+      failed(options, handled, e);
+      return null;
+    });
+  if (answer === null) {
+    return plain(status, error.message, bare(new Headers()));
+  }
   const given = new Headers(answer.headers);
   given.set("cache-control", "no-store");
-  return new Response(await answer.text(), { status, headers: given });
+  const elsewhere = given.get("location");
+  if (answer.status >= 300 && answer.status <= 399 && elsewhere !== null) {
+    given.delete("content-type");
+    return new Response(null, { status: 303, headers: given });
+  }
+  return new Response(text, { status, headers: given });
 }

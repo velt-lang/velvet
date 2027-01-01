@@ -20,6 +20,7 @@ const forms = {
   signIn: serverForm<SignIn, void>("users/sign-in"),
   mine: serverForm<{ title: string }, string>("books/mine"),
   stays: serverForm<{ title: string }, string>("books/stays"),
+  lost: serverForm<{ title: string }, string>("books/lost"),
 };
 
 /** How often a function ran. */
@@ -72,6 +73,16 @@ const answers = handlers(forms, {
     next: (title) => title,
     refill: ["title"],
   }),
+  lost: handleForm(forms.lost, {
+    authorize: everyone,
+    handler: async ({ input, response }) => {
+      response.headers.append("set-cookie", "kept=1");
+      return input.title;
+    },
+    next: (title) => {
+      throw new Error(`no way on from ${title} in /var/db`);
+    },
+  }),
   stays: handleForm(forms.stays, {
     authorize: everyone,
     handler: async ({ input }) => input.title,
@@ -82,6 +93,10 @@ const answers = handlers(forms, {
 class Holder {
   app: ServerApp | null = null;
   pages: i64 = 0;
+  /** What the page does in place of being written: "throws", "redirects". */
+  mode: string = "";
+  /** What went to the log: the function's name and the error's text. */
+  noted: string[] = [];
 }
 
 const holder = new Holder();
@@ -89,6 +104,15 @@ const holder = new Holder();
 /** A page with the form in it, as a server writes one: all that `useForm` knows, as a text. */
 async function page(request: Request): Promise<Response> {
   holder.pages += 1;
+  if (holder.mode === "throws") {
+    throw new Error("the page's own trouble with /var/pages");
+  }
+  if (holder.mode === "redirects") {
+    return new Response(null, {
+      status: 302,
+      headers: { location: "/sign-in?next=/shelf", "content-type": "text/plain" },
+    });
+  }
   const last = new Last(null);
   const asker: Asker = { request, last, gone: new AbortController().signal };
   return await holder.app!.within(asker, async () => {
@@ -115,7 +139,9 @@ function appOf(more: (options: ServerAppOptions) => void = (_) => {}): ServerApp
   const options: ServerAppOptions = {
     functions: answers,
     known: HOME,
-    onError: (_, _name, _id) => {},
+    onError: (error, name, _id) => {
+      holder.noted.push(`${name}: ${error.message}`);
+    },
   };
   more(options);
   const app = createServerApp(options);
@@ -390,6 +416,59 @@ describe("a form sent without a script", () => {
       );
       const answer = await app.answer(call, { page });
       expect(`${answer?.status} ${await answer?.text()}`).toBe("200 {\"v\":7}");
+    },
+  );
+
+  it(
+    "ends a `next` that throws as an error of the function: a number, the log, and nothing set for the browser",
+    async () => {
+      const app = appOf();
+      holder.noted = [];
+      const answer = await whole(app, sends("books/lost", "title=Emma"));
+      expect(
+        answer.startsWith(
+          "500\ncache-control: no-store\ncontent-type: text/plain; charset=utf-8\n",
+        ),
+      ).toBe(true);
+      expect(answer.includes("Something went wrong here. It is noted as ")).toBe(true);
+      expect(
+        answer.includes("location") || answer.includes("set-cookie") || answer.includes("/var/db"),
+      ).toBe(false);
+      expect(holder.noted.join()).toBe("books/lost: no way on from Emma in /var/db");
+      // A `next` that leads out goes the same way.
+      holder.noted = [];
+      const out = await whole(
+        app,
+        sends("books/mine", "title=%2F%2Fevil.example", { cookie: "ann" }),
+      );
+      expect(out.includes("It is noted as ")).toBe(true);
+      expect(holder.noted.length).toBe(1);
+    },
+  );
+
+  it(
+    "says what was wrong with the form when its page can't be written, and notes the page's error",
+    async () => {
+      const app = appOf();
+      holder.noted = [];
+      holder.mode = "throws";
+      const answer = await whole(app, sends("books/add", "title=&year=1&secret=hunter2"));
+      holder.mode = "";
+      expect(answer).toBe(
+        "422\ncache-control: no-store\ncontent-type: text/plain; charset=utf-8\nx-content-type-options: nosniff\n\nSomething in it isn't right.",
+      );
+      expect(holder.noted.join()).toBe("books/add: the page's own trouble with /var/pages");
+    },
+  );
+
+  it(
+    "follows the page of the form where that leads, with 303 and nothing of the form",
+    async () => {
+      const app = appOf();
+      holder.mode = "redirects";
+      const answer = await whole(app, sends("books/add", "title=Kindred&year=1&secret=hunter2"));
+      holder.mode = "";
+      expect(answer).toBe("303\ncache-control: no-store\nlocation: /sign-in?next=/shelf\n\n");
     },
   );
 
