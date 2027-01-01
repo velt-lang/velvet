@@ -7,6 +7,8 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 mkdir -p target/common; out=target/common/hello.vir
+# (One of an earlier run would be looked at in place of this one's.)
+rm -f "$out"
 scripts/limit.pl "${LIMIT:-120}" velt build --emit=vir apps/hello/src/main.velt -o "$out" > "$out.log" 2>&1 || { grep -a -m5 -A3 "error" "$out.log"; exit 1; }
 [ -s "$out" ] || mv "$out.log" "$out"
 # (A full disk cuts it off, and says nothing.)

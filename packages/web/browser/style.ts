@@ -2,6 +2,7 @@
 // this in its script, as with model.ts.
 
 import { isProperty, isWhole } from "velvet/web/html/style";
+import { Handler } from "./handler";
 import { bindModel } from "./model";
 import { owned, Owner, owner } from "./owner";
 import { LINKS, setAttr } from "./place";
@@ -34,6 +35,19 @@ function safe(name: string): string {
   return !/^[^\s"'<>/=\u0000-\u001f]+$/.test(name) || small.startsWith("on") || small === "srcdoc" ? "" : LINKS.has(small) ? small : name;
 }
 
+/** The handlers of an element with a spread, by their names. Each stays for good and does what the last render gave it. */
+const handlers = new WeakMap<HTMLElement, Record<string, Handler>>();
+
+function setHandlers(el: HTMLElement, now: Fields): void {
+  const all = handlers.get(el) ?? {};
+  for (const key in now) if (ON.test(key) && !Object.hasOwn(all, key)) {
+    handlers.set(el, all);
+    el.addEventListener(key.slice(2).toLowerCase(), (all[key] = new Handler(null)));
+  }
+  for (const key in all) all[key].f = typeof now[key] === "function" ? (now[key] as Handler["f"]) : null;
+}
+const ON = /^on[A-Z]/;
+
 /** The inputs whose `model` came out of a spread. `type`: what the input was then. `own` ends the two ways between them. */
 const bounds = new WeakMap<HTMLElement, { bound: Bound; type: string; own: Owner }>();
 
@@ -49,13 +63,14 @@ function setModel(el: HTMLInputElement, model: unknown, found: boolean): void {
   bounds.set(el, { bound: owned(own, () => bindModel(el, model as Model, found)), type, own });
 }
 
-/** `found`: a server wrote all of it, and only a `model` is still to be bound. */
+/** `found`: a server wrote all of it, and only handlers and a `model` are still to be bound. */
 export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = false): void {
   const now = fields(value), old = fields(was);
   if (!found) for (const key in { ...old, ...now }) {
     const name = safe(key);
     if (now[key] !== old[key] && name !== "") (name === "style" ? setStyle(el, now[key], old[key]) : setAttr(el, name, now[key]));
   }
+  setHandlers(el, now);
   // (After the others: what an input is, its `type` says.)
   setModel(el as HTMLInputElement, now.model, found);
 }

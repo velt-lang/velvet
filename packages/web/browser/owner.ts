@@ -13,6 +13,8 @@ export class Owner {
   /** Set where something is begun that isn't shown yet (begun.ts). */
   begun: { mounted(run: () => void): void; load(there: () => boolean): void; look(): void } | null = null;
   active = true;
+  /** Of an app: what its loads ask now (data.ts). */
+  asked: Map<string, any> | null = null;
   /** Of an app: the element it was started in. */
   root: HTMLElement | null = null;
   constructor(readonly outer: Owner | null) {
@@ -85,15 +87,17 @@ export function owned<T>(by: Owner, run: () => T): T {
   }
 }
 
-/** While a server's elements are taken over: what is to be done once they are. Else null. */
-export let taking: (() => void)[] | null = null;
-export function takeover<T>(run: () => T): T {
-  const outer = taking, after = (taking = outer ?? []);
+/** Whether a server's elements are taken over now. */
+export let taking = false;
+/** `run`, over what a server wrote when `found`. */
+export function takeover<T>(found: boolean, run: () => T): T {
+  // (A setup may start another app, over a server's page of its own or in an empty place.)
+  const outer = taking;
+  taking = found;
   try {
     return run();
   } finally {
     taking = outer;
-    if (outer === null) for (const f of after) f();
   }
 }
 

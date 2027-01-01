@@ -5,13 +5,13 @@ Whoever comes to a page by a link, by its address or by back sees the same.
 
 **Folder:** `packages/router`, its page's half in `packages/router/browser` (TypeScript), and `packages/web-router`: what has tags, `Link` and `RouterProvider` for a page and a server (`src/lib.velt`), where the addresses are
 kept (`src/history`, the one thing that differs), and a provider for a page or a server alone (`src/page.velt`, `src/ssr.velt`). It is a package of its own so that a page without a router takes none of it in: `velvet/web` and `velvet/web/ssr` don't name it. Its half in a page's
-script is `packages/web/browser/router.ts`. **Uses** `velvet/core` alone. **Check:** `scripts/quick.sh router`,
+script is `packages/web/browser/routing.ts`. **Uses** `velvet/core` alone. **Check:** `scripts/quick.sh router`,
 and `common/types/check.sh` for the types.
 
 ## What is there
 
 What an app asks for: `route.ts` (a path's params as types, query fields, `Place`), `pages.velt` (the table), `router.ts` (`Router`; how a change goes stands
-above it), `history.ts`, `view.velt` (`RouterView`), `create.velt`. `Link` and `RouterProvider` are there for a page (`packages/web/browser`: `routing.ts`, `link.ts`, `address.ts`, `arrival.ts`); on a server and in a window they still throw `stub: lane router`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
+above it), `history.ts`, `view.velt` (`RouterView`), `create.velt`. `Link` and `RouterProvider` are there for a page (`packages/web/browser`: `routing.ts`, `link.ts`, `address.ts`, `arrival.ts`) and for a server (`packages/web-router`); a window has none yet. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
 Which import for what: `velvet/router` for routes, tables and `inject(router)`; `velvet/web/router` for a file that a page and a server share, the usual one, with a table `Pages<Html>`; `velvet/web/router/page` and
 `velvet/web/router/ssr` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. Pieces 1 to 3 are done. 1 and 2: `path.ts` (a route's path taken apart, an address read), `field.ts` (the query), `route.ts`, `entry.ts` and `table.ts` (which line has an address), `resolve.ts` (its `Place`), `history.ts`. 3: `spot.ts` (what an address comes to, level by level), `moves.ts` (how one gets to the next: who is asked, what is begun, when it is shown), `steps.ts` (where the history is beside the page that is shown), `seat.ts` (a place for a level, and the level in it).
 **A `.ts` file in `src` is one source for both halves:** Velt compiles it, and `tsc` and the page's bundler read the same file. So it says `number` and `boolean`, has no `i64`, no `Out`, and nothing of Velt's own. `browser/tests.mjs` runs the package's tests on the page's half.
@@ -29,8 +29,9 @@ Written twice are `pages.velt` (`browser/pages.ts`), as a page's types have no `
    passes `ownPath`, whatever text went in.
 3. (Done.) **`Router` and `RouterView`**: levels that stay and levels that are new, guards in their turn, a second change during the first, ten guards in a row, `beforeLeave` that ends with its component.
 4. (Done.) **The page:** the click, `popstate`, `base`, title, focus, scrolling, a tab that closes. Takeover: the first page's guards don't run again.
-5. **The server:** the status, 303, 308, 404, the title; `beforeEnter` before anything is written. Two requests at once, each with a slow guard: neither sees the other's stores.
-6. **`common/apps/pages`** with this router in place of its own, on every target; its steps get a guard, a page that is missing and a question before leaving.
+5. (Done.) **The server:** the status, 303, 308, 404, the title; `beforeEnter` before anything is written. Two requests at once, each with a slow guard: neither sees the other's stores.
+6. (Done for a page and a server.) **`common/apps/visits`** has this router: a guard, a page that is missing, a question before leaving, a load that fails and is tried again, another param of the same page.
+   `pages` keeps the small router of its own until a window has a `RouterProvider`: till then it is what a window is looked at with.
 7. **A window's stack** goes with the lane for the native target.
 
 **Common apps:** `pages`; `late` and `faults` have to stay green inside of one.
@@ -52,7 +53,9 @@ A level is a small component of the router's own, without tags. `RouterView` sho
   Going somewhere by that one goes there in the app's.
 - **Focus and scrolling** are set in that component's `onMounted`. It runs before the page's own (parents first), so a page that sets its focus itself has the last word. Who is writing in a field of a layout when the page changes, as in a search that goes along with
   each letter, keeps the focus: only the title is read out.
+- **Not done:** after a page is loaded anew it is scrolled when its layout is there. Where a `late` part makes it longer only after that, it stands higher than it was.
 - **On a page** the code for what is begun is behind a door of its own, `velvet/web/begun`. `velvet/web`'s half of the router (`browser/router.ts`, where `RouterProvider` is) imports it, so no app has to. `velvet/router` itself keeps to `velvet/core`.
+- **On a server** the guards are a load of `RouterView`'s (`Moves.ask`), so the page waits for them as for any other, and what they said is sent to the page's script with the other loads' values (`ASKED`). Status, place and title go through the `History` (`answer`, `named`), which knows the request.
 - **On a server** nothing is begun: a level shows its page plainly, `begins()` is only asked for.
 - **A window's stack:** pages below stay given in the level's render, each through a component without tags and in a view of the window's that shows nothing. What a render no longer gives has ended. `RouterProvider` of the window brings that view.
 
@@ -60,7 +63,7 @@ A level is a small component of the router's own, without tags. `RouterView` sho
 
 - **The next page is begun before the old one ends,** as the old one stays until the next one's data is there: the exception to rule 4 of the README. `Out.begins()` in `velvet/core` is for that, as said above.
 - At the change: the old one's cleanups and `onUnmounted`, the new one in its place, its `onMounted`. One that is given up unshown has its loads aborted, its cleanups and its `onUnmounted` run, or a timer from its setup would
-  stay; its `onMounted` never runs. A step for each in `pages.steps`, and one for a load that fails.
+  stay; its `onMounted` never runs. `visits.steps` has a step for each, and one for a load that fails.
 - With the router, `pages.steps` changes in a few lines (`books gone` after `book 7`). That is agreed; it is every target's file, so change it when the router is in it on all of them.
 - Nothing may hold what holds it: a server's request has no end that would take a ring apart. `Moves` has the seats only where they stay, and a `Seat` and `Moves.end()` let go.
 - `beforeLeave` is asked when a level ends; not for another query or `#id`, where nobody leaves. It is asked where one was: after a browser's back `Moves` goes forward again first, and its history says by how many steps (`listen`), and whether it will be heard at all (`go`).
