@@ -18,7 +18,10 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `beforehand` | fields in late places that are filled in before a page's script is there: a select, a password, a late place in a late one |
 | `faults` | errors in a setup, a render, a computed value, an effect and a handler |
 | `form` | every kind of input, and what is wrong with it |
+| `dialog` | a dialog above the page: open from the start, also in a server's page; what is typed into it stays; closed and opened again |
+| `focus` | a ref to an element: the program puts the focus into a field, also one that has just come; an element that went isn't in its ref |
 | `portal` | content whose place in the page is elsewhere: it follows the state of where it is written, and goes with it |
+| `later` | a field whose value is written when it is left, or at Enter, and not at each key |
 | `kinds` | the inputs that are neither a text nor a tick: a day, a time, a colour, a range, several of a list whose options come later |
 | `begun` | a page begun before it is shown, given up, failed |
 | `samekey` | a key that is worked out again and is the same: its load goes on |
@@ -40,13 +43,16 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `foreign` | text that others wrote, in every place it can stand |
 | `inlate` | data that comes later inside of what came late: asked for once |
 | `comments` | a component that uses itself, three deep and deeper; one comes in between two others |
+| `calls` | functions on a server: a list, a change that has it asked for anew, an error meant for the caller and one that wasn't, a stranger who may not |
 
 The apps are written in a few of HTML's tags (`main section div h1 h2 p ul li b i em u span label form input textarea select option button a`). A
 page and a server take them as they are. The native window and the terminal have a small JSX runtime **of these tests** that gives them a meaning
 there: that is for the tests alone, and no set of tags that is promised to anybody.
 
-An app imports the framework as `"velvet"`. What that is, a target says in one line. Two files are the apps' own: `said.ts`, where they say what they
-do, and `outside.ts`, a world outside that answers when a step says so.
+An app imports the framework as `"velvet"`. What that is, a target says in one line. Three files are the apps' own: `said.ts`, where they say what they
+do, `outside.ts`, a world outside that answers when a step says so, and `lines.ts`, the functions of the apps' server, one line for each. Who
+answers those is `server/answers.velt`, which only the server's program has: it answers when it has the answer, so a step of such an app is over
+when its tree is shown, and says nothing of the order in between.
 
 ## Steps
 
@@ -89,4 +95,5 @@ which a page that a server began doesn't ask again; with `*` when only the last 
 
 `node common/page/run.mjs <script> [app …]` runs them in Chromium with the browser's own events, four ways: `fresh`, in an empty page;
 `takeover`, a server wrote the page and the script makes it alive, without making one element anew; `early`, the same, but the first typing and
-ticking is done before the script is there; `answered`, as `early`, and what the outside answers next comes before the script too.
+ticking is done before the script is there; `answered`, as `early`, and what the outside answers next comes before the script too. A call of
+a server function (`/rpc/…`) goes to the server's program as the browser sent it, in every one of them, and that forgets what it kept before each run.
