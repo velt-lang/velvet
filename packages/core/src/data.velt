@@ -61,11 +61,17 @@ export class AsyncState<T> extends Load {
   private failed: Error | null = null;
   /** Which question's answer counts: the newest. */
   private turn: i64 = 0;
+  /** Whose the questions are: aborted when nobody wants an answer any more. */
+  private wanted: AbortSignal | null = null;
+  /** Ends the question that is under way. Only where it can be asked again: a target that shows once asks once. */
+  private under: AbortController | null = null;
+  private readonly again: bool;
 
   constructor(key: string, ask: (context: FetchContext) => Promise<T>, late: bool, followed: bool) {
     super(key, late);
     this.ask = ask;
     this.steps = new Signal<number>(0, followed);
+    this.again = followed;
   }
 
   get state(): AsyncStateName {
@@ -89,11 +95,20 @@ export class AsyncState<T> extends Load {
     this.failed = null;
     this.told = null;
     this.turn += 1;
+    this.under?.abort();
+    this.under = null;
     this.become(key === "" ? "idle" : "pending");
   }
-  /** Asks again; the old value stays until the answer is there. */
+  /**
+   * Asks again; the old value, or why the last question failed, stays until the answer is there, and a question that is under way is
+   * aborted. Without a key it asks nothing, nor after the end of who asked.
+   */
   refresh(): void {
-    void this.run(new AbortController().signal);
+    const { wanted } = this;
+    if (this.key === "" || (wanted !== null && wanted.aborted)) {
+      return;
+    }
+    void this.run(wanted ?? new AbortController().signal);
   }
   match<R = Child>(arms: MatchArms<T, R>): R | undefined {
     switch (this.state) {
@@ -118,12 +133,20 @@ export class AsyncState<T> extends Load {
   run(signal: AbortSignal): Promise<void> {
     this.turn += 1;
     const { turn } = this;
+    this.wanted = signal;
+    let own = signal;
+    if (this.again) {
+      this.under?.abort();
+      const under = new AbortController();
+      this.under = under;
+      own = AbortSignal.any([signal, under.signal]);
+    }
     this.become(this.name === "ready" || this.name === "refreshing" ? "refreshing" : "pending");
-    return this.ask({ signal }).then(
+    return this.ask({ signal: own }).then(
       (value) => {
         if (turn === this.turn) {
           this.last = [value];
-          this.become("ready");
+          this.answered();
         }
       },
       (e: unknown) => {
@@ -143,10 +166,15 @@ export class AsyncState<T> extends Load {
       this.become("errored");
     } else {
       this.last = [JSON.parse<T>(json)];
-      this.become("ready");
+      this.answered();
     }
   }
 
+  private answered(): void {
+    this.failed = null;
+    this.told = null;
+    this.become("ready");
+  }
   private become(name: AsyncStateName): void {
     this.name = name;
     this.steps.value = this.steps.peek() + 1;
