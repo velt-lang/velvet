@@ -169,6 +169,40 @@ const Raws = component<{ text: string }>(({ props }) => () => (
   </div>
 ));
 
+/** An option that comes late, in a select whose model it is. */
+const LateOption = component<{ text: string }>(({ props, useData }) => {
+  const data = useData(() => ["option", props.text], async (): Promise<string> => { await sleep(1); return props.text; }, { late: true });
+  return () => data.match({ pending: () => "", ready: (v) => <option id="late-option">{v}</option> });
+});
+/** What fails before the page is sent: its message, in the fallback. */
+const Early = component<{ text: string }>(({ props, useData, errorScope }) => {
+  errorScope({ fallback: (e) => <p id="early-failed">{e.message}</p> });
+  const data = useData(() => ["early", props.text], async (): Promise<string> => { await sleep(1); throw new Error(props.text); });
+  return () => <p id="early">{data.match({ pending: () => "", ready: (v) => v })}</p>;
+});
+/** Addresses on tags that load what they name, and in a picture; names that mean something in a spread, with a text under them; options of one value and of several. */
+const More = component<{ text: string }>(({ props, signal }) => {
+  const text = signal(props.text);
+  const several = signal([props.text, "b"]);
+  const special: Record<string, string> = { html: props.text, model: props.text, style: props.text, title: "fine" };
+  return () => (
+    <section id="more">
+      <svg id="foreign" viewBox="0 0 1 1">
+        <a id="svg-link" href={props.text}><text>-</text></a>
+      </svg>
+      <iframe id="iframe" src={props.text} />
+      <object id="object" data={props.text} />
+      <p id="special" {...special} />
+      <select id="with-late" model={text}><LateOption text={props.text} /></select>
+      <select id="multiple" multiple model={several}>
+        <option id="m1" value={props.text}>one</option>
+        <option id="m2" value="b">two</option>
+      </select>
+      <Early text={props.text} />
+    </section>
+  );
+});
+
 export const Places = component<{ text: string; nonce: string }>(({ props }) => () => (
   <main id="places">
     <Head text={props.text} nonce={props.nonce} />
@@ -178,6 +212,7 @@ export const Places = component<{ text: string; nonce: string }>(({ props }) => 
     <Needed text={props.text} />
     <Late text={props.text} />
     <Fails text={props.text} />
+    <More text={props.text} />
     <p id="last">last</p>
     <Raws text={props.text} />
     <Anchors text={props.text} />
