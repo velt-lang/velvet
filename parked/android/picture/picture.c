@@ -123,6 +123,10 @@ static double now(void) {
 vui_next vui_host_begin(void (*wake)(void *), void *context) {
   (void)wake; (void)context;
   SAY("begin");
+#ifdef IN_APP
+  void try_fonts(void);
+  try_fonts();
+#endif
   return next();
 }
 void vui_host_end(void) { SAY("end"); }
