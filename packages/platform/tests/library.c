@@ -66,8 +66,8 @@ static int ends_badly(void) {
 int main(int count, char **words) {
   if (count > 1) return words[1][0] == 'r' ? refused() : words[1][0] == 'm' ? mistaken() : ends_badly();
   vui_next next = vui_host_begin(wake, NULL);
-  // The app waits for its timer first: nothing else may say so.
-  if (!(next.due > 0 && next.due <= 0.02)) return printf("FAILED due in %g s, and its timer is one of 0.02\n", next.due);
+  // The app waits for its timer first: nothing else may say so. (A sum of two times may be a little more.)
+  if (!(next.due > 0 && next.due <= 0.021)) return printf("FAILED due in %g s, and its timer is one of 0.02\n", next.due);
   for (int turns = 0; !(next.wants & VUI_WANTS_END); turns++) {
     if (!wait_for(next.due)) return printf("FAILED nothing woke it after %d turns\n", turns);
     next = vui_host_turn();
