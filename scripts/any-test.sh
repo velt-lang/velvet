@@ -50,10 +50,15 @@ is "a file of types alone is let be" '' '' packages/web/browser/a.d.ts 'export t
 places "a cast" '1: as;' 'const y = x as any;'
 places "what holds some" '1: holds;1: holds;2: holds;2: holds;3: holds;' $'let a: any[] = [], b: Map<string, any>;\nconst c = new Set<any>(), d: Record<any, i64>;\ntype S = Signal<any>;'
 places "all others are a type" '1: type;1: type;2: type;3: type;3: type;' $'function f(x: any): any {}\ntype A = i64 | any;\nconst [a, b]: [any, any] = c;'
-# --write brings the list up to date and keeps what a person wrote.
+# --write lowers and takes out, and keeps what a person wrote.
 printf '%s\n' "# The list." "$F 3: a prop of an app" "packages/core/src/gone.velt 1" > $L
-printf '%s\n' 'let x: any = 1;' > $F; printf '%s\n' 'let y = x as any as any[];' > packages/kit/src/b.velt
+printf '%s\n' 'let x: any = 1;' > $F
 perl "$check" --write . && perl "$check" . > out.log 2>&1
-if [ $? = 0 ] && [ "$(tr '\n' ';' < $L)" = "# The list.;$F 1: a prop of an app;packages/kit/src/b.velt 2;" ]; then echo "ok   the list is written anew, with each why"
+if [ $? = 0 ] && [ "$(tr '\n' ';' < $L)" = "# The list.;$F 1: a prop of an app;" ]; then echo "ok   the list is written anew, with each why"
 else echo "FAIL the list is written anew, with each why"; cat $L out.log; bad=1; fi
+# It is no way out of a red check: a number never rises by it, and no file comes new.
+printf '%s\n' 'let x: any = 1; let y: any = 2;' > $F; printf '%s\n' 'let y = x as any;' > packages/kit/src/b.velt
+perl "$check" --write .; perl "$check" . > out.log 2>&1
+if [ $? = 1 ] && [ "$(tr '\n' ';' < $L)" = "# The list.;$F 1: a prop of an app;" ] && [ "$(wc -l < out.log)" -eq 2 ]; then echo "ok   writing it anew raises no number and adds no file"
+else echo "FAIL writing it anew raises no number and adds no file"; cat $L out.log; bad=1; fi
 exit $bad

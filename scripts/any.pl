@@ -7,7 +7,8 @@
 # What it can NOT tell: whether an `any` is a package's own or what an app hands in (a prop, a context's value, JSON). Such a place stays in
 # the list for good, with a word of why after its number: "<file> <number>: <why>". Nobody has to clear those, and a new one of that
 # kind is the one thing that may be added to the list, with its why.
-# --count: a table for each package. --places: every place with its line. --write: the list anew, keeping each why. `folder`: another repository.
+# --count: a table for each package. --places: every place with its line. --write: lowers the numbers of the list and takes out the lines
+# of files that have none, keeping each why; it never raises a number and adds no file. `folder`: another repository.
 use strict; use warnings;
 use File::Basename 'dirname';
 use File::Find 'find';
@@ -102,7 +103,11 @@ if ($mode eq 'write') {
   open my $in, '<', $list; my @head = $in ? grep { /^#/ } <$in> : ();
   open my $out, '>', $list or die "any: can't write $list: $!\n";
   print $out @head;
-  print $out "$_ " . @{$found{$_}} . (defined $why{$_} ? ": $why{$_}" : '') . "\n" for sort keys %found;
+  # Only down: a number that would rise and a file that would come new stay as they are, and the check stays red for them.
+  for (sort keys %allowed) {
+    my $has = $found{$_} ? scalar @{$found{$_}} : 0;
+    print $out "$_ " . ($has < $allowed{$_} ? $has : $allowed{$_}) . (defined $why{$_} ? ": $why{$_}" : '') . "\n" if $has;
+  }
   exit 0;
 }
 
