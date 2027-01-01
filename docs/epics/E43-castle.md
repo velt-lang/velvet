@@ -46,10 +46,10 @@ These are earlier measurements and budgets. None measures this castle.
 
 | Part | Evidence and consequence |
 |---|---|
-| [E19](E19-threads.md), `velvet/scene3d/physics` | One awake heap on one thread, median step at 5,000 bodies **35.80 ms**, including contacts 13.97 and solver 20.37. At 20,000 it was 165.4 ms. One group held 95–99% of the work. The separate heaps of 20 that went from 7.59 to 4.31 ms on four threads at 5,000 bodies on a Mac are a poor predictor here. |
-| [E8](E8-3d.md), `velvet/scene3d` | Share one mesh per shape and one material, change only moved rows. The street with 286 lamps at 2880 × 1800, four samples on M4 took 7.32 ms for the world pass and 1.41 ms on the processor. Its lists of nearby lamps are useful. It didn't trace these rays. |
+| [E19](E19-threads.md), `velvet/3d/physics` | One awake heap on one thread, median step at 5,000 bodies **35.80 ms**, including contacts 13.97 and solver 20.37. At 20,000 it was 165.4 ms. One group held 95–99% of the work. The separate heaps of 20 that went from 7.59 to 4.31 ms on four threads at 5,000 bodies on a Mac are a poor predictor here. |
+| [E8](E8-3d.md), `velvet/3d` | Share one mesh per shape and one material, change only moved rows. The street with 286 lamps at 2880 × 1800, four samples on M4 took 7.32 ms for the world pass and 1.41 ms on the processor. Its lists of nearby lamps are useful. It didn't trace these rays. |
 | [E29](E29-smoothing.md) | The valley's mix on M4 at 2560 × 1440 took about 2.3 ms. Try the ordinary instance list with movement, one sample and `overTime`. Account for the light filter separately and check the two together for trails. |
-| [Particles](E8-3d.md) and [E18](E18-fluids.md) | `velvet/scene3d/particles` steps and draws sparks on the card. Its `Air` takes four moving balls. E18's 256² smoke grid under 0.5 ms is an aim for a flat field. A lit volume needs its own measurement. |
+| [Particles](E8-3d.md) and [E18](E18-fluids.md) | `velvet/3d/particles` steps and draws sparks on the card. Its `Air` takes four moving balls. E18's 256² smoke grid under 0.5 ms is an aim for a flat field. A lit volume needs its own measurement. |
 | [E33](E33-web.md) | The city went from 2.4 to 2.0 MB gzip for the module. Its start took 3–9 s. The liquid trial sped up about threefold with four workers in Chromium. Grains have different dependencies from stones. Check worker startup and actual participation on each browser. |
 
 ## Three decisions before the full scene
@@ -155,7 +155,7 @@ then verify transferred bytes with the cache empty. Repeat for the finished scen
 | Small | HTML buttons and canvas, the same physics and a direct `velvet/gpu` drawing path. Include the host bindings and all code needed to draw. |
 
 Use the direct drawing path in both trials to isolate the price of the window and controls.
-If the finished app uses more of scene3d, account for it in the final totals.
+If the finished app uses more of velvet/3d, account for it in the final totals.
 Report both totals together. Use the small page for comparisons with small demos and
 the usual one to answer what a Velvet app downloads.
 
