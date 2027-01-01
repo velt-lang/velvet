@@ -388,8 +388,8 @@ async function main() {
 others. The first build also makes the graphics library, which takes Rust and some minutes, once (`docs/wgpu-native.md`).
 `velt run src/window.velt` opens the window; `velt run src/server.velt` is the page, as before. One folder, two programs, and the counter written once.
 
-What a window can't do yet: call the server. `books.all()` is the same line for a window, which says once where its server is (`connectTo` of
-`velvet/rpc/connect`); that waits for Velt's next compiler, and this step gets its list then.
+What this window doesn't do: call the server. `books.all()` is the same line for a window, which says once where its server is (`connectTo` of
+`velvet/rpc/connect`). [`apps/shelf-window`](../apps/shelf-window) is an app that does: it signs in, lists and lends over the server of its page.
 
 ## Where it goes on
 

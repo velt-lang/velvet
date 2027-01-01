@@ -1,5 +1,6 @@
 // Made from packages/web-html/src/global.velt by packages/web-html/for_tsc.py: change it there.
 
+import type { TrustedHtml } from "../trusted";
 import type { Ref } from "../index";
 import type { Aria } from "./aria";
 import type { UiElement } from "./element";
@@ -57,6 +58,14 @@ export interface Attributes<E> extends Common<E> {
 export interface Plain<C> extends Attributes<UiElement> {
   children?: C;
 }
+
+/** What a tag whose content is HTML may have in place of children: a text that its author vouches for as HTML (`trustedHtml`). Never both. */
+export interface Vouched {
+  html?: TrustedHtml;
+}
+
+/** A tag with nothing of its own whose content is HTML: children, or `html`. */
+export interface Holds<C> extends Plain<C>, Vouched {}
 
 /** `true` is "anonymous". */
 export type CrossOrigin = boolean | "anonymous" | "use-credentials";
