@@ -73,7 +73,14 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
   // (The taking comes before any render that could take the field away: it was asked for first. The showing may find it gone.)
   // (What was typed into a field that writes later waits there, as it would have with the script: it is taken when the field is left.)
-  if (found) queueMicrotask(() => { if (unread(shown) !== is()) wait ? (waits = true) : take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
+  if (found) queueMicrotask(() => {
+    if (unread(shown) !== is()) {
+      wait ? (waits = true) : take();
+      // A form's model (velvet/use) is told that somebody was at this field before the script came: nobody saw it left, and the form would take it for untouched.
+      (given as { wasAt?(): void }).wasAt?.();
+    }
+    queueMicrotask(() => { if (by.active) owned(by, show); });
+  });
   else owned(by, show);
   const on = (name: string, run: (e: Event) => void): void => {
     // (Before the handlers, wherever they stand in the tag: they find the new value in the model.)
