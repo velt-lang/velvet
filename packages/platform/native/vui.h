@@ -240,6 +240,16 @@ int32_t vui_main_modifier(void);
 // be there yet. NULL: the system names none. The text is the platform's, and lives until the next call. On the first thread;
 // also before `vui_begin`, without a window or an application: a program's modules ask for it as they are loaded.
 const char *vui_settings_folder(void);
+// Which copy of the app this is ("store", "staging" …), where the system's view was given that name with the packed app, as on a phone.
+// "": none was given; a desktop's app reads it from the file beside the program instead. The one program is the same in every copy.
+// Lives as long as the process, and is there before `vui_run`.
+const char *vui_app_variant(void);
+// 1: a name was given with the packed app and is none, so the app was packed wrongly: `vui_app_variant` is "" then, which must not be
+// taken for "none was given": the program says so, and doesn't look for the name elsewhere.
+int32_t vui_app_variant_wrong(void);
+// Whether `name` can be a variant's: 1 to 64 of the letters a to z and A to Z, the digits, "-" and "_". The one rule, for who packs
+// and for who reads.
+int32_t vui_is_variant_name(const char *name);
 
 // Files that are kept whole. On any thread, and before `vui_begin` too. `path`: whole, in UTF-8. `error` and what comes back
 // of `vui_file_replace`: 0, or the system's number for what went wrong, of which `vui_file_error` gives the text.

@@ -8,9 +8,12 @@ function runs(el: Element, address: string): boolean {
   return seen.startsWith("javascript:") || seen.startsWith("vbscript:") || (seen.startsWith("data:") && el.localName !== "img");
 }
 
-/** What an attribute is for a value, as a server writes it: a text, a number, true. Null: it isn't there. */
+/**
+ * What an attribute is for a value, as a server writes it: a text, a number, true. Null: it isn't there. An `aria-…` is read by its text, so a truth is "true" or
+ * "false" there: the bare name would be an empty text, which ARIA takes for false. (attributes.velt of the server has the same.)
+ */
 const textOf = (el: HTMLElement, name: string, value: unknown): string | null =>
-  value === true ? "" : typeof value === "number" || (typeof value === "string" && !(LINKS.has(name) && runs(el, value))) ? String(value) : null;
+  typeof value === "boolean" && /^aria-./i.test(name) ? String(value) : value === true ? "" : typeof value === "number" || (typeof value === "string" && !(LINKS.has(name) && runs(el, value))) ? String(value) : null;
 
 export function setAttr(el: HTMLElement, name: string, value: unknown): void {
   const text = textOf(el, name, value);
