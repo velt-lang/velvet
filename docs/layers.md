@@ -10,9 +10,9 @@ never in a circle.
 | 2b | **Platforms:** where an app of ours runs: what macOS, Windows, Linux or a page of a browser gives it, in Velt's words; iOS and Android come here | `platform` `wasm` | 1 to 2b |
 | 3a | **Engine:** with code of a system: the card, letters, images and sound | `gpu` `text` `media` `sound` | 1, 2a, 3a |
 | 3b | **Engine, what a frame shows:** in two dimensions | `scene` | 1, 2a, 3a, 3b |
-| 4a | **3D, the ground:** no window, no GPU | `scene3d/fine` `scene3d/physics` `scene3d/ways` `scene3d/levels` | 1, 2a, 4a |
-| 4b | **3D, pictures:** a world and what one puts into it; knows no page and no window | `scene3d` `scene3d/materials` `scene3d/particles` `scene3d/plants` `scene3d/ragdoll` `scene3d/characters` `scene3d/sequences` `scene3d/level-view` | 1, 2a, 3a to 4b |
-| 4c | **Games** | `scene3d/game` `scene3d/game/thumbs` `scene3d/crowd` `scene3d/figure` `scene3d/water` | 1 to 4c |
+| 4a | **3D, the ground:** no window, no GPU | `3d/fine` `3d/physics` `3d/ways` `3d/levels` | 1, 2a, 4a |
+| 4b | **3D, pictures:** a world and what one puts into it; knows no page and no window | `3d` `3d/materials` `3d/particles` `3d/plants` `3d/ragdoll` `3d/characters` `3d/sequences` `3d/level-view` | 1, 2a, 3a to 4b |
+| 4c | **Games** | `3d/game` `3d/game/thumbs` `3d/crowd` `3d/figure` `3d/water` | 1 to 4c |
 | 5a | **Renderers of text and pages:** what a tag is in a server's answer and on a web page, later in a terminal; fetches no engine and no code of a system | `web/ssr` `web` `web/router`; later `terminal` | 1, `web` also `web/ssr`, `web/router` also `web`, `web/router` also `web/ssr` |
 | 5b | **Renderers with the engine:** a tag is an element in a window of ours | `native` `native/router` | 1 to 3b, `native/router` also `native` |
 | 6a | **On top, the ground:** what an editor knows, and no element of it | `code/json` `lsp` `textmate` | 1, 2a, 6a |
@@ -35,10 +35,10 @@ A name in the table is what stands behind `velvet/`: `kit` is the package `velve
 - **Pages and games don't know each other.** An app without 3D fetches no physics, a game without pages no layout, unless
   it has `devtools`. `canvas3d` is where a page shows a world, `devtools` where both are looked into.
 - **Code of a system** (C, Objective-C) is in `platform`, in row 3a and in `files`, which maps files into memory. `heapcount`, which is ours, has some to count with. Nowhere else.
-- **An app of pages names `velvet/native`**, and `velvet/kit` if it wants components with a look. **A game names `scene3d/game`, `platform`, `gpu` and `scene3d`**, then what it has:
-  `scene3d/physics`, `scene3d/levels`, `sound`, `scene3d/particles` …
-- **The folders** are flat: `velvet/scene3d/water` lies in `packages/water`. A name that begins with another's is no part of that package. A package has no module where another's name leads: with
-  `velvet/scene3d/fine` there can be no `src/fine.velt` in `velvet/scene3d`.
+- **An app of pages names `velvet/native`**, and `velvet/kit` if it wants components with a look. **A game names `3d/game`, `platform`, `gpu` and `3d`**, then what it has:
+  `3d/physics`, `3d/levels`, `sound`, `3d/particles` …
+- **The folders** are flat: `velvet/3d/water` lies in `packages/water`. A name that begins with another's is no part of that package. A package has no module where another's name leads: with
+  `velvet/3d/fine` there can be no `src/fine.velt` in `velvet/3d`.
 
 ## For whom
 
@@ -46,7 +46,7 @@ A name in the table is what stands behind `velvet/`: `kit` is the package `velve
 |---|---|---|
 | **Users** | rows 1 to 6b, `devtools`, `tune` | Published. A change that breaks somebody's code is told of |
 | **Users' tests** | `testkit`, `golden` | Published. Every package's and app's `tests`, `bench` and `tools` may use them, no `src` but theirs |
-| **Whoever builds an editor, or a plugin of ours** | `workbench`, `code/languages`, `scene3d/level-view` | Published with the rest, and young: may change with each version |
+| **Whoever builds an editor, or a plugin of ours** | `workbench`, `code/languages`, `3d/level-view` | Published with the rest, and young: may change with each version |
 | **Us** | `heapcount` | Not published yet. What ships of it is the counter alone, which an app takes into its tests; its own tests count our packages |
 
 ## Rules
@@ -65,13 +65,13 @@ each line with what takes it away. The list only gets shorter.
 
 ## Judged
 
-- **`scene3d/figure` and `scene3d/water` need `scene3d/game`: stays.** Each is a `Part`, which a game takes in with one line and which then gets its turns, its pauses
-  and its end. A skeleton alone is `scene3d/ragdoll` with `scene3d`, a row lower, and needs neither.
-- **`scene3d/game` needs `platform`: stays.** It turns keys and pads into actions and runs in a window. `Part` names only the type `Event`. A package of
+- **`3d/figure` and `3d/water` need `3d/game`: stays.** Each is a `Part`, which a game takes in with one line and which then gets its turns, its pauses
+  and its end. A skeleton alone is `3d/ragdoll` with `3d`, a row lower, and needs neither.
+- **`3d/game` needs `platform`: stays.** It turns keys and pads into actions and runs in a window. `Part` names only the type `Event`. A package of
   events alone below both would cut it, and `platform` could hand its names on, so nobody's code would change if it is ever wanted. Today it
   would win nothing: whoever shows a figure has a window.
-- **`devtools` stays one package.** Its three entries need different things: the overlay `native`, `/scene` also `scene3d/game`, `scene3d/physics` and
-  `scene3d`, `/view` alone `canvas3d`. A game's figures are written with `native`'s text, so a game with `/scene` has `native` anyway;
+- **`devtools` stays one package.** Its three entries need different things: the overlay `native`, `/scene` also `3d/game`, `3d/physics` and
+  `3d`, `/view` alone `canvas3d`. A game's figures are written with `native`'s text, so a game with `/scene` has `native` anyway;
   `canvas3d` is what it fetches for nothing, 2,900 lines without code of a system. An app with only the overlay fetches the 3D packages too.
   A split at `/scene` would mend that and gives users a new name: to be done when what they fetch is measured and is too much.
 - **`tune` is for users:** `<Tune>` stands in their own app while they work on it. **`testkit` too:** it is how they test a page.
