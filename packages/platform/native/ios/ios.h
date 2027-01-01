@@ -4,8 +4,7 @@
 
 #import <UIKit/UIKit.h>
 
-#include "copy.h"
-#include "field.h"
+#include "../phone/copy.h"
 #include "../host.h"
 
 @class PhoneText;

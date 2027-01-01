@@ -8,9 +8,8 @@ Not part of the product. The system's side of `packages/platform/native/host.h` 
 | `library.sh`, `build.sh`, `colour/`, `own/` | step 0: our wgpu-native for the simulator, and the first pictures |
 | `native/ios/app.m` | `UIApplicationMain`, the scene, its life, links, little memory, `wake`, faults |
 | `native/ios/view.m` | the one view: its layer, the display link, size and edges, fingers, keys |
-| `native/ios/text.m`, `native/ios/copy.c` | a first `UITextInput` over a copy of the text; the copy is plain C, for Android too |
+| `native/ios/text.m` | a first `UITextInput` over a copy of the text (`native/phone/copy.c`, which Android's view has too) |
 | `native/ios/keyboard.m`, `native/ios/keys.m` | how high the keyboard on the screen stands; a real keyboard's keys |
-| `native/ios/field.h` | what the system asks of a field and can't wait for |
 | `native/ios/system.m` | what `packages/platform/native/common` wants of a system: the loop, the user's wishes, clipboard, links, the settings' folder |
 | `host/breaks.txt` | what of the host can be broken, and which step of the tour notices it: all 21 tried in the simulator |
 | `sound/device.m` | the sound device, as it would lie in `packages/sound/native/ios` |
@@ -30,7 +29,7 @@ xcrun simctl install <device> <folder>/Play.app
 SIMCTL_CHILD_PLAY_TOUR=1 SIMCTL_CHILD_PLAY_SAYS=/tmp/says.txt xcrun simctl launch <device> dev.velvet.parked.play
 ```
 
-`host/copy_test.c` runs on the computer: `clang -fsanitize=address,undefined ../../packages/platform/native/ios/copy.c host/copy_test.c -o copy && ./copy`.
+The copy's tests are the platform's `tests/copy.c`, on any computer.
 
 ## How the host is made
 

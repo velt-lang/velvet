@@ -1,5 +1,5 @@
 // What the system's keyboard, its input methods and dictation speak with (UITextInput). They ask at any time and want the answer at once, so it comes
-// from a copy of the text (copy.h); what they type goes into the copy first, and then to the app.
+// from a copy of the text (phone/copy.h); what they type goes into the copy first, and then to the app.
 //
 // Here: single letters, deleting, composing, the caret moved by the system, the kinds of keyboard. Not yet, and told to nobody: where each
 // letter stands, so there are no handles, no magnifier, no menu and no corrections in place (README.md says what that takes).

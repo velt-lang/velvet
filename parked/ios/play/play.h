@@ -2,7 +2,6 @@
 #ifndef PLAY_H
 #define PLAY_H
 
-#include "../../../packages/platform/native/ios/field.h"
 #include "../../../packages/platform/native/host.h"
 
 typedef struct {

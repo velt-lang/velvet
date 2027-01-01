@@ -73,23 +73,6 @@ const char *vui_settings_folder(void) {
   return kept;
 }
 
-// --- The field that has the focus.
-
-const vui_host_field *vui_host_field_now(int32_t window) {
-  static vui_host_field f;
-  static char *text;
-  vui_window *w = vui_windows;
-  (void)window;
-  if (!w || !vui_ime_on(w)) return NULL;
-  vui_span got, selected = vui_ime_selected(w);
-  free(text);
-  text = vui_ime_text(w, (vui_span){0, INT64_MAX}, &got);
-  f = (vui_host_field){.text = text ? text : "", .start = got.from, .from = selected.from, .to = selected.to,
-                       .x = w->caret[0], .y = w->caret[1], .width = w->caret[2], .height = w->caret[3]};
-  f.kind = vui_text_kind(w, &f.flags);
-  return &f;
-}
-
 // --- Not there yet: what a screen reader hears (UIAccessibility) and gamepads (GameController). What is to be said aloud is.
 
 void vui_os_heard(vui_window *w, int32_t what) {
