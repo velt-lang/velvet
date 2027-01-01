@@ -34,7 +34,8 @@ globalThis.common = (() => {
       if (n.nodeType === 3) text += n.data;
       else if (n.nodeType === 1) {
         flush();
-        const head = indent + n.localName + (n.id ? `#${n.id}` : "") + [...n.classList].map((c) => `.${c}`).join("") + attributes(n);
+        // (An element in an `<svg>` that isn't SVG's looks the same here, and nobody sees it in a page.)
+        const head = indent + (n.closest("svg") !== null && n.namespaceURI !== "http://www.w3.org/2000/svg" ? "html:" : "") + n.localName + (n.id ? `#${n.id}` : "") + [...n.classList].map((c) => `.${c}`).join("") + attributes(n);
         const inner = [];
         if (n.localName !== "textarea") lines(n, `${indent}  `, inner);
         if (inner.length === 1 && inner[0].trimStart().startsWith('"')) out.push(`${head} ${inner[0].trimStart()}`);
