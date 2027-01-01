@@ -130,6 +130,10 @@ static const step *steps(size_t *count) {
   STEP("settled", [t unmarkText], text_is(@"aé日本") && !t.markedTextRange);
   STEP("composed and given up", [t setMarkedText:@"x" selectedRange:NSMakeRange(1, 0)]; [t setMarkedText:@"" selectedRange:NSMakeRange(0, 0)],
        text_is(@"aé日本") && !t.markedTextRange);
+  static BOOL settled;
+  STEP("the system moves the caret out of what is composed, which stays as typed", [t setMarkedText:@"に" selectedRange:NSMakeRange(1, 0)];
+       t.selectedTextRange = [t textRangeFromPosition:t.beginningOfDocument toPosition:t.beginningOfDocument]; settled = !t.markedTextRange;
+       t.selectedTextRange = [t textRangeFromPosition:t.endOfDocument toPosition:t.endOfDocument]; [t deleteBackward], settled && text_is(@"aé日本"));
   STEP("the system moves the caret, and types there",
        t.selectedTextRange = [t textRangeFromPosition:t.beginningOfDocument toPosition:t.beginningOfDocument]; [t insertText:@"b"], text_is(@"baé日本"));
   STEP("the app takes no more than 5", play.most = 5; t.selectedTextRange = [t textRangeFromPosition:t.endOfDocument toPosition:t.endOfDocument];

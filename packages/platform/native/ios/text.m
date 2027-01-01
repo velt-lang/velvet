@@ -206,6 +206,9 @@ static const vui_places *at(span selected, span replace) {
 - (void)setSelectedTextRange:(UITextRange *)r {
   span s = of(r);
   if (s.from < 0 || (s.from == text.selected.from && s.to == text.selected.to)) return;
+  // (The system moves the caret out of what is being composed: that text stays, as typed.)
+  copy *all = &text;
+  if (all->composed.from >= 0) copy_settle(all);
   copy_select(&text, s);
   [view next:vui_host_text(view.number, VUI_TEXT_SELECT, "", at(text.selected, (span){-1, -1}))];
 }
