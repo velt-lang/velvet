@@ -25,7 +25,8 @@ test("a style's text has no < that could begin a tag, and is a style's all the s
 
 test("a text that a program worked out is left out of a script that runs, whatever it is", async (root) => {
   const ran: string[] = [];
-  Object.assign(globalThis, { ran: () => ran.push("ran") });
+  // (What stands in the source runs, as a script does.)
+  Object.assign(globalThis, { ran: () => ran.push("ran"), fixed: () => {} });
   const code = new Signal("ran()"), type = new Signal("application/ld+json"), more = { type: "application/ld+json" };
   await shown(component(() => () => (
     <main>
