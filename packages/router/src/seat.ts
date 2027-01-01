@@ -7,6 +7,21 @@ import type { Moves } from "./moves";
 import { Router } from "./router";
 import type { Level, Spot } from "./spot";
 
+/** What `Out.begins()` gives for something, as far as a change needs it. */
+export type Started = {
+  readonly ready: () => boolean;
+  readonly end: () => void;
+  readonly shown: Child;
+};
+export type Begins = (child: Child) => Started;
+
+export function startedBy(begin: (child: Child) => Begun): Begins {
+  return (child) => {
+    const begun = begin(child);
+    return { ready: () => begun.ready, end: () => begun.end(), shown: begun };
+  };
+}
+
 export type Failed = (error: Error, retry: () => void) => Child;
 
 /** A level as it is shown. */
@@ -18,6 +33,10 @@ export class Item {
   readonly router: Router;
   /** What a page is given; only the query may become another one. */
   readonly at: Signal<any>;
+  /** The last level: the page, or what says that nobody has it. */
+  readonly isPage: boolean;
+  /** What is shown in its place when it fails: the page's own, else that of the nearest layout around it, else the table's. */
+  readonly failed: Failed | undefined;
   /** Of a layout: where it shows the next level; null while it shows none. */
   seat: Seat | null = null;
 
@@ -27,11 +46,15 @@ export class Item {
     this.depth = depth;
     this.router = router;
     this.at = new Signal<any>(spot.at);
+    this.isPage = depth === spot.levels.length - 1;
+    this.failed = failedOf(spot.levels, depth) ?? last(moves.all.options.failed);
   }
 
   /** The app is at `to`: this level stays there, or ends in this same turn. */
   follow(to: Spot): void {
-    if (this.depth === to.levels.length - 1 && to.levels[this.depth].isSame(this.level)) {
+    if (
+      this.isPage && this.depth === to.levels.length - 1 && to.levels[this.depth].isSame(this.level)
+    ) {
       this.at.value = to.at;
     }
   }
@@ -47,26 +70,24 @@ export class Item {
       ? half.tag(show, this.at.value)
       : half.tag(show, { params, children: half.inside() });
   }
-  get isPage(): boolean {
-    return this.depth === this.router.spot().levels.length - 1;
-  }
+}
 
-  /** What is shown in its place when it fails: the page's own, else that of the nearest layout around it, else the table's. */
-  failed(): Failed | undefined {
-    const { levels } = this.router.spot();
-    const own: any = this.isPage ? this.level.line?.options?.failed : undefined;
-    if (own !== undefined) {
-      return own as Failed;
-    }
-    for (let i = this.depth - 1; i >= 0; i--) {
-      const around: any = levels[i].line?.options?.failed;
-      if (around !== undefined) {
-        return around as Failed;
-      }
-    }
-    const last: any = this.moves.all.options.failed;
-    return last === undefined ? undefined : (last as Failed);
+function last(failed: any): Failed | undefined {
+  return failed === undefined ? undefined : (failed as Failed);
+}
+
+function failedOf(levels: readonly Level[], depth: number): Failed | undefined {
+  const own: any = depth === levels.length - 1 ? levels[depth].line?.options?.failed : undefined;
+  if (own !== undefined) {
+    return own as Failed;
   }
+  for (let i = depth - 1; i >= 0; i--) {
+    const around: any = levels[i].line?.options?.failed;
+    if (around !== undefined) {
+      return around as Failed;
+    }
+  }
+  return undefined;
 }
 
 export class Seat {
@@ -75,13 +96,13 @@ export class Seat {
   /** That of the level around it. */
   readonly router: Router;
   /** What `Out.begins()` gave where it stands. */
-  readonly begins: (child: Child) => Begun;
+  readonly begins: Begins;
   item: Item | null = null;
   readonly shows: Signal<Child> = new Signal<Child>(null);
   /** What is begun here and isn't ready yet. */
-  readonly waits: Signal<Begun | null> = new Signal<Begun | null>(null);
+  readonly waits: Signal<Started | null> = new Signal<Started | null>(null);
 
-  constructor(moves: Moves, router: Router, depth: number, begins: (child: Child) => Begun) {
+  constructor(moves: Moves, router: Router, depth: number, begins: Begins) {
     this.moves = moves;
     this.router = router;
     this.depth = depth;
@@ -107,7 +128,7 @@ export class Seat {
 
   /** In an effect: whether what waits is ready. */
   look(): void {
-    if (this.waits.value?.ready ?? false) {
+    if (this.waits.value?.ready() ?? false) {
       this.moves.arrived();
     }
   }

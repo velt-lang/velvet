@@ -2,11 +2,11 @@
 // It knows no target: `Half` is what each half gives it.
 
 import { Signal, untrack } from "velvet/core";
-import type { Begun, Child } from "velvet/core";
+import type { Child } from "velvet/core";
 import type { Guard, Move, Way } from "./guard";
 import type { History } from "./history";
 import { MOST } from "./resolve";
-import type { Item, Seat } from "./seat";
+import type { Item, Seat, Started } from "./seat";
 import { lostAt, Spot, spotAt } from "./spot";
 import type { Table } from "./table";
 
@@ -32,7 +32,7 @@ type Leaving = { readonly unsaved: () => boolean; readonly may: () => boolean | 
 type Under = {
   readonly seat: Seat;
   readonly item: Item;
-  readonly begun: Begun;
+  readonly begun: Started;
   readonly to: Spot;
   readonly way: Way;
 };
@@ -110,7 +110,7 @@ export class Moves {
     const waits = this.#waits;
     if (waits !== null) {
       this.#waits = null;
-      this.#show(waits.to, waits.way, waits.seat, waits.item, waits.begun);
+      this.#show(waits.to, waits.way, waits.seat, waits.item, waits.begun.shown);
     }
   }
 
@@ -318,7 +318,7 @@ export class Moves {
     const item = seat.itemOf(to);
     const begun = seat.begins(this.half.around(item));
     this.#waits = { seat, item, begun, to, way };
-    if (untrack(() => begun.ready)) {
+    if (untrack(() => begun.ready())) {
       this.arrived();
     } else {
       seat.waits.value = begun;

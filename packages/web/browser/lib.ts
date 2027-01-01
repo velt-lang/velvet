@@ -2,7 +2,7 @@
 
 import { type Context, forgetDefaults } from "./cx";
 import { page as renderer } from "./nodes";
-import { owned, Owner } from "./owner";
+import { owned, Owner, owner } from "./owner";
 import { child, removeNodes } from "./part";
 import { part } from "./place-part";
 import { Cursor } from "./renderer";
@@ -23,6 +23,8 @@ export function component(setup: (cx: Context) => () => unknown): any {
 /** The same, whose context has `root` by its type too. */
 export const webComponent = component;
 export const untrack = unread;
+/** `run` when what is made now ends: for a package such as a router, whose calls in a setup end with the component. */
+export const onCleanup = (run: () => void): void => owner.onEnd(run);
 
 /** Shows `app` in `root`, or makes alive what a server wrote there. What it gives ends it. */
 export function start(app: any, root: HTMLElement, props: Record<string, unknown> = {}): () => void {
