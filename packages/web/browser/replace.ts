@@ -5,7 +5,7 @@ import { unread } from "./signal";
 
 /** Every field of `state` as in `next`, and none that `next` hasn't. Who calls it follows nothing by it. */
 export function replace<T extends object>(state: T, next: T): void {
-  const to: any = state, from: any = next;
+  const to = state as Record<string, unknown>, from = next as Record<string, unknown>;
   unread(() => {
     for (const key of Object.keys(to)) if (!(key in from)) delete to[key];
     for (const key of Object.keys(from)) to[key] = from[key];
