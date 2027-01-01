@@ -8,7 +8,7 @@ same page again and what was wrong (422).
 
 ```
 velt install
-velt test                                   # 27 tests, none needs a network
+velt test                                   # 36 tests, none needs a network
 SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 ```
 
@@ -50,18 +50,29 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
   a book that another one lent is refused, and a test tries it.
 - **From where.** A form is taken only from a page of our own address (`SHELF_KNOWN`); that holds for signing in too, or another site could sign
   somebody in as its own user. Say the address by which people reach the server, not the one it listens on, and how many servers of your own stand
-  before it (`SHELF_PROXIES`), or every caller seems to come from the same place.
+  before it (`SHELF_PROXIES`), or every caller seems to come from the same place. One too many is worse: then anybody writes the address they come
+  from themselves, and is new to the brake with every call.
 - **Passwords.** Kept as PBKDF2-HMAC-SHA-256 with 600,000 rounds and a salt for each; compared in a time that doesn't depend on where they differ.
   A name that doesn't exist takes as long as a wrong password, and both get the same sentence.
-- **Guessing.** After three misses a caller waits, longer each time, counted by where they call from and by the name they try, before the password
-  is looked at. For a name it is a wait and never a lock: otherwise anybody could lock somebody else out.
+- **Guessing.** A try is counted before the password is looked at, three ways: by where it comes from (an address of IPv6 by its first 64 bits), by
+  the name from that place, and, far later, by the name alone. Three misses are free, then each doubles a wait, five minutes at most. Who signs in
+  rightly takes back that one try, never what the place missed before: that only ages. Who misses in somebody's name from many places can still make
+  that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it. That is
+  as far as it goes: the cookie opens nothing, and a person in a new browser waits with the strangers until they stop.
+- **Work.** A password costs a core for a moment. So many are compared at one time and no more; who comes then is told to come again, and the rest
+  of the shelf goes on answering.
 - **The session.** A new one at each signing in; the cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and signed with `SHELF_KEYS`. Without that
   variable the key lasts for one run and everybody is signed out at the next start: set it, with at least 32 bytes of chance each, the first signs.
+  The cookie holds an id of a list that the server keeps: signing out ends it at once, also for a copy of the cookie; it ends by itself after two
+  weeks, on the server too; and a person has ten at a time, the oldest goes with the eleventh.
+- **How much.** Nothing bounds how many books one person adds: an example keeps them in memory, and whoever may sign in can fill it. Give each
+  person a number of them, or the shelf a size, before strangers get accounts.
 - **What somebody typed** goes back into a page as a text, never as markup, and a password goes back nowhere: only the fields a function names in
   `refill` are filled in again.
 - **What a page says of itself:** `nosniff`, no frames, and a referrer for our own pages alone. A page of somebody signed in is private and no cache
   between keeps it.
-- **HTTPS** is the business of the server that stands before this one. `Secure` cookies reach `http://localhost` and nothing else without it.
+- **HTTPS** is the business of the server that stands before this one. Without it a `Secure` cookie reaches `http://localhost` alone, and that in
+  Chromium and Firefox: Safari takes none there, so try it in one of the two.
 
 ## Checks
 
