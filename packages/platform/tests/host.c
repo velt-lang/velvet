@@ -22,17 +22,7 @@
 // --- The system: a clock that only the test moves, and nothing else.
 static double clock_now = 100;
 double vui_now(void) { return clock_now; }
-int32_t vui_os_begin(void) { return 1; }
-const vui_system *vui_os_system(void) { return &vui_phone_windows; }
-int32_t vui_os_less_motion(void) { return 0; }
-static int32_t dark;
-int32_t vui_os_dark(void) { return dark; }
-int32_t vui_os_accent(void) { return -1; }
-void vui_os_heard(vui_window *w, int32_t what) { (void)w, (void)what; }
-void vui_os_pads_start(void) {}
-void vui_os_pads_stop(void) {}
-int32_t vui_os_pad_rumble(int32_t pad, double strong, double weak, double seconds) { return (void)pad, (void)strong, (void)weak, (void)seconds, 0; }
-int32_t vui_link_out(const char *url) { return (void)url, 0; }
+#include "phone_os.h"
 
 static int failed;
 static char said[1 << 14];
@@ -57,8 +47,6 @@ static vui_phone_surface *on;
 static int wakes, pictures, drew_on, asks_again;
 static void (*in_turn)(void); // once, in its next turn
 static void wake(void *context) { (void)context, wakes++; }
-static int faults;
-void vui_host_fault(const char *line) { (void)line, faults++; }
 static void going(void *of) { (void)of, say("going;"); }
 
 static void program(void *context) {
@@ -149,6 +137,10 @@ static void calls_back(void) {
   vui_next n = vui_host_keyboard(0, 300, 0);
   OK(n.due == 0 && !n.wants);
 }
+static int begun, ends;
+void vui_program_begin(void) { begun++; }
+void vui_program_end(void) { ends++; }
+static void says_due(void) { vui_program_due(2); }
 static void takes_surface(void) {
   // And as one that takes the surface away meanwhile: it is let go of at once, as nothing may use it once the call is back.
   vui_next n = vui_host_surface(0, NULL, 0, 0, 1, EDGES);
@@ -162,6 +154,7 @@ static void stops(void) { vui_stop(); }
 int main(void) {
   // What the system tells before the program is there is kept.
   vui_host_begin(wake, NULL);
+  OK(begun == 1);
   vui_host_surface(0, &first, 400, 800, 3, EDGES);
   vui_host_link(0, "app://a");
   vui_host_front(0, VUI_HOST_SEEN);
@@ -256,6 +249,25 @@ int main(void) {
   vui_host_surface(0, &first, 400, 800, 3, EDGES);
   IS("[][draws;]");
 
+  // When a task of the program's is due, counted from the end of each call.
+  in_turn = says_due;
+  OK(vui_host_turn().due == 2);
+  clock_now += 0.5;
+  OK(vui_host_fingers(1, two, 1, 0).due == 1.5);
+  clock_now += 5;
+  OK(vui_host_keyboard(0, 0, 0).due == 0);
+  vui_program_due(-1);
+  OK(vui_host_turn().due < 0);
+  IS("[][]");
+  // And native/common's own: how long it waits for the clipboard.
+  vui_window_ask_clipboard(win);
+  OK(vui_host_turn().due == 1.5);
+  clock_now += 2;
+  OK(vui_host_turn().due == 0); // that is over, and makes a turn more
+  OK(vui_host_turn().due < 0);
+  IS("[24 0;][][]");
+  clock_now = 110;
+
   // "Back" is the program's as soon as it says so.
   OK(!(vui_host_back(0, VUI_TOUCH_END, 0, 0).wants & VUI_WANTS_BACK));
   IS("");
@@ -316,8 +328,11 @@ int main(void) {
   next = vui_host_front(0, VUI_HOST_BEHIND);
   OK(next.wants == VUI_WANTS_END && vui_host_picture(0, 0, 0).wants == VUI_WANTS_END);
   IS("[]going;"); // and once
+  OK(ends == 1);
+  vui_host_end();
+  OK(ends == 1);
   vui_window_close(win);
   vui_end();
-  OK(faults == 2);
+  OK(faults == 3);
   return failed != 0;
 }

@@ -2,6 +2,7 @@
 // what that says is done here with what native/common has. The system's own part is its view, `vui_run`, and the `vui_os_…` of common.h.
 #include "../host.h"
 
+#include <math.h>
 #include <stdatomic.h>
 
 #include "../common/common.h"
@@ -13,7 +14,8 @@
 static vui_life life = {.how = VUI_LIFE_NEW};
 static vui_window *window; // the first, and until now the only one
 static vui_phone_surface handle;
-static int over;
+static int over, ended; // it is; and the program was told
+static double program_due = -1; // when, as `vui_now`; below 0: nothing of it is
 
 // --- Wakes. Any thread may ask for a turn. Within a call the answer is its `due`; the view isn't called then, as it would be for each event.
 
@@ -29,6 +31,18 @@ void vui_wake(void *context) {
 }
 void *vui_wake_fn(void) { return (void *)vui_wake; }
 void vui_stop(void) { over = 1; }
+
+void vui_program_due(double seconds) { program_due = seconds < 0 ? -1 : vui_now() + seconds; }
+// In how many seconds something is due, of the program's or of native/common's; below 0: nothing.
+static double due(void) {
+  double ours = vui_due(), its = program_due < 0 ? -1 : fmax(program_due - vui_now(), 0);
+  return ours < 0 ? its : its < 0 ? ours : fmin(ours, its);
+}
+static void end_program(void) {
+  if (ended) return;
+  ended = 1;
+  vui_program_end();
+}
 
 static void turn(void) {
   atomic_store(&asked, 0);
@@ -127,12 +141,13 @@ static vui_next call(const vui_life_event *e, const given *g) {
   if (over) {
     // No call after this one does anything, and the system may take the surface at any moment.
     if (handle.surface) let_go();
+    end_program();
     return (vui_next){-1, VUI_WANTS_END};
   }
   int soon = atomic_load(&asked);
   // (Behind another app the view does nothing for a `due`.)
   if (soon && life.how == VUI_HOST_BEHIND && wake_view) wake_view(wake_context);
-  return (vui_next){soon ? 0 : vui_due(), vui_life_wants(&life)};
+  return (vui_next){soon ? 0 : due(), vui_life_wants(&life)};
 }
 
 static const given NONE;
@@ -143,16 +158,21 @@ static int known(int32_t number) {
   vui_host_fault("velvet: the system tells of a second window, and an app has one only until now");
   return 0;
 }
-static vui_next as_it_is(void) { return (vui_next){over ? -1 : vui_due(), over ? VUI_WANTS_END : vui_life_wants(&life)}; }
+static vui_next as_it_is(void) { return (vui_next){over ? -1 : due(), over ? VUI_WANTS_END : vui_life_wants(&life)}; }
 
 // --- host.h
 
 vui_next vui_host_begin(void (*wake)(void *context), void *context) {
   wake_context = context;
   wake_view = wake;
+  vui_program_begin();
   return plain(VUI_LIFE_TURN);
 }
-void vui_host_end(void) { plain(VUI_LIFE_END); }
+void vui_host_end(void) {
+  plain(VUI_LIFE_END);
+  over = 1;
+  end_program();
+}
 vui_next vui_host_turn(void) { return plain(VUI_LIFE_TURN); }
 
 vui_next vui_host_surface(int32_t n, void *surface, double width, double height, double scale, const double edges[4]) {
