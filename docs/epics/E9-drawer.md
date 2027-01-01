@@ -48,7 +48,8 @@ turned, only the popup's place and style change, nothing in it is made anew, and
 
 ### Both forms, and the app may choose (`variant`)
 
-Decided by the owner (1 January): one component with both forms, chosen by `variant`.
+Decided by the owner (1 January): one component with both forms, chosen by `variant`. On a `Button`, a `Badge` or an `Alert` that word
+says the look (solid, soft, ghost); a drawer has no look of that kind, so here it says the form, with a type of its own (`DrawerVariant`).
 
 - **`"auto"`**, which is what one gets without saying anything: a panel at the side in a wide window, a sheet from the bottom in a narrow
   one.
