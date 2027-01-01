@@ -1,7 +1,7 @@
 # E29: smoothing over several pictures, the design
 
-Pieces 8 to 10 of [E29](E29-graphics-settings.md). Of it the first part is built, for what stands still, as `RendererOptions.overTime`; it is in no level. The rest waits for
-what a rough try has shown (see "The order").
+Pieces 8 to 10 of [E29](E29-graphics-settings.md). Pieces 1 to 3 of its order are built, as `RendererOptions.overTime`: what stands still, what moves
+and has bones, and what shaders move. It is in no level until its cost is measured on a Mac and a PC. The steady depth, and what is drawn after it, are to come.
 
 **What it is.** Each picture is drawn with one sample a pixel and the camera a part of a pixel aside, and is mixed with what the pictures before had at the same place of the world. `smoothing` gets a third
 value: `off`, `samples`, `time`. It is for what samples don't help: leaves, needles, grass and everything else that is thinner than a pixel, and for a picture that is drawn smaller than it is shown.
@@ -25,6 +25,19 @@ The design follows the documentation below. Later, when counting texture reads, 
 - **Godot** has it beside samples, and says that it blurs a little in motion and leaves ghosts.
   ([docs](https://docs.godotengine.org/en/stable/tutorials/3d/3d_antialiasing.html))
 
+Where a thing was, for what isn't only seen from elsewhere:
+
+- **Unity's HDRP** writes it for the things that moved or bend, in a pass before the picture; "camera motion vectors for pixels that did not write motion vectors" are worked out from the depth afterwards. A thing can be
+  told to write none, and what is seen through writes none by itself.
+  ([manual](https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@17.2/manual/Motion-Vectors.html))
+- **Bevy** has a pass for it too, two half floats a pixel, with the last picture's matrices and bones.
+  ([prepass](https://docs.rs/bevy/latest/bevy/core_pipeline/prepass/index.html))
+- **Godot** runs each vertex shader a second time, "with the previous camera transform", and stores the difference in a texture.
+  ([docs](https://docs.godotengine.org/en/stable/engine_details/architecture/internal_rendering_architecture.html)) Whoever sets a thing down elsewhere has to say so, or it leaves a ghost: `instance_teleport`.
+  ([docs](https://docs.godotengine.org/en/stable/classes/class_renderingserver.html))
+
+Ours is the first two's way, but without their pass and their texture: only what moved works its old place out, in the picture itself.
+
 ## What it needs from scene3d
 
 **The shifted camera.** Only the matrix that the main pass draws with. What chooses forms, shadows, lamps and picking go on with the plain one, or they would tremble. 8 places at full size, more for a smaller picture.
@@ -35,11 +48,22 @@ they are. (More bits, and rounding by chance, changed nothing that could be meas
 | What | Where it was |
 |---|---|
 | stands still | from its depth and the last camera; nothing is written |
-| is moved, turned, or has bones | the objects' table and the bones keep the last picture's rows, only of what changed |
+| is moved, turned, or has bones | the rows of its matrix, and its bones, as they were in this view's last picture; only of what changed |
 | is moved by a shader: leaves, grass, a game's own | the same function a second time, with the last picture's `time` |
 
 The third is twice the work for each corner of a leaf: its cost is the first thing to measure. A shader of a game's gets it by itself when `time` is all that changes in it; one whose values change as well needs the
 last ones kept.
+
+**Where the old rows are.** Each view saves its own rows on the card after drawing. Two cameras can draw at different rates. A short list says which groups of 64 objects and which skins changed since this view last drew.
+The card copies their rows behind the draw indices in the same buffer. It moves the saved rows when that buffer grows. A surface with bones and two buffers of a game's own still needs only eight storage buffers.
+One bit per object tells a corner whether to read the old rows. A new object, one returning after it was hidden, or one given another shape or material has no old place to read.
+The first picture saves all rows. After that, if the same group keeps moving, even the list of groups stays on the card.
+With smoothing and a visible sky, the buffer takes about 52 bytes per object and 48 per bone, with a quarter to grow. In a very large world that can exceed the size a card allows for one binding.
+
+**Set down elsewhere:** a way of more than about 30 drawn pixels across or down counts as none that is known, and the thing begins anew there. So nobody has to say it.
+
+**What isn't told yet:** a fine model, whose pieces the card chooses, when it is moved as a whole; and a shader's own values that change from picture to picture. Both are held within the colours around them, as
+everything else, and are a little less smooth while they move.
 
 Only the picture asks for it: the shadows' maps and the depth that is drawn before the picture need no movement, and their shaders work out one place. (The rough try worked out both there too, and paid for it.)
 
