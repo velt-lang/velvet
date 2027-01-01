@@ -50,7 +50,8 @@ try {
       }[method];
       const answer = await (own ? own() : send(method, params)).then((r) => ({ id, ok: true, value: JSON.stringify(r.result?.value ?? null) }),
         (error) => ({ id, ok: false, value: `${error.message}` }));
-      await evaluate(`velvetWebTest.answered(${JSON.stringify(answer)})`);
+      // (A page that is left meanwhile takes no answer: `ended` says so.)
+      await evaluate(`velvetWebTest.answered(${JSON.stringify(answer)})`).catch(() => {});
     });
     await send("Runtime.enable");
     await send("Runtime.addBinding", { name: "velvetAct" });
