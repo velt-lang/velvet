@@ -14,6 +14,7 @@ Not part of the product. The system's side of `packages/platform/native/host.h` 
 | `host/breaks.txt` | what of the host can be broken, and which step of the tour notices it: all 21 tried in the simulator |
 | `sound/try.sh <folder>`, `sound/try.m` | a silent trial of `packages/sound/native/ios` (the device and the app's audio session) behind `packages/sound`, as an app of its own. In the simulator: 48,000 frames a second; the sound rests and the session is given back for a call, behind another app and when headphones are pulled out, and a device takes it again a tenth of a second after each is over |
 | `sound/breaks.txt` | what of those two files can be broken, and which step of the trial notices it |
+| `reader/tour.sh <Gallery.app> <identifier> <folder>`, `reader/tour.m` | the gallery taken the way a screen reader takes it, in a booted simulator: it asks the view what UIKit's helpers ask, reads the first page, opens the page of switches by its row and presses a switch, without a finger. VoiceOver itself is not in it |
 | `play/` | the program behind it, and a tour that goes through all of it by itself |
 | `play.sh <library> <folder>` | makes `Play.app` with clang and codesign |
 | `app.sh <program> <Name.app> <identifier>` | makes an .app of a program that is built for the simulator already. `ASSETS=<folder>` puts the app's own files beside the program (`device.sh` too) |

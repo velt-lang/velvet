@@ -11,6 +11,7 @@
 #include "../common/life.h"
 #include "../phone.h"
 #include "../touch.h"
+#include "reader.h"
 #include "windows.h"
 
 static vui_life life = {.how = VUI_LIFE_NEW};
@@ -37,8 +38,9 @@ void vui_stop(void) { over = 1; }
 void vui_program_due(double seconds) { program_due = seconds < 0 ? -1 : vui_now() + seconds; }
 // In how many seconds something is due, of the program's or of native/common's; below 0: nothing.
 static double due(void) {
-  double ours = vui_due(), its = program_due < 0 ? -1 : fmax(program_due - vui_now(), 0);
-  return ours < 0 ? its : its < 0 ? ours : fmin(ours, its);
+  double ours = vui_due(), its = program_due < 0 ? -1 : fmax(program_due - vui_now(), 0), heard = vui_reader_due(window);
+  double first = ours < 0 ? its : its < 0 ? ours : fmin(ours, its);
+  return first < 0 ? heard : heard < 0 ? first : fmin(first, heard);
 }
 static void end_program(void) {
   if (ended) return;
@@ -158,7 +160,8 @@ static vui_next call(const vui_life_event *e, const given *g) {
   int soon = atomic_load(&asked);
   // (Behind another app the view does nothing for a `due`.)
   if (soon && life.how == VUI_HOST_BEHIND && wake_view) wake_view(wake_context);
-  return (vui_next){soon ? 0 : due(), vui_life_wants(&life)};
+  int32_t wants = vui_life_wants(&life) | (vui_reader_wants(window) ? VUI_WANTS_HEARD : 0);
+  return (vui_next){soon ? 0 : due(), wants};
 }
 
 static const given NONE;
@@ -286,6 +289,28 @@ vui_next vui_host_delete(int32_t n, int64_t before, int64_t after, int32_t point
   return known(n) ? typed(take, &(taken){before, after, points}) : as_it_is();
 }
 
+typedef struct {
+  int64_t id;
+  int32_t ask, which;
+  double x, y;
+  const char *text;
+} wish;
+static void ask(const void *what) {
+  const wish *a = what;
+  vui_reader_ask(window, a->id, a->ask, a->which, a->x, a->y, a->text);
+}
+vui_next vui_host_ask(int32_t n, int64_t id, int32_t what, int32_t which, double x, double y, const char *text) {
+  return known(n) ? typed(ask, &(wish){id, what, which, x, y, text}) : as_it_is();
+}
+// Also before there is a window, and behind another app: the window that opens later is told at once.
+static int listens;
+vui_next vui_host_heard(int32_t n, int32_t on) {
+  if (!known(n)) return as_it_is();
+  listens = on != 0;
+  vui_reader_listen(window, listens);
+  return plain(VUI_LIFE_TURN);
+}
+
 const vui_host_field *vui_host_field_now(int32_t n) {
   static vui_host_field f;
   static char *text;
@@ -343,6 +368,7 @@ static int open_window(vui_window *w) {
     vui_told_size_again(w);
   }
   tell(&(vui_life_event){.kind = VUI_LIFE_OPENED}, &NONE, 0);
+  if (listens) vui_reader_listen(w, 1);
   return 1;
 }
 static void close_window(vui_window *w) {

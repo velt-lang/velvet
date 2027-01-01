@@ -9,6 +9,7 @@
   CADisplayLink *link;
   NSTimer *timer; // the app's next turn
   PhoneKeyboard *keyboard;
+  PhoneReader *reader;
   CGSize size;
   CGFloat scale;
   UIEdgeInsets edges;
@@ -47,6 +48,9 @@
     [keyboard stop];
     [keyboard release];
     keyboard = nil;
+    [reader stop];
+    [reader release];
+    reader = nil;
     if (drawable) vui_host_surface(self.number, NULL, 0, 0, 1, (double[4]){0});
     drawable = NO;
     return;
@@ -56,6 +60,7 @@
   link.paused = YES;
   [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
   keyboard = [[PhoneKeyboard alloc] initWithView:self];
+  reader = [[PhoneReader alloc] initWithView:self];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(wishes) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
   [self setNeedsLayout];
 }
@@ -86,6 +91,7 @@
   }
   link.paused = !(n.wants & VUI_WANTS_PICTURE && how != VUI_HOST_BEHIND && drawable);
   if (n.wants & VUI_WANTS_TEXT) [_text told];
+  if (n.wants & VUI_WANTS_HEARD) [reader changed];
   // (The system calls back while the focus changes: that is why the app only wants it, and it is done here, after its turn.)
   BOOL typing = (n.wants & VUI_WANTS_KEYBOARD) != 0;
   if (typing != _text.isFirstResponder && how == VUI_HOST_FRONT) {
@@ -149,6 +155,15 @@
   if (was != VUI_HOST_BEHIND) return;
   [self next:vui_host_turn()]; // what fell due behind
   [self measure];
+}
+
+// --- What a screen reader hears: the view itself is nothing to stop at, its nodes are (heard.m).
+
+- (BOOL)isAccessibilityElement {
+  return NO;
+}
+- (NSArray *)accessibilityElements {
+  return [reader elements];
 }
 
 // --- Fingers. A UITouch is the same object from its beginning to its end.
