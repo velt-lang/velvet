@@ -195,7 +195,7 @@ large buffers, and for memory that is refused. A phone (E24) starts at `low` wit
 | 1 | `Graphics`, `set`, `now`, `settings`, for what exists: `size`, `smoothing` (samples that change), `occlusion`, `mirrors`, `bloom`, `detail` | valley, city | without it all pictures as before; each value gives the picture of a renderer made that way; a change makes no picture wait |
 | 2 | Its size by itself; the city's `pace` goes | valley, city | made-up times: too slow, just at the limit, a slow second, a card that rests; it settles, and the number of steps is counted. Then the valley's walk: how many pictures were late |
 | 3 | Levels, by hand on top, kept by `persist` | valley | what is kept and read again; a level with a value missing doesn't compile |
-| 4 | `shadows`, `softShadows`, low `occlusion`, `plants` | valley | pictures of each step, looked at; the walk's time for each |
+| 4 | `shadows`, `softShadows` ([the plan](E29-shadows.md)), low `occlusion`, `plants` | valley | pictures of each step, looked at; the walk's time for each |
 | 5 | `choose` at the first start | valley, city | made-up cards; then the Mac, NVIDIA and Intel: is what it chose what the walk confirms? |
 | 6 | The valley's page, by mouse, keys and pad; `most` | valley | each setting reached by keys alone; heat and time at a half of the screen's rate |
 | 7 | `textures` | city | memory on the card before and after, and nothing left behind |
