@@ -38,6 +38,62 @@ const page = createServer((request, response) => {
 await new Promise((done) => page.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${page.address().port}`;
 
+/** What something else does to a server's page before its script is there ($CHANGE names one); each runs in the page, with the app's element. */
+const CHANGES = {
+  // A translator: each text in two elements of its own, the text as it was.
+  wrapped: (app) => {
+    const walk = document.createTreeWalker(app, NodeFilter.SHOW_TEXT), texts = [];
+    while (walk.nextNode()) if (walk.currentNode.data.trim() !== "" && !walk.currentNode.parentNode.closest("textarea, script, style, title, option")) texts.push(walk.currentNode);
+    for (const t of texts) {
+      const [outer, inner] = [document.createElement("font"), document.createElement("font")];
+      t.replaceWith(outer);
+      outer.append(inner);
+      inner.append(t);
+    }
+  },
+  // A translator as the best known one is: each text is taken OUT of the page, and a new one with the same letters stands in two elements in its place.
+  replaced: (app) => {
+    const walk = document.createTreeWalker(app, NodeFilter.SHOW_TEXT), texts = [];
+    while (walk.nextNode()) if (walk.currentNode.data.trim() !== "" && !walk.currentNode.parentNode.closest("textarea, script, style, title, option")) texts.push(walk.currentNode);
+    for (const t of texts) {
+      const [outer, inner] = [document.createElement("font"), document.createElement("font")];
+      inner.append(document.createTextNode(t.data));
+      outer.append(inner);
+      t.replaceWith(outer);
+    }
+  },
+  // A translator that has translated.
+  translated: (app) => {
+    const walk = document.createTreeWalker(app, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) if (walk.currentNode.data.trim() !== "" && !walk.currentNode.parentNode.closest("textarea, script, style, title")) walk.currentNode.data = walk.currentNode.data.toUpperCase();
+  },
+  // An extension that marks what it has seen.
+  marked: (app) => {
+    for (const e of app.querySelectorAll("*")) e.setAttribute("data-seen-by-extension", "1");
+  },
+  // An extension that puts an element of its own into the page: first and last in the app, and in the first element of it.
+  added: (app) => {
+    const make = () => Object.assign(document.createElement("div"), { className: "of-an-extension" });
+    app.prepend(make());
+    app.append(make());
+    app.querySelector(":scope > :not(.of-an-extension)")?.append(make());
+  },
+  // A proxy that adds a script to every page.
+  script: (app) => {
+    for (const to of [document.head, document.body]) to.append(Object.assign(document.createElement("script"), { text: "window.ofAProxy = 1" }));
+  },
+  // A proxy that takes the comments out of a page to make it smaller.
+  bare: (app) => {
+    const walk = document.createTreeWalker(app, NodeFilter.SHOW_COMMENT), all = [];
+    while (walk.nextNode()) all.push(walk.currentNode);
+    for (const c of all) c.remove();
+  },
+  // A proxy that lays a page out anew: a line's end and blanks between the elements.
+  spaced: (app) => {
+    for (const e of app.querySelectorAll("*")) if (!e.closest("pre, textarea, select, svg")) e.before("\n  ");
+  },
+};
+
 const answers = ({ verb }) => verb === "answer" || verb === "refuse";
 let red = 0, green = 0;
 await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
@@ -101,6 +157,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
     }
     if (wrong.length > 0) return ["  what the server wrote:", ...wrong];
     if (mode === "written") return wrong;
+    if (mode === "changed") await ask(`(${CHANGES[process.env.CHANGE]})(document.getElementById("app")); 0`);
     for (const step of all.slice(1, from)) for (const deed of step.deeds) {
       if (deed.verb === "mark") await ask(`common.mark(${JSON.stringify(deed.id)}); 0`);
       else if (!answers(deed)) await act(tab, ask, deed);
@@ -121,7 +178,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
       await ask("new Promise((done) => setTimeout(done, 0))");
       const seen = await ask("common.look()"), said = await ask("taken()");
       tell(want, faults(i === 0 && from > 1 ? { ...want, said: [], last: said.at(-1) ?? null } : want, seen, said, signs));
-      if (mode !== "fresh" && i === 0) {
+      if (mode !== "fresh" && mode !== "changed" && i === 0) {
         const lost = await ask("common.lost()");
         if (lost > 0 && app !== "faults") tell(step, [`    ${lost} of the server's elements were made anew`]);
       }
@@ -129,9 +186,13 @@ async function one(tab, ask, app, mode, all, heard, file) {
     if (step.deeds[0].verb === "kept" && !(await ask(`common.kept(${JSON.stringify(step.deeds[0].id)})`))) tell(step, ["    it is another element than the marked one"]);
     // After a step that went wrong the next ones say little.
     if (wrong.length > 0) break;
+    // (A page that is alive already, and then changed: what a translator does when somebody asks it to.)
+    if (mode === "later" && i === 0) await ask(`(${CHANGES[process.env.CHANGE]})(document.getElementById("app")); 0`);
   }
   if (await ask("globalThis.bad !== undefined")) wrong.push(`${file}: somebody else's text ran as a script`);
-  if (heard.length > 0) wrong.push("  the page said:", ...heard.slice(0, 5).map((l) => `    ${l}`));
+  const told = heard.filter((l) => mode !== "changed" || !l.startsWith("takeover: "));
+  if (mode === "changed" && heard.length - told.length > 1) wrong.push(`    the page said ${heard.length - told.length} times what it found instead`);
+  if (told.length > 0) wrong.push("  the page said:", ...told.slice(0, 5).map((l) => `    ${l}`));
   return wrong;
 }
 
