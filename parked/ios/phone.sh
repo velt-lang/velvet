@@ -51,7 +51,7 @@ if d.get("deviceProperties", {}).get("developerModeStatus") not in (None, "enabl
     sys.exit("phone: Developer Mode is off on the phone (Settings > Privacy & Security > Developer Mode)")
 teams = []
 try:
-    accounts = plistlib.load(open(private + "/xcode.plist", "rb")).get("IDEProvisioningTeams", {})
+    accounts = plistlib.load(open(private + "/xcode.plist", "rb")).get("IDEProvisioningTeamByIdentifier", {})
     teams = [t for of_one in accounts.values() for t in of_one]
 except OSError:
     pass
