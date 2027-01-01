@@ -53,9 +53,11 @@ page: `SCRIPT` and `VERSION` in [`main.velt`](../apps/shelf/src/server/main.velt
 is there. Its README says in which order it was written, which is the order of this page. Read it with its tests beside it: they send by hand what
 no form of ours would, as a stranger, as somebody else, and a hundred at the same moment.
 
+[`apps/shelf-window`](../apps/shelf-window) is the same shelf in a window, over the same lines and the same server: `connectTo` says once where that
+is, and a form is sent with `send` and says what is wrong in the same words as on the page.
+
 ## 8. What comes
 
 - **A database.** What is kept is lost at each start. `src/store.velt` is the one file that changes; its test stays as it is.
 - **Passwords from Velt's std,** `hashPassword` and `verifyPassword` of `velt/crypto`: `passwords.velt` goes, one import changes.
 - **A page to join,** so that nobody's password stands in `BOOKS_PEOPLE`.
-- **The same app in a window,** over the same lines: the window calls the server's functions as the page does.
