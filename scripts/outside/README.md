@@ -18,7 +18,13 @@ No path into the checkout is available to the app.
   packages as installed, the caption, the kite and the page's own label are read from it, and a press makes a second kite larger.
   `$BROWSER` names the browser where it isn't found by itself.
 * Check the server's HTML and the window's pixels. Both marks use the same
-  five by five drawing. SVG and a general path reader belong to later steps.
+  five by five drawing.
+* Icons by their outlines, as a set of others' would come (`outlines`, `outlines/web`, `outlines/native`): five marks of our own
+  drawing as SVG path data, which between them use every command in both cases. Without a target, the reader gives the same lines for
+  both cases, and the pixels covered are each shape's area, the ring's hole left out (`outline.velt`). A server writes the path into
+  a picture of the page (`outline-server.velt`). A window's renderer shows it with no pixel between ink and paper at one and at two
+  pixels a point, holds one picture for two marks that are the same, draws none for another colour and holds none when the window
+  is gone (`outline-window.velt`). All of it by Velvet's public names.
 * Check each file in `app/wrong` separately. Its one `// refused:` line is
   a regular expression for the error message. Every error must match it
   and name that file. A successful check, timeout or unrelated failure is red.

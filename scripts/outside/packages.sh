@@ -80,7 +80,7 @@ for name in reactive core headless web-html web-ssr web a11y layout threads wasm
   )
 done
 
-for name in caption root-label icons icons-web icons-native picker app; do
+for name in caption root-label icons icons-web icons-native outlines outlines-web outlines-native picker app; do
   copy_inputs "$root/scripts/outside/$name" "$top/$name" package.velt src wrong
   (
     cd "$top/$name"
@@ -110,6 +110,11 @@ done
 step picker-server run src/pick.velt && grep -F "picker: nothing, then the boat" "$top/said/picker-server.txt" || bad=1
 step picker-window run src/pick-window.velt && grep -F "picker: the keys choose the boat" "$top/said/picker-window.txt" || bad=1
 
+# Icons by their outlines, as a set of others' would come: path data read and covered, a picture in a page, a sharp and shared one in a window.
+step outlines run src/outline.velt && grep -F "outlines: every command in both cases, the areas and the hole" "$top/said/outlines.txt" || bad=1
+step outlines-server run src/outline-server.velt && grep -F "outlines: the ring as a picture of the page" "$top/said/outlines-server.txt" || bad=1
+step outlines-window run src/outline-window.velt && grep -F "outlines: sharp at two scales, one picture for the same mark, none new for a colour" "$top/said/outlines-window.txt" || bad=1
+
 # A timeout, a failure in a dependency or a different error is never a pass.
 for file in wrong/*.velt; do
   report="$top/said/${file##*/}.json"
@@ -124,13 +129,13 @@ done
 # The same web entries without the window's dependencies or native permissions.
 # Check the resolved graph too, in case an indirect dependency brings them back.
 mkdir -p "$top/web-only/src"
-cp src/{trip,page,server,pick}.velt "$top/web-only/src/"
-sed -E '/^  allowNative:/d; /^    "(icons\/native|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
+cp src/{trip,page,server,pick,outline,outline-server}.velt "$top/web-only/src/"
+sed -E '/^  allowNative:/d; /^    "((icons|outlines)\/native|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
 cd "$top/web-only"
-if grep -Eq 'allowNative|icons/native|velvet/(gpu|scene|native|platform)' package.velt; then exit 2; fi
+if grep -Eq 'allowNative|icons/native|outlines/native|velvet/(gpu|scene|native|platform)' package.velt; then exit 2; fi
 step web-only-install install
 grep -Fq '"icons/web"' velt.lock.json || { echo "FAIL outside: icons/web missing from lock" >&2; exit 1; }
-if grep -En '"(icons/native|velvet/(gpu|scene|native|platform|text))"' velt.lock.json; then
+if grep -En '"((icons|outlines)/native|velvet/(gpu|scene|native|platform|text))"' velt.lock.json; then
   echo "FAIL outside: a window dependency reached the web app" >&2
   exit 1
 fi
@@ -140,6 +145,10 @@ grep -F 'server: kite and escaped caption' "$top/said/web-only-server.txt"
 # (The package without tags and its list of velvet/headless bring nothing of a window with them.)
 step web-only-picker run src/pick.velt
 grep -F 'picker: nothing, then the boat' "$top/said/web-only-picker.txt"
+# (Nor do the outlines: what reads and covers path data is numbers alone, and the page's half a picture of the page.)
+step web-only-outlines run src/outline.velt
+step web-only-outlines-server run src/outline-server.velt
+grep -F 'outlines: the ring as a picture of the page' "$top/said/web-only-outlines-server.txt"
 # The page in a browser without a window: its script is made of the app's files and of the packages as they were installed here, and a press
 # changes what two of them show. ($BROWSER: the browser; esbuild and typescript are those of the common apps.)
 (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL outside: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
