@@ -1,0 +1,172 @@
+// wire (internal): can what stands at one place be told apart when it is read? Who reads has the JSON and the type, and looks at the word of JSON and, of an object, at
+// its fields, no further in. What that look can't tell apart doesn't compile: else a value would be read as another of the types, without a word.
+
+import { InstanceRequest, Model, Output, Type } from "velt/generate";
+import { flat, hidden, kindOf, leftOut } from "./kinds";
+
+/** Reports an error for the union `t`, naming two of its types. */
+export function checkApart(model: Model, t: Type, out: Output): void {
+  const all: i64[] = [];
+  flat(model, t.id, all);
+  for (let i = 0; i < all.length; i++) {
+    for (let j = i + 1; j < all.length; j++) {
+      const [a, b] = [model.type(all[i]), model.type(all[j])];
+      if (!apart(model, a, b)) {
+        out.error(
+          `\`${a.display}\` and \`${b.display}\` can't be told apart when they are read: give each a field of its own, \`kind: "a"\` and \`kind: "b"\``,
+          -1,
+        );
+        return;
+      }
+    }
+  }
+}
+
+/** The generator of `keysKnown<T>()`, which compiles only when what a stranger may send has in its Sets, and in the keys of its Maps, only what can be read there yet. */
+export function keysKnown(request: InstanceRequest, out: Output): void {
+  const { model, args } = request;
+  const all = new Set<i64>();
+  reached(model, args[0], all);
+  for (const id of all) {
+    const t = model.type(id);
+    const kind = kindOf(t);
+    if (kind === "set" || kind === "map") {
+      const inside = new Set<i64>();
+      reached(model, t.args[0], inside);
+      const not = [...inside].map((i) => model.type(i)).find((k) => notYet(k));
+      if (not !== undefined) {
+        out.error(
+          `\`${not.display}\` in a Set, or in a Map's keys, is not supported yet in what a server reads: a list does`,
+          -1,
+        );
+        return;
+      }
+    }
+  }
+}
+
+function notYet(t: Type): bool {
+  return t.kind === "tuple" || t.kind === "struct" || kindOf(t) === "big";
+}
+
+/** All the types that `id` holds, and itself. */
+function reached(model: Model, id: i64, all: Set<i64>): void {
+  if (all.has(id)) {
+    return;
+  }
+  all.add(id);
+  const t = model.type(id);
+  for (const a of [...t.args, ...t.arms, ...t.fields.map((f) => f.type)]) {
+    reached(model, a, all);
+  }
+}
+
+/** What a thing of the type is in JSON: "text", "number", "bool", "list", "object"; a given one has its source behind it, and "code" is a text that stands for
+ * something else, bytes say, and could be any. "": it can't be written at all. */
+function words(model: Model, t: Type): string[] {
+  switch (kindOf(t)) {
+    case "nothing":
+      return ["null"];
+    case "bool":
+      return ["bool"];
+    case "number":
+    case "whole":
+      return ["number"];
+    case "literal":
+      return [given(t.literal)];
+    case "enum":
+      return t.members.map((m) => given(m.value));
+    case "list":
+    case "set":
+    case "map":
+    case "tuple":
+      return ["list"];
+    case "record":
+    case "object":
+      return ["object"];
+    case "none":
+    case "option":
+    case "union":
+      return [];
+    case "text":
+      return ["text"];
+    default:
+      return ["code"];
+  }
+}
+
+function given(source: string): string {
+  const word =
+    source.startsWith("\"") ? "text" : source === "true" || source === "false" ? "bool" : "number";
+  return `${word} ${source}`;
+}
+
+/** Could one and the same JSON be both? */
+function meet(a: string, b: string): bool {
+  const coded = (x: string, y: string): bool => x === "code" && y.startsWith("text");
+  return a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `) || coded(a, b) || coded(b, a);
+}
+
+function apart(model: Model, a: Type, b: Type): bool {
+  const [these, those] = [words(model, a), words(model, b)];
+  if (!these.some((x) => those.some((y) => meet(x, y)))) {
+    return true;
+  }
+  const [one, other] = [kindOf(a), kindOf(b)];
+  if (one === "object" && other === "object") {
+    return objectsApart(model, a, b);
+  }
+  // A given text beside any text, a given number beside any: it is the same which of them it is read as. Beside bytes it isn't: "none" is base64, too.
+  const given = [one, other].filter((k) => k === "literal" || k === "enum").length;
+  return given === 2 || (given === 1 && !these.includes("code") && !those.includes("code"));
+}
+
+/**
+ * Yes, when a field that one of them always has isn't in the other, or can't be the same JSON there. Yes as well when all that both have is of the same type: then
+ * it is the same which of them it is read as.
+ */
+function objectsApart(model: Model, a: Type, b: Type): bool {
+  let same = true;
+  for (const f of a.fields) {
+    const g = b.fields.find((x) => x.name === f.name);
+    if (g === undefined) {
+      if (!hidden(f) && !leftOut(model, f)) {
+        return true;
+      }
+      continue;
+    }
+    if ((!leftOut(model, f) || !leftOut(model, g)) && !placesMeet(model, f.type, g.type)) {
+      return true;
+    }
+    same = same && f.type === g.type;
+  }
+  return same ||
+    b.fields.some(
+      (g) => !hidden(g) && !leftOut(model, g) && !a.fields.some((f) => f.name === g.name),
+    );
+}
+
+/** Could one and the same JSON stand in both fields? */
+function placesMeet(model: Model, a: i64, b: i64): bool {
+  const [these, those] = [allWords(model, a), allWords(model, b)];
+  return these.some((x) => those.some((y) => meet(x, y)));
+}
+
+function allWords(model: Model, id: i64): string[] {
+  const found: string[] = [];
+  const all: i64[] = [];
+  flat(model, id, all);
+  for (const one of all) {
+    found.push(...words(model, model.type(one)));
+  }
+  if (nullable(model, id)) {
+    found.push("null");
+  }
+  return found;
+}
+
+function nullable(model: Model, id: i64): bool {
+  const t = model.type(id);
+  return (t.kind === "option" && t.literal !== "undefined") ||
+    t.arms.some((a) => nullable(model, a));
+}

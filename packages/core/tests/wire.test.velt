@@ -1,0 +1,466 @@
+// velvet/core/wire: each value there and back, and each wrong text with its error. The same cases are read by the page's half (wire-page.test.mjs).
+
+import { readFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { copy, read, readTrusted, WireError, write, writeShaped } from "../src/wire";
+import {
+  Account,
+  Choice,
+  Circle,
+  Dated,
+  Large,
+  Link,
+  Loose,
+  Many,
+  Nest,
+  Person,
+  Point,
+  Quoted,
+  Row,
+  Shelf,
+  Size,
+  Small,
+  Sneaky,
+  Square,
+  Tree,
+} from "./wire-types";
+
+type Case = [string, string, string];
+
+const day = new Date(0);
+const later = (ms: number): Date => new Date(ms);
+
+/** The text without its shape: what a page writes, which has the value alone. */
+function bare(sent: string): string {
+  const v = JSON.parseValue(sent).get("v");
+  return sent === "{}" ? sent : `{"v":${v === null ? "null" : v.stringify()}}`;
+}
+
+const cases = (): Case[] => JSON.parse<Case[]>(readFileSync("tests/wire-cases.json"));
+
+function there<T>(name: string, value: T): void {
+  it(name, () => {
+    const found = cases().find((c) => c[0] === name);
+    expect(found !== undefined).toBe(true);
+    const sent = found![1];
+    expect(writeShaped<T>(value)).toBe(sent);
+    expect(write<T>(value)).toBe(bare(sent));
+    expect(readTrusted<T>(sent)).toEqual(value);
+    expect(read<T>(bare(sent))).toEqual(value);
+  });
+}
+
+const row = (id: i64, at: string): Row => ({ id, title: "a", at: new Date(at), left: null });
+
+describe("there and back", () => {
+  there<number>("a number", 1.5);
+  there<string>("a text", "é \" </script> \n😀");
+  there<string>("half a pair", `a${String.fromCharCode(0xd800)}`);
+  there<void>("nothing", undefined);
+  there<number | null>("null", null);
+  there<Row>("a row", row(9007199254740993, "2026-01-31T09:00:00.000Z"));
+  there<Row[]>("rows", [{ id: -1, title: "", at: day, note: "n", left: 2 }]);
+  there<Many>("many", {
+    big: BigInt("123456789012345678901234567890"),
+    bytes: new Uint8Array([0, 1, 255]),
+    tags: new Set(["b", "a"]),
+    days: new Map([["x", day]]),
+    pair: ["p", day],
+    by: { d: day },
+  });
+  there<Tree>("a tree", { name: "a", kids: [{ name: "b", kids: [] }] });
+  const chain: Dated = { at: day, next: { at: later(1), next: null } };
+  there<Dated>("a chain of dates", chain);
+  there<Shelf>("a chain in a shelf", { first: chain, made: later(2) });
+  there<Sneaky>("one that looks like the outer form", { v: 1, s: "[[\"a\",\"d\"]]" });
+  there<(number | undefined)[]>("holes in a list", [1, undefined]);
+  there<(Circle | Square)[]>("one of two", [
+    { kind: "circle", r: 1 },
+    { kind: "square", side: 2, at: day },
+  ]);
+  there<(Small | Large)[]>("the larger of two", [{ a: 1 }, { a: 1, b: 2 }]);
+  there<(Date | Date[] | number)[]>("a date, a list of dates or a number", [day, [later(1)], 3]);
+  there<(Date | number)[]>("a date or a number", [day, 3]);
+  there<Choice>("choices", { size: Size.Large, how: "fast", much: 2, n: -7, b: true });
+  there<Point>("a point", { x: 1.5, y: 0.25 });
+  const by: Record<string, Date> = {};
+  by["__proto__"] = day;
+  by["a"] = day;
+  there<Record<string, Date>>("a name __proto__ in a Record of dates", by);
+  there<Quoted>("names with signs", { "a-b": 1, "with \"": day });
+  there<Loose[]>("fields that are left out", [
+    { c: 1, d: undefined },
+    { b: day, c: 2, d: "x", e: null },
+  ]);
+  there<Map<number, Map<string, Date>>>("a map of maps", new Map([[1, new Map([["a", day]])]]));
+});
+
+/** What an error says, "" for none. */
+function said(run: () => void): string {
+  try {
+    run();
+    return "";
+  } catch (e) {
+    return e instanceof WireError ? e.message : `another error: ${e}`;
+  }
+}
+
+/** Texts that a server must refuse, each with what it says. */
+function refused<T>(name: string, wrong: [string, string][]): void {
+  it(name, () => {
+    const got = wrong.map(([text]) => said(() => void read<T>(text)));
+    expect(got.join("\n")).toBe(wrong.map(([, why]) => why).join("\n"));
+  });
+}
+
+const DEEP = "this is no JSON, or more than 100 lists and objects are in each other in it";
+
+describe("a stranger's text", () => {
+  refused<number>("that has no outer form", [
+    ["", DEEP],
+    ["5", "it should be {\"v\": …}"],
+    ["{}", "`v`: it is missing"],
+    ['{"v":1,"s":[["d"]]}', "`s`: beside \"v\" nothing is expected"],
+    ['{"v":1}{"v":2}', DEEP],
+    ['{"v":NaN}', DEEP],
+  ]);
+  refused<number>("that is no number", [
+    ['{"v":"1"}', "it should be a number"],
+    ['{"v":null}', "it should be a number"],
+    ['{"v":true}', "it should be a number"],
+    ['{"v":1e999}', "the number is too large"],
+    ['{"v":[1]}', "it should be a number"],
+  ]);
+  refused<f32>("whose number 32 bits can't hold", [
+    ['{"v":1e300}', "the number is too large"],
+    ['{"v":-1e39}', "the number is too large"],
+  ]);
+  refused<i32>("whose number is none of its type", [
+    ['{"v":2147483648}', "it should be a whole number from -2147483648 to 2147483647"],
+    ['{"v":1.5}', "it should be a whole number from -2147483648 to 2147483647"],
+  ]);
+  refused<u8>("whose number is below", [['{"v":-1}', "it should be a whole number from 0 to 255"]]);
+  const digits = "it should be the digits of a whole number, as a text";
+  refused<i64>("whose digits are none", [
+    ['{"v":5}', "it should be a text"],
+    ['{"v":""}', digits],
+    ['{"v":"-"}', digits],
+    ['{"v":"05"}', digits],
+    ['{"v":"-0"}', digits],
+    ['{"v":" 5"}', digits],
+    ['{"v":"5e1"}', digits],
+    ['{"v":"0x5"}', digits],
+    ['{"v":"9223372036854775808"}', "it should be a whole number of 64 bits"],
+    ['{"v":"-9223372036854775809"}', "it should be a whole number of 64 bits"],
+    ['{"v":"99999999999999999999999"}', "it should be a whole number of 64 bits"],
+  ]);
+  refused<u64>("whose digits are too many", [
+    ['{"v":"18446744073709551616"}', "it should be a whole number of 64 bits, not below 0"],
+    ['{"v":"-1"}', "it should be a whole number of 64 bits, not below 0"],
+  ]);
+  refused<bigint>("whose digits take too long to read", [[`{"v":"${"9".repeat(4001)}"}`, digits]]);
+  const date = "it should be a date as in 2026-01-31T09:00:00.000Z";
+  refused<Date>("whose date is none, or is written in another way", [
+    ['{"v":"2026-02-30T00:00:00.000Z"}', date],
+    ['{"v":"2026-01-31"}', date],
+    ['{"v":"Sat Jan 31 2026"}', date],
+    ['{"v":0}', "it should be a text"],
+  ]);
+  refused<Uint8Array>("whose bytes aren't base64", [
+    ['{"v":"A"}', "it should be bytes, in base64"],
+    ['{"v":"AB=="}', "it should be bytes, in base64"],
+    ['{"v":"AAH_"}', "it should be bytes, in base64"],
+  ]);
+  refused<Row[]>("with something wrong further in", [
+    ['{"v":[{"id":"1","title":"a","at":"x","left":null}]}', `\`0.at\`: ${date}`],
+    ['{"v":[{"id":"1","title":"a","left":null}]}', "`0.at`: it is missing"],
+    ['{"v":[{"id":"1","title":"a","at":"1970-01-01T00:00:00.000Z"}]}', "`0.left`: it is missing"],
+    [
+      '{"v":[{"id":"1","title":"a","at":"1970-01-01T00:00:00.000Z","left":null,"note":null}]}',
+      "`0.note`: it should be a text",
+    ],
+    [
+      '{"v":[{"id":"1","title":"a","at":"1970-01-01T00:00:00.000Z","left":null,"admin":true}]}',
+      "`0.admin`: the type has no such field",
+    ],
+    ['{"v":[7]}', "`0`: it should be an object"],
+  ]);
+  refused<Small>("with a name __proto__", [
+    ['{"v":{"a":1,"__proto__":{"b":1}}}', "`__proto__`: the type has no such field"],
+    ['{"v":1,"__proto__":{"v":2}}', "`__proto__`: beside \"v\" nothing is expected"],
+    [`{"v":{"a":1,"${"x".repeat(5000)}":1}}`, `\`${"x".repeat(60)}…\`: the type has no such field`],
+  ]);
+  refused<Circle | Square>("that is none of two", [
+    ['{"v":{"kind":"line"}}', "it is none of the objects that may stand here"],
+    ['{"v":{"r":1}}', "it is none of the objects that may stand here"],
+    ['{"v":{"kind":"circle","r":1,"side":2}}', "`side`: the type has no such field"],
+    ['{"v":"circle"}', "it should be an object"],
+  ]);
+  refused<Choice>("whose choice isn't there", [
+    [
+      '{"v":{"size":"m","how":"fast","much":2,"n":1,"b":true}}',
+      "`size`: it should be \"s\" or \"l\"",
+    ],
+    [
+      '{"v":{"size":"l","how":"fas","much":2,"n":1,"b":true}}',
+      "`how`: it should be \"fast\" or \"slow\"",
+    ],
+    ['{"v":{"size":"l","how":"fast","much":3,"n":1,"b":true}}', "`much`: it should be 1 or 2"],
+    ['{"v":{"size":"l","how":"fast","much":1,"n":1,"b":1}}', "`b`: it should be true or false"],
+  ]);
+  refused<Loose>("with null for what may only be left out", [
+    ['{"v":{"c":1,"d":null}}', "`d`: it should be a text"],
+    ['{"v":{"c":1,"a":null}}', "`a`: it should be a number"],
+  ]);
+  refused<[string, Date]>("whose pair has three", [['{"v":["a"]}', "it should be a list of 2"]]);
+  refused<Map<string, number>>("whose Map isn't one of pairs", [
+    ['{"v":{"a":1}}', "it should be a list"],
+    ['{"v":[["a"]]}', "`0`: it should be a list of 2"],
+  ]);
+  refused<Tree>("that is 100,000 deep", [
+    [`{"v":${"[".repeat(100000)}${"]".repeat(100000)}}`, DEEP],
+    [`{"v":${"{\"kids\":[".repeat(100000)}`, DEEP],
+  ]);
+
+  it("with 100,000 names is refused, or read, and neither takes long", () => {
+    let many = "";
+    for (let i = 0; i < 100000; i++) {
+      many += `${i === 0 ? "" : ","}"n${i}":${i}`;
+    }
+    const begun = performance.now();
+    expect(said(() => void read<Small>(`{"v":{"a":1,${many}}}`))).toBe(
+      "`n0`: the type has no such field",
+    );
+    expect(Object.keys(read<Record<string, number>>(`{"v":{${many}}}`)).length).toBe(100000);
+    // (Each name against each other one would be ten thousand million times.)
+    expect(performance.now() - begun).toBeLessThan(5000);
+  });
+
+  it("has names of its own, which do nothing in a log or a terminal that shows them", () => {
+    const named = (name: string): string => said(
+      () => void read<Small>(`{"v":{"a":1,"${name}":1}}`),
+    );
+    const after = ": the type has no such field";
+    expect(named("b\\nsigned in: admin")).toBe("`b\\u000asigned in: admin`" + after);
+    expect(named("\\u001b[31m")).toBe("`\\u001b[31m`" + after);
+    expect(named("\\u202egpj.exe")).toBe("`\\u202egpj.exe`" + after);
+    expect(named("\\ud800")).toBe("`\\ud800`" + after);
+    expect(named("åäö 😀")).toBe("`åäö 😀`" + after);
+    // (Cut between two signs, never within one.)
+    expect(named("😀".repeat(61))).toBe("`" + "😀".repeat(60) + "…`" + after);
+  });
+
+  it("is never made into more than so many things, however short it is", () => {
+    const why = "there are more things in it than are read at once";
+    const empty = (n: i64): string => `{"v":[${"{},".repeat(n - 1)}{}]}`;
+    // (An object of five fields that may be left out counts for six, and its place in the list for one.)
+    type Wide = { a?: string; b?: string; c?: string; d?: string; e?: string };
+    expect(said(() => void read<Wide[]>(empty(14285)))).toBe("");
+    expect(said(() => void read<Wide[]>(empty(14286)))).toContain(why);
+    expect(said(() => void read<Wide[]>(empty(14286), 100002))).toBe("");
+    const numbers = `{"v":[${"1,".repeat(100000)}1]}`;
+    expect(said(() => void read<number[]>(numbers))).toBe(why);
+    expect(readTrusted<number[]>(numbers).length).toBe(100001);
+    for (const [text, most] of [
+      ['{"v":{"a":1,"b":2}}', 2],
+      ['{"v":{"a":1,"b":2}}', 1],
+    ] as [string, i64][]) {
+      expect(said(() => void read<Record<string, number>>(text, most))).toBe(most === 2 ? "" : why);
+    }
+    expect(said(() => void read<Map<number, number>>('{"v":[[1,1],[2,2]]}', 1))).toBe(why);
+    expect(said(() => void read<[number, number]>('{"v":[1,1]}', 1))).toBe(why);
+  });
+
+  it("with one name twice has the last, as JSON.parse has", () => {
+    expect(read<Small>('{"v":{"a":1,"a":2}}').a).toBe(2);
+    expect(read<number>('{"v":1,"v":2}')).toBe(2);
+  });
+});
+
+describe("what is written", () => {
+  const wrong = (run: () => string): string => said(() => void run());
+
+  it("names what can't be, in a list, a Map, a Set, a Record and an object", () => {
+    const no = "NaN can't be written; say null, or leave it out";
+    expect(wrong(() => write<number[]>([1, 2, NaN]))).toBe(`\`2\`: ${no}`);
+    expect(wrong(() => write<Small[]>([{ a: 1 }, { a: NaN }]))).toBe(`\`1.a\`: ${no}`);
+    expect(wrong(() => write<Map<string, number>>(new Map([["x", NaN]])))).toBe(`\`0\`: ${no}`);
+    expect(wrong(() => write<Set<number>>(new Set([NaN])))).toBe(`\`0\`: ${no}`);
+    expect(wrong(() => write<Record<string, number>>({ x: NaN }))).toBe(`\`x\`: ${no}`);
+    expect(wrong(() => write<[string, number]>(["x", NaN]))).toBe(`\`1\`: ${no}`);
+    expect(wrong(() => write<number>(-Infinity))).toContain("-Infinity can't be written");
+    expect(wrong(() => write<Date>(new Date(NaN)))).toBe("this Date is no date");
+    expect(wrong(() => write<bigint>(BigInt("9".repeat(4001))))).toBe(
+      "it has more than 4000 digits",
+    );
+  });
+
+  it("has as many digits below nought as above", () => {
+    const most = BigInt(`-${"9".repeat(4000)}`);
+    expect(read<bigint>(write<bigint>(most))).toBe(most);
+    expect(wrong(() => write<bigint>(BigInt(`-${"9".repeat(4001)}`)))).toBe(
+      "it has more than 4000 digits",
+    );
+  });
+
+  it("has minus nought as nought", () => {
+    expect(write<number>(-0)).toBe('{"v":0}');
+  });
+
+  it("has nothing that the type hasn't", () => {
+    // (As a driver of a database gives it: whatever its row has.)
+    const row: any = { name: "ann", hash: "secret" };
+    const person = row as Person;
+    expect(write<Person>(person)).toBe('{"v":{"name":"ann"}}');
+    const again: any = copy<Person>(person);
+    expect(Object.keys(again).join()).toBe("name");
+  });
+
+  it("is never an object of a class, and the field is named", () => {
+    const why =
+      "`Account` is a class, and only what it holds could travel: give an object with what is needed of it";
+    expect(wrong(() => write<{ of: Account }>({ of: new Account() }))).toBe(`\`of\`: ${why}`);
+    expect(said(() => void read<{ of: Account }>('{"v":{"of":{}}}'))).toBe(`\`of\`: ${why}`);
+  });
+
+  it("ends for a thing that holds itself", () => {
+    const tree: Tree = { name: "a", kids: [] };
+    tree.kids.push(tree);
+    const why = wrong(() => write<Tree>(tree));
+    tree.kids.pop();
+    expect(why).toContain("more than 100 lists and objects are in each other here");
+  });
+
+  it("is as deep as can be read, and no deeper", () => {
+    const chain = (n: i64): Tree => {
+      let tree: Tree = { name: "", kids: [] };
+      for (let i: i64 = 1; i < n; i++) {
+        tree = { name: "", kids: [tree] };
+      }
+      return tree;
+    };
+    // (A tree and its list of kids are two.)
+    expect(read<Tree>(write<Tree>(chain(50)))).toEqual(chain(50));
+    expect(wrong(() => write<Tree>(chain(51)))).toContain("more than 100");
+    const link = (n: i64): Link => {
+      let one: Link = {};
+      for (let i: i64 = 1; i < n; i++) {
+        one = { next: one };
+      }
+      return one;
+    };
+    expect(said(() => void read<Link>(write<Link>(link(100))))).toBe("");
+    expect(wrong(() => write<Link>(link(101)))).toContain("more than 100");
+    let nest: Nest = { of: new Map() };
+    for (let i = 1; i < 33; i++) {
+      nest = { of: new Map([["a", nest]]) };
+    }
+    expect(said(() => void read<Nest>(write<Nest>(nest)))).toBe("");
+    expect(
+      wrong(() => write<Nest>({ of: new Map([["a", { of: new Map([["a", nest]]) }]]) })),
+    ).toContain("more than 100");
+  });
+
+  it("holds the least and the most of 64 bits", () => {
+    for (const n of [-9223372036854775807 - 1, 9223372036854775807, 0, -10] as i64[]) {
+      expect(read<i64>(write<i64>(n))).toBe(n);
+    }
+    expect(read<u64>(write<u64>(18446744073709551615))).toBe(18446744073709551615);
+  });
+});
+
+describe("a Record", () => {
+  it("whose names are given has these", () => {
+    type Two = Record<"a" | "b", number>;
+    expect(write<Two>({ a: 1, b: 2 })).toBe('{"v":{"a":1,"b":2}}');
+    expect(read<Two>('{"v":{"a":1,"b":2}}').b).toBe(2);
+    expect(said(() => void read<Two>('{"v":{"a":1,"b":2,"c":3}}'))).toBe(
+      "`c`: the type has no such field",
+    );
+    expect(said(() => void read<Two>('{"v":{"a":1}}'))).toBe("`b`: it is missing");
+  });
+
+  it("keeps a name __proto__ as a name like any other", () => {
+    const got = read<Record<string, number>>('{"v":{"__proto__":1,"a":2}}');
+    expect(Object.keys(got).join()).toBe("__proto__,a");
+    expect(got["__proto__"]).toBe(1);
+    expect(write<Record<string, number>>(got)).toBe('{"v":{"__proto__":1,"a":2}}');
+  });
+
+  it("has numbers for names as JavaScript has them, as texts", () => {
+    const by = read<Record<number, string>>(write<Record<number, string>>({ 7: "a" }));
+    expect(by[7]).toBe("a");
+  });
+});
+
+describe("one of several", () => {
+  it("may be a given text, or any other, and a given number or any other", () => {
+    for (const text of ['{"v":"never"}', '{"v":"today"}']) {
+      expect(write<"never" | string>(read<"never" | string>(text))).toBe(text);
+      expect(write<Size | string>(read<Size | string>(text))).toBe(text);
+    }
+    expect(write<Size | string>(read<Size | string>('{"v":"l"}'))).toBe('{"v":"l"}');
+    expect(write<1 | i32>(read<1 | i32>('{"v":2}'))).toBe('{"v":2}');
+  });
+
+  it("is the object that leaves no name over, whichever the type has first", () => {
+    type One = { c: number } | { c: number; d: number };
+    type Other = { e: number; f?: number; g?: number; h?: number } | { e: number; i: number };
+    expect(write<One>(read<One>('{"v":{"c":1,"d":2}}'))).toBe('{"v":{"c":1,"d":2}}');
+    expect(write<Other>(read<Other>('{"v":{"e":1,"i":2}}'))).toBe('{"v":{"e":1,"i":2}}');
+  });
+});
+
+describe("one of several that look alike at first", () => {
+  it("is told by what is given, by a field that only one has, or by the word a field has", () => {
+    type A = { kind: "a"; of: { x?: number } } | { kind: "b"; of: { y?: string } };
+    expect(readTrusted<A>('{"v":{"kind":"b","of":{"y":"s"}}}')).toEqual({
+      kind: "b",
+      of: { y: "s" },
+    });
+    type B = { p: { x?: number }; one: number } | { p: { y?: string }; two: number };
+    expect(write<B>(read<B>('{"v":{"p":{"y":"s"},"two":1}}'))).toBe(
+      '{"v":{"p":{"y":"s"},"two":1}}',
+    );
+    type C = { p: number[] } | { p: { y?: string } } | { p: null };
+    for (const text of ['{"v":{"p":{"y":"s"}}}', '{"v":{"p":[1]}}', '{"v":{"p":null}}']) {
+      expect(write<C>(read<C>(text))).toBe(text);
+    }
+    expect(said(() => void read<{ p: null }>('{"v":{"p":1}}'))).toBe("`p`: it should be null");
+  });
+});
+
+describe("a Set or a Map of things", () => {
+  it("is written, and read by whoever trusts who wrote it", () => {
+    const pairs = new Set<[number, number]>([[1, 2]]);
+    expect(write<Set<[number, number]>>(pairs)).toBe('{"v":[[1,2]]}');
+    expect(readTrusted<Set<[number, number]>>('{"v":[[1,2],[3,4]]}').size).toBe(2);
+    expect(readTrusted<Set<bigint>>('{"v":["1"]}').size).toBe(1);
+  });
+});
+
+describe("an answer", () => {
+  it("may have more than the type, for a caller that is older than the server", () => {
+    expect(JSON.stringify(readTrusted<Small>('{"v":{"a":1,"c":3},"s":[0],"x":1}'))).toBe('{"a":1}');
+  });
+
+  it("in place is a copy: what is changed in it changes nothing elsewhere", () => {
+    const mine = [{ a: 1 }];
+    const theirs = copy<Small[]>(mine);
+    theirs[0].a = 2;
+    theirs.push({ a: 3 });
+    expect(JSON.stringify(mine)).toBe('[{"a":1}]');
+  });
+
+  it("that may be nothing says which nothing it is", () => {
+    type Maybe = Small | null | undefined;
+    expect(write<Maybe>(undefined)).toBe("{}");
+    expect(write<Maybe>(null)).toBe('{"v":null}');
+    expect(readTrusted<Maybe>("{}") === undefined).toBe(true);
+    expect(readTrusted<Maybe>('{"v":null}') === null).toBe(true);
+    expect(readTrusted<Small | undefined>("{}") === undefined).toBe(true);
+    expect(said(() => void readTrusted<Small | undefined>('{"v":null}'))).toBe(
+      "it should be an object",
+    );
+  });
+});

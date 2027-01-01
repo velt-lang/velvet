@@ -73,6 +73,7 @@ for p in "$@"; do
       step "router: the page's half" routes
       step "router: requests leave nothing" velt run packages/router/tests/blocks.velt ;;
     core)
+      step "core: a page reads what a server wrote" node --test --test-reporter=dot packages/core/tests/wire-page.test.mjs
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: a component in itself" velt run packages/core/tests/self.velt
       step "core: the types' promises" types ;;
