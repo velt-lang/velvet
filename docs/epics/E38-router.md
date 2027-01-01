@@ -61,6 +61,7 @@ export const all = pages([
 | `redirect()`, a guard's place | `replace` | 303; `moved` 308 | `replace` |
 | back | the page is made anew and scrolled to where it was, once its data is there | | it was kept: state, scrolling, focus |
 | at the first page | the browser leaves | | a phone's system has it, and leaves the app |
+| an address from outside | the browser's | the request's | followed when it begins with one of the provider's `links`, a scheme (`shop:`) or an origin (`https://shop.example`), exactly, and a page has it; else dropped without a word. The one that opened the app is its first page |
 
 A change: `beforeLeave`, `beforeEach`, `beforeEnter`; the setups and loads of the new levels; the address and the page at once; `afterEach`, title, focus, scrolling. So the setup of what comes runs before the end of what goes, in each target; one that is given up before it was shown ends with its cleanups and `onUnmounted`, without an `onMounted`. A second change
 while the first is under way takes its place. To where one is: nothing. A change that comes to nothing (a guard throws, or another one overtakes it) leaves no trace in the history: a browser that went back already is sent forward again. Guards that send on and on: after ten an error with the last two places.
@@ -101,6 +102,7 @@ an own question is for a change within the app. Nobody is asked for another quer
 | [Solid Router](https://github.com/solidjs/solid-router) | plain `<a>`, `aria-current` and no classes of its own; a question before leaving that can be answered later | loading ahead at a pointer: later |
 | [SvelteKit](https://svelte.dev/docs/kit/accessibility) | the title read out, the focus set back, `autofocus`; [all loads at once](https://svelte.dev/docs/kit/load) | routes from folders; [the page is kept](https://svelte.dev/docs/kit/state-management) when a param changes |
 | [.NET MAUI Shell](https://learn.microsoft.com/en-us/dotnet/maui/fundamentals/shell/navigation) | addresses in an app without an address bar; a stack; leaving can be put off until somebody has answered | addresses are texts, a wrong one throws when it runs |
+| [React Navigation](https://reactnavigation.org/docs/deep-linking/), [Android's app links](https://developer.android.com/training/app-links) | the app names the beginnings of the addresses that are its own, a scheme of its own and its site's origin; what stands behind is the path; the system is told of them apart, in the app's settings | no `*` in a host: each origin is written out. A scheme's address has no host: `shop://books/7` is `/books/7` |
 
 The browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API) does the focus and the scrolling itself, but is new in 2026: the history API first.
 
@@ -109,7 +111,6 @@ The browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/
 - **A page's code when it is visited:** a second kind of `show` for `page`; the title and the guard stand in the table, so they are known before.
 - **Loading ahead when a link is pointed at:** loads have keys, and lie in `Last`; a page would name its loads in its options.
 - **Movement between pages:** `Move` says from where, to where and which way.
-- **Links from outside** into a window or a phone's app: `resolve(address)` gives the place, or null.
 - **Several stacks** (a phone's tabs): a second `RouterProvider`. Not tried.
 - Optional parts of a path: two routes.
 
