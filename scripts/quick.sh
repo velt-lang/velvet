@@ -65,6 +65,7 @@ for p in "$@"; do
         step "web: the server's program" program server server/main.velt server &&
         step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
     web-ssr)
+      step "web-ssr: what a page's script is told" node --test --test-reporter=dot packages/web-ssr/tests/script.test.mjs
       step "web-ssr: its program" program server server/main.velt server && step "web-ssr: the common apps" written "$work/server.program"
       step "web-ssr: the program for many" program many server/many.velt server && step "web-ssr: many requests at once" many ;;
     native)
