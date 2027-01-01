@@ -394,3 +394,97 @@ shows. The two do the same at every key: the menu's rows of `tests/keys-table.ve
 - [React Aria's `useMenu`](https://react-spectrum.adobe.com/react-aria/useMenu.html) keeps the state of what is open apart from the state
   of the items, and hands props to spread. **Otherwise here:** one state for the button and the list, and nothing to spread: the app
   writes its target's own attributes.
+
+## Tooltip
+
+A few words on a thing, shown while the pointer rests on it or the keys are at it. It has whether it is open and the waiting before it opens
+and closes. Placing the words beside the thing is the target's own, and so is saying them to a screen reader.
+
+```tsx
+// In a page (velvet/web/page). Escape is heard on the document while the words are there: the pointer may rest on a thing that hasn't the focus.
+const Words = component<{ tip: TooltipState; id: string; says: string }>(({ props, onMounted, onUnmounted }) => {
+  const hear = (e: KeyboardEvent): void => { props.tip.press(e.key); };
+  onMounted(() => document.addEventListener("keydown", hear));
+  onUnmounted(() => document.removeEventListener("keydown", hear));
+  return () => (
+    <div id={props.id} role="tooltip" onPointerEnter={() => props.tip.stay()} onPointerLeave={() => props.tip.leave()}>{props.says}</div>
+  );
+});
+
+<Tooltip slots={{
+  trigger: (t) => (
+    <button aria-describedby={t.open ? "save-tip" : undefined}
+      onPointerEnter={(e) => t.enter(e.pointerType)} onPointerLeave={() => t.leave()} onPointerDown={() => t.pressed()}
+      onFocus={(e) => t.focus((e.currentTarget as HTMLElement).matches(":focus-visible"))} onBlur={() => t.blur()}>Save</button>
+  ),
+  content: (t) => t.open && <Words tip={t} id="save-tip" says="Keeps the file" />,
+}} />
+```
+
+A server sends the button alone (`apps/shop/tests/tooltip.test.velt`): nothing is open before there is a pointer or a key.
+
+```tsx
+// In a window (velvet/native), in a component's setup: the window's clock, and a layer beside the thing. Whole: apps/shop-window/tests/tooltip.test.velt.
+const later = useLater();
+const clock = {
+  now: () => later.now * 1000.0,
+  after: (ms: f64, run: () => void) => { const id = later.after(ms / 1000.0, run); return () => later.cancel(id); },
+};
+const thing = ref<UiElement>();
+let told: TooltipState | null = null;
+const beside = new Layer();
+beside.anchor = thing;
+beside.focus = "none";
+beside.leave = (why) => { if (why === "outside") { return false; } told?.hide(); return true; }; // Escape, or the thing has gone
+
+<Tooltip clock={clock} slots={{
+  trigger: (t) => (
+    <view ref={thing} role="button" label="Save" focusable onPress={save}
+      onPointerEnter={(e) => t.enter(e.pointerType)} onPointerLeave={() => t.leave()} onPointerDown={() => t.pressed()}
+      onFocusIn={(e) => t.focus(e.focusVisible)} onFocusOut={() => t.blur()} />
+  ),
+  content: (t) => {
+    told = t;
+    return t.open && (
+      <view role="tooltip" layer={beside} onPointerEnter={() => t.stay()} onPointerLeave={() => t.leave()}><text>Keeps the file</text></view>
+    );
+  },
+}} />
+```
+
+| | |
+|---|---|
+| `openDelay` | milliseconds the pointer rests on the thing before it opens; 600 when not said |
+| `closeDelay` | milliseconds from the pointer's leaving until it closes, for the way onto the words; 120 when not said |
+| `clock` | who waits: `now()` and `after(ms, run)`, which gives what calls it off. The language's timers when not said; a window gives its own |
+| slots `trigger`, `content` | both are given the tooltip: `open`, `enter(pointerType)`, `leave()`, `stay()`, `focus(visible)`, `blur()`, `pressed()`, `press(name)`, `show()`, `hide()` |
+
+- **One at a time.** All tooltips of an app know of each other: one that opens closes the one before, and within 300 ms after one the next
+  opens without waiting, so that a row of buttons can be read along.
+- **The pointer** may go from the thing onto the words: they stay while it is on either.
+- **The keys:** a focus that shows opens it at once, its leaving closes it. Escape closes it; `press` is true for Escape only while it is
+  open, so that a dialog around it still closes at the next one.
+- **A finger opens none.** It rests on nothing, and a long press belongs to the thing. So nothing may be in a tooltip alone that somebody
+  must know: the thing has a name of its own, and the words say more.
+- **A press** closes it and calls off one that waits: what the press leads to isn't covered.
+- It has no model: nothing in an app needs to know. Who wants to open one from elsewhere makes a `TooltipState` with a model of their own.
+- Nothing that can be used belongs in the words (a link, a button): they never have the focus. That is a small dialog, or a `Disclosure`.
+- **What it leaves to the target:** the place, the role `tooltip`, and tying the words to the thing (`aria-describedby` in a page; a window
+  does it by the layer's anchor).
+- **The kit's Tooltip stays on the window's own**, which does the same: one table of what happens, `tests/tips-table.velt`, is run
+  against both (`packages/kit/tests/same-tips.velt`).
+
+### How others do it
+
+- The [tooltip pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/tooltip/) (a draft, as it says itself): opened by
+  the focus and by the pointer after a while, closed by Escape, by the focus' leaving and by the pointer's, open while the pointer is on
+  the thing or the words, never focused itself. **Taken:** all of it but one: one that the focus opened also closes here when the pointer was on
+  the thing and leaves, as the window's own does; there the focus' leaving alone closes it.
+- [MDN on the role `tooltip`](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/tooltip_role): the words describe the
+  thing by `aria-describedby`, they don't name it, and nothing in them can be used. **Taken:** as the rule for what stands in the slots.
+- [Radix's Tooltip](https://www.radix-ui.com/primitives/docs/components/tooltip) waits 700 ms, and not at all within 300 ms after another, by a
+  `Provider` around the app. **Taken:** the 300 ms. **Otherwise here:** no provider is needed, an app's tooltips find each other; the wait is the
+  window's 600 ms, so that the two targets feel alike.
+- [React Aria's `useTooltipTrigger`](https://react-aria.adobe.com/Tooltip/useTooltipTrigger) has a `delay`, closes on a press unless told
+  otherwise, and keeps the state apart (`useTooltipTriggerState`). **Taken:** the state apart, and the press; its choice not to close is left out
+  until somebody needs it.
