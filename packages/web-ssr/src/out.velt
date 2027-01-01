@@ -29,10 +29,15 @@ export class ServerOut extends Html implements Asker {
   html: StringBuilder = new StringBuilder(16384);
   readonly request: Request;
   readonly response: ResponseHead = new ResponseHead();
-  /** Aborted when the browser has gone, or the page is sent. */
-  readonly gone: AbortSignal;
 
   // (All of what follows is the package's own.)
+  /** The caller's: aborted when the browser has gone. */
+  private readonly caller: AbortSignal;
+  /** Aborted at the end of the request; made for the first who asks, since most pages ask for nothing. */
+  private own: AbortController | null = null;
+  private both: AbortSignal | null = null;
+  /** Nobody waits any more; a signal that is asked for now is aborted from the start. */
+  private over: boolean = false;
   sealed: string[] = [];
   /** What the setup that ran last asked for besides signals; `asks`: anything at all. */
   asks: boolean = false;
@@ -56,9 +61,37 @@ export class ServerOut extends Html implements Asker {
   constructor(request: Request, gone: AbortSignal) {
     super(new Last(null));
     this.request = request;
-    this.gone = gone;
+    this.caller = gone;
   }
 
+  /** Aborted when the browser has gone, or the page is sent. */
+  get gone(): AbortSignal {
+    if (this.both !== null) {
+      return this.both;
+    }
+    const own = new AbortController();
+    const both = AbortSignal.any([this.caller, own.signal]);
+    this.own = own;
+    if (this.over) {
+      own.abort();
+    }
+    this.both = both;
+    return both;
+  }
+  /** Whether nobody reads the page any more. */
+  get left(): boolean {
+    return this.over || this.caller.aborted;
+  }
+  /** The reader has gone: what is under way for the page is aborted, and `arrives` waits no longer. */
+  leave(): void {
+    this.over = true;
+    this.own?.abort();
+  }
+  /** Waits for a load, but not for a reader that has gone: throws then, also when the load takes no notice of its signal. */
+  async arrives(work: Promise<void>): Promise<void> {
+    await Promise.race([work, this.gone.whenAborted()]);
+    this.gone.throwIfAborted();
+  }
   get follows(): null {
     return null;
   }
@@ -261,6 +294,8 @@ export class ServerOut extends Html implements Asker {
   /** The request is over, however it ended. */
   end(): void {
     this.last.end();
+    // (Loads that nobody waited for, as a scope around them had failed.)
+    this.leave();
     this.offers = null;
     this.asked = [];
     this.created = [];
