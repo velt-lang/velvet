@@ -1,6 +1,6 @@
 # E8: our 3D shaders in Velt instead of text
 
-**The question:** should the shaders of `packages/scene3d` become functions in Velt (`@gpu`) that the compiler prints as WGSL?
+**The question:** should the shaders of `packages/3d` become functions in Velt (`@gpu`) that the compiler prints as WGSL?
 
 **Decided (24 December 2026):** yes to steps 0 to 2, which give the most and risk the least speed. Steps 3 and 4 touch what each
 pixel of a picture runs through; they are a new question once step 1 has been measured on real cards. Each step stands by

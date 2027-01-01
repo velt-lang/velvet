@@ -26,7 +26,7 @@ Linux, a shared machine of 2.1 GHz, release by Cranelift. 100,000 things, each w
 | Five numbers for each, as bytes | 1.9 MB, copied out in 7 ms |
 | A kind's own values, each checked by itself as `persist` does | 3 µs a thing with one such value |
 | 100,000 places and names, made on another thread and handed over | 3.4 to 7.5 ms |
-| Objects of `scene3d` made of them | 0.67 µs each, 224 bytes each; the first update 5 ms; taken out 0.26 µs each |
+| Objects of `velvet/3d` made of them | 0.67 µs each, 224 bytes each; the first update 5 ms; taken out 0.26 µs each |
 | Bodies of `physics` that stand still | 3 to 3.5 µs each, 0.5 to 0.8 µs to take out; at rest a step costs 0.002 ms, with 100,000 too |
 | Lamplight's whole level today, by code | 43 ms: 171 objects, 11 machines, shapes worked out from numbers |
 
@@ -212,7 +212,7 @@ its default counts`. They are a list, `level.wrong`, shown in development. A bui
 One piece for each cell, and a head for the level, made from the text and its groups. **The tool is the game's own:** only the game
 knows its kinds, how large they are and how high its ground is. So the package has `buildLevel(name, { game, kinds })`, and a game a
 program of five lines that calls it without a window. `list`, `join` and `update` need no kinds, and are the package's program,
-`velvet/scene3d/levels`.
+`velvet/3d/levels`.
 
 - **The head**, loaded whole: format, the cells with their boxes, sizes and needs, the ids of all things that a link names, with their
   kinds, and the coarse forms (section 4). Goal: under 1 MB for 100,000 things, of which few are linked.
@@ -280,7 +280,7 @@ program of five lines that calls it without a window. `list`, `join` and `update
   ground that belongs under a place is there. Where it isn't the game makes a body `fixed` until it is, and then `dynamic` again: it
   waits instead of falling. `level.ready(x, z, radius)` says whether all is there: before a jump ends, or a curtain goes up.
 - **A `many` with `swap` stands once for all cells.** So a forest grows its few forms once, and numbers that are free are used again:
-  there are never more than things stood at once. Nothing is lost by it in drawing, as `scene3d` looks at each object's sphere by itself,
+  there are never more than things stood at once. Nothing is lost by it in drawing, as `velvet/3d` looks at each object's sphere by itself,
   whatever its number: of 100,000 the same 14,405 are seen, in one call and 0.5 ms, with numbers mixed or cell by cell. A kind that
   melts many into one shape has no `swap`, and stands once for each cell.
 - **When a kind throws or refuses:** what it has in common for all cells is let go and made anew in one picture, with the new ones,
@@ -589,7 +589,7 @@ Games are saved with it, so these words stay what they are:
 
 ## 10. The steps
 
-The package is `packages/levels`, `velvet/scene3d/levels`, on `velvet/math` (and later `velvet/threads`) alone; the tool is a program in it. Each
+The package is `packages/levels`, `velvet/3d/levels`, on `velvet/math` (and later `velvet/threads`) alone; the tool is a program in it. Each
 step is a pull request.
 
 | Step | What | To see or measure | Tests that hold it | What can't be changed any more after it |
@@ -611,7 +611,7 @@ step is a pull request.
   The plan knows how many things of a kind it has, also those that are sown, before the first is made: `world.reserve(plan.count("stone"))`
   makes the physics' room at once. With that, and eight shapes for all stones in place of one each, 4,395 stones take 2,055 bytes each, not
   3,314, and are laid in 12.9 ms, not 34.9 (Linux, release by Cranelift, medians). A world of cells has no such number: the game says one.
-- **What waits for others:** step 5 begins with a folder of files and takes packs when #314 has them. Forests of `velvet/scene3d/plants` are the
+- **What waits for others:** step 5 begins with a folder of files and takes packs when #314 has them. Forests of `velvet/3d/plants` are the
   first `many` of a package. One can stop after 3, for games of Lamplight's size.
 - **A game without levels pays nothing:** it doesn't import the package. A test looks for its name in `hello`, as E20's does.
 
