@@ -1,4 +1,4 @@
-// common/rps: the document around the page, for all servers.
+// common: the document around the page, for all servers.
 
 export const SHELL =
   '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title></title>' +

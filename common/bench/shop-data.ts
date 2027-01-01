@@ -1,4 +1,4 @@
-// common/rps: what the shop sells. Made once when the program starts, typed, and in memory: no database is asked.
+// common: what the shop sells. Made once when the program starts, typed, and in memory: no database is asked.
 
 export type Product = { id: number; name: string; text: string; cents: number; stock: number };
 

@@ -5,8 +5,8 @@ import cluster from "node:cluster";
 import http from "node:http";
 import { createContext, useContext, useState } from "react";
 import { renderToString } from "react-dom/server";
-import { price, PRODUCTS } from "./data";
-import { SHELL } from "./shell";
+import { price, PRODUCTS } from "../bench/shop-data";
+import { SHELL } from "../bench/shop-shell";
 
 const Path = createContext("/");
 

@@ -1,12 +1,13 @@
-// common/rps: a page as an app has it, written with the framework as its README says: a layout with navigation and footer, a list that is loaded, a form, and two
+/** @jsxImportSource velvet/web */
+// common: a page as an app has it, written with the framework as its README says: a layout with navigation and footer, a list that is loaded, a form, and two
 // components that are alive in the browser. Nothing in it is written for the measurement.
 
 import { layout, number, page, pages, route, text } from "velvet/router";
 import type { LayoutProps, PageProps } from "velvet/router";
 import { component } from "velvet/web";
 import { Link, RouterProvider } from "velvet/web/router";
-import { price, PRODUCTS } from "./data";
-import type { Product } from "./data";
+import { price, PRODUCTS } from "./shop-data";
+import type { Product } from "./shop-data";
 
 const home = route("/", { query: { q: text(), page: number(1) } });
 const product = route("/products/:id");
