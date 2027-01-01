@@ -116,8 +116,8 @@ time, or a slower computer would play another game.
 the pieces blue, dear ones yellow, shut ones red, links as violet arcs, what is left of each way white and each `wish` green;
 walkers, those waiting, stretches looked at, pieces, tiles left. `drawGround` does it for a ground without a crowd.
 
-**8. Packages:** `packages/ways` (`Ground`, `Walkers`) over `velvet/scene3d/physics` and `velvet/math`, without a window or a graphics card. `Part`
-is in `velvet/scene3d/game`, which brings the platform's native code, so `Crowd` is a small package of its own, `packages/crowd`. The
+**8. Packages:** `packages/ways` (`Ground`, `Walkers`) over `velvet/3d/physics` and `velvet/math`, without a window or a graphics card. `Part`
+is in `velvet/3d/game`, which brings the platform's native code, so `Crowd` is a small package of its own, `packages/crowd`. The
 physics only has to stay as it is: shapes already show their corners and triangles.
 
 ## What it may cost

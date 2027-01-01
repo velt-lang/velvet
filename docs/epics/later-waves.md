@@ -15,6 +15,6 @@ Briefs with task lists are written when a wave starts, from what the wave before
 - **E19 Engine:** `E19-engine.md`: parts that plug in, poses with layers, ragdolls, people.
 - **E18 Effects and simulation:** packages of their own, so that only who uses one pays for it. In this order, as each
   stands on the one before: materials in WGSL and compute (E8, task 8); particles on the GPU (rain, smoke, sparks, with
-  soft edges, hitting the ground); cloth (cloaks, flags, awnings) that meets the shapes of velvet/scene3d/physics; hair as
+  soft edges, hitting the ground); cloth (cloaks, flags, awnings) that meets the shapes of velvet/3d/physics; hair as
   strands, moved like cloth and drawn with smooth edges; soft bodies and fluids last (smoke, water, liquid: `E18-fluids.md`). *Done when each has a scene in the
   neon city or a page in the showcase, a budget that is measured, and the same picture at 30 and at 120 a second.*

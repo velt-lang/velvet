@@ -58,7 +58,7 @@ functions and describes their parameters; ours is all that knows a graphics card
     disposed.
   - **A function over textures needs a graphics card.** `run` and `draw` never do it on the processor. The function itself is an
     ordinary one: a test, or who wants one pixel of it, calls it with `Texture2D.of(…)`.
-- Vertex stages, and materials of scene3d (`new Shader`), from such functions: `E8-shaders-in-velt.md`.
+- Vertex stages, and materials of velvet/3d (`new Shader`), from such functions: `E8-shaders-in-velt.md`.
 - Programs that Velt can test against: particles, a wave, the wet street.
 
 Until then everything is written in WGSL, own shaders and particles too, and changes over one at a time. A version of our own,

@@ -38,7 +38,7 @@ Where a thing was, for what isn't only seen from elsewhere:
 
 Ours is the first two's way, but without their pass and their texture: only what moved works its old place out, in the picture itself.
 
-## What it needs from scene3d
+## What it needs from velvet/3d
 
 **The shifted camera.** Only the matrix that the main pass draws with. What chooses forms, shadows, lamps and picking go on with the plain one, or they would tremble. 8 places at full size, more for a smaller picture.
 

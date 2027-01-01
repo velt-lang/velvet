@@ -1,0 +1,687 @@
+// 3d (internal): `loadGltf` and `parseGltf`, which make a `Model` of a glTF 2.0 file.
+
+import { base64Decode, utf8Decode } from "velt/encoding";
+import { existsSync } from "velt/fs";
+import { Files } from "velvet/files";
+import { Between, Clip, Moves, Track } from "../clip";
+import { Geometry } from "../geometry";
+import { Light } from "../light";
+import { Mat4, Placement, Quat, Vec3, vec3, Vec4 } from "velvet/math";
+import { Model, ModelNode, ModelPart, ModelSkin } from "../model";
+import { Filled } from "./filled";
+import { Disk, GltfOptions, MOST, Named } from "./from";
+import { AnimationDoc, Doc, LightDoc, NodeDoc, PrimitiveDoc } from "./format";
+import { at as maybe, color, imagesIn, Laid, Paints } from "./materials";
+import { Beside, Numbers, pick, Piece, whole } from "./numbers";
+import { Images } from "./pictures";
+
+/** What a file may need to be understood. */
+const KNOWN = [
+  "KHR_lights_punctual",
+  "KHR_materials_emissive_strength",
+  "KHR_materials_unlit",
+  "KHR_mesh_quantization",
+  "KHR_texture_transform",
+];
+
+/** "glTF", "JSON" and "BIN" as numbers. */
+const MAGIC: i64 = 0x46546c67;
+const JSON_PART: i64 = 0x4e4f534a;
+const BINARY_PART: i64 = 0x004e4942;
+
+/**
+ * Reads a `.glb` or `.gltf` file and the files it names, which must be in its folder or below it: a file from
+ * anywhere can't have others read. (A link in there is followed, wherever it goes: an archive can carry one.)
+ * Throws, saying what is wrong and where, when it can't be read whole. Its images are decoded on other threads.
+ * What it has that this engine doesn't show is in `Model.leftOut`.
+ *
+ * With `from` it is the thing of that name in an app's files (velvet/files), and what it names is asked for there: a folder, a pack or
+ * several laid over each other. Then no path of the disk is read.
+ */
+export async function loadGltf(path: string, options: GltfOptions = {}): Promise<Model> {
+  const files = options.from ?? null;
+  const source =
+    files === null ? new Disk(folderOf(path)) : new Named(files, path, options.most ?? MOST);
+  const file = await source.first(path);
+  const { doc, own } = open(file);
+  const beside: Beside = new Map<string, readonly u8[]>();
+  for (const uri of named(doc)) {
+    let name = uri;
+    try {
+      name = decodeURIComponent(uri);
+    } catch {
+      // Then it is as it stands there.
+    }
+    if (!isBelow(name)) {
+      throw new Error(`gltf: "${name.slice(0, 100)}" isn't beside the file: only such are read`);
+    }
+    try {
+      beside.set(uri, await source.beside(name));
+    } catch (e) {
+      throw new Error(`gltf: the file names "${name.slice(0, 100)}": ${(e as Error).message}`);
+    }
+  }
+  const numbers = numbersOf(doc, own, beside);
+  const wanted = imagesIn(doc, shownMaterials(doc));
+  const images = new Images(doc, numbers, wanted);
+  await images.decodeAside();
+  const filled = new Filled(images, wanted);
+  try {
+    await filled.aside(() => {});
+    return modelOf(doc, numbers, images, filled);
+  } catch (e) {
+    filled.dispose();
+    throw e;
+  }
+}
+
+/** What is before the file's name in `path`, with the last `/`. */
+function folderOf(path: string): string {
+  const slash = path.lastIndexOf("/");
+  const other = path.lastIndexOf("\\");
+  if (other > slash) {
+    // Between folders in one OS, a letter of a name in others: there is such a folder, or there isn't.
+    const folder = path.slice(0, other + 1);
+    // (Not `exists`: a program that awaits it can't have closures that change what they captured, docs/velt-gaps.md.)
+    if (existsSync(folder)) {
+      return folder;
+    }
+  }
+  return path.slice(0, slash + 1);
+}
+
+/** Names that stand for a device in any folder, for some OS, whatever comes after a point. */
+const DEVICE = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])[ ]*(\..*)?$/i;
+
+/**
+ * Whether `name`, decoded, is of something in a folder or below it, for every OS: no way up, no way that starts
+ * elsewhere (`/a`, `C:a`, `\\server`, `file:…`), and nothing that a system might take for one of these.
+ */
+function isBelow(name: string): bool {
+  for (let i = 0; i < name.length; i++) {
+    if (name.charCodeAt(i) < 32) {
+      return false;
+    }
+  }
+  if (name.startsWith("/") || name.includes("\\") || name.includes(":")) {
+    return false;
+  }
+  // Points and blanks at the end of a name don't count for some: `.. ` is a way up there.
+  return name.split("/").every((p) => p === "." || (!/^[. ]+$/.test(p) && !DEVICE.test(p)));
+}
+
+/** Like `loadGltf`, of a file's bytes and at once, images too. `beside`: those of the files it names, by name. */
+export function parseGltf(file: readonly u8[], beside: Beside = new Map<string, u8[]>()): Model {
+  const { doc, own } = open(file);
+  const numbers = numbersOf(doc, own, new Map<string, readonly u8[]>(beside));
+  const wanted = imagesIn(doc, shownMaterials(doc));
+  const images = new Images(doc, numbers, wanted);
+  const filled = new Filled(images, wanted);
+  try {
+    return modelOf(doc, numbers, images, filled);
+  } catch (e) {
+    filled.dispose();
+    throw e;
+  }
+}
+
+/** What the reader makes of the file. When it throws, `filled` is to be let go of: nobody else knows of it. */
+function modelOf(doc: Doc, numbers: Numbers, images: Images, filled: Filled): Model {
+  return new Reader(doc, numbers, images, filled).model();
+}
+
+/** The nodes that hang on none, of the scene that is shown. */
+function rootsOf(doc: Doc): i64[] {
+  const { scene, scenes, nodes } = doc;
+  if (scenes !== undefined && scenes.length > 0) {
+    return pick(scenes, scene ?? 0, "scene", "scene").nodes ?? [];
+  }
+  const below = new Set<i64>();
+  for (const n of nodes ?? []) {
+    for (const c of n.children ?? []) {
+      below.add(c);
+    }
+  }
+  return (nodes ?? []).map((_, i) => i as i64).filter((i) => !below.has(i));
+}
+
+/** The materials of what the scene shows; what is wrong with it is told when it is made. */
+function shownMaterials(doc: Doc): Set<i64> {
+  const [nodes, meshes, out] = [new Set<i64>(rootsOf(doc)), new Set<i64>(), new Set<i64>()];
+  // (What is added on the way is come by too.)
+  for (const i of nodes) {
+    const n = maybe(doc.nodes, i);
+    for (const c of n?.children ?? []) {
+      nodes.add(c);
+    }
+    const mesh = n?.mesh;
+    if (mesh !== undefined) {
+      meshes.add(mesh);
+    }
+  }
+  for (const i of meshes) {
+    for (const { mode, material } of maybe(doc.meshes, i)?.primitives ?? []) {
+      if (material !== undefined && (mode ?? 4) >= 4) {
+        out.add(material);
+      }
+    }
+  }
+  return out;
+}
+
+/** The files a file names, but not what stands in it as text (`data:`). */
+function named(doc: Doc): Set<string> {
+  const out = new Set<string>();
+  for (const { uri } of doc.buffers ?? []) {
+    if (uri !== undefined && !uri.startsWith("data:")) {
+      out.add(uri);
+    }
+  }
+  for (const { uri } of doc.images ?? []) {
+    if (uri !== undefined && !uri.startsWith("data:")) {
+      out.add(uri);
+    }
+  }
+  return out;
+}
+
+/** The JSON of a file of either kind, and the buffer in a .glb. */
+function open(file: readonly u8[]): { doc: Doc; own: Piece | null } {
+  const n = file.length as i64;
+  let [json, own]: [readonly u8[], Piece | null] = [file, null];
+  if (n >= 4 && whole(file, 0, 4) === MAGIC) {
+    if (n < 20 || whole(file, 4, 4) !== 2) {
+      throw new Error("gltf: this .glb file is cut short, or not of version 2");
+    }
+    let [at, found]: [i64, bool] = [12, false];
+    while (at + 8 <= n) {
+      const [length, kind] = [whole(file, at, 4), whole(file, at + 4, 4)];
+      at += 8;
+      if (length > n - at) {
+        throw new Error(`gltf: the file is cut short: ${length} bytes from ${at} on aren't there`);
+      }
+      if (kind === JSON_PART && !found) {
+        [json, found] = [file.slice(at, at + length), true];
+      } else if (kind === BINARY_PART && own === null) {
+        own = { bytes: file, start: at, length, stride: 0 };
+      }
+      at += length + (4 - length % 4) % 4;
+    }
+    if (!found) {
+      throw new Error("gltf: this .glb file has no JSON in it");
+    }
+  }
+  let doc: Doc;
+  try {
+    doc = JSON.parse<Doc>(utf8Decode([...json]));
+  } catch (e) {
+    throw new Error(`gltf: ${(e as Error).message}`);
+  }
+  if (!doc.asset.version.startsWith("2.")) {
+    throw new Error(`gltf: the file is of version ${doc.asset.version}, not 2`);
+  }
+  for (const e of doc.extensionsRequired ?? []) {
+    if (!KNOWN.includes(e)) {
+      throw new Error(`gltf: the file can't be shown without ${e}, which isn't known here`);
+    }
+  }
+  return { doc, own };
+}
+
+/** The numbers of a file, with what stands in it as text (`data:`) read. */
+function numbersOf(doc: Doc, own: Piece | null, beside: Beside): Numbers {
+  const inside: string[] = [];
+  for (const { uri } of doc.buffers ?? []) {
+    inside.push(uri ?? "");
+  }
+  for (const { uri } of doc.images ?? []) {
+    inside.push(uri ?? "");
+  }
+  for (const uri of inside) {
+    if (uri.startsWith("data:")) {
+      const comma = uri.indexOf(";base64,");
+      if (comma < 0) {
+        throw new Error(`gltf: "${uri.slice(0, 40)}…" isn't base64`);
+      }
+      try {
+        beside.set(uri, base64Decode(uri.slice(comma + 8)));
+      } catch {
+        throw new Error(`gltf: "${uri.slice(0, 40)}…" isn't base64`);
+      }
+    }
+  }
+  return new Numbers(doc, own, beside);
+}
+
+class Reader {
+  readonly #doc: Doc;
+  readonly #numbers: Numbers;
+  readonly #paints: Paints;
+  readonly #filled: Filled;
+  readonly #leftOut: Set<string> = new Set<string>();
+  /** By the numbers they are made of: meshes may share them. */
+  #geometries: Map<string, Geometry> = new Map<string, Geometry>();
+  #meshes: Map<i64, ModelPart[]> = new Map<i64, ModelPart[]>();
+  #lights: Map<i64, Light> = new Map<i64, Light>();
+  /** The skins that nodes of the scene have, by the file's numbers. */
+  #skins: i64[] = [];
+
+  constructor(doc: Doc, numbers: Numbers, images: Images, filled: Filled) {
+    this.#doc = doc;
+    this.#numbers = numbers;
+    const leftOut = this.#leftOut;
+    for (const e of doc.extensionsUsed ?? []) {
+      if (!KNOWN.includes(e)) {
+        leftOut.add(e.slice(0, 100));
+      }
+    }
+    this.#filled = filled;
+    this.#paints = new Paints(doc, images, filled, (what: string) => {
+      leftOut.add(what);
+    });
+  }
+
+  model(): Model {
+    // The scene's nodes, those above first; `places`: where each of the file's is in there.
+    const docs = this.#doc.nodes ?? [];
+    const places = new Array<i64>(docs.length).fill(-1);
+    const order: [i64, i64][] = rootsOf(this.#doc).map((i) => [i, -1] as [i64, i64]);
+    const nodes: ModelNode[] = [];
+    for (let k = 0; k < order.length; k++) {
+      const [i, parent] = order[k];
+      const n = pick(docs, i, k === 0 ? "the scene" : "a node's children", "node");
+      if (places[i] >= 0) {
+        throw new Error(`gltf: nodes[${i}] is there twice, or hangs on itself`);
+      }
+      places[i] = k as i64;
+      nodes.push(this.#node(n, i, parent));
+      for (const c of n.children ?? []) {
+        order.push([c, k as i64]);
+      }
+    }
+    const used = this.#skins;
+    const skins = used.map((i) => this.#skin(i, places));
+    const clips = (this.#doc.animations ?? []).map((a, i) => this.#clip(a, i as i64, places));
+    const [images, late] = [this.#filled.all(), this.#paints.late()];
+    return new Model(nodes, clips, skins, [...this.#leftOut], images, late);
+  }
+
+  #node(n: NodeDoc, i: i64, parent: i64): ModelNode {
+    const at = `nodes[${i}]`;
+    let position = triple(n.translation, vec3(0.0, 0.0, 0.0), `${at}.translation`);
+    let scale = triple(n.scale, vec3(1.0, 1.0, 1.0), `${at}.scale`);
+    const r = n.rotation ?? [0.0, 0.0, 0.0, 1.0];
+    if (r.length !== 4) {
+      throw new Error(`gltf: ${at}.rotation has ${r.length} numbers, not 4`);
+    }
+    let rotation: Quat = { x: r[0], y: r[1], z: r[2], w: r[3] };
+    if (n.matrix !== undefined) {
+      if (n.matrix.length !== 16) {
+        throw new Error(`gltf: ${at}.matrix has ${n.matrix.length} numbers, not 16`);
+      }
+      const placed = placeOf(matrix(n.matrix, 0));
+      [position, rotation, scale] = [placed.position, placed.rotation, placed.scale];
+    }
+    const parts = n.mesh === undefined ? [] : this.#mesh(n.mesh, at);
+    if (n.skin !== undefined) {
+      const has = pick(this.#doc.skins, n.skin, at, "skin").joints.length as i64;
+      for (const { geometry } of parts) {
+        if (geometry.bones > has) {
+          throw new Error(
+            `gltf: ${at}: its mesh hangs on ${geometry.bones} joints, its skin has ${has}`,
+          );
+        }
+      }
+    }
+    const light = n.extensions?.KHR_lights_punctual?.light;
+    return {
+      name: n.name ?? "",
+      parent,
+      position,
+      rotation,
+      scale,
+      parts,
+      light: light === undefined ? null : this.#light(light, at),
+      skin: n.skin === undefined ? -1 : this.#skinOf(n.skin),
+    };
+  }
+
+  #light(i: i64, where: string): Light {
+    const have = this.#lights.get(i);
+    if (have !== undefined) {
+      return have;
+    }
+    const all = this.#doc.extensions?.KHR_lights_punctual?.lights;
+    const made = light(pick(all, i, where, "light"), `lights[${i}]`);
+    this.#lights.set(i, made);
+    return made;
+  }
+
+  #mesh(i: i64, where: string): ModelPart[] {
+    const have = this.#meshes.get(i);
+    if (have !== undefined) {
+      return have;
+    }
+    const parts: ModelPart[] = [];
+    for (const [k, p] of pick(this.#doc.meshes, i, where, "mesh").primitives.entries()) {
+      const at = `meshes[${i}].primitives[${k}]`;
+      const mode = p.mode ?? 4;
+      if (mode < 0 || mode > 6) {
+        throw new Error(`gltf: ${at}: there is no mode ${mode}`);
+      }
+      if (mode < 4) {
+        this.#leftOut.add(`${at}: points and lines`);
+        continue;
+      }
+      if (p.targets !== undefined) {
+        this.#leftOut.add(`${at}: its other shapes (morph targets)`);
+      }
+      const { material, laid } = this.#paints.get(p.material, at);
+      parts.push({ geometry: this.#geometry(p, mode, laid, at), material });
+    }
+    this.#meshes.set(i, parts);
+    return parts;
+  }
+
+  #geometry(p: PrimitiveDoc, mode: i64, laid: Laid, at: string): Geometry {
+    const of = (name: string) => p.attributes.get(name);
+    const uv = of(`TEXCOORD_${laid.set}`);
+    const [joints, weights] = [of("JOINTS_0"), of("WEIGHTS_0")];
+    const hangs = joints !== undefined && weights !== undefined;
+    const all: (i64 | undefined)[] = [
+      of("POSITION"),
+      of("NORMAL"),
+      of("TANGENT"),
+      uv,
+      of("COLOR_0"),
+    ];
+    all.push(p.indices, hangs ? joints : undefined, hangs ? weights : undefined);
+    if (of("JOINTS_1") !== undefined) {
+      this.#leftOut.add(`${at}: more than four bones a corner`);
+    }
+    const key = `${all.map((i) => `${i ?? -1}`).join()} ${mode} ${uv === undefined ? "" : laid.key}`;
+    const have = this.#geometries.get(key);
+    if (have !== undefined) {
+      return have;
+    }
+    const made = this.#build(all, mode, laid, at);
+    this.#geometries.set(key, made);
+    return made;
+  }
+
+  #build(all: readonly (i64 | undefined)[], mode: i64, laid: Laid, at: string): Geometry {
+    const [position, normal, tangent, uv, tint, corners, bones, much] = all;
+    if (position === undefined) {
+      throw new Error(`gltf: ${at} has no POSITION`);
+    }
+    const n = this.#numbers;
+    const positions = n.floats(position, `${at}.POSITION`, ["VEC3"]);
+    const count = (positions.length as i64) / 3;
+    let uvs = uv === undefined ? undefined : n.floats(uv, `${at}.TEXCOORD`, ["VEC2"]);
+    if (uvs !== undefined && laid.by !== null) {
+      uvs = moved(uvs, laid);
+    }
+    let colors = tint === undefined ? undefined : n.floats(tint, `${at}.COLOR_0`, ["VEC3", "VEC4"]);
+    if (colors !== undefined && (colors.length as i64) === count * 3) {
+      const three = colors;
+      const four: f32[] = [];
+      for (let i: i64 = 0; i < count; i++) {
+        four.push(three[i * 3], three[i * 3 + 1], three[i * 3 + 2], 1.0);
+      }
+      colors = four;
+    }
+    const joints = bones === undefined ? undefined : n.wholes(bones, `${at}.JOINTS_0`, "VEC4");
+    const weights = much === undefined ? undefined : n.floats(much, `${at}.WEIGHTS_0`, ["VEC4"]);
+    const given =
+      corners === undefined
+        ? new Array<u32>(count).fill(0).map((_, i) => i as u32)
+        : n.wholes(corners, `${at}.indices`, "SCALAR");
+    const indices = triangles(given, mode);
+    try {
+      if (normal !== undefined) {
+        const normals = n.floats(normal, `${at}.NORMAL`, ["VEC3"]);
+        const tangents =
+          tangent === undefined ? undefined : n.floats(tangent, `${at}.TANGENT`, ["VEC4"]);
+        return new Geometry({
+          ...{ positions, normals, tangents, uvs, colors, joints, weights, indices },
+        });
+      }
+      if (indices.length % 3 !== 0) {
+        throw new RangeError(`${indices.length} corners don't make triangles`);
+      }
+      // Without normals each triangle is flat, says glTF: so none shares its corners.
+      for (const i of indices) {
+        if ((i as i64) >= count) {
+          throw new RangeError(`a triangle has corner ${i} of ${count}`);
+        }
+      }
+      // Counted before they are made: a few of them may be named again and again.
+      const each =
+        6 +
+        (uvs === undefined ? 0 : 2) +
+        (colors === undefined ? 0 : 4) +
+        (joints === undefined ? 0 : 4) +
+        (weights === undefined ? 0 : 4);
+      n.take((indices.length as i64) * (each as i64), at);
+      const flat = spread(positions, indices, 3);
+      return new Geometry({
+        positions: flat,
+        normals: facing(flat),
+        uvs: uvs === undefined ? undefined : spread(uvs, indices, 2),
+        colors: colors === undefined ? undefined : spread(colors, indices, 4),
+        joints: joints === undefined ? undefined : spread(joints, indices, 4),
+        weights: weights === undefined ? undefined : spread(weights, indices, 4),
+      });
+    } catch (e) {
+      const { message } = e as Error;
+      if (message.startsWith("gltf: ")) {
+        throw e;
+      }
+      throw new Error(`gltf: ${at}: ${message.replace("3d: ", "")}`);
+    }
+  }
+
+  /** The number of the file's skin `i` in the model, which has only those that are used. */
+  #skinOf(i: i64): i64 {
+    const have = this.#skins.indexOf(i) as i64;
+    if (have >= 0) {
+      return have;
+    }
+    this.#skins.push(i);
+    return this.#skins.length as i64 - 1;
+  }
+
+  #skin(i: i64, places: readonly i64[]): ModelSkin {
+    const { joints, inverseBindMatrices } = pick(this.#doc.skins, i, "the file", "skin");
+    const at = `skins[${i}]`;
+    if (joints.length === 0) {
+      throw new Error(`gltf: ${at} has no joints`);
+    }
+    const bones = joints.map((j) => this.#placeOf(j, places, `${at}.joints`));
+    if (inverseBindMatrices === undefined) {
+      return { joints: bones, inverse: bones.map((_) => Mat4.identity) };
+    }
+    const numbers = this.#numbers.floats(inverseBindMatrices, at, ["MAT4"]);
+    if (numbers.length < bones.length * 16) {
+      throw new Error(`gltf: ${at} has ${numbers.length / 16} matrices for ${bones.length} joints`);
+    }
+    const wide = numbers.map((x) => x as f64);
+    return { joints: bones, inverse: bones.map((_, k) => matrix(wide, (k as i64) * 16)) };
+  }
+
+  /** Where a node is among the model's. */
+  #placeOf(i: i64, places: readonly i64[], where: string): i64 {
+    const p = pick(places, i, where, "node");
+    if (p < 0) {
+      throw new Error(`gltf: ${where}: node ${i} isn't in the scene`);
+    }
+    return p;
+  }
+
+  #clip(a: AnimationDoc, i: i64, places: readonly i64[]): Clip {
+    const at = `animations[${i}]`;
+    const tracks: Track[] = [];
+    for (const [k, c] of a.channels.entries()) {
+      const here = `${at}.channels[${k}]`;
+      const { node, path } = c.target;
+      const moves = ["translation", "rotation", "scale"].indexOf(path) as i32;
+      if (moves < 0) {
+        this.#leftOut.add(`${here}: it moves "${path.slice(0, 40)}"`);
+        continue;
+      }
+      if (node === undefined || pick(places, node, here, "node") < 0) {
+        // It moves nothing that is there.
+        continue;
+      }
+      const s = pick(a.samplers, c.sampler, here, "sampler");
+      const between = ["LINEAR", "STEP", "CUBICSPLINE"].indexOf(s.interpolation ?? "LINEAR") as i32;
+      if (between < 0) {
+        throw new Error(`gltf: ${here}: there is no interpolation "${s.interpolation}"`);
+      }
+      const times = this.#numbers.floats(s.input, here, ["SCALAR"]);
+      for (let j = 0; j < times.length; j++) {
+        if (times[j] < 0.0 || (j > 0 && times[j] < times[j - 1])) {
+          throw new Error(`gltf: ${here}: its times don't go up`);
+        }
+      }
+      const turns = moves === Moves.Rotation;
+      const values = this.#numbers.floats(s.output, here, [turns ? "VEC4" : "VEC3"]);
+      const each = (turns ? 4.0 : 3.0) * (between === Between.Smooth ? 3.0 : 1.0);
+      if (values.length !== times.length * each) {
+        const has = values.length / (turns ? 4.0 : 3.0);
+        throw new Error(`gltf: ${here} has ${times.length} times and ${has} values`);
+      }
+      if (times.length > 0) {
+        tracks.push({ node: places[node], moves, between, times, values });
+      }
+    }
+    return new Clip(a.name ?? "", tracks);
+  }
+}
+
+function triple(v: (readonly f64[]) | undefined, none: Vec3, where: string): Vec3 {
+  if (v === undefined) {
+    return none;
+  }
+  if (v.length !== 3) {
+    throw new Error(`gltf: ${where} has ${v.length} numbers, not 3`);
+  }
+  return vec3(v[0], v[1], v[2]);
+}
+
+/** What a matrix does; one that makes flat along an axis too, which `decompose` can't tell the turn of. */
+function placeOf(m: Mat4): Placement {
+  const [x, y, z] = [m.x.xyz(), m.y.xyz(), m.z.xyz()];
+  const flat = [x, y, z].map((v) => v.length() === 0.0);
+  if (flat.filter((f) => f).length !== 1) {
+    return m.decompose();
+  }
+  // The axis that is gone was at right angles to the others.
+  const whole = (v: Vec3): Vec4 => ({ x: v.x, y: v.y, z: v.z, w: 0.0 });
+  const full: Mat4 = {
+    x: flat[0] ? whole(y.cross(z)) : m.x,
+    y: flat[1] ? whole(z.cross(x)) : m.y,
+    z: flat[2] ? whole(x.cross(y)) : m.z,
+    w: m.w,
+  };
+  const { position, rotation, scale } = full.decompose();
+  const left = vec3(flat[0] ? 0.0 : scale.x, flat[1] ? 0.0 : scale.y, flat[2] ? 0.0 : scale.z);
+  return { position, rotation, scale: left };
+}
+
+/** Sixteen numbers from `at` on, column after column. */
+function matrix(m: readonly f64[], at: i64): Mat4 {
+  const column = (i: i64): Vec4 => {
+    return { x: m[i], y: m[i + 1], z: m[i + 2], w: m[i + 3] };
+  };
+  return { x: column(at), y: column(at + 4), z: column(at + 8), w: column(at + 12) };
+}
+
+function light(l: LightDoc, at: string): Light {
+  const c = l.color ?? [1.0, 1.0, 1.0];
+  if (c.length !== 3) {
+    throw new Error(`gltf: ${at}.color has ${c.length} numbers, not 3`);
+  }
+  const [tint, intensity, range] = [color([...c, 1.0]), l.intensity ?? 1.0, l.range];
+  if (l.type === "directional") {
+    return Light.sun({ color: tint, intensity });
+  }
+  if (l.type === "point") {
+    return Light.point({ color: tint, intensity, range });
+  }
+  if (l.type !== "spot") {
+    throw new Error(`gltf: ${at}: there is no light "${l.type.slice(0, 40)}"`);
+  }
+  const angle = l.spot?.outerConeAngle ?? Math.PI * 0.25;
+  const inner = l.spot?.innerConeAngle ?? 0.0;
+  if (!(angle > 0.0) || angle > Math.PI * 0.5 || !(inner >= 0.0) || inner > angle) {
+    throw new Error(`gltf: ${at}: a cone of ${inner} in one of ${angle}`);
+  }
+  return Light.spot({ color: tint, intensity, range, angle, softness: 1.0 - inner / angle });
+}
+
+/** Three corners a triangle, whichever way they were given: 4 so, 5 a strip, 6 a fan. */
+function triangles(given: u32[], mode: i64): u32[] {
+  if (mode === 4) {
+    return given;
+  }
+  const out: u32[] = [];
+  for (let i: i64 = 2; i < (given.length as i64); i++) {
+    if (mode === 6) {
+      out.push(given[0], given[i - 1], given[i]);
+    } else if (i % 2 === 0) {
+      out.push(given[i - 2], given[i - 1], given[i]);
+    } else {
+      out.push(given[i - 1], given[i - 2], given[i]);
+    }
+  }
+  return out;
+}
+
+/** The numbers of each corner of each triangle. */
+function spread<T>(values: readonly T[], indices: readonly u32[], each: i64): T[] {
+  if ((values.length as i64) % each !== 0) {
+    return [];
+  }
+  const out: T[] = [];
+  for (const i of indices) {
+    for (let k: i64 = 0; k < each; k++) {
+      const at = (i as i64) * each + k;
+      if (at >= (values.length as i64)) {
+        throw new RangeError(`corner ${i} has a place and nothing else`);
+      }
+      out.push(values[at]);
+    }
+  }
+  return out;
+}
+
+/** The direction each triangle faces, for each of its corners. */
+function facing(p: readonly f32[]): f32[] {
+  const out: f32[] = [];
+  const at = (i: i64) => vec3(p[i] as f64, p[i + 1] as f64, p[i + 2] as f64);
+  for (let i: i64 = 0; i + 9 <= (p.length as i64); i += 9) {
+    const a = at(i);
+    const n = (at(i + 3) - a).cross(at(i + 6) - a).normalized();
+    for (let k = 0; k < 3; k++) {
+      out.push(n.x as f32, n.y as f32, n.z as f32);
+    }
+  }
+  return out;
+}
+
+/** Places on an image, moved as `KHR_texture_transform` says: made larger, turned, then moved. */
+function moved(uvs: readonly f32[], laid: Laid): f32[] {
+  const [offset, scale] = [laid.by?.offset ?? [0.0, 0.0], laid.by?.scale ?? [1.0, 1.0]];
+  if (offset.length !== 2 || scale.length !== 2) {
+    throw new Error("gltf: an image is moved by 2 numbers, and scaled by 2");
+  }
+  const turn = laid.by?.rotation ?? 0.0;
+  const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+  const out: f32[] = [];
+  for (let i: i64 = 0; i + 2 <= (uvs.length as i64); i += 2) {
+    const [u, v] = [(uvs[i] as f64) * scale[0], (uvs[i + 1] as f64) * scale[1]];
+    out.push((cos * u + sin * v + offset[0]) as f32, (cos * v - sin * u + offset[1]) as f32);
+  }
+  return out;
+}

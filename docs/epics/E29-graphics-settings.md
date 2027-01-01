@@ -3,7 +3,7 @@
 **Goal:** a game looks as good as the card it runs on allows, and runs as fast as its screen, without its author measuring cards and
 without the player having to know what a shadow map is. Who wants to choose by hand can choose each thing.
 
-**Status:** the valley has a page of its own with levels, values by hand and `most` (`apps/valley/src/settings.velt`); it takes its lines from the engine's `Graphics` (pieces 1 and 3). **Folder:** `packages/scene3d`; plants read the same
+**Status:** the valley has a page of its own with levels, values by hand and `most` (`apps/valley/src/settings.velt`); it takes its lines from the engine's `Graphics` (pieces 1 and 3). **Folder:** `packages/3d`; plants read the same
 object. **First users:** the valley (E28) and the city (`apps/neon`).
 
 **Why now:** at 2560 by 1440 and 4 samples the valley takes about 41 to 43 ms a picture on an M4, where 60 a second leave 16.7. No single
@@ -20,13 +20,13 @@ part is to blame, and what is left without shadows, trees, mirror and occlusion 
 
 These are one scene on one card, each alone, and they don't add up. They say what is worth a setting, not what it costs elsewhere.
 
-**Settings choose between looks; they don't hide what is slow.** The 20 ms for ground, rocks and sky aren't taken as given: first `scene3d` is
+**Settings choose between looks; they don't hide what is slow.** The 20 ms for ground, rocks and sky aren't taken as given: first `velvet/3d` is
 searched for waste of its own, pass by pass, and pieces 1 to 3 begin when that table is there. The figures above are from before it.
 
 ## 1. One object
 
 ```ts
-import { Graphics } from "velvet/scene3d";
+import { Graphics } from "velvet/3d";
 
 const graphics = new Graphics();                  // level "high"
 const renderer = new Renderer({ graphics });
@@ -61,7 +61,7 @@ So its values are steps or factors, and never the scene's own metres. A renderer
   of today costs nothing that could be measured; shafts of light in it, once there are any, get a setting.
 - Text and menus have no part in it: they are drawn at full size, always.
 
-**What is built** (piece 1, `packages/scene3d/src/graphics.velt`): `size`, `smoothing`, `occlusion`, `mirrors`, `bloom`, `detail`.
+**What is built** (piece 1, `packages/3d/src/graphics.velt`): `size`, `smoothing`, `occlusion`, `mirrors`, `bloom`, `detail`.
 
 - Graphics only take away. `size` is a factor on `Renderer.scale`, `detail` divides `fineError`, and a renderer with 1 sample keeps 1; a camera without bloom has none, whatever is chosen.
 - Nobody calls anything after a choice: each renderer made with the object sees it at its next picture. What needs no shader is in that picture: size, mirrors, detail, and all that is
@@ -69,7 +69,7 @@ So its values are steps or factors, and never the scene's own metres. A renderer
   So a size that moves by itself in every picture holds nothing up. The last choice wins.
 - `Graphics.now` is what is chosen, `Renderer.given` what the picture has, and `Renderer.waits` says that shaders are being made: a page then says "getting ready".
 - What can't be made is said once, and the old picture stays.
-- `Graphics.changes` counts the choices. `scene3d` knows no signals, so a page that is made of components keeps that number in one of its own.
+- `Graphics.changes` counts the choices. `velvet/3d` knows no signals, so a page that is made of components keeps that number in one of its own.
 
 ## 1b. A game's own settings
 
@@ -113,14 +113,14 @@ has stairs and is soft at once, so shadows, mirrors and occlusion go first. No s
   game. It begins at `medium`, leaves out the first pictures (a card needs a moment to reach its speed), times some 30, and goes a level up or
   down until one fits the wished time with a fifth to spare. At most three levels are tried; the aim is 2 seconds, without the shaders' own time.
 - **What a person sets wins**, and is never measured over. The level and what was set by hand are plain data that `persist` (E7) keeps:
-  the game puts them into its own settings, and `scene3d` writes no file.
+  the game puts them into its own settings, and `velvet/3d` writes no file.
 - It is measured again only when asked for, or when the card, the screen's size or the game's own number for its graphics isn't the one kept. The card's
   name serves for that comparison alone.
 - **A card that can't time itself** gets the level by whether pictures come in time. If that can't be told either: `medium`, on a phone `low`.
 
 ## 4. By itself, while it runs
 
-The size is "auto" until a person chooses one: the 3D picture gets smaller when the card is too slow and larger when it has time (`Pace`, `scene3d/src/pace.velt`, which each renderer has for itself).
+The size is "auto" until a person chooses one: the 3D picture gets smaller when the card is too slow and larger when it has time (`Pace`, `3d/src/pace.velt`, which each renderer has for itself).
 
 ```ts
 const graphics = new Graphics({ auto: { from: 0.6, to: 1, start: 0.73 } }); // the game's bounds; a level may have others (`autos`)
