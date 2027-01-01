@@ -171,6 +171,9 @@ void vui_told_keyboard(vui_window *w, int has);
 // `text`: what it types by itself, in UTF-8, or NULL. It is left out with Control, Alt or Super in `mods`, as a shortcut's:
 // where AltGr comes as Control and Alt, the OS side takes those two out of `mods` first.
 void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text);
+// The key alone, for a system whose input method says by itself what it types and what it means to an editor. Gives the modifiers that
+// its event has, or -1: it was told up already, and nobody hears of it.
+int32_t vui_told_key_only(vui_window *w, int32_t code, int32_t action, int32_t mods);
 // Before it, for a press: `x` and `y` of its VUI_KEY, until the next press of that key. 0 and 0 as long as nobody says it.
 void vui_key_prints(int32_t code, uint32_t alone, uint32_t shifted);
 void vui_told_text(vui_window *w, const char *text); // that no key of ours typed: an emoji panel's

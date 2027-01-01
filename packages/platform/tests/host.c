@@ -268,6 +268,9 @@ int main(void) {
   vui_host_text(0, VUI_TEXT_MARK, "x", &at);
   vui_host_text(0, VUI_TEXT_UNMARK, NULL, &at);
   IS("[compose 'x';][compose '';commit 'x' -1 -1;]");
+  vui_host_key(0, 259, 1, 0, 67, "b"); // a real keyboard's: the key alone, as the system says the rest
+  vui_host_key(0, 259, 0, 0, 67, NULL);
+  IS("[key 259 1;][key 259 0;]");
   vui_host_edit(0, VUI_EDIT_NEWLINE);
   IS("[edit 80;]");
   vui_window_set_text_input(win, 0, 0, 0, 0, 0, "", -1, 0, 0);

@@ -172,8 +172,14 @@ typedef struct {
 static void press(const void *what) {
   const pressed *p = what;
   // (A key is its own code here: `vui_key_of` and `vui_code_of` below.)
-  if (p->key >= 0) vui_told_key(window, p->key, p->action, p->mods, p->text);
-  else if (p->action && !(p->mods & VUI_SHORTCUT)) vui_told_text(window, p->text);
+  if (vui_ime_on(window)) {
+    // The system's input says by itself what it types there, and what it does.
+    vui_told_key_only(window, p->key, p->action, p->mods);
+  } else if (p->key >= 0) {
+    vui_told_key(window, p->key, p->action, p->mods, p->text);
+  } else if (p->action && !(p->mods & VUI_SHORTCUT)) {
+    vui_told_text(window, p->text);
+  }
 }
 int32_t vui_key_of(int32_t code) { return code; }
 int32_t vui_code_of(int32_t key) { return key; }
