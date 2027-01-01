@@ -1,0 +1,102 @@
+// bench/one_moves: what the drawing thread pays for smoothing when only one object moves.
+// From packages/3d: bench/one_moves.velt [pictures] [boxes|bones]. Both sides take one sample,
+// in turns, waiting for the card outside the time measured. Keep the target small.
+import { errorCount, Format, lastError, Texture, TextureUse, waitForGpu } from "velvet/gpu";
+import {
+  Camera,
+  Geometry,
+  Material,
+  Object3D,
+  Quat,
+  Renderer,
+  Skin,
+  Sky,
+  vec3,
+  World,
+} from "../src/lib";
+import { inverses, tube } from "../tests/tube";
+
+function boxes(world: World): Object3D {
+  const geometry = Geometry.box(0.18, 0.18, 0.18);
+  const material = new Material({ unlit: true });
+  for (let i: i64 = 0; i < 100000; i++) {
+    const position = vec3(((i % 400) as f64) * 0.25 - 50.0, ((i / 400) as f64) * 0.2 - 25.0, 0.0);
+    world.add({ geometry, material, position });
+  }
+  return world.add({ geometry, material, position: vec3(0.0, 0.0, 1.0) });
+}
+
+function bodies(world: World): Object3D {
+  const geometry = new Geometry(tube(30, 0.5, 4, 1));
+  const material = new Material({ unlit: true });
+  const back = inverses(30);
+  let move: Object3D | null = null;
+  for (let i: i64 = 0; i < 1000; i++) {
+    const root = vec3(((i % 50) as f64) * 2.0 - 50.0, -15.0, -2.0 * ((i / 50) as f64));
+    const joints: Object3D[] = [];
+    for (let j: i64 = 0; j < 30; j++) {
+      joints.push(
+        world.add({
+          position: j === 0 ? root : vec3(0.0, 1.0, 0.0),
+          parent: j === 0 ? undefined : joints[j - 1],
+        }),
+      );
+    }
+    world.add({ geometry, material, skin: new Skin(joints, back) });
+    if (i === 25) {
+      move = joints[10];
+    }
+  }
+  return move!;
+}
+
+function line(kind: string, over: bool, times: f64[], renderer: Renderer): void {
+  times.sort((a, b) => a - b);
+  const { sent, triangles } = renderer.stats;
+  const mid = times[Math.floor(times.length / 2.0)];
+  console.log(
+    `${kind} | over ${over} | render best ${times[0].toFixed(4)} median ${mid.toFixed(4)} ms | last ${sent} bytes, ${triangles} triangles`,
+  );
+}
+
+async function main() {
+  const n = parseInt(process.argv[2] ?? "120") as i64;
+  const kind = process.argv[3] ?? "boxes";
+  if (n < 1 || (kind !== "boxes" && kind !== "bones")) {
+    throw new Error("one_moves: give a positive picture count and boxes or bones");
+  }
+  const world = new World();
+  world.sky = new Sky({ sun: vec3(0.0, 0.8, 0.6) });
+  const move = kind === "boxes" ? boxes(world) : bodies(world);
+  const camera = new Camera({ position: vec3(0.0, 0.0, 90.0), lookAt: vec3(0.0, 0.0, 0.0) });
+  const target = Texture.create(384, 216, Format.Bgra8, TextureUse.Target);
+  const off = new Renderer({ samples: 1 });
+  const on = new Renderer({ samples: 1, overTime: true });
+  await off.prepare(world, camera);
+  await on.prepare(world, camera);
+  const [plain, smooth]: [f64[], f64[]] = [[], []];
+  for (let i: i64 = 0; i < n + 12; i++) {
+    // At every place both see the same pose. Alternate who sees it first.
+    world.setRotation(move, Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), (i as f64) * 0.005));
+    world.update();
+    for (let j: i64 = 0; j < 2; j++) {
+      const over = (i + j) % 2 !== 0;
+      const renderer = over ? on : off;
+      const at = performance.now();
+      renderer.render(world, camera, target);
+      const time = performance.now() - at;
+      waitForGpu();
+      if (i >= 12) {
+        (over ? smooth : plain).push(time);
+      }
+    }
+  }
+  if (errorCount() > 0) {
+    throw new Error(lastError());
+  }
+  line(kind, false, plain, off);
+  line(kind, true, smooth, on);
+  off.dispose();
+  on.dispose();
+  target.dispose();
+}

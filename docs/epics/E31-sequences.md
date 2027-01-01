@@ -11,7 +11,7 @@ file watching happens in a picture.
 The sequence clock is the game's clock. At time `t` every track has one answer,
 so the same steps produce the same picture at 30 or 144 pictures per second.
 `packages/sequences` owns this coordinator and stands on `packages/levels`,
-`packages/scene3d` and `packages/sound`. `packages/game` stays independent: it
+`packages/3d` and `packages/sound`. `packages/game` stays independent: it
 only plays an object with `step` and `draw`. An app that never opens a
 sequence pays no reader, timeline or per-picture work.
 
@@ -134,7 +134,7 @@ blends back to where they are now. A skip starts that same return from the
 last picture shown. Zero seconds cuts. When `intro.ended` is true the shown
 poses match the game exactly. Input and velocity stay with the game.
 
-`scene3d.Camera`, `Animator`, `Clip`, `LookAt` and `Effect` provide the values;
+`velvet/3d.Camera`, `Animator`, `Clip`, `LookAt` and `Effect` provide the values;
 `levels` supplies id lookup and live following; `sound` supplies `Track` and
 the mixer. None needs to know that a value came from a cinematic. A test enters
 from an arbitrary player turn, cuts twice, returns control and compares the
@@ -170,7 +170,7 @@ adapter per system and a texture hand-off, not a Velt codec.
 
 - On Apple systems, AVFoundation's `AVAsset`/`AVPlayer` and sample-buffer
   output decode a time-stamped frame to a `CVPixelBuffer`/`CMSampleBuffer`.
-  The adapter copies or imports that pixel buffer into a scene3d texture.
+  The adapter copies or imports that pixel buffer into a velvet/3d texture.
 - On Windows, Media Foundation's Source Reader can decode to `IMFSample`; a
   Direct3D-aware transform may give a D3D surface, which the adapter copies or
   imports into a texture. Source Reader does not provide the presentation clock,
