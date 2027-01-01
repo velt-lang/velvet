@@ -1,17 +1,13 @@
 // A component in the page: its setup once, its render function whenever something it read has changed.
 
-import { Context, type ErrorScope } from "./cx";
-import { ErrorPart } from "./errors";
+import { Context } from "./cx";
 import { owned, Owner, owner } from "./owner";
-import { builtIn, child, Child, gone, Part, type N, type R } from "./part";
+import { Child, Part, type N, type R } from "./part";
 import { part, patched } from "./place-part";
 import { bound, fieldsOf, Props, propsClass, type PropsClass } from "./props";
-import { Cursor } from "./renderer";
+import type { Cursor } from "./renderer";
 import { guarded } from "./scopes";
-import { late } from "./sent";
 import { build, Effect, tell, unread } from "./signal";
-
-const Scoped = builtIn(ErrorPart);
 
 /** A component in the page: made by `component` (setup and render function) or a plain function. */
 export class ChildPart extends Part {
@@ -21,8 +17,6 @@ export class ChildPart extends Part {
   private effect: Effect;
   private own: Owner;
   private r: R;
-  /** Of the late content that is waited for. */
-  private mark: string | null = null;
 
   constructor(v: Child, private at: Cursor) {
     super();
@@ -46,29 +40,22 @@ export class ChildPart extends Part {
     const cx = new Context(props, own);
     const render = build(() => owned(own, () => setup(cx)));
     unread(() => { for (const f of cx.created) f(); });
-    const id = cx.late.length > 0 ? at.mark : null, mark = id !== null ? at.skip() : null;
+    const more = cx.halves?.(at);
     let first = true;
-    const show = cx.scope === null ? render : around(cx.scope, render);
+    const show = cx.around?.(render) ?? render;
     this.effect = new Effect(guarded(own, () => {
       const v = show();
       build(() => owned(own, () => this.show(v)));
       if (!first) unread(() => { for (const f of cx.updated) f(); });
       first = false;
     }), own.depth, true, (e) => this.made(e));
-    if (id !== null && at.mark === `/${id}`) {
-      at.skip();
-      if (!cx.late.every((l) => l.there)) {
-        // The late content is in the page now: taken over as the rest was.
-        this.mark = id;
-        late.set(id, () => {
-          this.inner!.end();
-          this.inner = null;
-          this.at = new Cursor(at.r, at.r.parent(mark), at.r.next(mark), true);
-          first = true;
-          this.effect.go();
-        });
-      }
-    }
+    more?.((at) => {
+      this.inner!.end();
+      this.inner = null;
+      this.at = at;
+      first = true;
+      this.effect.go();
+    });
   }
 
   /** The owner ends it too: what is half made when something fails has no part that would. */
@@ -104,16 +91,8 @@ export class ChildPart extends Part {
   }
 
   end(): void {
-    gone(this.mark);
     this.own.end();
     this.inner!.end();
   }
 }
 const ON = /^on[A-Z]/, DIRTY = 2;
-
-/** The component's own part of an `errorScope`: what it shows is made again by itself when it fails. */
-const Shown = Object.assign(() => null, { setup: ({ props }: Context) => () => props.render() });
-const around = (scope: ErrorScope, render: () => unknown) => {
-  const inner = child(Shown, { render });
-  return () => child(Scoped, { fallback: scope.fallback, onError: scope.onError, children: inner });
-};

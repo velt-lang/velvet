@@ -1,13 +1,18 @@
-// The place of an error scope: what is in it, or the fallback; and what the server wrote for either.
+// `errorScope` of a context, and its place: what is in it, or the fallback; and what the server wrote for either.
 
-import type { ErrorScope } from "./cx";
+import type { Context } from "./cx";
 import { owned, Owner, owner } from "./owner";
-import { Child, gone, Part, removeNodes, type N, type R } from "./part";
+import { Child, child, Part, removeNodes, type N, type R } from "./part";
 import { part, patched } from "./place-part";
 import { Cursor, shape } from "./renderer";
 import { onError } from "./scopes";
-import { late } from "./sent";
+import { gone, late } from "./sent";
 import { build } from "./signal";
+
+interface ErrorScope {
+  fallback?: (error: Error, retry: () => void) => unknown;
+  onError?: (error: Error) => void;
+}
 
 export class ErrorPart extends Part {
   private own: Owner;
@@ -139,3 +144,20 @@ export class ErrorPart extends Part {
     this.own.end();
   }
 }
+
+// (Both written out, not made by a call: what calls something at the start of a script stays in it, used or not.)
+const Scoped = { part: ErrorPart };
+/** What the component shows is a component by itself: it is made again alone when it fails. */
+const Shown = { setup: ({ props }: Context) => () => props.render() };
+
+declare module "./cx" {
+  interface Context {
+    readonly errorScope: (options: ErrorScope) => void;
+  }
+}
+export const errorScope = (cx: Context) => ({ fallback, onError }: ErrorScope): void => {
+  cx.around = (render) => {
+    const children = child(Shown, { render });
+    return () => child(Scoped, { fallback, onError, children });
+  };
+};

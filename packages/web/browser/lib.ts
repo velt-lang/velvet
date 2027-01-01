@@ -1,19 +1,18 @@
 // velvet/web: the page's half, what apps import in a browser. (Its types are index.d.ts, which tsc reads in its place.)
 
-import { type Context, forgetDefaults } from "./cx";
+import type { Context } from "./cx";
 import { page as renderer } from "./nodes";
-import { owned, Owner } from "./owner";
+import { owned, Owner, takeover } from "./owner";
 import { child, removeNodes } from "./part";
 import { part } from "./place-part";
 import { Cursor } from "./renderer";
-import { listen, takeover } from "./sent";
 import { build, unread } from "./signal";
 
 export type { Begun } from "./begun";
-export { defineInjectable, Injectable } from "./cx";
 export { ownPath } from "./own-path";
 export { Ref, ref } from "./ref";
 export { Computed, Signal } from "./signal";
+export { defineInjectable, Injectable } from "./stores";
 export { numberOrNull, numeric, trimmed, view } from "./view";
 
 /** `setup` runs once for each place the component stands in; the function it gives runs again when something it read changes. */
@@ -28,14 +27,12 @@ export const untrack = unread;
 export function start(app: any, root: HTMLElement, props: Record<string, unknown> = {}): () => void {
   const found = root.firstChild !== null, own = new Owner(null);
   own.root = root;
-  listen();
   const show = () => build(() => owned(own, () => part(child(app, props), new Cursor(renderer, root, root.firstChild, found))));
   const all = found ? takeover(show) : show();
   return () => {
     all.end();
     own.end();
     removeNodes(all, renderer);
-    forgetDefaults();
   };
 }
 

@@ -2,7 +2,6 @@
 
 import type { Row } from "./order";
 import type { Cursor, Renderer } from "./renderer";
-import { late } from "./sent";
 
 export type N = any;
 export type R = Renderer<N>;
@@ -57,16 +56,6 @@ export class Child {
 }
 
 export const child = (c: any, props: Record<string, unknown>, key?: Key): Child => new Child(c, props, key);
-
-/** A component of the library with a part of its own. */
-export function builtIn(part: new (v: Child, at: Cursor) => Part, more: object = {}): (props: any) => unknown {
-  return Object.assign(() => null, { part }, more);
-}
-
-/** Late content that comes for a place that is gone is for nobody. */
-export function gone(mark: string | null): void {
-  if (mark !== null && late.has(mark)) late.set(mark, null);
-}
 
 export function removeNodes(p: Part, r: R): void {
   const { last } = p, parent = r.parent(last);

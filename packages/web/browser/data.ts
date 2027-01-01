@@ -1,6 +1,8 @@
-// Data that comes later: what a page asks for itself, or takes from what the server sent.
+// Data that comes later, `useData` of a context: what a page asks for itself, or takes from what the server sent.
 
-import { awaited, sent, wait, waitNoMore } from "./sent";
+import type { Context } from "./cx";
+import { Cursor } from "./renderer";
+import { awaited, gone, late, sent, wait, waitNoMore } from "./sent";
 import { Signal, unread } from "./signal";
 
 export type DataKey = string | (string | number | boolean | null)[] | null;
@@ -125,4 +127,39 @@ export class AsyncState<T> {
     }
     return (is === "idle" && arms.idle ? arms.idle : arms.pending)?.();
   }
+}
+
+declare module "./cx" {
+  interface Context {
+    readonly useData: <T>(key: Keyed, load: Load<T>, options?: { late?: boolean }) => AsyncState<T>;
+  }
+}
+export const useData = (cx: Context) => {
+  const all: AsyncState<any>[] = [], { own } = cx;
+  return <T>(key: Keyed, load: Load<T>, options: { late?: boolean } = {}): AsyncState<T> => {
+    const unseen = own.within;
+    const data = new AsyncState<T>(key, load, () => unseen?.look());
+    if (!options.late) unseen?.load(() => data.there);
+    if (data.state !== "idle") {
+      all.push(data);
+      cx.halves = (at) => halves(at, all, own);
+    }
+    own.onEnd(() => data.end());
+    if (typeof key === "function") cx.effect(() => data.follow());
+    return data;
+  };
+};
+
+/** Around what waits for late data the server put marks. Once the data has come what stands between them is another, and is taken over as the rest was. */
+function halves(at: Cursor, all: AsyncState<any>[], own: Context["own"]): ((again: (at: Cursor) => void) => void) | null {
+  const id = at.mark;
+  if (id === null) return null;
+  const { r } = at, mark = at.skip();
+  return (again) => {
+    if (at.mark !== `/${id}`) return;
+    at.skip();
+    if (all.every((a) => a.there)) return;
+    late.set(id, () => again(new Cursor(r, r.parent(mark), r.next(mark), true)));
+    own.onEnd(() => gone(id));
+  };
 }

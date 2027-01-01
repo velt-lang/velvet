@@ -27,7 +27,8 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | `place.ts`, `handler.ts` | an element's attributes; its handlers |
 | `model.ts`, `portal.ts` | an input's two ways to a value, in the script only where a tag has a `model`; content whose place is elsewhere ([L5](L5-web-inputs.md)) |
 | `sent.ts` | what the server's page brought and still sends |
-| `view.ts`, `ref.ts` | `numeric`, `trimmed` …; a component's `ref` |
+| `stores.ts`, `watch.ts`, `sleep.ts`, `ref.ts`, and `useData`, `errorScope` in theirs | names of a context that only some pages need: a file in which one stands as a word brings it into the script (`jsx.ts` says how) |
+| `view.ts` | `numeric`, `trimmed` … |
 | `renderer.ts`, `nodes.ts` | ten functions that know nodes; the page's |
 
 ## What to do
@@ -42,6 +43,9 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 7. **Two starts on one page,** and an app that ends while data is on its way.
 
 **Common apps:** all, `fresh`, `takeover` and `early`.
+
+**Room:** the counter's script has only what every page needs. A new name of a context that isn't for every page is a function in a file of its own, `(cx) => …`, and a
+line in `jsx.ts` and in `transform.mjs`. Nothing is called at the top of such a file: what is called stays in the script, used or not.
 
 **Budget:** `page …` in `common/budgets.txt`; the script's size with gzip. Times are compared with `common/bench/hand.js` in the same browser, in turn.
 

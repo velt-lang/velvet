@@ -83,6 +83,18 @@ export function owned<T>(by: Owner, run: () => T): T {
   }
 }
 
+/** While a server's elements are taken over: what is to be done once they are. Else null. */
+export let taking: (() => void)[] | null = null;
+export function takeover<T>(run: () => T): T {
+  const outer = taking, after = (taking = outer ?? []);
+  try {
+    return run();
+  } finally {
+    taking = outer;
+    if (outer === null) for (const f of after) f();
+  }
+}
+
 export function effect(run: () => void): void {
   const by = owner;
   const e = new Effect(() => owned(by, run), by.depth);
