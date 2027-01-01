@@ -1,5 +1,8 @@
 // What the user wants of all programs, by Windows' settings. Less motion is "Animation effects", turned off.
+#include "../built_for.h"
 #include "win.h"
+
+int32_t vui_os_built_for(void) { return VUI_FOR_WINDOWS; }
 
 int32_t vui_os_less_motion(void) {
   BOOL animate = TRUE;
