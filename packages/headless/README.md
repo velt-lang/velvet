@@ -401,23 +401,27 @@ A few words on a thing, shown while the pointer rests on it or the keys are at i
 and closes. Placing the words beside the thing is the target's own, and so is saying them to a screen reader.
 
 ```tsx
-// In a page and in a server's HTML (velvet/web).
+// In a page (velvet/web/page). Escape is heard on the document while the words are there: the pointer may rest on a thing that hasn't the focus.
+const Words = component<{ tip: TooltipState; id: string; says: string }>(({ props, onMounted, onUnmounted }) => {
+  const hear = (e: KeyboardEvent): void => { props.tip.press(e.key); };
+  onMounted(() => document.addEventListener("keydown", hear));
+  onUnmounted(() => document.removeEventListener("keydown", hear));
+  return () => (
+    <div id={props.id} role="tooltip" onPointerEnter={() => props.tip.stay()} onPointerLeave={() => props.tip.leave()}>{props.says}</div>
+  );
+});
+
 <Tooltip slots={{
   trigger: (t) => (
     <button aria-describedby={t.open ? "save-tip" : undefined}
       onPointerEnter={(e) => t.enter(e.pointerType)} onPointerLeave={() => t.leave()} onPointerDown={() => t.pressed()}
-      onFocus={(e) => t.focus(e.currentTarget.matches(":focus-visible"))} onBlur={() => t.blur()}
-      onKeyDown={(e) => { t.press(e.key); }}>Save</button>
+      onFocus={(e) => t.focus((e.currentTarget as HTMLElement).matches(":focus-visible"))} onBlur={() => t.blur()}>Save</button>
   ),
-  content: (t) => t.open && (
-    <div id="save-tip" role="tooltip" class="tip" onPointerEnter={() => t.stay()} onPointerLeave={() => t.leave()}>Keeps the file</div>
-  ),
+  content: (t) => t.open && <Words tip={t} id="save-tip" says="Keeps the file" />,
 }} />
 ```
 
-(The page's events above are untried in a browser; what a server sends is tested in `apps/shop/tests/tooltip.test.velt`. Escape reaches the
-button only while the button has the focus. For a pointer that rests on it while the focus is elsewhere, a page listens for the key on its
-document as long as the words are there, and hands it to `press`.)
+A server sends the button alone (`apps/shop/tests/tooltip.test.velt`): nothing is open before there is a pointer or a key.
 
 ```tsx
 // In a window (velvet/native), in a component's setup: the window's clock, and a layer beside the thing. Whole: apps/shop-window/tests/tooltip.test.velt.
