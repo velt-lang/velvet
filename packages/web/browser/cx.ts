@@ -1,7 +1,7 @@
 // What a component's setup is given in a page. Each name is a getter, so that a component costs only what it takes out.
 
 import type { Begun } from "./begins";
-import { Loads, type AsyncState, type Keyed, type Load } from "./data";
+import type { AsyncState, Keyed, Load, Loads } from "./data";
 import { target, type N } from "./part";
 import { owned, Owner } from "./owner";
 import { expose } from "./ref";
@@ -17,6 +17,12 @@ type Cleanups = (onCleanup: (end: () => void) => void) => void;
 
 /** What begun.ts puts here when a page imports it, so that no other page has its code. */
 export const begun: { begin: ((own: Owner, child: unknown) => Begun) | null } = { begin: null };
+/** What data.ts puts here when a file of the app writes `useData`, so that a page without data has none of its code. */
+export const loading: { of: (cx: Context) => Loads } = {
+  of: () => {
+    throw new Error("useData: write its name out (`cx.useData`, `{ useData }`), so that the page takes in what loads");
+  },
+};
 
 const signal = (value: any): any => (typeof value === "object" && value !== null && Object.getPrototypeOf(value) === Object.prototype ? state(value) : new Signal(value));
 const computed = <T>(make: () => T): Computed<T> => new Computed(make);
@@ -92,7 +98,7 @@ export class Context {
     return errorScope(this);
   }
   get useData(): <T>(key: Keyed, load: Load<T>, options?: { late?: boolean }) => AsyncState<T> {
-    return (key, load, options) => (this.loads ??= new Loads(this)).add(key, load, options?.late);
+    return (key, load, options) => (this.loads ??= loading.of(this)).add(key, load, options?.late);
   }
   get expose(): (api: any) => void {
     return expose(this);

@@ -14,7 +14,7 @@ import { ended, page } from "./sent";
 import { build, unread } from "./signal";
 
 export type { Begun } from "./begins";
-export { refreshLoads } from "./data";
+export { refreshLoads } from "./refresh";
 export { ownPath } from "./own-path";
 export { Portal } from "./portal";
 export { focusWrong } from "./wrong";
