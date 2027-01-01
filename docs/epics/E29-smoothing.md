@@ -54,9 +54,10 @@ they are. (More bits, and rounding by chance, changed nothing that could be meas
 The third is twice the work for each corner of a leaf: its cost is the first thing to measure. A shader of a game's gets it by itself when `time` is all that changes in it; one whose values change as well needs the
 last ones kept.
 
-**Where the old rows are.** Each view keeps the world's matrices and bones as they were in its last picture, so two cameras, or one that draws less often, don't disturb each other. What moved since then has a number less than 0 in
-the list of what is seen, and so far on in that same buffer are its old rows. A shader gets no buffer more: one with bones and two buffers of a game's own has 8, and some cards allow no more. What stands still
-costs one comparison for each corner. Nothing has an old place that is new, was hidden, or got another shape or material in this picture: it is taken for something that stands.
+**Where the old rows are.** Each view saves its own rows on the card after drawing. Two cameras can draw at different rates. A short list says which groups of 64 objects and which skins changed since this view last drew.
+The card copies their rows behind the draw indices in the same buffer. It moves the saved rows when that buffer grows. A surface with bones and two buffers of a game's own still needs only eight storage buffers.
+One bit per object tells a corner whether to read the old rows. A new object, one returning after it was hidden, or one given another shape or material has no old place to read.
+The first picture saves all rows. After that, if the same group keeps moving, even the list of groups stays on the card.
 
 **Set down elsewhere:** a way of more than about 30 drawn pixels across or down counts as none that is known, and the thing begins anew there. So nobody has to say it.
 
