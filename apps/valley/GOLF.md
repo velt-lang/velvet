@@ -1,4 +1,4 @@
-# The first hole
+# Three holes around the pool
 
 Press **P** or **View/Back** (the small button left of centre) to play.
 Press it again to return to the walk. The argument `play` starts on the tee.
@@ -7,9 +7,19 @@ progress is cancelled. Close the page to resume a throw already in flight.
 Starting a round cancels the dawn flight, including one still loading.
 Return to the walk before pressing **C** to fly again.
 
-The gold basket is 62 m along the shore. A birch stands just off the line.
-The blue practice basket is about 8 m away. **T** or the top face button
-starts practice or returns to the first tee. This starts a new score.
+Play to the **gold** basket. Silver baskets still stop a disc. **T** or the
+top face button switches to the blue practice basket beside the clubhouse.
+Press again to return to the same score, lie and disc.
+
+| Hole | Par | From the mat |
+| --- | --- | --- |
+| Shore | 3 | Pick a side of the birch on the way to the first pin, 62 m away. |
+| Cabin | 3 | A shorter throw. Go around the cabin or lift the disc over the roof. |
+| Home | 4 | Throw over the pool or play along the south bank in two stages. |
+
+The four numbers beside the disc are speed, glide, turn and fade. The first
+choice at a lie is a putter below 20 m, midrange below 55 m and driver beyond.
+Change it before pulling. The suggestion never changes a repeat.
 
 | Action | Mouse and keyboard | Gamepad |
 | --- | --- | --- |
@@ -18,7 +28,7 @@ starts practice or returns to the first tee. This starts a new score.
 | Tilt the disc | Hold the right button and move sideways | Hold left shoulder and move the left stick sideways |
 | Throw | Hold the left button, pull down and release | Hold the right trigger, pull back on the right stick and release the trigger |
 | Cancel a pull | Escape | Right face button |
-| Continue from the lie or start over after scoring | Enter | Bottom face button |
+| Continue, take the next tee or play another round | Enter | Bottom face button |
 | Replace the last throw with the same release | R | Left face button |
 
 Pull further to throw faster. Pull to one side to change the line. The dots
@@ -26,6 +36,17 @@ show the initial direction only. The wind and spin decide where the disc goes.
 Only the chosen basket counts. Crossing the course boundary or hitting the pool
 costs a penalty throw. Play again from the previous lie. Repeating a release
 also replaces any penalty it incurred.
+
+The card shows score/par for each completed hole and the total relative
+to par. E means even. After a putt stays in, follow the dots to see the
+next tee. Press Enter to go there or R to repeat before moving on.
+The last score stays up until you choose to play again.
+
+Edit [the level](assets/shore.level.json) to change the route. Start at
+`first` and follow each hole's `next` to an empty name. Use metres east
+and south for the pin and practice basket. The mat's middle is `[x,0,z]`.
+The valley supplies heights. Bounds are west, north, east and south.
+Each mat points at its basket. The first one sets the map on the sign.
 
 A throw ends when everything settles or after 16 seconds of play. At that
 limit the last contact counts. The tray or chains must still support the
@@ -49,8 +70,8 @@ From this folder run
 The four arguments select rounds, width, height and looks. The program
 draws off screen at full resolution and alternates the order of the two
 views. Both use the same eye down the shore. One shows the walk, the other
-both baskets and a putt. Only ticks starting in the basket's 480 Hz range
-count towards the putt. Each link has its own pose. All 960 use the same
+the course and a practice putt. Only ticks starting in the basket's 480 Hz range
+count towards the putt. Each link has its own pose. All 1,920 use the same
 geometry and material so the renderer can draw the visible links together
 in each pass. Scene draws include shadows and reflections.
 
