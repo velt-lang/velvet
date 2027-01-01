@@ -141,7 +141,7 @@ typedef struct {
   // shows while empty; how its value is said ("3 of 5").
   const char *name, *description, *value, *placeholder, *said;
   // The program's own words, in the user's language, for the states that a system has no sign of its own for (required, invalid,
-  // busy, read only, mixed). "": none, and always so until the program's side sends them: a view never makes up words of its own.
+  // busy, read only, mixed). "": the program says none: a view never makes up words of its own.
   const char *states_said;
   int32_t children, actions;     // how many of each: `vui_host_heard_child`, `vui_host_heard_action`
   double now, least, most, step; // a number and its range; NAN: not said
