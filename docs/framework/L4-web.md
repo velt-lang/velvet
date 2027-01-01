@@ -52,6 +52,10 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 ## Traps
 
 - The parser joins texts that stand side by side and drops empty ones: on takeover a text is split, or made.
+- A browser's translator takes each text out of the living page and puts a `<font>` of its own in its place. A text that is written and no longer stands in
+  the page is put back where it stood (`block.ts`, `lost`): the block walks its own template to the place. Not found, and left as it is without an error: a
+  text that an extension took out and put nothing for; a list whose rows are texts without a tag; the first text of a block that has no tag around it.
+  `common/page/changed.sh` has a translator and what else changes a page.
 - A row that moves keeps its focus only with `moveBefore`. Browsers without it lose it: put it back.
 - `<circle>` in a component of its own is SVG only because of where it goes.
 - What was typed or ticked before the script came counts (`early`). All of it is taken before any is shown: showing one radio button unticks another.
