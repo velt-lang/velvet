@@ -37,8 +37,8 @@ const Around = component<{ item: Item }>(({ props, provide, errorScope, onMounte
   const { item } = props, { moves, failed: fallback } = item;
   provide(router, item.router);
   provide(holder, item);
-  if (fallback !== undefined) errorScope({ fallback, onError: () => moves.tell() });
-  onMounted(() => moves.tell());
+  if (fallback !== undefined) errorScope({ fallback });
+  onMounted(() => moves.tell(item));
   onUpdated(() => moves.tell());
   return () => item.shown();
 });
