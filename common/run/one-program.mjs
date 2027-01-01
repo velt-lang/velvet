@@ -66,4 +66,10 @@ for (const name of names) {
   if (!(await same("alone", "among all", `only-${name}`, "all", [name]))) bad = 1;
   if (!(await same(`without ${name}`, "among all", `without-${name}`, "all", all.filter((app) => app !== name)))) bad = 1;
 }
+// That the comparison can fail: two apps' pages of one program are not the same text.
+const [one, two] = await Promise.all([written(`${work}/all.program`, names[0]), written(`${work}/all.program`, all.find((app) => app !== names[0]))]);
+if (one === two) {
+  bad = 1;
+  console.log(`FAILED two apps' pages are told to be the same: nothing is compared`);
+}
 process.exit(bad);
