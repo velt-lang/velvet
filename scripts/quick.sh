@@ -20,6 +20,12 @@ velt_in() {
   if [ $code = 0 ]; then grep "test result" "$log" | sed 's/^/     /'; else grep -vE '^(ok|running) ' "$log" | head -60; fi
   return $code
 }
+# (Its second half is left out where Node itself reads names wrongly, and that is said.)
+script_told() {
+  local out code; out=$(node --test --test-reporter=spec packages/core/tests/script.test.mjs 2>&1); code=$?
+  if [ $code = 0 ]; then sed -n 's/^﹣ \(.*\) ([^)]*) # /     SKIPPED \1: /p' <<< "$out"; else cut -c1-300 <<< "$out" | head -60; fi
+  return $code
+}
 # esbuild and typescript, by the lock file's hashes.
 tools() {
   export COMMON_NODE=$work/node
@@ -97,7 +103,7 @@ for p in "$@"; do
       step "router: requests leave nothing" velt run packages/router/tests/blocks.velt ;;
     core)
       step "core: a page reads what a server wrote" node --test --test-reporter=dot packages/core/tests/wire-page.test.mjs
-      step "core: what a page's script is told" node --test --test-reporter=dot packages/core/tests/script.test.mjs
+      step "core: what a page's script is told" script_told
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: a component in itself" velt run packages/core/tests/self.velt
       step "core: the types' promises" types ;;
