@@ -134,6 +134,115 @@ Not needed: a way to tell `velt build` the variant. The packer writes
 the name beside the program and `appVariant()` reads it there; one
 program serves every copy.
 
+## Android, the next part
+
+**Plan, to be agreed before code.** Today `scripts/android/` makes an
+app from this checkout, by shell and Python. [Android](E15-pack.md#android)
+says what the finished command must prove; this is how we get there.
+
+### What it makes
+
+| | `velt pack android --variant staging` | `velt pack android` (store) |
+|---|---|---|
+| For | A phone in the hand, a tester | Google Play |
+| File | `Hello-0.1.0-staging.apk` | `Hello-0.1.0.aab` |
+| Processors | arm64 | arm64; the store makes what each phone gets |
+| Key | One for tries, made once for this user, outside every project | The app's own, named by `--keystore` and `--alias`. Without it nothing is made |
+| Goes onto a phone by | `adb install`, or a tap on the file | The store alone: [a bundle can't be installed](https://developer.android.com/build/building-cmdline#build_bundle) |
+
+The store's file is a bundle and no `.apk`, otherwise than the other page
+says: Play has asked new apps for
+[its own signing](https://developer.android.com/studio/publish/app-signing#app-signing-google-play)
+since August 2021, which goes with bundles. Each copy but `store` is a
+try, as everywhere. An emulator on a PC wants x86_64: with the first try
+there, as a second folder of libraries in the same `.apk`.
+
+### What it needs on the machine
+
+| | A try | The store | Said when it is missing |
+|---|---|---|---|
+| A Velt that builds for Android | yes | yes | Needs a coming Velt |
+| A JDK, 17 or later (`JAVA_HOME`, else the path) | `keytool`, and Java for `apksigner` | `jarsigner`, and Java for `bundletool` | `Android needs Java. Install JDK 17 or later.` |
+| The SDK (`ANDROID_HOME`): platform 36, build tools | `aapt2`, `apksigner` | `aapt2` | `Android needs build-tools and platforms;android-36. Install them with Google's sdkmanager.` |
+| `bundletool` (`--bundletool file`) | no | yes | `A bundle for the store needs bundletool. Download it from Google's page and name it with --bundletool.` |
+
+The pack fetches none of these and accepts nobody's licence for them.
+Any of the three desktops can do it. What we spare people:
+
+- **No `javac` and no `d8`.** The host's Java is ours and the same in every
+  app, so `velvet/platform` brings it as a finished `classes.dex`. A test
+  holds the list of its sources' sums beside it: who changes the Java and
+  forgets the file sees red.
+- **No `zip`, no `zipalign`.** `zip.velt` learns to leave an entry as it is
+  and to begin it at a multiple of 16 KB, as the libraries want it.
+- **No NDK**, if Velt links for Android by itself. To be seen; else it is
+  one line more in the table.
+- **FreeType and HarfBuzz**, which `text.sh` fetches today, have to come
+  with `velvet/text`, or no app outside this repository can be packed.
+
+### The steps
+
+1. The plan and its files: manifest, names by language, icon in its
+   layers. All there since step 3, and none seen by `aapt2` yet.
+2. `velt build --release` for `aarch64-linux-android`, as a library.
+3. `elf.velt` learns arm64: only libraries that
+   [every Android lets an app open](https://developer.android.com/ndk/guides/stable_apis),
+   and pages of 16 KB.
+4. `aapt2 compile` and `link`: our files become the manifest and the
+   table of resources.
+5. The archive, by `zip.velt`: `classes.dex`, `lib/arm64-v8a/`, `assets/` and
+   `package-assets/`, LICENCES.txt among them. Libraries and files are left
+   as they are: the host reads them where they lie. A name that
+   `velvet/files` can't be asked for is refused.
+6. Signed, last: `apksigner` for an `.apk`; `bundletool build-bundle`, then
+   `jarsigner` for a bundle, as
+   [`apksigner` can't sign one](https://developer.android.com/build/building-cmdline#sign_cmdline).
+   The bundle's configuration says `uncompressedGlob: ["assets/**"]`, or a
+   store would pack the app's files smaller and no read would work.
+7. Looked at again: our reader against the list, `apksigner verify`, and
+   `aapt2 dump badging` against the plan (id, version, name, permissions).
+
+A password is read from standard input alone (`--passwords-stdin`) and
+handed on the same way: never a word of a command, which others on the
+machine can see. The key for tries protects nothing, so its password is
+no secret either; it lies in the user's own data folder, and `store`
+refuses it even when it is named.
+
+### How others do it, for Android
+
+- [Flutter](https://docs.flutter.dev/deployment/android): `flutter build
+  appbundle` for the store, `flutter build apk` beside it, both by Gradle;
+  the key's password stands in a file of the project that one must keep
+  out of Git. **We take** the bundle for the store and one file to
+  install for a try. **Otherwise:** no Gradle, and no file with a
+  password.
+- [Google's own page](https://developer.android.com/build/building-cmdline#build_bundle)
+  has the way without Gradle: `aapt2`, a zip for the one module,
+  `bundletool`, `jarsigner`. **We take** it as it is. It warns that
+  the SDK's `aapt2` doesn't go with `bundletool` and names another
+  download. Whether that is still so has to be tried; if it is, the
+  table above gets a line.
+
+### Order of work
+
+1. `zip.velt` with entries as they are and at their places, `elf.velt` for
+   arm64, the tools' commands as lists of words: on any machine, with
+   made-up files.
+2. A try of Hello, compared with what `scripts/android/pack.sh` makes, and
+   started in an emulator.
+3. The `classes.dex` and the text libraries with their packages: an app
+   outside the repository.
+4. The bundle; `bundletool` makes the `.apk` of it that is then started.
+
+### To be decided
+
+1. The `classes.dex` in Git: a made file, of 1,500 lines of Java, for a JDK's
+   compiler and `d8` less on everybody's machine. Proposed: yes.
+2. The bundle as the one file for the store. An `.apk` for other stores
+   and for a page of one's own would be an option later. Proposed: yes.
+3. Steps 2 to 4 need the SDK on a machine of ours, whose licence somebody
+   has to accept.
+
 ## How others do it
 
 - [.NET's `dotnet publish`](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-publish)
