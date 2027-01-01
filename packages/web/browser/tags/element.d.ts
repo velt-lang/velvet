@@ -44,6 +44,19 @@ export interface UiForm extends UiElement {
   reset(): void;
 }
 
+/** A film or a sound. Times are in seconds. */
+export interface UiMedia extends UiElement {
+  currentTime: number;
+  readonly duration: number;
+  readonly paused: boolean;
+  readonly ended: boolean;
+  muted: boolean;
+  /** From 0 to 1. */
+  volume: number;
+  play(): Promise<void>;
+  pause(): void;
+}
+
 export interface UiDialog extends UiElement {
   readonly open: boolean;
   /** What `close` was given. */

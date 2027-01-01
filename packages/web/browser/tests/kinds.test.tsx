@@ -163,3 +163,39 @@ test("a list of several that nobody touched before the page was alive is the pro
   await settled();
   same([likes.peek() === first, chosen(root)], [true, ["a", "c"]]);
 });
+
+test("a select of several beside a model that is one text has that one value, and never a part of it", async (root) => {
+  const one = new Signal("se");
+  const end = await shown(component(() => () => (
+    <select multiple model={one}><option value="s">s</option><option value="se">se</option><option value="e">e</option></select>
+  )), root);
+  same(chosen(root), ["se"]);
+  // What somebody chooses is one text still: the first that is chosen, or none.
+  toggled(root, "e");
+  same([one.peek(), typeof one.peek()], ["se", "string"]);
+  toggled(root, "se");
+  same(one.peek(), "e");
+  toggled(root, "e");
+  same(one.peek(), "");
+  one.value = "s";
+  await settled();
+  same(chosen(root), ["s"]);
+  end();
+});
+
+test("the tag says of how many a select is: of one, a list is its first entry, an empty one chooses none, and it stays a list", async (root) => {
+  const list = new Signal<string[]>(["b", "a"]);
+  const end = await shown(component(() => () => (
+    <select model={list}><option value="">none</option><option value="a">A</option><option value="b">B</option></select>
+  )), root);
+  const select = root.querySelector("select")!;
+  same(select.value, "b");
+  list.value = [];
+  await settled();
+  // (The option without a value, and not no option at all.)
+  same(select.selectedIndex, 0);
+  select.value = "a";
+  select.dispatchEvent(new Event("change", { bubbles: true }));
+  same(list.peek(), ["a"]);
+  end();
+});

@@ -1,5 +1,6 @@
 // What the server's page brought: the values it loaded, those it still sends, and the late content that comes with them.
 
+import { target } from "./part";
 import { flush } from "./signal";
 
 /** What the server's inline scripts write to. */
@@ -9,6 +10,8 @@ interface Page {
   wait?: Record<string, number>;
   /** Loads that failed on the server, with what may be said of it. */
   failed?: Record<string, string>;
+  /** What code on the server carried for the script, by key (`Last.carry`): a table that inherits from nothing. */
+  carried?: Record<string, string>;
   /** Puts late content in its place. */
   late?: (id: number | string) => void;
   /**
@@ -17,7 +20,9 @@ interface Page {
    */
   kept?: () => void;
 }
-export const page: Page = ((globalThis as any).__ui ??= { data: {} });
+// (Its own, and not what the window has by that name: in a page that no server wrote, an element with the id `__ui` is found there.)
+const own = globalThis as { __ui?: Page };
+export const page: Page = Object.hasOwn(own, "__ui") ? own.__ui! : (own.__ui = { data: {} });
 
 function forget(key: string): void {
   delete page.data[key];
@@ -44,7 +49,7 @@ const waiting = new Set<Waits>();
 /** Keys that a load has waited for: an answer that comes when nobody does, or a second time for another place, isn't kept, or it would be old when somebody asks. */
 const left = new Set<string>();
 /** Whether the answer is still on its way. Once the page is read to its end the server sends nothing more. */
-export const awaited = (key: string): boolean => document.readyState === "loading" && Object.hasOwn(page.wait ?? {}, key);
+export const awaited = (key: string): boolean => target.loading() && Object.hasOwn(page.wait ?? {}, key);
 export function wait(load: Waits): void {
   listen();
   waiting.add(load);
@@ -78,11 +83,11 @@ let heard: Page["late"];
 function listen(): void {
   const put = page.late;
   if (put === undefined || put === heard) return;
+  const gone = target.heard(ended);
   page.late = heard = (id) => {
-    document.getElementById(`ui${id}`)?.remove();
+    gone(id);
     arrived();
     flush();
     for (const key of left) forget(key);
   };
-  document.addEventListener("DOMContentLoaded", ended);
 }

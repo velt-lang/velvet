@@ -26,8 +26,20 @@ function same(what, is, wanted) {
   console.log(`RED  ${what}\n     seen   ${a}\n     wanted ${b}`);
 }
 
+/**
+ * In the page: a late part as the server sends it, a template and right behind it the script that puts it in its place. (Made by the document's own functions, which a
+ * name in the page may hide.)
+ */
+const LATE = `(id, html, between) => {
+  const make = (tag) => Document.prototype.createElement.call(document, tag), t = make("template"), s = make("script");
+  t.innerHTML = html;
+  s.text = "__ui.late(" + JSON.stringify(id) + ")";
+  // (A part whose place is gone comes without a template. \`between\`: something has put an element of its own behind the template before the script came.)
+  document.body.append(...(id === "" ? [s] : between ? [t, make("p"), s] : [t, s]));
+}`;
+
 /** In the page: what each way of being at a field does. */
-function kinds(script) {
+function kinds(script, late) {
   const FIELDS = `<input><input type="checkbox"><input type="checkbox" checked><input type="radio" name="r"><input type="radio" name="r" checked><input type="range"><input type="color">
     <input type="number" value="abc"><input type="date"><input type="file"><input type="password"><input type="submit"><input type="hidden" value="h"><input value="a&#10;b"><input name="reset"><input name="__proto__">
     <textarea>\n\nx</textarea><textarea></textarea><select><option>a<option>b</select><select><option>a<option selected>b</select><select multiple><option>a<option selected>b<option>c</select><select></select>
@@ -50,13 +62,6 @@ function kinds(script) {
     "a field called __proto__": (at) => { at("[name=__proto__]").value = "n"; },
     "the focus alone": (at) => at("input").focus(),
   };
-  const late = (id, html) => {
-    const t = document.createElement("template");
-    t.id = `ui${id}`;
-    t.innerHTML = html;
-    document.body.append(t);
-    __ui.late(id);
-  };
   return Object.entries(TOUCHES).map(([name, touch]) => {
     document.body.innerHTML = `<div><!--0--><section>${FIELDS}</section><!--/0--></div><div><!--1-->waits<!--/1--></div>`;
     (0, eval)(script);
@@ -72,34 +77,39 @@ function kinds(script) {
 }
 
 /** In the page: places that somebody's names, a text or a picture stand in the way of. What the place holds in the end. */
-function places(script) {
-  const late = (html) => {
-    const t = document.createElement("template");
-    t.id = "ui0";
-    t.innerHTML = html;
-    document.body.append(t);
-    __ui.late("0");
-  };
+function places(script, late) {
+  // What a document has of its own, and a form or a picture may be called.
+  const OWN = ["getElementById", "createTreeWalker", "createRange", "querySelectorAll", "createElement", "currentScript", "activeElement"];
   const CASES = [
+    ["an element before it with an id like a late part's", '<p id="ui0">theirs</p><div><!--0-->old<!--/0--></div>', "<b>new</b>"],
+    ["a part whose place is gone, behind a template of theirs", "<div><!--0-->old<!--/0--></div><template>theirs</template>", "old", "", ""],
+    ["an element between the template and its script", "<div><!--0-->old<!--/0--></div>", "<b>new</b>", "", "0", true],
+    // (Something took the mark away: what stands there stays, and nothing is thrown.)
+    ["a place whose end mark is gone", "<div><!--0-->old</div>", "old"],
+    ...OWN.map((name) => [`a form called ${name}`, `<form name="${name}"></form><div><!--0--><input>old<!--/0--></div>`, "<b>new</b>"]),
+    ...OWN.map((name) => [`a picture called ${name}`, `<img name="${name}"><div><!--0-->old<!--/0--></div>`, "<b>new</b>"]),
+    ...OWN.map((name) => [`a picture called ${name} in the place`, `<div><!--0--><img name="${name}">old<!--/0--></div>`, "<b>new</b>"]),
     ...["remove", "contains", "nextSibling", "parentNode", "matches", "querySelectorAll"].map((name) => [`a form with a button called ${name}`, `<div><!--0--><form><button name="${name}">b</button></form><p>old</p><!--/0--></div>`, "<b>new</b>"]),
     ...["querySelectorAll", "namespaceURI", "insertBefore"].map((name) => [`inside of a form with a field called ${name}`, `<div><form><input name="${name}"><!--0-->old<!--/0--></form></div>`, "<b>new</b>"]),
     ["a text that looks like the closing mark", "<div><!--0-->/0<p>old</p><!--/0--></div>", "<b>new</b>"],
     ["the focus around the place", '<div tabindex="0"><!--0-->old<!--/0--></div>', "<b>new</b>", "div"],
     ["a picture", "<div><svg><!--0--><rect></rect><!--/0--></svg></div>", '<circle r="1"></circle><linearGradient gradientUnits="userSpaceOnUse"></linearGradient>'],
   ];
-  return CASES.map(([name, before, html, focus]) => {
+  // What is theirs and stays: all beside the place, the scripts and a template.
+  const beside = () => Document.prototype.querySelectorAll.call(document, "body > :not(div, script)").length;
+  return CASES.map(([name, before, html, focus, id = "0", between = false]) => {
     document.body.innerHTML = before;
     (0, eval)(script);
     if (focus) document.querySelector(focus).focus();
+    const theirs = beside();
     let wrong = "";
-    try {
-      late(html);
-    } catch (e) {
-      wrong = e.message;
-    }
-    const all = document.querySelector("div").innerHTML, place = all.slice(all.indexOf("<!--0-->") + 8, all.indexOf("<!--/0-->"));
-    const other = [...document.querySelectorAll("svg *")].filter((e) => e.namespaceURI !== "http://www.w3.org/2000/svg").length;
-    return [name, wrong, place, other, html];
+    // (What a script of the page throws goes to the window.)
+    onerror = (message) => { wrong = message; };
+    late(id, html, between);
+    onerror = null;
+    const all = document.querySelector("div").innerHTML, end = all.indexOf("<!--/0-->"), place = all.slice(all.indexOf("<!--0-->") + 8, end < 0 ? all.length : end);
+    const other = [...Document.prototype.querySelectorAll.call(document, "svg *")].filter((e) => e.namespaceURI !== "http://www.w3.org/2000/svg").length;
+    return [name, wrong, place, other, html, beside(), theirs + (between ? 1 : 0)];
   });
 }
 
@@ -137,11 +147,11 @@ try {
   await withBrowser(work, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
     await tab.send("Page.enable");
     const inPage = async (run) => {
-      const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `(${run})(${JSON.stringify(script)})`, returnByValue: true });
+      const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `(${run})(${JSON.stringify(script)}, ${LATE})`, returnByValue: true });
       if (e) throw new Error(e.exception?.description ?? e.text);
       return result.value;
     };
-    for (const [name, wrong, place, other, html] of await inPage(places)) same(`a place: ${name}`, [wrong, place, other], ["", html, 0]);
+    for (const [name, wrong, place, other, html, left, theirs] of await inPage(places)) same(`a place: ${name}`, [wrong, place, other, left], ["", html, 0, theirs]);
     for (const [name, ...is] of await inPage(kinds)) same(`a place where somebody was at: ${name}`, is, [name !== "nobody", "one", 0, "<!--0--><b>zero</b><!--/0-->"]);
     const whole = ["oneinner []", "two []"];
     same("nobody was there: all is put in at once", await page(tab, server, "0"), [whole, whole, 0]);

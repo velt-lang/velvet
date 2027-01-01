@@ -4,10 +4,10 @@
 import { randomBytes } from "velt/crypto";
 import { hexEncode } from "velt/encoding";
 import { ownPath } from "velvet/core";
-import { InputError } from "./errors";
-import type { ServerFnError } from "./errors";
+import { InputError, ServerFnError } from "./errors";
 import { fieldsOf } from "./fields";
 import type { Handled } from "./handle";
+import { FUNCTIONS, STANDS } from "./here";
 import type { FormFault } from "./here";
 import type { Page, ServerAppOptions } from "./options";
 import type { Ended } from "./run";
@@ -20,17 +20,44 @@ export function sentAsForm(headers: Headers): bool {
   return kind === FORM || kind.startsWith(`${FORM};`);
 }
 
+/** `path` when it is a path of this app where a page can stand: none does under the functions' own path. */
+function pageAt(path: string): string | null {
+  const own = ownPath(path);
+  return own === null || own.startsWith(FUNCTIONS) ? null : own;
+}
+
+/** What the form itself says of where it stands, in its own address (`useForm` writes it there); null: nothing, or nothing that can be believed. */
+function stoodOn(request: Request): string | null {
+  const said = new URL(request.url).searchParams.get(STANDS);
+  return said === null ? null : pageAt(said);
+}
+
 /**
- * The page that the form was on, as a path of this app; null when nothing says so that can be believed. It stands in `Referer`, a whole address that anybody
- * may write: its origin is compared with ours first, whole, and what stands behind it is asked once more.
+ * The page that the form was on, as a path of this app; null when nothing says so that can be believed. First what the form says itself: after a mistake its
+ * page is written again at the function's address, and a browser that sends it once more names that address as where it comes from. Else `Referer`, a whole
+ * address that anybody may write: its origin is compared with ours first, whole, and what stands behind it is asked once more.
  */
-export function cameFrom(headers: Headers, ours: string): string | null {
-  const said = headers.get("referer") ?? "";
+export function cameFrom(request: Request, ours: string): string | null {
+  const stood = stoodOn(request);
+  if (stood !== null) {
+    return stood;
+  }
+  const said = request.headers.get("referer") ?? "";
   if (!URL.canParse(said)) {
     return null;
   }
   const { origin, pathname, search } = new URL(said);
-  return origin === ours ? ownPath(`${pathname}${search}`) : null;
+  return origin === ours ? pageAt(`${pathname}${search}`) : null;
+}
+
+/**
+ * Somebody asks for a form's own address: loaded anew after the form was answered there, or kept. No function runs for that: back to the page the form stands
+ * on, or to the first one.
+ */
+export function backTo(request: Request): Response {
+  const headers = bare(new Headers());
+  headers.set("location", stoodOn(request) ?? "/");
+  return new Response(null, { status: 303, headers });
 }
 
 /** What goes with every answer here: nothing of it is kept anywhere between. */
@@ -53,6 +80,11 @@ function plain(status: number, says: string, headers: Headers): Response {
  * number and no more.
  */
 function failed(options: ServerAppOptions, handled: Handled, e: unknown): Response {
+  return plain(500, noted(options, handled, e), bare(new Headers()));
+}
+
+/** Puts it into the log under a number; gives what the caller is told. */
+function noted(options: ServerAppOptions, handled: Handled, e: unknown): string {
   const id = hexEncode(randomBytes(4));
   const error = e instanceof Error ? e : new Error(`${e}`);
   const { name } = handled.route;
@@ -61,7 +93,29 @@ function failed(options: ServerAppOptions, handled: Handled, e: unknown): Respon
   } else {
     console.error(`${id}: the form "${name}" failed: ${error}`);
   }
-  return plain(500, `Something went wrong here. It is noted as ${id}.`, bare(new Headers()));
+  return `Something went wrong here. It is noted as ${id}.`;
+}
+
+const NOT_OURS = "its `next` is no path of this app; nobody is sent there";
+
+/** Where a form's function leads; `error`: it leads nowhere that anybody may be sent. */
+export type Led = { to: string | null; error: ServerFnError | null };
+
+/**
+ * For a script that sent the form: where its function leads, to go with the answer; `to` null: it says nothing. Held to the same as the 303: a `next` out of the
+ * app, or one that throws, is the function's error.
+ */
+export function ledTo(options: ServerAppOptions, handled: Handled, ended: Ended): Led {
+  let said: string | null = null;
+  try {
+    said = ended.leads();
+  } catch (e) {
+    return { to: null, error: new ServerFnError(500, noted(options, handled, e)) };
+  }
+  const to = said === null ? null : ownPath(said);
+  return said !== null && to === null
+    ? { to: null, error: new ServerFnError(500, noted(options, handled, new Error(NOT_OURS))) }
+    : { to, error: null };
 }
 
 /**
@@ -84,25 +138,38 @@ export function onwards(
   }
   const to = said === null ? back ?? "/" : ownPath(said);
   if (to === null) {
-    return failed(
-      options,
-      handled,
-      new Error("its `next` is no path of this app; nobody is sent there"),
-    );
+    return failed(options, handled, new Error(NOT_OURS));
   }
   const headers = bare(set);
   headers.set("location", to);
   return new Response(null, { status: 303, headers });
 }
 
+/** Under this, and the line's name, the page's script finds what was wrong with a form (`Last.carry`). */
+export const CARRIED = "velvet/rpc form ";
+
+/** What was wrong, for the page's script: as JSON, and nothing in it but what the page shows already. */
+export function carriedOf(fault: FormFault): string {
+  const fields: [string, string[]][] = [];
+  for (const [name, texts] of fault.fields) {
+    fields.push([name, texts]);
+  }
+  return JSON.stringify({
+    issues: [...fault.issues],
+    error: fault.error,
+    refill: [...fault.refill],
+    fields,
+  });
+}
+
 /** What the page of the form is told: the fields that may be filled in again, and no other, whatever was sent. */
 export function faultOf(handled: Handled, error: ServerFnError, body: string | null): FormFault {
-  const fields = new Map<string, string>();
+  const fields = new Map<string, string[]>();
   const sent = body === null ? new Map<string, string[]>() : fieldsOf(body);
   for (const name of handled.refill) {
     const texts = sent.get(name);
     if (texts !== undefined) {
-      fields.set(name, texts[0]);
+      fields.set(name, texts);
     }
   }
   const issues = error instanceof InputError ? error.issues : [];
@@ -111,8 +178,26 @@ export function faultOf(handled: Handled, error: ServerFnError, body: string | n
     name: handled.route.name,
     issues,
     error: error instanceof InputError ? whole?.says ?? null : error.message,
+    refill: handled.refill,
     fields,
   };
+}
+
+/** A page as it was written, or why it wasn't. */
+type Shown = { answer: Response; text: string; failed: Error | null };
+
+/** Waits for a page and its whole text; never rejects. */
+async function pageOf(writing: Promise<Response>): Promise<Shown> {
+  try {
+    const answer = await writing;
+    return { answer, text: await answer.text(), failed: null };
+  } catch (e) {
+    return {
+      answer: new Response(null),
+      text: "",
+      failed: e instanceof Error ? e : new Error(`${e}`),
+    };
+  }
 }
 
 /**
@@ -121,7 +206,7 @@ export function faultOf(handled: Handled, error: ServerFnError, body: string | n
  * form stands there as a text: that is what somebody needs then, and the page's own error is for the log. A page that leads elsewhere, as one does whose reader's
  * signing in has run out, is followed there with 303, as asking for that page would have led; nothing of the form is in that address.
  */
-export async function again(
+export function again(
   options: ServerAppOptions,
   handled: Handled,
   request: Request,
@@ -132,33 +217,35 @@ export async function again(
 ): Promise<Response> {
   const status = error instanceof InputError ? 422 : error.status;
   if (page === null || back === null) {
-    return plain(status, error.message, bare(new Headers()));
+    return Promise.resolve(plain(status, error.message, bare(new Headers())));
   }
   // (As the browser would ask for it: with its cookies, and nothing of what it sent.)
   const headers = new Headers(request.headers);
-  for (const name of ["content-type", "content-length"]) {
-    headers.delete(name);
+  headers.delete("content-type");
+  headers.delete("content-length");
+  const asked = new Request(`${new URL(request.url).origin}${back}`, { headers });
+  return shownAgain(options, handled, status, error.message, written(page, asked));
+}
+
+/** The page once it is written, with the form's status; or the form's error as a text when it couldn't be. */
+async function shownAgain(
+  options: ServerAppOptions,
+  handled: Handled,
+  status: number,
+  says: string,
+  writing: Promise<Response>,
+): Promise<Response> {
+  const shown = await pageOf(writing);
+  if (shown.failed !== null) {
+    failed(options, handled, shown.failed);
+    return plain(status, says, bare(new Headers()));
   }
-  const { origin } = new URL(request.url);
-  let text = "";
-  const answer = await written(page, new Request(`${origin}${back}`, { headers }))
-    .then(async (given): Promise<Response | null> => {
-      text = await given.text();
-      return given;
-    })
-    .catch((e: unknown): Response | null => {
-      failed(options, handled, e);
-      return null;
-    });
-  if (answer === null) {
-    return plain(status, error.message, bare(new Headers()));
-  }
-  const given = new Headers(answer.headers);
+  const given = new Headers(shown.answer.headers);
   given.set("cache-control", "no-store");
   const elsewhere = given.get("location");
-  if (answer.status >= 300 && answer.status <= 399 && elsewhere !== null) {
+  if (shown.answer.status >= 300 && shown.answer.status <= 399 && elsewhere !== null) {
     given.delete("content-type");
     return new Response(null, { status: 303, headers: given });
   }
-  return new Response(text, { status, headers: given });
+  return new Response(shown.text, { status, headers: given });
 }

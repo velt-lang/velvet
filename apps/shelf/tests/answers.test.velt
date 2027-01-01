@@ -1,0 +1,615 @@
+// shelf: its server's functions, as anybody on the network may call them: by hand, as a stranger, as somebody else, and a hundred at the same moment.
+
+import { describe, expect, it } from "velt/test";
+import { createServerApp, ServerApp } from "velvet/rpc/server";
+import { TestAsker } from "velvet/rpc/testing";
+import { books } from "../src/lines";
+import { shelfAnswers } from "../src/server/answers";
+import { Brake, brakeOn, FREE, FREE_FOR_A_NAME, LONGEST_WAIT, MOST } from "../src/server/brake";
+import { Gate } from "../src/server/gate";
+import { hashPassword } from "../src/server/passwords";
+import { openShelf, shelf, Store } from "../src/server/store";
+import { isKnown, known, openSessions, session, users } from "../src/server/users";
+
+const HOME = "https://shelf.example";
+/** (Few rounds: the tests ask for many passwords.) */
+const ROUNDS: i64 = 10;
+
+/** A clock that a test moves. */
+class Clock {
+  now: number = 1000000;
+}
+
+/** A shelf with ann (who has Kindred and Emma) and ben (who has Dune), the server's app over it, and the time. */
+class World {
+  readonly store: Store;
+  readonly app: ServerApp;
+  readonly clock: Clock;
+  readonly brake: Brake;
+  /** What the last answer gave the browser to know it by at its next signing in: "name=value", or "". */
+  device: string = "";
+
+  constructor(store: Store, app: ServerApp, clock: Clock, brake: Brake) {
+    this.store = store;
+    this.app = app;
+    this.clock = clock;
+    this.brake = brake;
+  }
+  /** `gate`: how many passwords are compared at one time, all that come if nothing is said. `most`: how many the brake remembers in a table. */
+  static async make(gate: Gate = new Gate(100000), most: number = MOST): Promise<World> {
+    const store = await Store.open(ROUNDS);
+    store.addPerson("ann", await hashPassword("ann's secret", ROUNDS));
+    store.addPerson("ben", await hashPassword("ben's secret", ROUNDS));
+    const [ann, ben] = [store.person("ann")!, store.person("ben")!];
+    store.addBook("Kindred", 1979, ann.id);
+    store.addBook("Emma", 1815, ann.id);
+    store.addBook("Dune", 1965, ben.id);
+    const clock = new Clock();
+    const brake = new Brake(() => clock.now, most);
+    openSessions(["a key of at least thirty-two bytes, for tests alone"]);
+    openShelf(store);
+    const app = createServerApp({
+      functions: shelfAnswers(brake, gate),
+      known: HOME,
+      middleware: [brakeOn("people/sign-in", brake, isKnown)],
+      onError: (_, _name, _id) => {},
+    });
+    return new World(store, app, clock, brake);
+  }
+  /** A call as a page of ours sends it; `from`: the caller's address. Its status, and the cookie it was given ("" for none, "ended" for one that is taken away). */
+  async call(
+    name: string,
+    body: string,
+    cookie: string = "",
+    from: string = "203.0.113.1",
+  ): Promise<[number, string, string]> {
+    const headers = new Headers({
+      "content-type": "application/json",
+      origin: HOME,
+      "sec-fetch-site": "same-origin",
+    });
+    if (cookie !== "") {
+      headers.set("cookie", cookie);
+    }
+    const request = new Request(`${HOME}/rpc/${name}`, { method: "POST", headers, body });
+    const answer = (await this.app.answer(request, { from }))!;
+    const given = answer.headers.getSetCookie().map((cookie) => cookie.split(";")[0]);
+    this.device = given.find((pair) => pair.startsWith(`${known.cookie}=`)) ?? this.device;
+    const pair = given.find((pair) => pair.startsWith(`${session.cookie}=`)) ?? "";
+    return [answer.status, pair.endsWith("=") ? "ended" : pair, await answer.text()];
+  }
+  signIn(
+    name: string,
+    password: string,
+    cookie: string = "",
+    from: string = "203.0.113.1",
+  ): Promise<[number, string, string]> {
+    return this.call("people/sign-in", JSON.stringify({ v: { name, password } }), cookie, from);
+  }
+}
+
+describe("signing in", () => {
+  it("gives a session to who knows the password, and one sentence to everybody else", async () => {
+    const world = await World.make();
+    const [status, cookie] = await world.signIn("ann", "ann's secret");
+    expect(status).toBe(200);
+    expect(cookie.startsWith(`${session.cookie}=`)).toBe(true);
+    expect((await world.call("books/all", "{\"v\":\"\"}", cookie))[0]).toBe(200);
+    const wrong = await world.signIn("ann", "ben's secret");
+    const unknown = await world.signIn("carl", "ann's secret", "", "203.0.113.2");
+    expect(`${wrong[0]} ${wrong[1]}`).toBe("403 ");
+    expect(wrong[2].includes("The name or the password isn't right.")).toBe(true);
+    // Nobody learns from the answer whether the name is one of ours.
+    expect(unknown[2]).toBe(wrong[2]);
+    expect(unknown[0]).toBe(403);
+    // Nothing is tried for what is no name or no password, or far too long. (Each from an address of its own: such tries count for the brake as well.)
+    for (const [name, password] of [
+      ["", "x"],
+      ["ann", ""],
+      ["a".repeat(101), "x"],
+      ["ann", "x".repeat(201)],
+    ]) {
+      expect(
+        (await world.signIn(
+          name,
+          password,
+          "",
+          `203.0.113.${100 + name.length + password.length}`,
+        ))[0],
+      ).toBe(400);
+    }
+  });
+
+  it("is a new session each time, and the one that the browser came with ends", async () => {
+    const world = await World.make();
+    const [, first] = await world.signIn("ann", "ann's secret");
+    const [, second] = await world.signIn("ann", "ann's secret", first);
+    expect(first === second).toBe(false);
+    expect((await world.call("books/all", "{\"v\":\"\"}", first))[0]).toBe(401);
+    expect((await world.call("books/all", "{\"v\":\"\"}", second))[0]).toBe(200);
+    // Somebody else signs in from a browser that has ann's cookie: ann's session ends, and the new one is ben's.
+    const [, bens] = await world.signIn("ben", "ben's secret", second);
+    expect((await world.call("books/all", "{\"v\":\"\"}", second))[0]).toBe(401);
+    expect(
+      (await world.call(
+        "books/add",
+        "{\"v\":{\"title\":\"Solaris\",\"year\":1961}}",
+        bens,
+      ))[2].includes("\"owner\":\"ben\""),
+    ).toBe(true);
+  });
+
+  it("ends at once with signing out, also for whoever kept the cookie", async () => {
+    const world = await World.make();
+    const [, cookie] = await world.signIn("ann", "ann's secret");
+    const [status, given] = await world.call("people/sign-out", "{}", cookie);
+    expect(`${status} ${given}`).toBe("200 ended");
+    expect((await world.call("books/all", "{\"v\":\"\"}", cookie))[0]).toBe(401);
+    // A stranger has nothing to sign out of.
+    expect((await world.call("people/sign-out", "{}"))[0]).toBe(401);
+    // A cookie that somebody made up, or changed, is nobody's.
+    for (const made of [`${session.cookie}=abc`, `${cookie}x`, `session=${cookie.split("=")[1]}`]) {
+      expect((await world.call("books/all", "{\"v\":\"\"}", made))[0]).toBe(401);
+    }
+  });
+});
+
+describe("the brake", () => {
+  it("lets the free tries of a hundred at the same moment through, and no more", async () => {
+    const world = await World.make();
+    const statuses = async (tries: Promise<[number, string, string]>[]): Promise<string> => {
+      const counts = new Map<number, number>();
+      for (const [status] of await Promise.all(tries)) {
+        counts.set(status, (counts.get(status) ?? 0) + 1);
+      }
+      return `${counts.get(403)} ${counts.get(429)} ${counts.size}`;
+    };
+    // From one place.
+    const one: Promise<[number, string, string]>[] = [];
+    for (let i = 0; i < 100; i++) {
+      one.push(world.signIn("ben", `guess ${i}`, "", "198.51.100.200"));
+    }
+    expect(await statuses(one)).toBe(`${FREE} ${100 - FREE} 2`);
+    // From a place each, for one name: the name alone holds, far later.
+    const many: Promise<[number, string, string]>[] = [];
+    for (let i = 0; i < FREE_FOR_A_NAME + 50; i++) {
+      many.push(
+        world.signIn("ann", `guess ${i}`, "", `198.51.${100 + Math.floor(i / 200)}.${i % 200}`),
+      );
+    }
+    expect(await statuses(many)).toBe(`${FREE_FOR_A_NAME} 50 2`);
+  });
+
+  it(
+    "is a wait that grows and ends; what went well takes back its own try, and no more",
+    async () => {
+      const world = await World.make();
+      const from = "198.51.100.1";
+      const miss = async (): Promise<number> => (await world.signIn("ann", "a guess", "", from))[0];
+      for (let i = 0; i < FREE; i++) {
+        expect(await miss()).toBe(403);
+      }
+      expect(await miss()).toBe(429);
+      // A try that was refused wasn't counted: the wait is as long as it was.
+      world.clock.now += 1999;
+      expect(await miss()).toBe(429);
+      world.clock.now += 2;
+      expect(await miss()).toBe(403);
+      // The next wait is twice as long.
+      world.clock.now += 3999;
+      expect(await miss()).toBe(429);
+      world.clock.now += 2;
+      expect(await miss()).toBe(403);
+      // However many misses: after the longest wait one more try is taken, and the right password gets in.
+      for (let i = 0; i < 12; i++) {
+        world.clock.now += LONGEST_WAIT * 1000 + 1;
+        expect(await miss()).toBe(403);
+      }
+      world.clock.now += LONGEST_WAIT * 1000 - 1;
+      expect(await miss()).toBe(429);
+      world.clock.now += 2;
+      expect((await world.signIn("ann", "ann's secret", "", from))[0]).toBe(200);
+      // It went well: that try is taken back and the wait it began. What was missed before stays: one more miss, and the longest wait is there again.
+      expect(await miss()).toBe(403);
+      expect(await miss()).toBe(429);
+      world.clock.now += LONGEST_WAIT * 1000 - 1;
+      expect(await miss()).toBe(429);
+      // Not seen for an hour: it has aged, and the free ones are free again.
+      world.clock.now += 3600001;
+      for (let i = 0; i < FREE; i++) {
+        expect(await miss()).toBe(403);
+      }
+      expect(await miss()).toBe(429);
+    },
+  );
+
+  it(
+    "holds by where the calls come from, whatever names are tried, and whoever signs in rightly from there",
+    async () => {
+      const world = await World.make();
+      const statuses: number[] = [];
+      for (let i = 0; i < FREE + 2; i++) {
+        statuses.push((await world.signIn(`name ${i}`, "a guess", "", "203.0.113.50"))[0]);
+      }
+      expect(statuses.join()).toBe("403,403,403,429,429");
+      // Somebody with an account of their own guesses at forty names from one place, and signs in rightly after every second guess: that frees nothing.
+      const from = "203.0.113.60";
+      let reached = 0;
+      for (let i = 0; i < 40; i++) {
+        reached += (await world.signIn(`nobody ${i}`, "a guess", "", from))[0] === 403 ? 1 : 0;
+        if (i % 2 === 1) {
+          await world.signIn("ben", "ben's secret", "", from);
+        }
+      }
+      expect(reached).toBe(FREE);
+      // Who signs in rightly, however often, has their free tries still; and a right one between misses takes back itself and the wait it began, no more.
+      const home = "203.0.113.70";
+      const walk: number[] = [];
+      for (let i = 0; i < FREE + 2; i++) {
+        walk.push((await world.signIn("ben", "ben's secret", "", home))[0]);
+      }
+      walk.push((await world.signIn("nobody a", "a guess", "", home))[0]);
+      walk.push((await world.signIn("nobody b", "a guess", "", home))[0]);
+      walk.push((await world.signIn("ben", "ben's secret", "", home))[0]);
+      walk.push((await world.signIn("nobody c", "a guess", "", home))[0]);
+      walk.push((await world.signIn("nobody d", "a guess", "", home))[0]);
+      expect(walk.join()).toBe("200,200,200,200,200,403,403,200,403,429");
+      // Another address isn't held by it, and another function isn't either.
+      expect((await world.signIn("ben", "ben's secret", "", "203.0.113.51"))[0]).toBe(200);
+      expect((await world.call("books/all", "{\"v\":\"\"}", "", "203.0.113.50"))[0]).toBe(401);
+      // An address of IPv6 is one place with all that share its first 64 bits; another network is another place.
+      const six: number[] = [];
+      for (let i = 0; i < FREE + 1; i++) {
+        six.push((await world.signIn(`name ${i}`, "a guess", "", `2001:db8:1:2::${i + 1}`))[0]);
+      }
+      six.push((await world.signIn("name 9", "a guess", "", "2001:db8:1:3::1"))[0]);
+      expect(six.join()).toBe("403,403,403,429,403");
+    },
+  );
+
+  it(
+    "counts a name by where it is tried from: strangers who miss in it don't keep its own browser out",
+    async () => {
+      const world = await World.make();
+      // ann has signed in from this browser before.
+      expect((await world.signIn("ann", "ann's secret", "", "192.0.2.1"))[0]).toBe(200);
+      const anns = world.device;
+      expect(anns.startsWith(`${known.cookie}=`)).toBe(true);
+      // Strangers miss in her name, once a second, each from a place of its own: past the name's own free tries everybody new waits.
+      const miss = async (i: number): Promise<number> => {
+        world.clock.now += 1000;
+        return (await world.signIn(
+          "ann",
+          "a guess",
+          "",
+          `198.51.${100 + Math.floor(i / 200)}.${i % 200}`,
+        ))[0];
+      };
+      for (let i = 0; i < FREE_FOR_A_NAME; i++) {
+        expect(await miss(i)).toBe(403);
+      }
+      let held = 0;
+      for (let i = 0; i < 400; i++) {
+        held += (await miss(FREE_FOR_A_NAME + i)) === 429 ? 1 : 0;
+      }
+      expect(held > 390).toBe(true);
+      // The right password from a place never seen, in a browser never seen, waits with them.
+      expect((await world.signIn("ann", "ann's secret", "", "192.0.2.77"))[0]).toBe(429);
+      // So does one with a sign that somebody made up.
+      expect(
+        (await world.signIn("ann", "ann's secret", `${known.cookie}=made-up`, "192.0.2.99"))[0],
+      ).toBe(429);
+      // Her own browser gets in, from wherever it is now.
+      expect((await world.signIn("ann", "ann's secret", anns, "192.0.2.78"))[0]).toBe(200);
+      // What a browser has for one name is nothing for another.
+      for (let i = 0; i < FREE_FOR_A_NAME + 5; i++) {
+        world.clock.now += 1000;
+        await world.signIn("ben", "a guess", "", `198.51.${110 + Math.floor(i / 200)}.${i % 200}`);
+      }
+      expect((await world.signIn("ben", "ben's secret", anns, "192.0.2.79"))[0]).toBe(429);
+      // And it is braked by itself: whoever has a copy of it has the free tries and then waits, while another place still tries.
+      const copied: number[] = [];
+      for (let i = 0; i < FREE + 1; i++) {
+        copied.push((await world.signIn("ann", "a guess", anns, `192.0.2.${90 + i}`))[0]);
+      }
+      expect(copied.join()).toBe("403,403,403,429");
+    },
+  );
+
+  it(
+    "forgets the one not seen for the longest time when its table is full: nobody shares a place",
+    async () => {
+      const world = await World.make(new Gate(100000), 50);
+      // Somebody misses until they wait, and comes again while others are seen for the first time: it is the last time seen that counts.
+      const early = "192.0.2.200";
+      for (let i = 0; i < FREE; i++) {
+        await world.signIn(`early ${i}`, "a guess", "", early);
+      }
+      for (let i = 0; i < 80; i++) {
+        await world.signIn(`name ${i}`, "a guess", "", `198.51.100.${i}`);
+        if (i === 40) {
+          expect((await world.signIn("early 9", "a guess", "", early))[0]).toBe(429);
+        }
+      }
+      expect(world.brake.places).toBe(50);
+      expect((await world.signIn("early 9", "a guess", "", early))[0]).toBe(429);
+      // Whoever comes now, from a place never seen, is counted by themselves.
+      expect((await world.signIn("ann", "ann's secret", "", "192.0.2.1"))[0]).toBe(200);
+      expect((await world.signIn("ben", "ben's secret", "", "192.0.2.2"))[0]).toBe(200);
+      for (let i = 0; i < FREE; i++) {
+        expect((await world.signIn("carl", "a guess", "", "192.0.2.3"))[0]).toBe(403);
+      }
+      expect((await world.signIn("carl", "a guess", "", "192.0.2.3"))[0]).toBe(429);
+    },
+  );
+
+  it(
+    "never forgets one that is braked to make room: filling the table makes nobody new again",
+    async () => {
+      const world = await World.make(new Gate(100000, 0), 50);
+      let place = 0;
+      const guess = async (name: string): Promise<number> => {
+        place += 1;
+        return (await world.signIn(
+          name,
+          "a guess",
+          "",
+          `10.${Math.floor(place / 60000)}.${Math.floor(place / 250) % 240}.${place % 250}`,
+        ))[0];
+      };
+      let reached = 0;
+      for (let i = 0; i < 400; i++) {
+        reached += (await guess("ann")) === 403 ? 1 : 0;
+      }
+      expect(reached).toBe(FREE_FOR_A_NAME);
+      // Fifty other names in between, as many as the table has room for, and again at ann: twenty times over.
+      for (let round = 0; round < 20; round++) {
+        for (let i = 0; i < 50; i++) {
+          await guess(`other ${round} ${i}`);
+        }
+        for (let i = 0; i < 40; i++) {
+          reached += (await guess("ann")) === 403 ? 1 : 0;
+        }
+      }
+      expect(reached).toBe(FREE_FOR_A_NAME);
+    },
+  );
+
+  it(
+    "tells a new one to wait when all its table holds is braked, and lets a browser in that signed in before",
+    async () => {
+      const world = await World.make(new Gate(100000, 0), 5);
+      expect((await world.signIn("ann", "ann's secret", "", "192.0.2.1"))[0]).toBe(200);
+      const anns = world.device;
+      // Five places miss until each waits: the table of places holds nothing else.
+      for (let p = 0; p < 5; p++) {
+        for (let i = 0; i < FREE; i++) {
+          await world.signIn(`name ${p} ${i}`, "a guess", "", `198.51.100.${p}`);
+        }
+      }
+      const [status, , says] = await world.signIn("ben", "ben's secret", "", "192.0.2.50");
+      expect(`${status} ${says.includes("Wait 60 seconds")}`).toBe("429 true");
+      // The five are still braked: nobody was pushed out for it.
+      expect((await world.signIn("name 0 9", "a guess", "", "198.51.100.0"))[0]).toBe(429);
+      expect((await world.signIn("ann", "ann's secret", anns, "192.0.2.51"))[0]).toBe(200);
+      // (Her place took the place of the one not seen longest, and may go itself: it misses too, until the table holds nothing but such as wait again.)
+      for (let i = 0; i < FREE; i++) {
+        await world.signIn(`name 9 ${i}`, "a guess", "", "192.0.2.51");
+      }
+      expect((await world.signIn("ben", "ben's secret", "", "192.0.2.50"))[0]).toBe(429);
+      // What nobody has seen for an hour has aged, and there is room again.
+      world.clock.now += 3600000 + 60001;
+      expect((await world.signIn("ben", "ben's secret", "", "192.0.2.50"))[0]).toBe(200);
+    },
+  );
+
+  it(
+    "folds a flood from one network into one caller: it is braked as one, and the table is everybody's again",
+    async () => {
+      const world = await World.make(new Gate(100000, 0), 12);
+      // Twelve addresses of one network miss until each waits: the table of places holds nothing else.
+      for (let p = 0; p < 12; p++) {
+        for (let i = 0; i < FREE; i++) {
+          await world.signIn(`name ${p} ${i}`, "a guess", "", `198.51.100.${p}`);
+        }
+      }
+      expect(world.brake.places).toBe(12);
+      // Somebody from elsewhere, never seen: there is room, because the twelve became one line.
+      expect((await world.signIn("ben", "ben's secret", "", "192.0.2.50"))[0]).toBe(200);
+      expect(world.brake.places).toBe(2);
+      // An address of the flood's network that was never seen waits with it, and so does one that was.
+      expect((await world.signIn("name x", "a guess", "", "198.51.100.200"))[0]).toBe(429);
+      expect((await world.signIn("name y", "a guess", "", "198.51.100.3"))[0]).toBe(429);
+      expect(world.brake.places).toBe(2);
+      // Its wait ends as any does, for one try of the whole network; then it is longer.
+      world.clock.now += 2001;
+      expect((await world.signIn("name x", "a guess", "", "198.51.100.200"))[0]).toBe(403);
+      expect((await world.signIn("name y", "a guess", "", "198.51.100.201"))[0]).toBe(429);
+      // Who signs in rightly from there takes back that one try, of the network's line, as of any place's.
+      world.clock.now += 4001;
+      expect((await world.signIn("ben", "ben's secret", "", "198.51.100.7"))[0]).toBe(200);
+      expect((await world.signIn("name z", "a guess", "", "198.51.100.8"))[0]).toBe(403);
+      // A browser that signed in before, in the flood's own network, is counted by its own place and gets in.
+      const known = world.device;
+      expect(known.startsWith("__Host-known=")).toBe(true);
+      expect((await world.signIn("name q", "a guess", "", "198.51.100.8"))[0]).toBe(429);
+      expect((await world.signIn("ben", "ben's secret", known, "198.51.100.150"))[0]).toBe(200);
+      expect(world.brake.looks).toBe(1);
+      // The same for a block of IPv6: its /64s are one /48.
+      const six = await World.make(new Gate(100000, 0), 12);
+      for (let p = 0; p < 12; p++) {
+        for (let i = 0; i < FREE; i++) {
+          await six.signIn(`name ${p} ${i}`, "a guess", "", `2001:db8:1:${p}::1`);
+        }
+      }
+      expect((await six.signIn("ben", "ben's secret", "", "2001:db8:2:1::1"))[0]).toBe(200);
+      expect((await six.signIn("name x", "a guess", "", "2001:db8:1:ffff::1"))[0]).toBe(429);
+      expect(six.brake.places).toBe(2);
+      // A flood spread thin, a place in each network, can't be folded: it is looked through once a minute and no oftener, whoever asks.
+      const thin = await World.make(new Gate(100000, 0), 12);
+      for (let p = 0; p < 12; p++) {
+        for (let i = 0; i < FREE; i++) {
+          await thin.signIn(`name ${p} ${i}`, "a guess", "", `198.51.${p}.1`);
+        }
+      }
+      for (let i = 0; i < 5; i++) {
+        expect((await thin.signIn("ben", "ben's secret", "", `192.0.2.${i}`))[0]).toBe(429);
+      }
+      expect(thin.brake.looks).toBe(1);
+      thin.clock.now += 60001;
+      expect((await thin.signIn("ben", "ben's secret", "", "192.0.2.9"))[0]).toBe(429);
+      expect(thin.brake.looks).toBe(2);
+      // Not seen for an hour: the network's line has aged, and an address of it is new again.
+      six.clock.now += 3600001;
+      expect((await six.signIn("name x", "a guess", "", "2001:db8:1:ffff::1"))[0]).toBe(403);
+    },
+  );
+
+  it(
+    "compares so many passwords at one time and no more; who is told to come again was not counted",
+    async () => {
+      const world = await World.make(new Gate(1));
+      const both = await Promise.all([
+        world.signIn("ann", "ann's secret", "", "192.0.2.1"),
+        world.signIn("ben", "ben's secret", "", "192.0.2.2"),
+      ]);
+      const statuses = both.map(([status]) => status).toSorted();
+      expect(statuses.join()).toBe("200,503");
+      const told = both.find(([status]) => status === 503)!;
+      expect(told[2].includes("Try again in a moment.")).toBe(true);
+      // Some of the room is kept for a browser that signed in before: a stranger at the same moment doesn't take it.
+      const wide = await World.make(new Gate(2, 1));
+      await wide.signIn("ann", "ann's secret", "", "192.0.2.1");
+      const anns = wide.device;
+      const known = await Promise.all([
+        wide.signIn("ben", "ben's secret", "", "192.0.2.2"),
+        wide.signIn("ann", "ann's secret", anns, "192.0.2.1"),
+      ]);
+      expect(known.map(([status]) => status).join()).toBe("200,200");
+      const strangers = await Promise.all([
+        wide.signIn("ben", "ben's secret", "", "192.0.2.2"),
+        wide.signIn("ann", "ann's secret", "", "192.0.2.3"),
+      ]);
+      expect(strangers.map(([status]) => status).join()).toBe("200,503");
+      // Many who were told so, one after the other: none of it was a try.
+      const from = "192.0.2.9";
+      for (let i = 0; i < FREE * 3; i++) {
+        const [busy, waiting] = await Promise.all([
+          world.signIn("ben", "ben's secret", "", "192.0.2.2"),
+          world.signIn("ann", "a guess", "", from),
+        ]);
+        expect(`${busy[0]} ${waiting[0]}`).toBe("200 503");
+      }
+      for (let i = 0; i < FREE; i++) {
+        expect((await world.signIn("ann", "a guess", "", from))[0]).toBe(403);
+      }
+    },
+  );
+});
+
+describe("books", () => {
+  it(
+    "are listed for who is signed in, by a text in their title, and added by their rules",
+    async () => {
+      const world = await World.make();
+      const ann = new TestAsker(shelfAnswers(new Brake(), new Gate()))
+        .give(shelf, world.store)
+        .as(users, world.store.person("ann")!);
+      const titles = async (filter: string): Promise<string> => (await ann.run(
+        () => books.all(filter),
+      ))
+        .map((b) => `${b.title}${b.mine ? "*" : ""}`)
+        .join();
+      expect(await titles("")).toBe("Kindred*,Emma*,Dune");
+      expect(await titles("E")).toBe("Kindred*,Emma*,Dune");
+      expect(await titles("mm")).toBe("Emma*");
+      expect(await titles("%")).toBe("");
+      const made = await ann.run(() => books.add({ title: "  Persuasion ", year: 1817 }));
+      expect(`${made.title}|${made.owner}|${made.holder}|${made.mine}`).toBe(
+        "Persuasion|ann|null|true",
+      );
+      for (const wrong of [
+        { title: " ", year: 1817 },
+        { title: "x".repeat(201), year: 1817 },
+        { title: "x", year: 0 },
+        { title: "x", year: 1817.5 },
+      ]) {
+        await expect(ann.run(() => books.add(wrong))).rejects.toThrow(
+          "Something in it isn't right",
+        );
+      }
+      // A stranger sees and adds nothing.
+      const stranger = new TestAsker(shelfAnswers(new Brake(), new Gate())).give(
+        shelf,
+        world.store,
+      );
+      await expect(stranger.run(() => books.all(""))).rejects.toThrow("Nobody is signed in");
+      await expect(stranger.run(() => books.add({ title: "x", year: 1 }))).rejects.toThrow(
+        "Nobody is signed in",
+      );
+    },
+  );
+
+  it("are lent and taken back by their owner alone, whoever asks and however", async () => {
+    const world = await World.make();
+    const as = (name: string): TestAsker => new TestAsker(shelfAnswers(new Brake(), new Gate()))
+      .give(shelf, world.store)
+      .as(users, world.store.person(name)!);
+    const [ann, ben] = [as("ann"), as("ben")];
+    const kindred = world.store.books("kindred")[0].id;
+    // By hand, for somebody else's book: ben lends ann's book to himself, and takes it "back".
+    await expect(ben.run(() => books.lend({ book: kindred, to: "ben" }))).rejects.toThrow(
+      "isn't allowed",
+    );
+    await ann.run(() => books.lend({ book: kindred, to: "ben" }));
+    expect(world.store.book(kindred)?.holder).toBe(world.store.person("ben")!.id);
+    // (Who has it may not say that it is back either: only who lent it.)
+    await expect(ben.run(() => books.back({ book: kindred }))).rejects.toThrow("isn't allowed");
+    expect(world.store.book(kindred)?.holder === null).toBe(false);
+    await expect(ann.run(() => books.lend({ book: kindred, to: "ben" }))).rejects.toThrow(
+      "It is out already",
+    );
+    await ann.run(() => books.back({ book: kindred }));
+    await expect(ann.run(() => books.back({ book: kindred }))).rejects.toThrow("It isn't out");
+    // A book that isn't there is answered as one that is somebody else's.
+    await expect(ann.run(() => books.lend({ book: 99999, to: "ben" }))).rejects.toThrow(
+      "isn't allowed",
+    );
+    await expect(ann.run(() => books.lend({ book: kindred, to: "carl" }))).rejects.toThrow(
+      "Something in it isn't right",
+    );
+    await expect(ann.run(() => books.lend({ book: kindred, to: "ann" }))).rejects.toThrow(
+      "Something in it isn't right",
+    );
+  });
+
+  it(
+    "the same by hand over the network, as the other one's own page would never send it",
+    async () => {
+      const world = await World.make();
+      const [, bens] = await world.signIn("ben", "ben's secret");
+      const kindred = world.store.books("kindred")[0].id;
+      expect(
+        (await world.call("books/lend", `{"v":{"book":${kindred},"to":"ben"}}`, bens))[0],
+      ).toBe(403);
+      expect((await world.call("books/back", `{"v":{"book":${kindred}}}`, bens))[0]).toBe(403);
+      // With a field too many, and as somebody else by a field: refused before anything is done.
+      expect(
+        (await world.call(
+          "books/lend",
+          `{"v":{"book":${kindred},"to":"ben","owner":"ben"}}`,
+          bens,
+        ))[0],
+      ).toBe(400);
+      expect(
+        (await world.call(
+          "books/add",
+          "{\"v\":{\"title\":\"x\",\"year\":1,\"owner\":\"ann\"}}",
+          bens,
+        ))[0],
+      ).toBe(400);
+      expect(world.store.book(kindred)?.holder).toBeNull();
+      expect(world.store.books("").length).toBe(3);
+    },
+  );
+});

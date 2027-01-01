@@ -1,0 +1,292 @@
+// router (internal): `StackSeat`, a seat of a target that keeps the pages one came by, as a window and a phone do: a level that another is pushed onto
+// stays given, unseen, with all in it, and is shown again when one comes back. (In Velt alone: a page's script keeps none, and has nothing of this.)
+
+import { onCleanup, Signal } from "velvet/core";
+import type { Child } from "velvet/core";
+import type { Moves } from "./moves";
+import type { Place } from "./route";
+import { Router } from "./router";
+import { Item, Seat } from "./seat";
+import type { Begins } from "./seat";
+import type { Spot } from "./spot";
+
+/** A level as a seat gives it: `key` tells it from the seat's others for as long as it lives. */
+export type Kept = { readonly key: number; readonly child: Child; readonly under: boolean };
+
+/** What a target that keeps pages says to the router. */
+export type Stack = {
+  /** How many levels stay under the one that is seen; the lowest beyond that ends, and is made anew when one gets there. */
+  readonly keep: number;
+  /** Which entry of the history one is at, from 0. */
+  readonly at: () => number;
+  /** What a seat shows for its levels, the lowest first: one of them isn't `under`, and the others are to be neither seen nor touched. */
+  readonly levels: (all: readonly Kept[]) => Child;
+  /** One for the router: `new Going()`. */
+  readonly going: Going;
+};
+
+/**
+ * How the change goes that is asked about now: its levels' routers note it when one of them is told to go somewhere, and read it when `beforeLeave` is
+ * asked. (`Moves` doesn't say it to who asks, and a word there is one that a page's script pays for.)
+ */
+export class Going {
+  way: "push" | "replace" | "step" = "push";
+  #fresh: boolean = false;
+  #to: number = 0;
+
+  begins(way: "push" | "replace" | "step"): void {
+    this.way = way;
+    this.#fresh = true;
+  }
+  /** The entry that a step leads to. (Read where the history is there already, the first time that somebody is asked; it is sent back for the question.) */
+  target(at: () => number): number {
+    if (this.#fresh) {
+      this.#to = at();
+      this.#fresh = false;
+    }
+    return this.#to;
+  }
+}
+
+/**
+ * `inject(router)` of a level that may go under: it stands where the level stood for as long as it is, so that what the level reads of its place is
+ * what it was shown with, whatever is seen meanwhile.
+ */
+export class KeptRouter extends Router {
+  readonly #under: Signal<Spot | null> = new Signal<Spot | null>(null, true);
+  /** That of the level around it: when that one is under, all in it are. Null: it is the app's own. */
+  readonly #around: Router | null;
+  readonly #stack: Stack;
+  /** The entry its level was last seen at. */
+  entry: number = 0;
+  /** Who of its level says whether something isn't saved. */
+  #asks: (() => boolean)[] = [];
+
+  constructor(moves: Moves, ahead: Spot | null, around: Router | null, stack: Stack) {
+    super(moves, ahead);
+    this.#around = around;
+    this.#stack = stack;
+  }
+  /** Whether its level is the one that is seen, or in it. Followed. */
+  get seen(): boolean {
+    return this.held() === null;
+  }
+  /** Whether something in its level isn't saved. */
+  unsaved(): boolean {
+    return this.#asks.some((asks) => asks());
+  }
+
+  override go(to: Place, replace: boolean, still: boolean): void {
+    this.#stack.going.begins(replace ? "replace" : "push");
+    super.go(to, replace, still);
+  }
+  override back(): void {
+    this.#stack.going.begins("step");
+    super.back();
+  }
+  override forward(): void {
+    this.#stack.going.begins("step");
+    super.forward();
+  }
+
+  /** Asked only when the level's entry ends: a level that goes under is not left, and neither is one that stays under. */
+  override beforeLeave(unsaved: () => boolean, may: () => boolean | Promise<boolean>): () => void {
+    const asks = (): boolean => unsaved();
+    this.#asks = [...this.#asks, asks];
+    const ends = (): boolean => this.#ends() && asks();
+    const end = super.beforeLeave(ends, may);
+    const over = (): void => {
+      this.#asks = this.#asks.filter((a) => a !== asks);
+      end();
+    };
+    onCleanup(() => {
+      this.#asks = this.#asks.filter((a) => a !== asks);
+    });
+    return over;
+  }
+
+  /** Whether the change that is asked about ends this level's entry. */
+  #ends(): boolean {
+    const { going, at } = this.#stack;
+    if (going.way === "step") {
+      return this.entry > going.target(at);
+    }
+    // What is seen ends when its place is taken, and at a push where nothing is kept; what is under stays.
+    return this.seen && (going.way === "replace" || this.#stack.keep <= 0);
+  }
+  /** Where it is held; null: it follows the app. */
+  held(): Spot | null {
+    const own = this.#under.value;
+    const around = this.#around;
+    return own ?? (around instanceof KeptRouter ? around.held() : null);
+  }
+  override spot(): Spot {
+    return this.held() ?? super.spot();
+  }
+  /** It goes under at `spot`, or is seen again. */
+  hold(spot: Spot | null): void {
+    this.#under.value = spot;
+  }
+}
+
+/**
+ * A level that may go under. It knows the last place it was seen at, and that one's entry: a layout stays while its pages change, and a page while only
+ * its query does, so that is not where it was first shown.
+ */
+export class KeptItem extends Item {
+  readonly #at: () => number;
+  /** Which of its seat's levels it is. */
+  readonly key: number;
+  entry: number;
+  last: Spot;
+
+  constructor(
+    moves: Moves,
+    spot: Spot,
+    depth: number,
+    router: Router,
+    at: () => number,
+    key: number,
+  ) {
+    super(moves, spot, depth, router);
+    this.#at = at;
+    this.key = key;
+    this.entry = at();
+    this.last = spot;
+  }
+  override follow(to: Spot): void {
+    super.follow(to);
+    // (It is told of the change that puts it under as well: that one isn't its own.)
+    if (to.levels.length > this.depth && to.levels[this.depth].isSame(this.level)) {
+      this.seen(to);
+    }
+  }
+  /** It is seen at `spot`, now. */
+  seen(spot: Spot): void {
+    this.entry = this.#at();
+    this.last = spot;
+    const { router } = this;
+    if (router instanceof KeptRouter) {
+      router.entry = this.entry;
+    }
+  }
+}
+
+/** A level that stands in a seat, and what the seat gives for it. */
+type Stands = { readonly item: KeptItem; readonly child: Child };
+
+/** What a seat shows again in place of beginning something: said by `itemOf`, read by what begins. */
+class Again {
+  child: Child = null;
+  is: boolean = false;
+}
+
+export class StackSeat extends Seat {
+  readonly #stack: Stack;
+  readonly #again: Again;
+  #now: Stands | null = null;
+  /** How many levels it has made. */
+  #made: number = 0;
+  /** Those under, by their entry. */
+  #under: Stands[] = [];
+
+  /** (By `stackSeat`.) */
+  constructor(
+    moves: Moves,
+    router: Router,
+    depth: number,
+    begins: Begins,
+    stack: Stack,
+    again: Again,
+  ) {
+    super(moves, router, depth, begins);
+    this.#stack = stack;
+    this.#again = again;
+  }
+
+  /** The levels that are under, the lowest first (for tests, and for what ends with them). */
+  get under(): readonly Item[] {
+    return this.#under.map((s) => s.item);
+  }
+
+  /** The level that was kept for the entry one is at, when it is the one that `next` asks for; else a new one. */
+  override itemOf(next: Spot | null): Item {
+    const to = next ?? this.router.spot();
+    const at = this.#stack.at();
+    const was = this.#under.find((s) => s.item.entry === at) ?? null;
+    if (was !== null && next !== null && was.item.last.place.href === to.place.href) {
+      this.#again.child = was.child;
+      this.#again.is = true;
+      return was.item;
+    }
+    this.#again.is = false;
+    const router = new KeptRouter(this.moves, next, this.router, this.#stack);
+    this.#made += 1;
+    return new KeptItem(this.moves, to, this.depth, router, this.#stack.at, this.#made);
+  }
+
+  override show(item: Item, child: Child): void {
+    const at = this.#stack.at();
+    const was = this.#now;
+    this.#again.is = false;
+    this.#again.child = null;
+    // What is ahead, and what one comes back from, is given no more: so it ends. (The one that is shown again is among them, and stays.)
+    let under = this.#under.filter((s) => s.item.entry < at);
+    if (was !== null && was.item.entry < at && was.item !== item) {
+      const { router } = was.item;
+      if (router instanceof KeptRouter) {
+        router.hold(was.item.last);
+      }
+      under = [...under, was];
+    }
+    // The lowest beyond `keep` end, but for one in which something isn't saved: nobody could be asked. (Where none is kept, it was asked as it went.)
+    const { keep } = this.#stack;
+    for (let i: number = 0; under.length > keep && i < under.length;) {
+      const { router: its } = under[i].item;
+      if (keep > 0 && its instanceof KeptRouter && its.unsaved()) {
+        i += 1;
+      } else {
+        under = [...under.slice(0, i), ...under.slice(i + 1)];
+      }
+    }
+    this.#under = under;
+    const { router } = item;
+    if (router instanceof KeptRouter) {
+      router.hold(null);
+    }
+    if (item instanceof KeptItem) {
+      item.seen(this.moves.now.peek());
+      this.#now = { item, child };
+    }
+    this.waits.value = null;
+    this.item = item;
+    item.router.shown();
+    this.shows.value = this.#stack.levels([
+      ...this.#under.map((s): Kept => ({ key: s.item.key, child: s.child, under: true })),
+      { key: item instanceof KeptItem ? item.key : 0, child, under: false },
+    ]);
+  }
+
+  override end(): void {
+    this.#under = [];
+    this.#now = null;
+    this.#again.is = false;
+    this.#again.child = null;
+    super.end();
+  }
+}
+
+/** A seat that keeps its levels. */
+export function stackSeat(
+  moves: Moves,
+  router: Router,
+  depth: number,
+  begins: Begins,
+  stack: Stack,
+): StackSeat {
+  // (Apart from the seat, so that what begins holds nothing that holds it.)
+  const again = new Again();
+  const begin: Begins = (child) =>
+    again.is ? { ready: () => true, end: () => {}, shown: again.child } : begins(child);
+  return new StackSeat(moves, router, depth, begin, stack, again);
+}

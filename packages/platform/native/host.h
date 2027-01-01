@@ -30,13 +30,22 @@ enum {
   VUI_WANTS_TEXT = 8,     // the app changed the text, the caret or the field since the last call: the system's input hears of it
   // The app is over by its own doing: it closed its last window, or left its loop. Nothing more is called. On Android the view goes, and the
   // process ends with it, so that the next start is a fresh one. No app of iOS may end itself: there the view leaves this be.
-  VUI_WANTS_END = 16
+  VUI_WANTS_END = 16,
+  // What a screen reader hears is another since the view last asked (`vui_host_heard_changed`). Never while nobody listens, and a
+  // few times a second at most: the `due` of a call says when it may be asked again.
+  VUI_WANTS_HEARD = 32
 };
 
 // The app begins, once in a process and never again. A view that the system takes away, as an activity that is closed, is no end:
 // the app lives on, and the next view finds it, tells its surface and goes on. `wake(context)` asks for `vui_host_turn` soon, on
 // the first thread; it is called on any thread, also within a turn, and never waits.
 vui_next vui_host_begin(void (*wake)(void *context), void *context);
+// Which copy of the app was packed: the name that the packer wrote beside the program, which on a phone only the view can read. Before
+// `vui_host_begin`, once; not at all where none was packed. The program asks for it with `vui_app_variant`. What is no name (1 to
+// 64 letters of a to z and A to Z, digits, "-" and "_"; NULL too) is a packing error, which the program is told and the log has a
+// line of; a second telling is let go. Nothing that comes from outside the packed app, as a link or what started it, is ever given
+// here.
+void vui_host_variant(const char *name);
 // The system ends the app. It seldom says so, and may end the process at any moment without: nothing relies on this call, and what
 // must be kept is kept when the app goes behind. Nothing is called after it.
 void vui_host_end(void);
@@ -72,7 +81,7 @@ vui_next vui_host_key(int32_t window, int32_t key, int32_t action, int32_t mods,
 //   MARK: `text` is being composed, `from` to `to` of it selected, and `clause_from` to `clause_to` of it converted.
 //   INSERT: `text` is typed. An empty one is told too: it takes away what it replaces, also where nothing is selected.
 //   UNMARK: what is composed counts as typed.
-//   SELECT: the caret goes to `to`, and `from` to `to` is selected.
+//   SELECT: the caret goes to `to`, and `from` to `to` is selected: the program hears a VUI_SELECT. Not in a secret field.
 // With MARK and INSERT the text from `replace_from` to `replace_to` gives way, -1: what is composed or else selected.
 enum { VUI_TEXT_MARK = 0, VUI_TEXT_INSERT = 1, VUI_TEXT_UNMARK = 2, VUI_TEXT_SELECT = 3 };
 typedef struct {
@@ -81,9 +90,90 @@ typedef struct {
 vui_next vui_host_text(int32_t window, int32_t what, const char *text, const vui_places *at);
 // A command of the system's menu, its gestures or the keyboard's return key: a VUI_EDIT_….
 vui_next vui_host_edit(int32_t window, int32_t edit);
-// (To come, with the input of text: what the system asks and can't wait for, as the text around the caret, what is selected and where
-// it stands on the screen. Each is a plain function of C that answers at once from a copy on this side, which takes in what the system
-// types as it types it. None calls the program: no Velt code runs in it.)
+// The system's input takes away so much before and after what is selected: UTF-16 units, or with `points` not 0 whole code points.
+// For a view that has no text to count in, as of a secret field: the places are found on the program's side, and half a letter is
+// never left.
+vui_next vui_host_delete(int32_t window, int64_t before, int64_t after, int32_t points);
+// What the system asks and can't wait for: the field that is typed into, as the last call left it. A plain function of C that answers
+// at once from a copy on this side, which takes in what the system types as it types it. It calls nobody: no Velt code runs in it.
+// Good until the next call of the host; NULL: nothing is typed into. Asked for when the keyboard comes, and after a call that said
+// VUI_WANTS_TEXT, which another kind of field says too. After another kind of field the view must ask before it types again: what
+// `vui_host_text`, `vui_host_edit` and `vui_host_delete` bring before that was meant for the field before, and is let go without a
+// word.
+typedef struct {
+  // What the program told of its text, with what is composed in it, and where in the whole text that begins. Of a secret field ""
+  // and 0, always: what is typed there goes to the program and is kept nowhere on this side, so the system has nothing to ask
+  // for, to learn or to suggest from. Deleting in one is `vui_host_edit` or `vui_host_delete` for that reason, never a place.
+  const char *text;
+  int64_t start;
+  int64_t from, to;           // selected, in the whole text; in a secret field 0
+  double x, y, width, height; // the caret, in points
+  // A VUI_KIND_… and VUI_FIELD_… as bits (vui.h). The view gives the keyboard for it, and with VUI_FIELD_SECRET tells the system
+  // that nothing of it is learnt.
+  int32_t kind, flags;
+} vui_host_field;
+const vui_host_field *vui_host_field_now(int32_t window);
+
+// --- A screen reader (TalkBack, VoiceOver). The program gives what is to be heard as a tree (vui.h, `vui_window_heard`); this side keeps
+// it, and the system asks the view for a node at a time, which can't wait for the program: each of these answers at once and calls
+// nobody, but the first and the last, which are events to the program. Nothing is kept or made while nobody listens.
+
+// Somebody listens from now on, or nobody any more. The tree comes with a later turn: until then there is no node, and the first one
+// is told as a new screen. A view whose system doesn't say when it listens says 1 at its first question, and 0 when none came
+// for some seconds.
+vui_next vui_host_heard(int32_t window, int32_t on);
+enum {
+  VUI_NODE_WHOLE = 1,   // it is read as one: what is in it is its name, it has no children here, and a reader doesn't go inside
+  VUI_NODE_FOCUSED = 2, // it has the keyboard's focus
+  // A reader stops at it: it is read as one, or has nothing in it and something to say or to do (a name, a value, a description,
+  // or it can something). A view makes an element of these alone; a box without a name, and what only holds others, are none.
+  VUI_NODE_STOP = 4
+};
+// One node. Texts are UTF-8 and never NULL, and hold until the next call of `vui_host_heard_node`. Numbers of native/common/heard.h.
+typedef struct {
+  int64_t id, parent;         // the tree's own; parent 0: it is the root
+  int32_t role;               // a HEARD_ROLE_…
+  uint32_t states;            // heard.h's fields: checked, expanded, selected, disabled, secret, modal …
+  int32_t can;                // HEARD_CAN_… as bits: what may be asked of it with `vui_host_ask`
+  int32_t more;               // VUI_NODE_… as bits
+  double x, y, width, height; // in the window, points
+  // What it is called; what is said of it beside; a field's text (of a secret one its dots) or what a combobox shows; what a field
+  // shows while empty; how its value is said ("3 of 5").
+  const char *name, *description, *value, *placeholder, *said;
+  // The program's own words, in the user's language, for the states that a system has no sign of its own for (required, invalid,
+  // busy, read only, mixed). "": none, and always so until the program's side sends them: a view never makes up words of its own.
+  const char *states_said;
+  int32_t children, actions;     // how many of each: `vui_host_heard_child`, `vui_host_heard_action`
+  double now, least, most, step; // a number and its range; NAN: not said
+  int64_t from, to;              // what is selected in `value`, UTF-16 units, the caret at `to`; -1: nothing
+  int32_t level;                 // of a heading or a tree's item, from 1; 0: none
+  int32_t index, count;          // which of how many it is, from 0, and how many are in it; -1: not said
+} vui_host_node;
+// `id` 0: the root. NULL: there is no such node, or a layer over it is the only one read now (a dialog): then the root's one
+// child is that layer, and nothing under it is reached by any of these.
+const vui_host_node *vui_host_heard_node(int32_t window, int64_t id);
+int64_t vui_host_heard_child(int32_t window, int64_t id, int32_t which); // 0: none
+// The name of one of its other actions, in the user's language; asked for with VUI_ASK_NAMED and the same `which`. NULL: none.
+const char *vui_host_heard_action(int32_t window, int64_t id, int32_t which);
+// The node at a place: the innermost that a reader stops at (VUI_NODE_STOP), or the nearest around it that is one; and the one
+// with the focus. 0: none.
+int64_t vui_host_heard_at(int32_t window, double x, double y);
+int64_t vui_host_heard_focus(int32_t window);
+// What is another since this was last asked, after a call that said VUI_WANTS_HEARD. `kinds`: VUI_CHANGE_… as bits. Gives how many
+// nodes changed, their ids in `ids`; -1: more than `most`, or all of them moved: the view reads the tree anew.
+enum {
+  VUI_CHANGE_SCREEN = 1, // another tree, or a layer came or went over it: to the listener a new screen
+  VUI_CHANGE_NODES = 2,  // some are new, gone or other than they were
+  VUI_CHANGE_FOCUS = 4,  // `vui_host_heard_focus` is another
+  VUI_CHANGE_SAID = 8    // there is something to say: `vui_host_heard_said`
+};
+int32_t vui_host_heard_changed(int32_t window, int64_t *ids, int32_t most, int32_t *kinds);
+// What is to be said though it is no node, the oldest first, until NULL. `urgent`: at once, not after what is being said.
+const char *vui_host_heard_said(int32_t window, int32_t *urgent);
+// The listener asks something of a node: a VUI_ASK_… of vui.h, where VUI_ASK says what `which`, `x`, `y` and `text` are for each
+// (STEP: 1 up or -1 down; SCROLL: a page up, down, left or right; NAMED: which of its actions; SET_TEXT: the text). Nothing comes
+// of what the node can't, or of one that isn't read now.
+vui_next vui_host_ask(int32_t window, int64_t id, int32_t ask, int32_t which, double x, double y, const char *text);
 
 // The keyboard on the screen: how high it will stand from the window's bottom edge, 0: gone, and in how many seconds it gets
 // there, 0: it is there. Told as it begins to move, where the system says so. While the phone is turned some systems tell several

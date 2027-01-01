@@ -37,6 +37,11 @@ static BOOL taken(NSEvent *e, VuiView *v) {
 void vui_test_key(vui_window *w, int32_t key, const char *text, int32_t down, int32_t mods) {
   @autoreleasepool {
     NSString *s = [NSString stringWithUTF8String:text] ?: @"";
+    if (!s.length && key >= 290 && key <= 301) {
+      // F1 to F12 come with a character of the Mac's own. Without it the text input says nothing of the key while a field
+      // has the focus, and the view takes it for the input method's.
+      s = [NSString stringWithFormat:@"%C", (unichar)(NSF1FunctionKey + (key - 290))];
+    }
     NSEvent *e = [NSEvent keyEventWithType:down ? NSEventTypeKeyDown : NSEventTypeKeyUp
                                   location:NSZeroPoint
                              modifierFlags:flags_of(mods)
@@ -513,6 +518,9 @@ void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, i
           break;
         case 2:
           [client unmarkText];
+          break;
+        case 4:
+          [(VuiView *)client selectFrom:from to:to];
           break;
         default: {
           // None named: what AppKit makes of the key. Of those that come here so it is Return or Escape (53).

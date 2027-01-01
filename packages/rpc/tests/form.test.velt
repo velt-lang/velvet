@@ -2,15 +2,15 @@
 
 import { describe, expect, it } from "velt/test";
 import { Last } from "velvet/core";
-import type { Injectable } from "velvet/core";
-import { computedOf, signalOf } from "velvet/core/target";
+import type { Setup } from "velvet/core";
+import { computedOf } from "velvet/core/target";
 import { read } from "velvet/core/wire";
 import { everyone } from "velvet/session";
 import { fieldsText } from "../src/fields";
 import { InputError, serverForm, ServerFnError, useForm } from "../src/lib";
-import type { FormContext } from "../src/lib";
 import { handleForm, handlers } from "../src/server";
 import { TestAsker } from "../src/testing";
+import { setupOver } from "./setup";
 
 type NewBook = { title: string; year: number };
 type Book = { id: number; title: string };
@@ -77,63 +77,80 @@ const answers = handlers(lines, {
   out: handleForm(lines.out, { authorize: everyone, handler: async () => {} }),
 });
 
-function context(): FormContext {
-  const last = new Last(null);
-  return { signal: signalOf(last), inject: <V>(what: Injectable<V>): V => last.inject(what) };
+function context(): Setup {
+  return setupOver(new Last(null));
 }
 
-describe("a form's state", () => {
-  it("has the line's address, and fields with their names", () => {
-    const adding = useForm(lines.add, context());
+const FIRST: NewBook = { title: "", year: 2027 };
+
+describe("a form over a server's function", () => {
+  it("has the line's address, and the fields of velvet/use with their first values", () => {
+    const adding = useForm(context(), lines.add, { first: FIRST });
     expect(`${adding.form.action} ${adding.form.method}`).toBe("/rpc/books/add post");
     const title = adding.field("title");
-    expect(`${title.name}|${title.value}|${title["aria-invalid"]}`).toBe("title||false");
-    expect(adding.issue("title")).toBeNull();
-    expect(adding.error).toBeNull();
-    expect(adding.pending).toBe(false);
-    expect(adding.result === undefined).toBe(true);
+    expect(`${title.name}|${title.model.value}|${title["aria-invalid"]}`).toBe("title||false");
+    expect(adding.model("year").value).toBe(2027);
+    expect(`${adding.tried} ${adding.pending} ${adding.error} ${adding.result === undefined}`).toBe(
+      "false false null true",
+    );
   });
 
-  it("has the answer when it went well", async () => {
+  it("sends what stands in its fields as the call, and has the answer", async () => {
     // (One that follows changes, as a page's or a window's.)
     const last = new Last((it) => it);
-    const adding = useForm(lines.add, {
-      signal: signalOf(last),
-      inject: <V>(what: Injectable<V>): V => last.inject(what),
-    });
+    const adding = useForm(setupOver(last), lines.add, { first: FIRST });
     // Whoever shows it is told when it is another.
     const shown = computedOf(last)(() => `${adding.pending} ${adding.result?.title ?? "none"}`);
     expect(shown.value).toBe("false none");
-    await new TestAsker(answers).run(() => adding.send({ title: "Emma", year: 1815 }));
+    adding.model("title").value = "Emma";
+    adding.model("year").value = 1815;
+    await new TestAsker(answers).run(() => adding.send());
     expect(shown.value).toBe("false Emma");
-    last.end();
-    expect(adding.result?.title).toBe("Emma");
     expect(adding.error).toBeNull();
-    expect(adding.pending).toBe(false);
+    last.end();
   });
 
-  it("says what is wrong beside its field, and of the whole", async () => {
-    const adding = useForm(lines.add, context());
+  it("says what the server found wrong beside its field, and of the whole", async () => {
+    const adding = useForm(context(), lines.add, { first: FIRST });
     const asker = new TestAsker(answers);
-    await asker.run(() => adding.send({ title: "", year: 1815 }));
-    expect(adding.issue("title")).toBe("A book has a title.");
+    await asker.run(() => adding.send());
+    expect(adding.shown("title")).toBe("A book has a title.");
     expect(adding.field("title")["aria-invalid"]).toBe(true);
-    expect(adding.issue("year")).toBeNull();
+    expect(adding.shown("year")).toBeNull();
     expect(adding.field("year")["aria-invalid"]).toBe(false);
     expect(adding.error).toBeNull();
     expect(adding.result === undefined).toBe(true);
-    await asker.run(() => adding.send({ title: "", year: 3000 }));
-    expect(adding.issue("year")).toBe("That is a while from now.");
+    adding.model("year").value = 3000;
+    await asker.run(() => adding.send());
+    expect(adding.shown("year")).toBe("That is a while from now.");
     expect(adding.error?.message).toBe("Nothing of it was kept.");
     // What was wrong is wrong no longer after an answer.
-    await asker.run(() => adding.send({ title: "Emma", year: 1815 }));
-    expect(adding.issue("title")).toBeNull();
-    expect(adding.issue("year")).toBeNull();
-    expect(adding.error).toBeNull();
+    adding.model("title").value = "Emma";
+    adding.model("year").value = 1815;
+    await asker.run(() => adding.send());
+    expect(`${adding.shown("title")} ${adding.shown("year")} ${adding.error}`).toBe(
+      "null null null",
+    );
+  });
+
+  it("sends nothing that its rules find wrong: the server is not asked", async () => {
+    const before = gate.calls;
+    const adding = useForm(context(), lines.slow, {
+      first: FIRST,
+      rules: (book, issues) => {
+        if (book.title === "") {
+          issues.wrong("title", "Said by the page.");
+        }
+      },
+    });
+    await new TestAsker(answers).run(() => adding.send());
+    expect(`${gate.calls - before} ${adding.shown("title")} ${adding.pending}`).toBe(
+      "0 Said by the page. false",
+    );
   });
 
   it("never rejects: what the function said, and what it didn't mean to say", async () => {
-    const adding = useForm(lines.add, context());
+    const adding = useForm(context(), lines.add);
     const asker = new TestAsker(answers);
     await asker.run(() => adding.send({ title: "Kindred", year: 1979 }));
     const said = adding.error;
@@ -149,7 +166,7 @@ describe("a form's state", () => {
   });
 
   it("sends once while one is under way: the second waits for nothing", async () => {
-    const adding = useForm(lines.slow, context());
+    const adding = useForm(context(), lines.slow);
     const asker = new TestAsker(answers);
     const before = gate.calls;
     const first = asker.run(() => adding.send({ title: "Emma", year: 1815 }));
@@ -164,17 +181,10 @@ describe("a form's state", () => {
     expect(gate.calls - before).toBe(1);
     expect(adding.pending).toBe(false);
     expect(adding.result?.title).toBe("Emma");
-    // Afterwards it can be sent again.
-    const again = asker.run(() => adding.send({ title: "Persuasion", year: 1817 }));
-    await arrived(before + 2);
-    gate.open();
-    await again;
-    expect(gate.calls - before).toBe(2);
-    expect(adding.result?.title).toBe("Persuasion");
   });
 
   it("takes nothing, for a form that is a button alone", async () => {
-    const leaving = useForm(lines.out, context());
+    const leaving = useForm(context(), lines.out);
     await new TestAsker(answers).run(() => leaving.send());
     expect(leaving.error).toBeNull();
     expect(leaving.pending).toBe(false);

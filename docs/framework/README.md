@@ -66,6 +66,12 @@ makes the lock file in a whole checkout. `packages/native` needs a whole checkou
 **The compiler first, in the background:** `scripts/framework-toolchain.sh` builds the Velt that these packages need, at the commit that stands in it, and links it beside the one called `velvet`, in some ten minutes on four cores; it does nothing where
 the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until then what needs no JSX of its own can be checked with `velvet` (the repository's README.md says how that is built); the tests of `web-ssr` don't build there.
 
+**Velt's own packages** of the same commit lie beside that compiler, fetched by the same script where they are missing: `velt/net/http/server` is in no registry before Velt 0.7.0.
+`$VELT_PACKAGES` is their folder, for the programs of the common apps, which name one in their `program.json` (`"velt": { "velt/net/http/server": "http-server" }`).
+**An app names the server in its own `package.velt`, by git at the pinned commit**, until Velt 0.7.0:
+`"velt/net/http/server": { git: "https://github.com/velt-lang/velt", rev: "<the commit in scripts/framework-toolchain.sh>", path: "packages/http-server" }`. Not by a version
+with a path in `apps/package.local.velt`: that holds under `apps/` alone, and every command elsewhere in the workspace then fails for want of the package.
+
 ## Checking
 
 | | |
@@ -91,6 +97,8 @@ who didn't write it has read it. `common/targets.txt` says in one line what a ta
 
 1. **When.** Effects and renders run after the code that is running has ended, once, parents first; in a component its effects before its render. The
    target's clock says when: a page a microtask, a window its next frame, a terminal the end of the key. A computed value is right whenever it is read.
+   Effects side by side run in the order in which they read what changed. One that changes what it reads without end is stopped alone, as an error of the
+   flush, and runs again when something it reads changes. All of it holds for `effect` of `velvet/reactive` and `velvet/native` as well: there is one kind.
 2. **At the start:** setup (an effect runs at once in it), created, render, then the components in it; mounted when all is in place, in the order of the calls.
 3. **At a change:** the component's effects, its render (components that are new in it are made then), `updated`, then the components in it that were there.
 4. **At the end:** what goes ends before what comes begins. Children before parents, those side by side the last first. In each, its effects' cleanups, then
@@ -124,4 +132,6 @@ who didn't write it has read it. `common/targets.txt` says in one line what a ta
 | `JSON.stringify` of a `T \| undefined` | keep the value in a list of none or one |
 | `const slots = { row: … }` can't be a tag's slots: an object made with less can't be spread as one that may have more | write it in the tag, or `const slots: Slots<P> = { row: … }` |
 | a type parameter's constraint isn't enough to make an empty object of it (`{} as S`) | through an `any`, once: `made` in `packages/core/src/slots.velt` |
+| a handler written apart for less than the tag gives it, `const over = (e: UiEvent): void => …` on `<input onBlur={over}>`, is refused as a JSX attribute (as an argument it is taken); and a `UiEvent<UiInput>` is no `UiEvent<UiElement>`: an interface with methods isn't the same interface of a wider parameter (velt #8405) | give the handler the element as a parameter, `function over<T>(e: UiEvent<T>)`, and call it in the tag: `onBlur={(e) => over(e)}` (`common/types/both/events.tsx`) |
+| an attribute with a `-` in its name is taken as it is, also when the tag's type names it: `<div aria-live="loud">` and `<path stroke-linecap="rund">` compile, and `tsc` refuses both (mended by velt #8377, after the compiler we are pinned to; then two refused programs go into `common/types/wrong`) | none in Velt: `tsc` finds them in a file that both read (`common/types/both`); `role`, without a `-`, is checked by both |
 | a field assigned by its name through an `any` (`x.model = …`), or an `any` spread (`{ ...x }`), anywhere in a program, also where nothing calls it: nobody in it may hand on an object as one of a type with more, and the program has code for every type that the `any` could be, also those of components it doesn't use (350 KB in a window's app) | go through `Object.keys`, and set by a name that is only known then, as `propsOf` does. `scripts/app-needs.sh` looks whether one has come in |

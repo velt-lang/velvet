@@ -1,0 +1,169 @@
+// app (internal): the settings as they are laid over each other: the app's, a system's part, a variant's. Each value knows where it
+// came from and what it replaced. Records merge by field; a list, a text, a number and a boolean replace what was there, also a
+// whole record that stood there, and a record takes the place of such a value. A record without fields is kept as it is written.
+
+import { Data, RECORD } from "./data";
+
+/** The systems an app's file may have a part for. */
+export const SYSTEMS: readonly string[] = ["mac", "windows", "linux", "ios", "android", "web"];
+
+/** The fields of a system's part that are its own. All its others say a common field otherwise, for that system. */
+function own(system: string): readonly string[] {
+  if (system === "web") {
+    return [
+      "id",
+      "shortName",
+      "startUrl",
+      "scope",
+      "display",
+      "themeColor",
+      "backgroundColor",
+      "icons",
+    ];
+  }
+  if (system === "android") {
+    return ["minimum", "manifest", "icons"];
+  }
+  if (system === "ios") {
+    return ["minimum", "plist", "icons", "privacy"];
+  }
+  return system === "mac" ? ["minimum", "plist", "privacy"] : ["minimum"];
+}
+
+/** One value that is set: a text, a number, a boolean or a whole list. */
+export class Entry {
+  /** Its name in parts: a name may have a point in it, as a native dictionary's. */
+  readonly path: readonly string[];
+  readonly value: Data;
+  /** As `app.title`, `app.ios.plist.UISupportsDocumentBrowser`, `staging.nameSuffix`. */
+  readonly origin: string;
+  /** The origins of what it replaced, the oldest first. */
+  readonly replaced: readonly string[];
+
+  constructor(path: readonly string[], value: Data, origin: string, replaced: readonly string[]) {
+    this.path = path;
+    this.value = value;
+    this.origin = origin;
+    this.replaced = replaced;
+  }
+
+  get name(): string {
+    return this.path.join(".");
+  }
+}
+
+const BETWEEN = "\u0001";
+
+export class Settings {
+  readonly #entries = new Map<string, Entry>();
+
+  /** In the order they were first set. */
+  get all(): Entry[] {
+    return [...this.#entries.values()];
+  }
+
+  at(path: readonly string[]): Entry | null {
+    return this.#entries.get(path.join(BETWEEN)) ?? null;
+  }
+
+  /** The text at `path`, or null when there is none or it is no text. */
+  text(path: readonly string[]): string | null {
+    const entry = this.at(path);
+    return entry === null || entry.value.text === "" ? null : entry.value.text;
+  }
+
+  /** Those whose path begins with `path`. */
+  under(path: readonly string[]): Entry[] {
+    return this.all.filter(
+      (e) => e.path.length > path.length && path.every((part, i) => e.path[i] === part),
+    );
+  }
+
+  drop(path: readonly string[]): void {
+    const _ = this.#entries.delete(path.join(BETWEEN));
+  }
+
+  /** Takes out every value below `path`, and gives where each came from. */
+  #below(path: readonly string[]): string[] {
+    const gone: string[] = [];
+    for (const entry of this.under(path)) {
+      gone.push(entry.origin);
+      this.drop(entry.path);
+    }
+    return gone;
+  }
+
+  /** Takes out a value that stands above `path`, where a record is laid now, and gives where it came from. */
+  #above(path: readonly string[]): string[] {
+    const gone: string[] = [];
+    for (let parts: i64 = 1; parts < path.length; parts++) {
+      const over = this.at(path.slice(0, parts as f64));
+      if (over !== null) {
+        gone.push(over.origin);
+        this.drop(over.path);
+      }
+    }
+    return gone;
+  }
+
+  #set(path: readonly string[], value: Data, origin: string): void {
+    const key = path.join(BETWEEN);
+    const was = this.#entries.get(key);
+    // (Nothing stays of a record that a value replaces, nor of a value that a record's field is laid into.)
+    const gone = [...this.#above(path), ...this.#below(path)];
+    const replaced = was === undefined ? gone : [...was.replaced, was.origin];
+    // (Set again it keeps its place, so a plan's lines stay in the file's order.)
+    this.#entries.set(key, new Entry(path, value, origin, replaced));
+  }
+
+  #lay(value: Data, path: readonly string[], origin: string): void {
+    if (value.kind !== RECORD) {
+      this.#set(path, value, origin);
+      return;
+    }
+    if (value.names.length === 0) {
+      // (Laid over fields it changes none of them: records merge. Where none are, it is what was written: an empty dictionary.)
+      if (this.under(path).length === 0) {
+        this.#set(path, value, origin);
+      }
+      return;
+    }
+    value.names.forEach(
+      (name, i) => this.#lay(value.values[i], [...path, name], `${origin}.${name}`),
+    );
+  }
+
+  /**
+   * Lays the fields of `record` over what is there: those of the app, or of a variant. `from`: what its origins begin with, `app` or
+   * the variant's name. The parts of systems, `variants` and `extends` are left out: `system` lays one of them.
+   */
+  common(record: Data, from: string): void {
+    record.names.forEach((name, i) => {
+      if (!SYSTEMS.includes(name) && name !== "variants" && name !== "extends") {
+        this.#lay(record.values[i], [name], `${from}.${name}`);
+      }
+    });
+  }
+
+  /** Lays the part of `record` for `system` over what is there: its own fields under the system's name, the others as common ones. */
+  system(record: Data, from: string, system: string): void {
+    const part = record.at(system);
+    if (part === null || part.kind !== RECORD) {
+      return;
+    }
+    const mine = own(system);
+    part.names.forEach((name, i) => {
+      const path = mine.includes(name) ? [system, name] : [name];
+      this.#lay(part.values[i], path, `${from}.${system}.${name}`);
+    });
+  }
+
+  /** Sets one value that was worked out of what stood there, as an id with its suffix: it replaces nothing more than that did. */
+  put(path: readonly string[], value: Data, origin: string): void {
+    const was = this.at(path);
+    this.#entries.set(
+      path.join(BETWEEN),
+      new Entry(path, value, origin, was === null ? [] : was.replaced),
+    );
+  }
+}

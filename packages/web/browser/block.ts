@@ -2,7 +2,8 @@
 // value by value, never node by node.
 
 import { Handler } from "./handler";
-import { edge, Part, textOf, TextPart, type Key, type N } from "./part";
+import { Part, type Key, type N } from "./part";
+import { edge, textOf, TextPart } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor, differs } from "./cursor";
 import { make, put, shape, type Shape } from "./nodes";
@@ -12,7 +13,7 @@ import { isAttr, setAttr } from "./place";
 type Spec = [tag: string, fixed: Record<string, string>, live: [name: string, hole: number][], children: (string | number | Spec)[]];
 
 const TEXT = 1, ATTR = 2, HANDLER = 3, SPREAD = 6;
-/** The kinds that are bound to their element once, and given each later value: a `model` is 4, a `ref` 8, and no other kind is a multiple of it. */
+/** The kinds that are bound to their element once, and given each later value: a `model` is 4, a `ref` 8, `open` of a modal dialog 12, and no other kind is a multiple of it. */
 const BOUND = 4;
 /** What does the holes of one kind: to an element, the value of now and that of the last render. A bound one is told instead whether the element was there. */
 type Does = (el: any, now: any, was: any, found?: boolean) => any;
@@ -84,6 +85,27 @@ function wrong(el: HTMLElement, name: string, value: unknown): boolean {
   if (isAttr(el, name, value)) return false;
   differs(el, `${name}=${value}`);
   return true;
+}
+
+/**
+ * What stands in the place of hole `c` now, when it is a stranger's element: found as a takeover finds its way, child by child of what the app put there,
+ * from `n` on. (A stranger that puts one node for one keeps the count. `holes`: the block's.) A translator's is known by its tag, and when the page is translated
+ * back by a text with the letters that were written there last (`was`); anything else is taken for the app's own, which stands there when the text was
+ * taken out and nothing put.
+ */
+function lost(holes: readonly unknown[], children: Spec[3], n: N, c: number, was: string): N {
+  for (const k of children) {
+    // (Nothing is there: then nobody knows where. So it ends too when the block's own first node is the one that is gone.)
+    if (!n) break;
+    if (k === c) {
+      if (n.localName === "font" || n.data === was) return n;
+      break;
+    }
+    // An element of the app is looked into; a hole before this one is passed by its last node, if that still stands in the page; a text is one node.
+    const p: Part | N = typeof k === "object" ? lost(holes, k[3], n.firstChild, c, was) : typeof k === "number" && holes[k];
+    if (p?.nodeType) return p;
+    n = (p?.last?.parentNode ? p.last : n).nextSibling;
+  }
 }
 
 export class BlockPart extends Part {
@@ -210,7 +232,12 @@ export class BlockPart extends Part {
       const v = now[i];
       if (v === old[i]) continue;
       const kind = kinds[i];
-      if (kind <= TEXT) this.holes[i] = patched(this.holes[i], v);
+      if (kind <= TEXT) {
+        const hole = this.holes[i];
+        // A text that is written and no longer stands in the page: a browser's translator takes each text out and puts its own element in its place.
+        if (hole.node?.parentNode === null) lost(this.holes, this.t.spec[3], this.one?.firstChild ?? this.first, i, hole.node.data)?.replaceWith(hole.node);
+        this.holes[i] = patched(hole, v);
+      }
       else if (kind === HANDLER) this.holes[i].f = v;
       else if (kind % BOUND === 0) this.holes[i].give(v);
       else this.set(i, v, old[i]);
@@ -220,7 +247,7 @@ export class BlockPart extends Part {
 
   end(): void {
     const { kinds } = this.t;
-    // (What JSX shows, and what is bound to an element: 0, 4 and 8.)
+    // (What JSX shows, and what is bound to an element: 0, 4, 8 and 12.)
     for (let i = 0; i < kinds.length; i++) if (kinds[i] % BOUND === 0) this.holes[i].end();
   }
 }

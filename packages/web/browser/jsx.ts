@@ -5,8 +5,8 @@
 //     child(Row, { ...spread(props), id: 1 }, key)
 //
 // An element is [tag ("" for a fragment), its fixed attributes, [name, hole] of the others ("..." is a spread), its children: a text, a hole's number or an
-// element]. For each hole its kind: 0 anything that JSX shows, 1 a text, 2 an attribute, 3 a handler, 4 a `model`, 5 a `style`, 6 a spread, 8 a `ref`. What does the last
-// four is given to the templates that have one, by its kind, so that a page without any has nothing of them in its script:
+// element]. For each hole its kind: 0 anything that JSX shows, 1 a text, 2 an attribute, 3 a handler, 4 a `model`, 5 a `style`, 6 a spread, 8 a `ref`, 12 `open` of a `<dialog modal>`, 16 an `html`. What does the last
+// five is given to the templates that have one, by its kind, so that a page without any has nothing of them in its script:
 //
 //     template(["input", {}, [["...", 0], ["model", 1]], []], [6, 4], { 4: model, 6: attributes })
 //
@@ -18,6 +18,9 @@
 export { block, template } from "./block";
 export { bindModel as model } from "./model";
 export { elementRef } from "./ref";
+export { modalDialog } from "./dialog";
+export { rawHtml } from "./trusted";
 export { child } from "./part";
 export { spread } from "./props";
-export { setAll as attributes, setStyle as style } from "./style";
+export { setAll as attributes } from "./spread";
+export { setStyle as style } from "./style";

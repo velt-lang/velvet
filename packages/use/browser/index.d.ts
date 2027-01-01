@@ -9,7 +9,8 @@ export declare class Issues<I> {
 }
 export type Rules<I> = (values: I, issues: Issues<I>) => void;
 
-export interface FormContext { signal: <V>(value: V) => SignalOf<V>; inject: <V>(what: Injectable<V>) => V }
+/** What a setup's context is for a function that makes state in it: it is handed the context whole, and first. */
+export interface Setup { signal: <V>(value: V) => SignalOf<V> }
 export interface FormProps { action?: string; method?: "post"; onSubmit: (event: { preventDefault(): void }) => Promise<void> }
 export interface FieldProps<V> { name: string; model: Model<V> & Unread; "aria-invalid": boolean; onBlur: () => void }
 export interface FormOptions<I, O> { first?: I; rules?: Rules<I>; send: (values: I) => Promise<O> }
@@ -35,9 +36,11 @@ export interface Form<I, O> {
   readonly tried: boolean;
   readonly pending: boolean;
   readonly error: Error | null;
+  /** An answer is here: it went well. No more at the next try to send, also one that the rules stop, or when it is begun again. */
+  readonly done: boolean;
   readonly result: O | undefined;
   readonly form: FormProps;
   send(input?: I): Promise<void>;
   reset(first?: I): void;
 }
-export declare function useForm<I, O>(options: FormOptions<I, O>, context: FormContext, over?: Over | null): Form<I, O>;
+export declare function useForm<I, O>(c: Setup, options: FormOptions<I, O>, over?: Over | null): Form<I, O>;
