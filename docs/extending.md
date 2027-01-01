@@ -346,7 +346,9 @@ export const Icon = component<IconProps>(
 ```
 
 A window's scene has boxes, texts and pictures, and no filled path. So the window's half makes a picture: the shared package reads the
-path into closed lines (`M L H V C S Q T A Z`, in both cases) and says how much of each pixel they cover.
+path into closed lines (`M L H V C S Q T A Z`, in both cases) and says how much of each pixel they cover. Path data is a stranger's
+text, so the reader refuses what is broken with the place, takes no number beyond a million and none with an exponent, and cuts a
+curve into 256 pieces at most: no text makes it take memory without an end.
 
 **`scripts/outside/outlines/src/path.velt`**
 ```ts
@@ -366,7 +368,8 @@ not to one element: a hundred rows with the same mark hold one, and the last to 
 ```ts
   override paint(on: Painting): void {
     // As many pixels as it has on this screen: sharp at every scale, and a new picture only when that number changes.
-    const px = Math.max(1.0, Math.round(on.width * on.scale)) as i64;
+    // (A mark larger than LARGEST pixels is a picture of that many, drawn larger: an icon is small, and a picture's memory goes by its square.)
+    const px = Math.min(LARGEST, Math.max(1.0, Math.round(on.width * on.scale))) as i64;
     const key = `${px} ${this.props.outline.box} ${this.props.outline.d}`;
     if (key !== this.#key) {
       const image = take(key, this.props.outline, px);
