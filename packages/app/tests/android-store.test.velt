@@ -1,0 +1,287 @@
+// app: `velt pack android` for Google's store: the module, the bundle that is made of it, the key that signs it and how its password goes, on the
+// made-up machine. (By hand, once: a JDK's own keytool and jarsigner are handed the password so, and the file they sign is read right.)
+import { utf8DecodeLossy, utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { BUNDLE_CONFIG, bundleModule, unlikeBundle } from "../src/tools/pack/android-bundle";
+import { Done } from "../src/tools/pack/machine";
+import { packing } from "../src/tools/pack/packing";
+import { heldInZip, zipOf } from "../src/tools/pack/zip";
+import { Entry } from "../src/tools/pack/tar";
+import { APP, entry, HOST, KEY, machine, Made, PHONE } from "./made-android";
+
+const WORK = `${APP}/target/android/store/work`;
+const FILE = "target/android/store/Hello-0.1.0.aab";
+const STORE = [
+  "--keystore",
+  "/keys/app.p12",
+  "--alias",
+  "my",
+  "--passwords-stdin",
+  "--bundletool",
+  "/tools/bundletool.jar",
+];
+const pack = (made: Made, words: string[] = STORE): Done => packing(
+  ["android", ...words],
+  machine(made),
+);
+const said = (done: Done): string => [`${done.code}`, ...done.out, ...done.err].join("\n");
+
+describe("velt pack android for the store", () => {
+  it(
+    "tries the key first, then asks each tool for its part in their order, and writes the signed bundle last",
+    () => {
+      const made = new Made();
+      made.files[`${HOST}/src/assets/tap.wav`] = "ding";
+      expect(said(pack(made))).toContain(`0\nMade ${FILE}`);
+      const tool = "java -jar /tools/bundletool.jar";
+      const aapt2 = "/sdk/build-tools/36.1.0/aapt2";
+      const signed = `${WORK}/signed.aab`;
+      const english = "-J-Duser.language=en";
+      const dump = (
+        name: string,
+      ): string => `${tool} dump manifest --bundle=${signed} --xpath=/manifest/@${name}`;
+      expect(made.log.filter((one) => !one.startsWith("lay ")).join("\n")).toBe(
+        [
+          "java --version",
+          `keytool ${english} -list -keystore /keys/app.p12 -alias my`,
+          `build ${WORK}/libhello.so for android`,
+          `${aapt2} compile --dir ${WORK}/android/res -o ${WORK}/android/res.zip`,
+          `${aapt2} link --proto-format --manifest ${WORK}/android/AndroidManifest.xml -I /sdk/platforms/android-36/android.jar -o ${WORK}/android/plain.apk ${WORK}/android/res.zip`,
+          `write ${WORK}/base.zip`,
+          `write ${WORK}/BundleConfig.json`,
+          `${tool} build-bundle --modules=${WORK}/base.zip --config=${WORK}/BundleConfig.json --output=${WORK}/unsigned.aab --overwrite`,
+          `${tool} validate --bundle=${WORK}/unsigned.aab`,
+          `jarsigner ${english} -keystore /keys/app.p12 -signedjar ${signed} ${WORK}/unsigned.aab my`,
+          `jarsigner ${english} -verify ${signed}`,
+          dump("package"),
+          dump("android:versionCode"),
+          dump("android:versionName"),
+          `write ${APP}/${FILE}`,
+        ].join("\n"),
+      );
+      expect(heldInZip(made.held.get(`${APP}/${FILE}`)!).map((one) => one.path).join()).toBe(
+        "BundleConfig.pb,META-INF/MY.SF,base/assets/a.txt,base/dex/classes.dex,base/lib/arm64-v8a/libhello.so," +
+          "base/manifest/AndroidManifest.xml,base/native.pb,base/res/mipmap/icon.png,base/resources.pb," +
+          "base/root/LICENCES.txt,base/root/package-assets/velvet.platform/tap.wav",
+      );
+      // (The store has to leave the files as they are, or the host can't read them, and lay the libraries as newer phones map them.)
+      const config = JSON.parseValue(utf8DecodeLossy(made.held.get(`${WORK}/BundleConfig.json`)!));
+      expect(config.stringify()).toBe(
+        `{"compression":{"uncompressedGlob":["assets/**","package-assets/**"]},"optimizations":{"uncompressNativeLibraries":{"enabled":true,"alignment":"PAGE_ALIGNMENT_16K"}}}`,
+      );
+    },
+  );
+
+  it("hands the passwords on by the standard input, and never in a command or a sentence", () => {
+    const made = new Made();
+    made.typed = ["first-word", "second-word"];
+    const done = pack(made);
+    expect(done.code).toBe(0);
+    expect(made.handed.join("|")).toBe("first-word\nsecond-word\n|first-word\nsecond-word\n");
+    expect(`${made.log.join()}${said(done)}`).not.toContain("-word");
+    // (A key without a password of its own has the keystore's.)
+    const one = new Made();
+    expect(pack(one).code).toBe(0);
+    expect(one.handed[1]).toBe("word\nword\n");
+  });
+
+  it("needs no apksigner, which can't sign a bundle", () => {
+    const made = new Made();
+    delete made.files["/sdk/build-tools/36.1.0/lib/apksigner.jar"];
+    expect(pack(made).code).toBe(0);
+  });
+});
+
+describe("velt pack android for the store stops before it builds", () => {
+  const before = (change: (made: Made) => void, words: string[] = STORE): string => {
+    const made = new Made();
+    change(made);
+    const text = said(pack(made, words));
+    expect(made.log.some((one) => one.startsWith("build"))).toBe(false);
+    expect(text.startsWith("1\n")).toBe(true);
+    return text;
+  };
+  const without = (word: string, count: i64): string[] => {
+    const at = STORE.indexOf(word) as i64;
+    return STORE.filter((one, i) => (i as i64) < at || (i as i64) >= at + count);
+  };
+
+  it("without bundletool, a key, its name or the word for its passwords", () => {
+    const needs = "A bundle for the store needs bundletool.";
+    expect(before((made) => {}, without("--bundletool", 2))).toContain(needs);
+    expect(
+      before((made) => {
+        delete made.files["/tools/bundletool.jar"];
+      }),
+    ).toContain(needs);
+    expect(before((made) => {}, without("--keystore", 2))).toContain("needs your signing key");
+    expect(before((made) => {}, without("--alias", 2))).toContain("needs your signing key");
+    expect(before((made) => {}, without("--passwords-stdin", 1))).toContain(
+      "add --passwords-stdin",
+    );
+  });
+
+  it("with a key that isn't there, lies in the project, or is the one for tries", () => {
+    const named = (path: string): string[] => STORE.map(
+      (one) => one === "/keys/app.p12" ? path : one,
+    );
+    expect(before((made) => {}, named("/keys/none.p12"))).toContain(
+      "The --keystore can't be read.",
+    );
+    const inside = (made: Made): void => {
+      made.files[`${APP}/app.p12`] = "key";
+      made.files["/work/ws/app.p12"] = "key";
+    };
+    expect(before(inside, named("app.p12"))).toContain("The --keystore lies in the project.");
+    expect(before(inside, named("/work/ws/app.p12"))).toContain(
+      "The --keystore lies in the project.",
+    );
+    expect(
+      before(
+        (made) => {
+          made.files[KEY] = "key";
+        },
+        named(KEY),
+      ),
+    ).toContain("The store isn't given the key for tries");
+  });
+
+  it("without a password, or where the key doesn't open with it or is a certificate alone", () => {
+    for (const typed of [[], ["", ""]] as string[][]) {
+      expect(
+        before((made) => {
+          made.typed = typed;
+        }),
+      ).toContain("There is no password on the standard input.");
+    }
+    for (const keys of [null, "my, Jan 1, 2027, trustedCertEntry, \n"] as (string | null)[]) {
+      expect(
+        before((made) => {
+          made.keys = keys;
+        }),
+      ).toContain("The --keystore doesn't open with that password");
+    }
+  });
+});
+
+describe("velt pack android for the store writes no bundle", () => {
+  const broken = (change: (made: Made) => void): string => {
+    const made = new Made();
+    change(made);
+    const text = said(pack(made));
+    expect(made.log.includes(`write ${APP}/${FILE}`)).toBe(false);
+    expect(text.startsWith("1\n")).toBe(true);
+    return text;
+  };
+
+  it("when a tool stops, and says which", () => {
+    for (const [fails, says] of [
+      ["link", "aapt2 link stopped: it has no wish to."],
+      ["build-bundle", "bundletool build-bundle stopped: it has no wish to."],
+      ["validate", "bundletool validate stopped: it has no wish to."],
+      ["-signedjar", "jarsigner stopped"],
+    ]) {
+      expect(
+        broken((made) => {
+          made.fails = fails;
+        }),
+      ).toContain(says);
+    }
+  });
+
+  it(
+    "when nobody signed it, something in it is otherwise, or it says that it is another app",
+    () => {
+      expect(
+        broken((made) => {
+          made.verified = "no manifest.\n\njar is unsigned.\n";
+        }),
+      ).toContain("The signature of the bundle doesn't hold.");
+      expect(
+        broken((made) => {
+          made.bundled = (file) => zipOf([
+            ...heldInZip(file).map(
+              (one): Entry => ({ path: one.path, starts: false, bytes: one.bytes }),
+            ),
+            entry("base/assets/more", ""),
+          ]);
+        }),
+      ).toContain("the archive has base/assets/more, which isn't on the list");
+      for (const [name, other] of [
+        ["package", "org.other"],
+        ["android:versionCode", "8"],
+        ["android:versionName", "0.2.0"],
+      ]) {
+        expect(
+          broken((made) => {
+            made.bundle[name] = other;
+          }),
+        ).toContain("The bundle doesn't say that it is org.example.hello 0.1.0 (7).");
+      }
+    },
+  );
+});
+
+describe("the module of a bundle", () => {
+  const LINKED = zipOf([entry("AndroidManifest.xml", "proto"), entry("resources.pb", "table")]);
+  const parts = {
+    name: "hello",
+    library: PHONE,
+    linked: LINKED,
+    classes: utf8Encode("dex"),
+    assets: [] as Entry[],
+    licences: "MIT",
+  };
+  const PLACES = [{ kind: "the project's folder", path: "/work/ws/" }];
+
+  it(
+    "is none with a folder of the machine in it, a path that is none, or what a bundle has no place for",
+    () => {
+      const own = [entry("assets/a", "see /work/ws/apps/hello/src"), entry("assets/../b", "")];
+      const made = bundleModule({ ...parts, assets: own }, PLACES);
+      expect(made.bytes.length).toBe(0);
+      expect(made.wrong.join("|")).toBe(
+        "assets/a names the project's folder of this machine. A build path remains.|assets/../b is no path inside the archive",
+      );
+      const binary = zipOf([entry("resources.arsc", "table")]);
+      expect(bundleModule({ ...parts, linked: binary }, PLACES).wrong.join("|")).toBe(
+        "aapt2 made resources.arsc, for which a bundle has no place|aapt2 made no manifest: nothing is packed",
+      );
+      expect(bundleModule({ ...parts, library: utf8Encode("no") }, PLACES).wrong.length).toBe(1);
+    },
+  );
+
+  it("may have its manifest and table written anew in the bundle, and nothing else", () => {
+    const entries = bundleModule({ ...parts, assets: [entry("assets/a", "a")] }, PLACES).entries;
+    const held = (
+      change: (path: string, bytes: u8[]) => u8[],
+      more: Entry[],
+    ): string => unlikeBundle(
+      heldInZip(
+        zipOf([
+          ...entries.map(
+            (one): Entry => ({
+              ...one,
+              path: `base/${one.path}`,
+              bytes: change(one.path, one.bytes),
+            }),
+          ),
+          ...more,
+        ]),
+      ),
+      entries,
+    ).join("|");
+    const config = entry("BundleConfig.pb", "");
+    const anew = (path: string, bytes: u8[]): u8[] =>
+      path === "resources.pb" || path.startsWith("manifest/") ? [9] : bytes;
+    expect(held(anew, [config, entry("BUNDLE-METADATA/x/y", "")])).toBe("");
+    expect(held(anew, [])).toBe("the bundle has no BundleConfig.pb");
+    expect(held((path, bytes) => path === "assets/a" ? [9] : bytes, [config])).toBe(
+      "the archive has other bytes in base/assets/a",
+    );
+    expect(held(anew, [config, entry("other/x", "")])).toContain(
+      "other/x, which isn't on the list",
+    );
+    expect(BUNDLE_CONFIG.endsWith("}\n")).toBe(true);
+  });
+});
