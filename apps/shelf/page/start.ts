@@ -2,7 +2,7 @@
 // told what it was written with; signing in was written with nothing.
 
 import { start } from "velvet/web/page";
-import { ShelfPage, SignInPage } from "./pages.tsx";
+import { ShelfPage, SignInPage } from "../src/pages.tsx";
 
 interface WrittenWith {
   who: string;
