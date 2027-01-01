@@ -102,6 +102,19 @@ void vui_window_set_text_kind(vui_window *w, int32_t kind, int32_t flags) {
   p->flags = flags;
 }
 
+// Which copy of the app was packed. A name is a word that a folder could have: so nothing else is taken, and the log has none of it.
+enum { VARIANT_MOST = 64 };
+static char variant[VARIANT_MOST + 1];
+const char *vui_app_variant(void) { return variant; }
+void vui_told_variant(const char *name) {
+  size_t n = strlen(name), right = strspn(name, "abcdefghijklmnopqrstuvwxyz0123456789-");
+  if (variant[0] || !n || n > VARIANT_MOST || right != n) {
+    fprintf(stderr, "velvet: the packed app's variant was let go, as %s\n", variant[0] ? "one was told before" : "it is no name");
+    return;
+  }
+  memcpy(variant, name, n + 1);
+}
+
 // What came before there was a window.
 enum { KEPT = 16 };
 static char *kept[KEPT];

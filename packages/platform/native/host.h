@@ -37,6 +37,10 @@ enum {
 // the app lives on, and the next view finds it, tells its surface and goes on. `wake(context)` asks for `vui_host_turn` soon, on
 // the first thread; it is called on any thread, also within a turn, and never waits.
 vui_next vui_host_begin(void (*wake)(void *context), void *context);
+// Which copy of the app was packed: the name that the packer wrote beside the program, which on a phone only the view can read. Before
+// `vui_host_begin`, once; not at all where none was packed. The program asks for it with `vui_app_variant`. What is no name (1 to
+// 64 of a to z, 0 to 9 and "-") is let go with a line in the log.
+void vui_host_variant(const char *name);
 // The system ends the app. It seldom says so, and may end the process at any moment without: nothing relies on this call, and what
 // must be kept is kept when the app goes behind. Nothing is called after it.
 void vui_host_end(void);
