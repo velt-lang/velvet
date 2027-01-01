@@ -37,12 +37,21 @@ server read nothing of it today and pay nothing for it.
 
 ### How it feels, and who says so
 
-The movement is a small value, the way a page comes and the way the one under it makes room, and it is chosen by what E9 already knows, in E9's
-order: the system, then `narrow`, then `touch`. So it is one more part of `Adapt`, beside `theme` and `looks`:
+The movement is a small value: the way a page comes and the way the one under it makes room.
+
+**Without the kit** it is the window's router's own, so that "an app writes nothing" holds for every app: under a finger (`touch`) a page slides,
+on a desk it doesn't move. `velvet/native/router` has these two as its defaults and chooses by what the window knows.
+
+**With the kit** it is chosen by all that E9 knows, in E9's order: the system, then `narrow`, then `touch`. It is one more part of `Adapt`, beside
+`theme` and `looks`, and replaces the router's own values:
 
 ```tsx
 const MINE: Adapt = { ...ADAPT, ios: { ...ADAPT.ios, pages: SLIDE }, touch: { pages: SLIDE } };
 ```
+
+**How it gets from the kit to the router:** neither may import the other. So `velvet/native` has the type and a place for it: `PageMoves` (the
+value) and the injectable `pageMoves`, which is null where nobody gave one. The kit's provider provides what its `Adapt` comes to; the router's
+provider reads it where it stands, and takes its own where it is null. An app without the kit may provide one itself, by the same name.
 
 | Where | `beside` | `over` |
 |---|---|---|
@@ -51,9 +60,9 @@ const MINE: Adapt = { ...ADAPT, ios: { ...ADAPT.ios, pages: SLIDE }, touch: { pa
 | a desk (no touch, wide) | none | a short fade |
 | a page of a browser | none by us: what a browser offers is named under "A page for a browser" | |
 
-The kit's `ADAPT` carries these, so an app with the kit has them by itself. An app without the kit has none and may give its own. No component
-and no page asks which system it is: the provider is the only reader, as in E9. The names of the systems stand in E9's step 3; until that is
-built, `touch` alone chooses, and a phone of either kind slides.
+The kit's `ADAPT` carries these, so an app with the kit has them by itself; an app without it has the router's own two (a slide under a finger,
+none on a desk). No component and no page asks which system it is: the kit's provider is the only reader of a system's name, as in E9. The names
+of the systems stand in E9's step 3; until that is built, `touch` alone chooses, and a phone of either kind slides.
 
 **Less motion:** where the user asked the system for less, a page comes at once, and the swipe still follows the finger (that is the user's own
 movement) but ends at once instead of gliding. The window knows `lessMotion` today.
@@ -137,9 +146,10 @@ Each with its break in `mutations.txt`, and `chance.test.velt`'s changes by chan
 ### The pieces, each a pull request that is green by itself
 
 1. Following a finger (`velvet/native`), with its own tests and no user yet.
-2. Forward and back with a movement, chosen by a value given to the provider; the tests above without the swipe.
+2. Forward and back with a movement: the router's own two, and `pageMoves` of `velvet/native` for who gives another; the tests above without the
+   swipe.
 3. The swipe, on the window's `back`.
-4. `pages` in `Adapt` and the kit's own values, when E9's step that carries it is in; until then the provider's value.
+4. `pages` in `Adapt` and the kit's own values, provided as `pageMoves`, when E9's step that carries it is in.
 5. `comes: "over"` and `"at once"`.
 
 ## 2. A title and a bar (outline)
@@ -192,8 +202,8 @@ From their documentation, not their source.
 
 1. **`comes` in the table, or at the provider?** Proposed: the table, beside `title`: it belongs to a page, every target reads the same table, and
    it is a type alone for those that don't move.
-2. **The movement's values: in `Adapt`, or a prop of the window's provider?** Proposed: `Adapt` (`pages`), so that a whole look for a system is
-   one value; a prop of the provider until E9 carries it, and for an app without the kit.
+2. **The movement's values.** Settled: the router has its own (a slide under a finger, none on a desk); the kit's `Adapt` (`pages`) replaces them,
+   through `pageMoves` of `velvet/native`.
 3. **Who builds following a finger?** Proposed: the router's lane with piece 1, read by the kit's lane, which builds the drawer on it.
 4. **A page under that was dropped beyond `keep`:** begun at the swipe's begin (proposed), or no swipe for it?
 5. **Tabs as several histories in one router** (proposed), or several providers as E38 wrote?
