@@ -48,6 +48,40 @@ test("development: so is a component in it whose setup writes what the one aroun
   end();
 });
 
+test("development: what the render reads again after the write is there, and nothing is said", async (root) => {
+  const n = new Signal<number | null>(null);
+  let end = () => {};
+  const said = await told(async () => {
+    end = await shown(component(() => () => {
+      if (n.value === null) n.value = 7;
+      return <b>{n.value}</b>;
+    }), root);
+  });
+  same(html(root), "<b>7</b>");
+  same(said, []);
+  end();
+});
+
+test("development: a computed value counts when it comes out as another one, and not when it is the same", async (root) => {
+  const items = new Signal(1);
+  const Inner = component<{ to: number }>(({ props }) => {
+    items.value = props.to;
+    return () => <i>{props.to}</i>;
+  });
+  const Outer = component<{ to: number }>(({ props, computed }) => {
+    const some = computed(() => items.value > 0);
+    return () => <p>{`${some.value}`}<Inner to={props.to} /></p>;
+  });
+  const ends: (() => void)[] = [];
+  const said = await told(async () => {
+    ends.push(await shown(component(() => () => <Outer to={2} />), root.appendChild(document.createElement("div"))));
+    console.warn("until here");
+    ends.push(await shown(component(() => () => <Outer to={-1} />), root.appendChild(document.createElement("div"))));
+  });
+  same(said, ["until here", WROTE]);
+  for (const end of ends) end();
+});
+
 test("development: nothing is said of a write that the page shows, in a handler, an effect or before the read", async (root) => {
   const n = new Signal(1), twice = new Signal(0);
   let end = () => {};
