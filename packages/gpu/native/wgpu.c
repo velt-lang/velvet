@@ -1311,7 +1311,7 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
   }
   if (s->phone && !s->phone->surface) return NULL;
   if (!no_gpu && !vgpu_os_visible(window_of(s))) return NULL;
-  if (s->phone && (!s->surface || s->number != s->phone->number) &&
+  if ((!s->surface || (s->phone && s->number != s->phone->number)) &&
       vgpu_surface_configure(s, s->frame.width, s->frame.height, s->format, s->vsync, s->latency, s->clear)) return NULL;
   for (int again = 0; again < 2; again++) {
     WGPUSurfaceTexture t = {0};
