@@ -2,7 +2,7 @@
 
 import { hydrate, ref, Signal } from "velvet/core";
 import { component } from "velvet/web/page";
-import { same, settled, shown, test } from "./kit";
+import { html, same, settled, shown, test } from "./kit";
 
 test("a ref on a tag has the element while it is there, and nothing before and after", async (root) => {
   const box = ref<HTMLElement>(), there = new Signal(true);
@@ -50,4 +50,25 @@ test("a ref on a page that a server wrote is the server's element", async (root)
   hydrate(component(() => () => <p><b ref={box}>x</b></p>), root);
   await settled();
   same(box.current === b, true);
+});
+
+test("a ref that moves from one tag to another in one render has the other, whichever is told first", async (root) => {
+  const box = ref<HTMLElement>(), first = new Signal(true);
+  const end = await shown(component(() => () => <p><b ref={first.value ? box : undefined} /><i ref={first.value ? undefined : box} /></p>), root);
+  same(box.current?.localName, "b");
+  first.value = false;
+  await settled();
+  same(box.current?.localName, "i");
+  first.value = true;
+  await settled();
+  same(box.current?.localName, "b");
+  end();
+  same(box.current, null);
+});
+
+test("a ref out of a spread isn't taken, and is no attribute", async (root) => {
+  const box = ref<HTMLElement>();
+  const end = await shown(component(() => () => <b {...{ ref: box, title: "t" }}>x</b>), root);
+  same([box.current, html(root)], [null, '<b title="t">x</b>']);
+  end();
 });

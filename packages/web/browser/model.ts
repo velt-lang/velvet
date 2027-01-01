@@ -57,6 +57,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     by.onEnd(() => late.disconnect());
   };
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
+  // (The taking comes before any render that could take the field away: it was asked for first. The showing may find it gone.)
   if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
   else owned(by, show);
   const on = (name: string, run: () => void): void => {
