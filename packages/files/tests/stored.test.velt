@@ -1,10 +1,10 @@
-// files: the files that lie in a zip file as they are, as an app's own do in Android's package.
+// files: the files that lie in a zip file as they are, as an app's own do in Android's package. The zip files are written here, byte
+// by byte: so the test needs no program of any system, and can write the ones that lie, which no such program does.
 
-import { mkdirSync, removeSync, writeFileSync } from "velt/fs";
+import { removeSync, mkdirSync, writeFileSync } from "velt/fs";
 import { tmpdir } from "velt/os";
 import { pid } from "velt/process";
-import { exec } from "velt/process/child";
-import { utf8Decode } from "velt/encoding";
+import { utf8Decode, utf8Encode } from "velt/encoding";
 import { afterAll, describe, expect, it } from "velt/test";
 import { storedIn } from "../src/stored-read";
 import { Stored } from "../src/stored";
@@ -15,75 +15,130 @@ afterAll(() => {
   removeSync(root, { recursive: true });
 });
 
-/** A zip file as scripts/android/pack.sh makes one: `lib` and `assets` as they are, then something packed smaller, and a note at the end. */
-async function zipped(): Promise<string> {
-  const files: Record<string, string> = {
-    "lib/arm64-v8a/libapp.so": "not an asset",
-    "assets/levels/garden.level.json": '{"name":"garden"}',
-    "assets/looks/day.look": "bright",
-    "assets/empty": "",
-    "small/assets/packed.txt": "a".repeat(4000),
-  };
-  for (const name of Object.keys(files)) {
-    const path = `${root}/in/${name}`;
-    mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
-    writeFileSync(path, files[name]);
+/** One thing of a zip file. What the list says of it and what stands before its bytes can be made to differ. */
+type Thing = {
+  name: string | u8[];
+  bytes: string;
+  /** How it is packed, by the list; 0 (as it is) without it. And its flags, in both places. */
+  way?: i64;
+  flags?: i64;
+  /** Bytes between what stands before the thing and the thing, as a file that was aligned has them. */
+  pad?: i64;
+  /** Its size by the list, and by what stands before it, where they are to lie. */
+  listed?: i64;
+  headed?: i64;
+  /** How it is packed by what stands before it. */
+  headWay?: i64;
+};
+/** What the end says wrongly: how long the list is, how long the last name is. */
+type Lies = { listSize?: i64; lastName?: i64; note?: u8[] };
+
+function le(n: i64, count: i64): u8[] {
+  const out: u8[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    out.push(((n >> (8 * i)) & 255) as u8);
   }
-  const zip = `${root}/app.zip`;
-  const made = await exec("sh", [
-    "-c",
-    `cd '${root}/in' && zip -q -X -0 -r '${zip}' lib assets && cd small && zip -q -X -9 -r '${zip}' assets && ` +
-    `printf 'a note' | zip -q -z '${zip}'`,
-  ]);
-  expect(`${made.code} ${made.stderr}`).toBe("0 ");
-  return zip;
+  return out;
+}
+
+function zip(things: Thing[], lies: Lies = {}): u8[] {
+  const [file, list]: u8[][] = [[], []];
+  things.forEach((t, i) => {
+    const name = typeof t.name === "string" ? utf8Encode(t.name) : t.name;
+    const bytes = utf8Encode(t.bytes);
+    const [size, flags, at] = [bytes.length as i64, t.flags ?? 0, file.length as i64];
+    const headed = t.headed ?? size;
+    file.push(...le(0x04034b50, 4), ...le(20, 2), ...le(flags, 2), ...le(t.headWay ?? t.way ?? 0, 2), ...le(0, 8));
+    file.push(...le(headed, 4), ...le(headed, 4), ...le(name.length as i64, 2), ...le(t.pad ?? 0, 2), ...name);
+    file.push(...new Array<u8>(t.pad ?? 0).fill(0), ...bytes);
+    const listed = t.listed ?? size;
+    const said = i === things.length - 1 ? lies.lastName ?? (name.length as i64) : (name.length as i64);
+    list.push(...le(0x02014b50, 4), ...le(20, 4), ...le(flags, 2), ...le(t.way ?? 0, 2), ...le(0, 8), ...le(listed, 4));
+    list.push(...le(listed, 4), ...le(said, 2), ...le(0, 12), ...le(at, 4), ...name);
+  });
+  const note = lies.note ?? [];
+  const end: u8[] = [...le(0x06054b50, 4), ...le(0, 4), ...le(things.length as i64, 2), ...le(things.length as i64, 2)];
+  end.push(...le(lies.listSize ?? (list.length as i64), 4), ...le(file.length as i64, 4), ...le(note.length as i64, 2), ...note);
+  return [...file, ...list, ...end];
+}
+
+/** The things under `assets/` of a zip file that is in memory alone. */
+function of(things: Thing[], lies: Lies = {}): Stored {
+  const file = zip(things, lies);
+  return new Stored("made", "assets/", file.length as i64, (from, length) => file.slice(from, from + length));
 }
 
 describe("what lies in a zip file as it is", () => {
   it("is found by its name under a folder, lies where the file says, and is read as any piece", async () => {
-    const zip = await zipped();
-    const all = storedIn(zip, "assets/");
-    expect(all.list()).toEqual(["empty", "levels/garden.level.json", "looks/day.look", "packed.txt"]);
+    mkdirSync(root, { recursive: true });
+    const path = `${root}/app.zip`;
+    // As scripts/android/pack.sh makes one: libraries and the app's files, aligned; and a note that has the end's own sign in it.
+    const file = zip(
+      [
+        { name: "lib/arm64-v8a/libapp.so", bytes: "not an asset", pad: 7 },
+        { name: "assets/levels/garden.level.json", bytes: '{"name":"garden"}', pad: 5 },
+        { name: "assets/looks/day.look", bytes: "bright" },
+        { name: "assets/empty", bytes: "" },
+      ],
+      // (As long as an end, so that it stands where the end is looked for first; what it says of its own note isn't so.)
+      { note: [...le(0x06054b50, 4), ...le(0, 16), 9, 9] },
+    );
+    writeFileSync(path, file);
+    const all = storedIn(path, "assets/");
+    expect(all.list()).toEqual(["empty", "levels/garden.level.json", "looks/day.look"]);
     expect(all.list("levels/")).toEqual(["levels/garden.level.json"]);
-    expect(all.count).toBe(4);
+    expect(all.count).toBe(3);
     const piece = all.at("levels/garden.level.json");
-    expect(`${piece?.path === zip} ${piece?.size} ${(piece?.from ?? 0) > 0}`).toBe("true 17 true");
+    // (What stands before it: the 49 bytes of the library's thing and its 7, then 30, the name's 31 and the 5.)
+    expect(`${piece?.path === path} ${piece?.size} ${piece?.from}`).toBe(`true 17 ${30 + 23 + 7 + 12 + 30 + 31 + 5}`);
     expect(utf8Decode(await all.read("levels/garden.level.json"))).toBe('{"name":"garden"}');
     expect(utf8Decode(await all.read("looks/day.look", { at: 1, length: 3 }))).toBe("rig");
     expect((await all.read("empty")).length).toBe(0);
     expect(all.at("levels/none")).toBe(null);
     expect(all.at("libapp.so")).toBe(null);
-    expect(storedIn(zip, "lib/").list()).toEqual(["arm64-v8a/libapp.so"]);
+    expect(storedIn(path, "lib/").list()).toEqual(["arm64-v8a/libapp.so"]);
   });
 
-  it("says of a thing that is packed smaller that it isn't read, and of a file that is no zip that it is none", async () => {
-    const zip = await zipped();
-    expect(() => storedIn(zip, "assets/").at("packed.txt")).toThrow("is packed smaller in");
+  it("refuses a thing that is packed smaller or locked, with a line, and a file that is no zip", () => {
+    const all = of([
+      { name: "assets/small", bytes: "aaaa", way: 8 },
+      { name: "assets/locked", bytes: "aaaa", flags: 1 },
+      { name: "assets/plain", bytes: "aaaa" },
+    ]);
+    expect(all.list()).toEqual(["locked", "plain", "small"]);
+    expect(() => all.at("small")).toThrow("is packed smaller in made");
+    expect(() => all.at("locked")).toThrow("is locked with a password in made");
+    expect(all.at("plain")?.size).toBe(4);
+    mkdirSync(root, { recursive: true });
     writeFileSync(`${root}/none.zip`, "PK no list at all, though it is longer than the end of one would be");
     expect(() => storedIn(`${root}/none.zip`, "assets/")).toThrow("is no zip file");
     expect(() => storedIn(`${root}/missing.zip`, "assets/")).toThrow();
   });
 
-  it("takes where a thing's bytes begin from what stands before them, not from the list", () => {
-    // One thing "a" with the bytes "xyz", and five bytes before them that the list doesn't have: as a file that was aligned.
-    const le = (n: i64, count: i64): u8[] => {
-      const out: u8[] = [];
-      for (let i: i64 = 0; i < count; i++) {
-        out.push(((n >> (8 * i)) & 255) as u8);
-      }
-      return out;
-    };
-    const before: u8[] = [...le(0x04034b50, 4), ...new Array<u8>(22).fill(0), ...le(1, 2), ...le(5, 2), 97, 0, 0, 0, 0, 0];
-    const body: u8[] = [120, 121, 122];
-    const line: u8[] = [
-      ...le(0x02014b50, 4), ...new Array<u8>(6).fill(0), ...le(0, 2), ...new Array<u8>(8).fill(0), ...le(3, 4), ...le(3, 4),
-      ...le(1, 2), ...le(0, 2), ...le(0, 2), ...new Array<u8>(8).fill(0), ...le(0, 4), 97,
-    ];
-    const at = (before.length + body.length) as i64;
-    const end: u8[] = [...le(0x06054b50, 4), 0, 0, 0, 0, ...le(1, 2), ...le(1, 2), ...le(line.length as i64, 4), ...le(at, 4), 0, 0];
-    const file = [...before, ...body, ...line, ...end];
-    const all = new Stored("made", "", file.length as i64, (from, length) => file.slice(from, from + length));
-    const piece = all.at("a");
-    expect(`${piece?.from} ${piece?.size}`).toBe(`${before.length} 3`);
+  it("believes no size and no place that the file's length doesn't bear out", () => {
+    const one: Thing = { name: "assets/a", bytes: "xyz" };
+    // The list and the thing agree on a size that the file hasn't.
+    expect(() => of([{ ...one, listed: 1000, headed: 1000 }])).toThrow("its bytes would lie past the file's end");
+    // The list alone says another size, or another way of packing, than what stands before the bytes.
+    expect(() => of([{ ...one, listed: 2 }])).toThrow("it says otherwise than the list");
+    expect(() => of([{ ...one, headWay: 8 }])).toThrow("it says otherwise than the list");
+    // A list that is longer than the room before the end.
+    expect(() => of([one], { listSize: 5000 })).toThrow("its list doesn't lie before its end");
+    // A name that is longer than the list.
+    expect(() => of([one], { lastName: 900 })).toThrow("runs past its list");
+    // Sizes that stand elsewhere: the large kind.
+    expect(() => of([{ ...one, listed: 0xffffffff }])).toThrow("of the large kind");
+    expect(() => of([one], { listSize: 0xffffffff })).toThrow("of the large kind");
+  });
+
+  it("takes no name twice, and lists none that can't be asked for", () => {
+    expect(() => of([{ name: "assets/a", bytes: "1" }, { name: "assets/a", bytes: "2" }])).toThrow('"a" is in it twice');
+    const odd = of([
+      { name: "assets/../out", bytes: "1" },
+      { name: [97, 115, 115, 101, 116, 115, 47, 255, 254], bytes: "2" },
+      { name: "assets/folder/", bytes: "" },
+      { name: "assets/fine", bytes: "3" },
+    ]);
+    expect(odd.list()).toEqual(["fine"]);
   });
 });
