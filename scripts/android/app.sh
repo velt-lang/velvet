@@ -19,6 +19,8 @@ step() { echo "app.sh: $1 ($SECONDS s)"; }
 step "a copy of the repository, made ready"
 tree=$out/tree
 mkdir -p "$tree"
+# (What was taken out of the app's files since the last time would be packed again: nothing else in the copy is found by its being there.)
+rm -rf "${tree:?}/apps/${app:?}/assets"
 (cd "$here/../.." && git ls-files -z -- packages apps velt.workspace.velt velt.lock.json | tar --null -T - -cf -) | tar -C "$tree" -xf -
 python3 "$here/tree.py" "$tree"
 
