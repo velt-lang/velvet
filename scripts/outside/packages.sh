@@ -89,8 +89,21 @@ for name in caption root-label icons icons-web icons-native outlines outlines-we
     fi
     step "install-$name" install
     # A package's own tests run where it is written, before it is published: as its author would run them.
-    if [ -d tests ]; then step "test-$name" test; fi
-    if [ "$name" != app ]; then step "publish-$name" publish; fi
+    if [ -d tests ]; then
+      step "test-$name" test
+      # A test that reads pixels is left out where there is no graphics card, and says so. Here there is one (the window's programs
+      # below need it), so none may be left out: a way out that is taken without need hides what the test would say.
+      if grep -F "skipped (no GPU)" "$top/said/test-$name.txt"; then
+        echo "FAIL outside: $name left tests out for want of a graphics card" >&2; exit 1
+      fi
+    fi
+    if [ "$name" != app ]; then
+      step "publish-$name" publish
+      # What is published is the manifest and the sources: a package's tests stay with its author.
+      if find "$VELT_REGISTRY" -type d -name tests | grep .; then
+        echo "FAIL outside: $name was published with its tests" >&2; exit 1
+      fi
+    fi
   )
 done
 

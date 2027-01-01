@@ -486,10 +486,31 @@ its folder) and looks at the pixels of such a stage: a renderer draws the stage'
       </view>
     ));
     // The plus: its middle is ink, its corner paper.
-    expect([l.at(12, 12), l.at(1, 1)]).toEqual(["255 0 0", "255 255 255"]);
+    try {
+      expect([l.at(12, 12), l.at(1, 1)]).toEqual(["255 0 0", "255 255 255"]);
+    } finally {
+      l.end();
+    }
 ```
 
-What the test alone needs (`velvet/gpu`, `velvet/scene`) stands under `devDependencies`: who installs the package gets none of it.
+Such a test needs a graphics card, and a machine for checks often has none. There it is left out and says so, each time: one that is
+left out without a word looks like one that passed. (Velvet's own trial has a card, counts the tests that were left out, and fails on
+one.)
+
+```ts
+function drawn(name: string, test: () => void): void {
+  it(name, () => {
+    if (!hasGpu()) {
+      console.log(`skipped (no GPU) ${name}`);
+      return;
+    }
+    test();
+  });
+}
+```
+
+What the tests alone need (`velvet/gpu`, `velvet/scene` and `velvet/reactive`) stands under `devDependencies`. The tests themselves
+stay with the author: what is published is the manifest and `src`.
 
 **`scripts/outside/outlines-native/package.velt`**
 ```ts
