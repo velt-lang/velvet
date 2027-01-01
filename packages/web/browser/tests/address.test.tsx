@@ -172,6 +172,21 @@ test("a new page begins at its top or at the #id; back and forward go to where i
   end();
 });
 
+test("a jump to another entry of the same address goes to where that one was", async (root) => {
+  const end = await at("/shop/", root);
+  scrollTo(0, 1200);
+  press(root, "#one");
+  await settled();
+  r.push(home.to());
+  await settled();
+  scrollTo(0, 300);
+  await gone(() => history.go(-2));
+  same([here(), scrollY], ["/shop/", 1200]);
+  await gone(() => history.go(2));
+  same([here(), scrollY], ["/shop/", 300]);
+  end();
+});
+
 test("a page that is loaded anew finds its entry and how far it was scrolled", async (root) => {
   const end = await at("/shop/", root);
   press(root, "#one");
@@ -297,11 +312,10 @@ test("a server's page is taken over: its guards have run there, and its elements
   same([seen(root), document.title], ["book 1", "Book 1"]);
   end();
   // Where a guard said on the server that there is no such page, its script hears of it.
-  root.innerHTML = "";
+  root.innerHTML = "nobody";
   asked = [];
   page_.data["velvet/router"] = "missing";
   history.replaceState(null, "", "/shop/shut");
-  root.append("");
   const other = start(component(() => () => <RouterProvider pages={pages([page(shut, Form, { beforeEnter: () => { asked.push("shut"); return null; } })], { missing: component(() => () => "nobody") })} base="/shop" />), root);
   await settled();
   same([root.textContent, asked, Object.hasOwn(page_.data, "velvet/router")], ["nobody", [], false]);

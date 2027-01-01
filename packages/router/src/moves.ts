@@ -272,6 +272,9 @@ export class Moves {
       // (Two entries with one address: then it is the page of this one as well.)
       if (gone) {
         this.#steps.shown();
+        // (Each was scrolled in its own way all the same.)
+        this.half.leaves();
+        this.half.arrives({ to: first.place, from: from.place, way }, null, false);
       }
       this.#home();
       this.#rest();
