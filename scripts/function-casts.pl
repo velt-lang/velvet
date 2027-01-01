@@ -14,7 +14,7 @@ my %known = map { $_ => 1 } (
   'packages/core/src/stays/inject.velt Use',
   'packages/core/src/stays/ref.velt Told',
 );
-my @folders = grep { -d } map { "$_/src" } glob('packages/{reactive,core,router,rpc,session} packages/web*');
+my @folders = grep { -d } map { "$_/src" } glob('packages/{reactive,core,use,router,rpc,session,headless} packages/web*');
 my %text;
 find({ no_chdir => 1, wanted => sub {
   return unless /\.(velt|tsx?)$/ && !/\.d\.ts$/ && -f;

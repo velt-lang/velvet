@@ -5,6 +5,7 @@ import { Computed as Made, Effect, Signal as Followed, unread } from "./signal";
 import { state } from "./state";
 
 export { clock, flush } from "./signal";
+export { replace } from "./replace";
 export const untrack = unread;
 
 let here: Owner | null = null;
