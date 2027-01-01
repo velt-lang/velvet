@@ -66,7 +66,7 @@ void vui_push(vui_event e) {
     // that it has for a while.)
     vui_event *last = &queue[(head + count - 1) % size];
     if (last->window == e.window && last->kind == e.kind &&
-        (e.kind == VUI_MOUSE_MOVE || e.kind == VUI_FRAME || e.kind == VUI_COVERED ||
+        (e.kind == VUI_MOUSE_MOVE || e.kind == VUI_FRAME || e.kind == VUI_COVERED || e.kind == VUI_MEMORY ||
          (e.kind == VUI_BACK && e.a == VUI_TOUCH_MOVE && last->a == VUI_TOUCH_MOVE) ||
          ((e.kind == VUI_RESIZE || e.kind == VUI_MOVE) && e.a == last->a))) {
       *last = e;
