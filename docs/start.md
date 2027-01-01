@@ -110,6 +110,9 @@ The page's script is made from the same `src/app.velt`. When it has loaded, it t
 counts. The command that builds it comes with Velt's next compiler and is named here then; until then the trial builds it with a stand-in out of this
 repository. The script tag says `defer`: what the server knows for the page is written after it, and has to be there first.
 
+How it looks is an ordinary stylesheet: a `.css` file beside the app, named in the document's head (`<link rel="stylesheet" href="/books.css">`) and
+handed out by the server as the script is, with `text/css`. No bundler and no plugin has a part in it; `apps/shelf/public/shelf.css` is one to read.
+
 ## 3. Pages by their address
 
 An address is a `route`. A `page` gives it a component, a `layout` stands around pages and stays when one goes from one to the other, and a `Link` leads
