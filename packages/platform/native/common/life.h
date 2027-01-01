@@ -30,6 +30,7 @@ enum {
   VUI_LIFE_ASKS,        // for a picture
   VUI_LIFE_TAKES_BACK,  // a: 1 from now on, 0 no longer
   VUI_LIFE_TYPES,       // a: 1 it has a text input, 0 none
+  VUI_LIFE_ASKS_KEYBOARD, // the user tapped what they type into: one that they sent away comes back
   VUI_LIFE_WROTE        // the text, the caret or the field is another by the program's doing
 };
 typedef struct {
@@ -79,8 +80,9 @@ typedef struct {
   double told_size[3], covered[5]; // top, right, bottom, left, the keyboard
   // The user's "back" on its way: nobody's, the program's, the keyboard's, or one that it didn't take.
   int32_t back;
-  // The user sent the keyboard away: it isn't asked for again before the next text input.
-  int32_t away;
+  // The user sent the keyboard away: it isn't asked for again before the next text input, or a tap on this one. `going`: "back" did, and
+  // the system hasn't said yet that it is gone.
+  int32_t away, going;
 } vui_life;
 
 void vui_life_begin(vui_life *l);
