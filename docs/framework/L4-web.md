@@ -24,7 +24,8 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | `list.ts`, `order.ts` | rows by key, the fewest moves |
 | `errors.ts`, `scopes.ts` | error scopes |
 | `data.ts` | loads and their states |
-| `place.ts`, `handler.ts` | an element's attributes; its handlers |
+| `place.ts`, `handler.ts` | an element's attribute; its handlers |
+| `style.ts` | a style as an object, and a spread: what is no longer given goes, and what a server leaves out is left out here; in the script only where a tag has one |
 | `model.ts`, `portal.ts` | an input's two ways to a value, in the script only where a tag has a `model`; content whose place is elsewhere ([L5](L5-web-inputs.md)) |
 | `sent.ts` | what the server's page brought and still sends |
 | `stores.ts`, `watch.ts`, `sleep.ts`, `ref.ts` | `inject` and `provide`, `watch`, `onSleep` and `onWake`, `expose` of a context |
