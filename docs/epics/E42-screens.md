@@ -1,7 +1,7 @@
 # E42: screens: how one page follows another, and what stands around them (a plan)
 
 **Folder:** `packages/native-router` (how a window shows the router's levels), one file of `packages/native` (following a finger), later
-`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** decided on 1 January 2027, as it stands here; nothing is built. Pieces 1 to 5 of part 1 in their order, then parts 2 to 4, each with a plan of its own. **Stands on:** the router in a window and its
+`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** decided on 1 January 2027, as it stands here; part 1 is built but for the kit's own values (`pages` in `Adapt`); parts 2 to 4 are planned here, and nothing of them is built. **Stands on:** the router in a window and its
 kept pages ([E38](E38-router.md)), and the looks that adapt to where an app runs ([E9](E9-adapt.md)).
 
 **The question:** a phone has screens that slide, a swipe that leads back, a bar with a title, tabs. Is that something the phone's target has, or
@@ -14,9 +14,10 @@ and not one line of either app names a system or a movement.
 ## The parts, in this order
 
 1. **The movement between two pages, with the swipe that leads back.** This plan in full, below.
-2. **A page's title and a bar with "back"**, in `velvet/kit`. Outline below.
-3. **Tabs**, each with its own pages behind it. Outline below.
-4. **A list beside its detail** where there is room, one after the other where there is none. Outline below.
+2. **What stands around the pages:** a bar with the title and the way back, tabs that each keep their place, a list beside its page where there is
+   room. One component, whose form goes by the room.
+3. **A design of your own** for all of that: the behaviour is a layer without any look, and ours is one design on it.
+4. **What is new underneath, and the pieces.**
 
 ## 1. The movement
 
@@ -152,31 +153,166 @@ Each with its break in `mutations.txt`, and `chance.test.velt`'s changes by chan
 4. `pages` in `Adapt` and the kit's own values, provided as `pageMoves`, when E9's step that carries it is in.
 5. `comes: "over"` and `"at once"`.
 
-## 2. A title and a bar (outline)
+## 2. What stands around the pages: a bar, tabs, a list beside its page
 
-A page has a title already (`title` in the table, `router.title`), and the router knows whether back leads anywhere (`canGoBack`). A bar is a
-component of `velvet/kit` that shows the two and goes back: `<PageBar />` in a layout, or around each page. On a phone the title moves with its
-page and the bar stays; its look, its height and whether "back" has a word beside its arrow are looks, adapted as all looks are. What stands at its
-other end (a page's own button) the page says through a slot of the layout. On a desk an app may leave it out: a window has its own title.
-Nothing of the router changes for it.
+The app's table says which pages belong together, and one component, `<Screens>`, shows them: a bar with the title and the way back, tabs, and a list
+beside its page, each in the form that fits the room. The app names no system and no form. Sketches: [all on one page](images/screens.png).
 
-## 3. Tabs (outline)
+### What an app writes
 
-Tabs are several lists of pages side by side, of which one is seen: each keeps the pages one came by in it, so that coming back to a tab is coming
-back to where one was in it. E38 names it under "Later" as a second `RouterProvider`; the plan is one router with several histories instead, so
-that a link and an address from outside can lead into any of them: `tabs([tab(home, HomeTab), tab(search, SearchTab)])` in the table, a kept
-history for each, and "back" that first leads back within a tab and then to the tab one came from. Where they stand is a look: at the bottom when
-narrow, a list at the side when wide. On a page of a browser a tab is an address like any other. To be planned in its own step, with how others do
-it (UIKit's tab bar controller, Material's navigation bar and rail, React Navigation's bottom tabs).
+```tsx
+const all = pages([
+  layout(Screens, [
+    tab({ title: "Books", icon: BOOKS }, [
+      list(books, BooksPage, { title: "Books" }, [
+        page(book, BookPage, { title: "A book" }),
+      ]),
+    ]),
+    tab({ title: "Loans", icon: LOANS }, [page(loans, LoansPage, { title: "Loans" })]),
+    tab({ title: "Me", icon: ME }, [page(me, MePage, { title: "Me" })]),
+  ]),
+  page(signIn, SignInPage, { comes: "at once" }),   // outside of it: no bar, no tabs
+]);
+```
 
-## 4. A list beside its detail (outline)
+Each word is of use alone: without `tab` there are no tabs, without `list` no second column, and then `<Screens>` is the bar. Which tab is chosen, the
+title and whether "back" leads anywhere come from the router, so no page passes them on. A page's own buttons stand where the page is written, and are
+shown at the far end of its bar: `<ScreenActions><Button label="Share" …>…</Button></ScreenActions>`.
 
-Where there is room, a list and the thing chosen in it stand side by side; where there is none, the thing is a page of its own that one goes to
-and comes back from. In the router that is one layout with its slot: the list is the layout, the detail is the page in it. Wide: the layout shows
-its slot beside itself, and choosing another row changes the page in the slot without any movement. Narrow: the same layout shows either the list
-or the slot, and the change between them moves as pages move. So an app writes one table and one layout from the kit (`<ListDetail>`), and `narrow`
-decides, as it changes while the window is resized or a phone is turned. What is new for the router: a layout must be able to say that its slot
-stands *instead* of itself, so that "back" from the detail leads to the list when narrow. To be planned in its own step.
+### The forms
+
+| Room | Tabs | A list and its page |
+|---|---|---|
+| narrow, under 600 | along the bottom | one over the other, with the way back in the bar |
+| medium, 600 to 1000 | a strip at the side | beside each other |
+| wide, from 1000 | at the side, the words beside the pictures | beside each other |
+
+The two widths are an option. Turning a phone or pulling at a window changes the form and nothing else: the same pages live on, with their state and
+where they were scrolled. On a desk the bar stays, a little lower. A page that comes `"over"` covers all of it.
+
+![Narrow](images/screens-narrow.png)
+![Medium](images/screens-medium.png)
+![Wide](images/screens-wide.png)
+
+### How it behaves
+
+- **Tabs:** each keeps the pages one came by in it, so going back to a tab is going back to where one was. A press on the tab one is in leads to its
+  first page. A link, also one from outside, goes to the tab that has its page.
+- **Back:** first within the tab; from another tab's first page to the first tab; from there out of the app.
+- **A list:** beside its page, another row takes that page's place, and back doesn't go through each of them. Alone in the room, its page comes over it
+  as pages do here. Nothing chosen yet: the place beside is empty, or shows what the list gives for it (`empty`).
+- **Keys and readers:** the tabs are links, one of them the current page; a page's title is its heading.
+
+## 3. A design of your own
+
+No design is fixed in any of this. Some apps want tabs that float like glass, some a round button in their middle, some no words, some another frame
+altogether; and the next system will look different again. So there are two layers, and three depths at which a design may be another one. At each of
+them the behaviour above stays as it is, with its keys, its way back and what a reader hears.
+
+![The same page in two designs, drawn by velvet/native](images/screens-two-designs.png)
+
+### Two layers
+
+| | What it is | Where |
+|---|---|---|
+| **The behaviour** | which tabs there are and which is open, each one's place, whether back leads somewhere, title and buttons, which form the room asks for, how much of a page is covered, how far it is scrolled, the way between two pages. No colour, no size, no element of its own | `velvet/headless/screens`, on the router's types: a module of its own, so that who has no router takes none in. It names no target, so a window, a page and a server's HTML can stand on it |
+| **Our design** | `<Screens>`: the parts as the kit draws them | `velvet/kit/screens`. It is written with the slots below and with nothing that an app hasn't got |
+
+### Three depths
+
+**1. The looks and the theme**, for colours, sizes, edges and letters, as for all of the kit: `screenBar`, `screenTabs`, `screenTab`. They differ by
+where an app runs through `adapt`, as every look does ([E9](E9-adapt.md)): `adapt={{ ...ADAPT, ios: { looks: … } }}`.
+
+**2. A part of your own, by a slot.** What isn't given is ours.
+
+| Slot | Draws | Is given |
+|---|---|---|
+| `bar` | the bar over one column | `title`, `back` (what goes back, or null), `actions`, `scrolled` |
+| `tabs` | all of them, in whatever form | `tabs`, `form`, `scrolled`, `way` |
+| `tab` | one of them, in our row or strip | `title`, `icon`, `open`, `go()` |
+| `frame` | how bar, tabs and columns are put together | the parts as they are made, and `pages(covered)` |
+
+`scrolled` is how far the page that is seen is scrolled, and which way it went last, for a bar that shrinks. `way` is the movement from one tab to
+another as a spring from 0 to 1, for a mark that glides along. Both are followed by a style without a render.
+
+**Slots may come through `adapt` too** (`ios: { screens: { tabs: … } }`). So an app can have glass where people are used to it and our design
+elsewhere, and no component asks which system it is.
+
+**3. A `Screens` of your own** on `velvet/headless/screens`, when nothing of ours fits. The table of pages stays the same.
+
+### Glass tabs, as an app would write them
+
+```tsx
+const GLASS: Style = {
+  background: fade(WHITE, 0.42),
+  backdropBlur: 14.0,
+  backdropSaturate: 1.8,
+  borderWidth: 1.0,
+  borderColor: fade(WHITE, 0.85),
+  shadow: { y: 8.0, blur: 24.0, color: fade(BLACK, 0.22) },
+};
+
+const GlassTabs = component<{ of: ScreenTabs }>(({ props }) => () => {
+  const { tabs, scrolled } = props.of;
+  const small = scrolled.down;
+  return (
+    <view
+      role="navigation"
+      style={{
+        position: "absolute", left: small ? 52.0 : 16.0, right: small ? 52.0 : 16.0, bottom: 16.0,
+        height: small ? 46.0 : 62.0, radius: 31.0, direction: "row", padding: 5.0, glide: true, ...GLASS,
+      }}
+    >
+      {tabs.map((t) => (
+        <view key={t.title} role="link" label={t.title} current={t.open} focusable onPress={() => t.go()} style={t.open ? LIT : ONE}>
+          {t.icon}
+          {!small && <text>{t.title}</text>}
+        </view>
+      ))}
+    </view>
+  );
+});
+
+<ThemeProvider adapt={{ ...ADAPT, ios: { screens: { float: true, tabs: (s) => <GlassTabs of={s} /> } } }}>…</ThemeProvider>
+```
+
+### A page that goes on below what floats
+
+With `float` the pages take all of the room, and bar and tabs lie over them. Each page is told how much of it is covered, as it is told of a phone's
+camera and of the keyboard today: `useScreen().inside` are the paddings that keep what matters free. A page spreads them into what scrolls in it, in
+one line, the same whether anything floats or not:
+
+```tsx
+<view style={{ grow: 1.0, scroll: "y", ...useScreen().inside }}>…</view>
+```
+
+How high the bar and the tabs are is measured, not said, so a design may change it at any time.
+
+### What glass can be today
+
+**There:** blurring, lightening and colouring what lies behind (`backdropBlur`, `backdropBrightness`, `backdropSaturate`), round shapes, a bright edge,
+shadows, and all of them moved by a spring. The picture above is made with these alone.
+**Not there:** light that is bent at the edge, and shapes that flow into one another. For that an app's own shader would have to be given what lies
+behind its element, which none is today. It is a piece of its own, in `velvet/scene`, and not promised here.
+
+## 4. What is new underneath, and the pieces
+
+- **`velvet/router`:** `tab` and `list` in the table, and several histories in one router, of which one is seen.
+- **`velvet/native/router`:** a level that is under another may stand beside it. Both live already, so nothing is made anew when the form changes.
+- **A page for a browser:** `tab` and `list` are plain layouts there at first: each address works, and the browser's own history counts. What a browser
+  gets of them is a module that only those pay for who write the words, as the router's script has no bytes to spare.
+
+Each piece is green by itself, and each shows **the same table of pages in both designs**, ours and glass, in one trial app that changes between them
+while it runs. What can only be done in our design is a fault of the piece.
+
+1. The behaviour and the bar: title, back, buttons, `scrolled`, `float` and what is covered; the slots `bar` and `frame`.
+2. Tabs: the histories in the router, the slots `tabs` and `tab`, `way`.
+3. A list beside its page, and the widths.
+4. The slots in `adapt`.
+5. The shelf and its window show all of it; a phone, a tablet and a desk tried by hand.
+6. In a browser.
+
+Measured each time: a window without it pays nothing, a change of tab makes nothing anew, and a bar that shrinks renders nothing.
 
 ## A page for a browser
 
@@ -196,6 +332,13 @@ From their documentation, not their source.
 | [Flutter](https://api.flutter.dev/flutter/material/PageTransitionsTheme-class.html) | a theme holds one page transition for each system, and a test can name the system; `CupertinoPageRoute` follows the finger | take the place: in the theme's adapting, by system; otherwise: no route class for each kind, one wish in the table |
 | [React Navigation](https://reactnavigation.org/docs/native-stack-navigator/) | the native stack has `animation` (`default`, `fade`, `slide_from_bottom`, `none`) and `presentation` (`card`, `modal`) for each screen, and `gestureEnabled` | take: a page's own wish is small and named by what it is for; otherwise: not a list of movements to choose from in each app |
 | [.NET MAUI Shell](https://learn.microsoft.com/dotnet/maui/fundamentals/shell/navigation) | `PresentationMode` on a page: animated or not, modal or not | take: that it is the page's own fact |
+| [SwiftUI, `sidebarAdaptable`](https://developer.apple.com/documentation/swiftui/tabviewstyle/sidebaradaptable) and [tab bars](https://developer.apple.com/design/human-interface-guidelines/tab-bars) | one view of tabs: at the bottom on a phone, on top or at the side on a tablet, at the side on a desk; each section keeps its place; the bar stays seen except under what is modal | take all of it; otherwise: the form goes by the room, not by the device |
+| [SwiftUI, `glassEffect`](https://developer.apple.com/documentation/swiftui/view/glasseffect(_:in:)) and [`tabBarMinimizeBehavior`](https://developer.apple.com/documentation/swiftui/view/tabbarminimizebehavior(_:)) | glass as a material for any view, and tabs that shrink while one scrolls | both can be made in a slot, as far as the glass goes today; ours stays plain |
+| [Flutter, `extendBody`](https://api.flutter.dev/flutter/material/Scaffold/extendBody.html) | the page goes on below the bar, and is told its height as a padding | take: `float` and `useScreen().inside` |
+| [React Navigation, bottom tabs](https://reactnavigation.org/docs/bottom-tab-navigator/) | `tabBar` draws all of it from the state; who makes it see-through adds the padding themselves; back goes to the first tab unless told otherwise | take the slot with the state, and the way back; otherwise: what is covered is told by itself |
+| Android: [adaptive navigation](https://developer.android.com/develop/ui/compose/layouts/adaptive/build-adaptive-navigation), [list and detail](https://developer.android.com/develop/ui/compose/layouts/adaptive/list-detail), [principles](https://developer.android.com/guide/navigation/principles) | a bar in a compact window and a rail elsewhere; list and detail beside each other where there is room, and back by changes of the layout, not by each item; a fixed first screen, which is also the last | take all three |
+| [go_router](https://pub.dev/documentation/go_router/latest/go_router/StatefulShellRoute-class.html) | a navigator for each tab, which keeps its state | otherwise: one router with several histories, so a link finds its tab by itself |
+| Windows: [NavigationView](https://learn.microsoft.com/en-us/windows/apps/design/controls/navigationview), [list and details](https://learn.microsoft.com/en-us/windows/apps/design/controls/list-details) | a full pane from 1008, pictures alone from 641, a menu button below; list and details beside each other from 641 | take the three widths; otherwise: no menu button, as what is hidden isn't found |
 | [The web](https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API) | view transitions between two states of a page, by CSS | later, for the web target, under the same wish |
 
 ## Decided
@@ -207,3 +350,6 @@ From their documentation, not their source.
 3. **Following a finger** is built by the router's lane with piece 1 and read by the kit's lane, which builds the drawer on it.
 4. **A page under that was dropped beyond `keep`** is begun at the swipe's begin, and nothing of it is seen before it is ready.
 5. **Tabs are several histories in one router**, not several providers as E38 wrote under "Later".
+6. **Back from another tab's first page** leads to the first tab, and from there out of the app. **The bar stays on a desk**, a little lower. **In a wide
+   window** the tabs have their words beside the pictures.
+7. **No design is fixed.** The behaviour is a layer of its own, each part can be drawn by the app, and every piece is shown in two designs.
