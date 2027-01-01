@@ -15,6 +15,9 @@ void vui_run(vui_turn turn, void *context) {
   vui_turn_begin(turn, context);
   host_run();
 }
+// (The program runs already, as it is its `main` that called `vui_run`; and what is due in it wakes us by itself.)
+void vui_program_begin(void) {}
+void vui_program_end(void) {}
 int32_t vui_os_begin(void) {
   return 1;
 }
