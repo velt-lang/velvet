@@ -117,8 +117,11 @@ const vui_host_field *vui_host_field_now(int32_t window);
 // for some seconds.
 vui_next vui_host_heard(int32_t window, int32_t on);
 enum {
-  VUI_NODE_WHOLE = 1,  // it is read as one: what is in it is its name, it has no children here, and a reader doesn't go inside
-  VUI_NODE_FOCUSED = 2 // it has the keyboard's focus
+  VUI_NODE_WHOLE = 1,   // it is read as one: what is in it is its name, it has no children here, and a reader doesn't go inside
+  VUI_NODE_FOCUSED = 2, // it has the keyboard's focus
+  // A reader stops at it: it is read as one, or has nothing in it and something to say or to do (a name, a value, a description,
+  // or it can something). A view makes an element of these alone; a box without a name, and what only holds others, are none.
+  VUI_NODE_STOP = 4
 };
 // One node. Texts are UTF-8 and never NULL, and hold until the next call of `vui_host_heard_node`. Numbers of native/common/heard.h.
 typedef struct {
@@ -131,8 +134,8 @@ typedef struct {
   // What it is called; what is said of it beside; a field's text (of a secret one its dots) or what a combobox shows; what a field
   // shows while empty; how its value is said ("3 of 5").
   const char *name, *description, *value, *placeholder, *said;
-  // The program's own words, in the user's language, for the states that a system has no sign of its own for. "": none. A view never
-  // makes up words of its own for them.
+  // The program's own words, in the user's language, for the states that a system has no sign of its own for (required, invalid,
+  // busy, read only, mixed). "": none, and always so until the program's side sends them: a view never makes up words of its own.
   const char *states_said;
   int32_t children, actions;     // how many of each: `vui_host_heard_child`, `vui_host_heard_action`
   double now, least, most, step; // a number and its range; NAN: not said
@@ -146,7 +149,8 @@ const vui_host_node *vui_host_heard_node(int32_t window, int64_t id);
 int64_t vui_host_heard_child(int32_t window, int64_t id, int32_t which); // 0: none
 // The name of one of its other actions, in the user's language; asked for with VUI_ASK_NAMED and the same `which`. NULL: none.
 const char *vui_host_heard_action(int32_t window, int64_t id, int32_t which);
-// The node at a place, the innermost that is read as one or has nothing in it; and the one with the focus. 0: none.
+// The node at a place: the innermost that a reader stops at (VUI_NODE_STOP), or the nearest around it that is one; and the one
+// with the focus. 0: none.
 int64_t vui_host_heard_at(int32_t window, double x, double y);
 int64_t vui_host_heard_focus(int32_t window);
 // What is another since this was last asked, after a call that said VUI_WANTS_HEARD. `kinds`: VUI_CHANGE_… as bits. Gives how many
@@ -160,8 +164,9 @@ enum {
 int32_t vui_host_heard_changed(int32_t window, int64_t *ids, int32_t most, int32_t *kinds);
 // What is to be said though it is no node, the oldest first, until NULL. `urgent`: at once, not after what is being said.
 const char *vui_host_heard_said(int32_t window, int32_t *urgent);
-// The listener asks something of a node: a VUI_ASK_… of vui.h, with what goes with it. Nothing comes of what the node can't, or of
-// one that isn't read now.
+// The listener asks something of a node: a VUI_ASK_… of vui.h, where VUI_ASK says what `which`, `x`, `y` and `text` are for each
+// (STEP: 1 up or -1 down; SCROLL: a page up, down, left or right; NAMED: which of its actions; SET_TEXT: the text). Nothing comes
+// of what the node can't, or of one that isn't read now.
 vui_next vui_host_ask(int32_t window, int64_t id, int32_t ask, int32_t which, double x, double y, const char *text);
 
 // The keyboard on the screen: how high it will stand from the window's bottom edge, 0: gone, and in how many seconds it gets
