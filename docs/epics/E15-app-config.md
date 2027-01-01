@@ -248,6 +248,19 @@ declarations and code shipped as part of the app. A library's reasons
 cannot excuse the app's own use. An app setting cannot erase a library's
 disclosure. If code still ships, removing its declaration is an error.
 
+Apple asks for these reasons on iOS, iPadOS, tvOS, visionOS and watchOS,
+and [not on the Mac](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+Velvet itself reads the times of files and the time since the system
+began in every app. An iPhone's plan therefore always holds those two
+reasons with the origin "what Velvet itself needs". A Mac's holds none.
+
+**The network on Android.** Android asks nobody before an app opens a
+connection, but none opens unless the manifest says so. It is therefore
+a flag without a sentence. A library that talks to the network says
+`android: { network: true }` in its `needs.velt`. An app that does so
+itself says the same in its file's Android part. The copy that
+`velt dev` runs always has it. Hello says nothing and gets none.
+
 ## Choosing a copy
 
 `velvet/app` is a proposed small package in `packages/app`. Only the app
