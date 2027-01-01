@@ -3,7 +3,7 @@
 # is named) at the same time, at most $JOBS (3) at once, each for at most
 # $LIMIT (90) seconds, and prints what failed: the failed tests, then the end of the output ($LINES_SHOWN, 60).
 # Exit 1 if any did, also when no test ran in a package that was named; when all are run, that one only says "none".
-# The whole output of each package's last run stays in target/logs/<command>-<package>.log.
+# The whole output of each package's last run stays in target/logs/<command>-<package>.log, with "-" for each "/" in its name.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 cmd=$1; shift
@@ -20,21 +20,21 @@ folder() { local f; f=$(grep -slxF "  name: \"$1\"," packages/*/package.velt app
 says() { cd "$(folder "$1" || echo /nowhere)" && "$root/scripts/limit.pl" "${LIMIT:-90}" velt "$cmd"; }
 # One package: "ok", "FAIL", or "none" where no test ran, which `velt test` doesn't mind.
 one() {
-  local p=$1 s=$SECONDS word=FAIL
-  if (says "$p") > "$out/$p" 2>&1 && told "$out/$p"; then
+  local p=$1 f=${1//\//-} s=$SECONDS word=FAIL
+  if (says "$p") > "$out/$f" 2>&1 && told "$out/$f"; then
     word=ok
-    if [ "$cmd" = test ] && ! grep -q "test result" "$out/$p"; then
+    if [ "$cmd" = test ] && ! grep -q "test result" "$out/$f"; then
       word=none
       if [ "$named" != 0 ]; then
         word=FAIL
-        echo "FAILED no test ran: \`velt test\` finds no file *.test.velt in it" >> "$out/$p"
-        [ "$p" != tune ] || echo "Its tests: scripts/tune.sh test" >> "$out/$p"
+        echo "FAILED no test ran: \`velt test\` finds no file *.test.velt in it" >> "$out/$f"
+        [ "$p" != tune ] || echo "Its tests: scripts/tune.sh test" >> "$out/$f"
       fi
     fi
   fi
   [ $word != FAIL ] || touch "$out/failed"
   echo "$(printf '%-4s' $word) $cmd $p $((SECONDS-s))s"
-  cp "$out/$p" "$logs/$cmd-$p.log"
+  cp "$out/$f" "$logs/$cmd-$f.log"
 }
 logs=target/logs; mkdir -p "$logs"
 root=$PWD; export root out cmd logs named; export -f told folder says one
@@ -46,7 +46,7 @@ for p in "${names[@]}"; do case $p in velvet/native|velvet/kit|velvet/heapcount)
 printf '%s\n' "${jobs[@]}" | xargs -P "${JOBS:-3}" -n 1 bash -c \
   'for p in ${1//,/ }; do one "$p"; done' _ \
   || touch "$out/failed"
-for p in "${names[@]}"; do [ -e "$out/$p" ] || { echo "FAIL $cmd $p: it never ran"; touch "$out/failed"; }; done
+for p in "${names[@]}"; do [ -e "$out/${p//\//-}" ] || { echo "FAIL $cmd $p: it never ran"; touch "$out/failed"; }; done
 echo "whole logs: $logs/$cmd-<package>.log"
 if [ -e "$out/failed" ]; then
   for f in "$out"/*; do grep -qE 'error|FAIL|panic|limit:' "$f" 2>/dev/null && { echo "== ${f##*/}"; awk '/^FAILED/ { on = 1 } /^(ok|running|skipped|did nothing|test result)/ { on = 0 } on' "$f" | cut -c1-300 | head -60; tail -n "${LINES_SHOWN:-60}" "$f"; }; done
