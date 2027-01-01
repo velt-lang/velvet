@@ -4,7 +4,8 @@ With the framework toolchain selected, use `bash scripts/outside-test.sh --packa
 Give it a new folder as a last argument to keep the registry, projects and logs.
 The ordinary checkout trial runs separately. This trial needs the tools for native
 publishing on the current host, a graphics device for the off-screen picture and
-Perl with JSON::PP. It starts no registry server.
+Perl with JSON::PP. It starts no registry server, and has a home of
+the compiler of its own in its folder: nothing it installs lies in the user's cache afterwards, which it checks.
 
 The script publishes copies of the Velvet dependencies to a fresh directory
 registry, using the workspace version, leaving out development dependencies
@@ -13,7 +14,9 @@ the caption, root label and three icon packages by version alone. The shared
 `icons` package has no target. Only `icons/native` needs the window's libraries.
 No path into the checkout is available to the app.
 
-* Check the page entry as TSX. This step does not run a browser.
+* Check the page entry, then run it in a browser without a window (`page.mjs`): its script is made of the app's files and the
+  packages as installed, the caption, the kite and the page's own label are read from it, and a press makes a second kite larger.
+  `$BROWSER` names the browser where it isn't found by itself.
 * Check the server's HTML and the window's pixels. Both marks use the same
   five by five drawing. SVG and a general path reader belong to later steps.
 * Check each file in `app/wrong` separately. Its one `// refused:` line is
