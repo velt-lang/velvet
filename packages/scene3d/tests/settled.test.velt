@@ -1,7 +1,7 @@
 // The first picture needs no new shader. A change after settling gets a whole new round.
 import { describe, expect, it } from "velt/test";
 import { loseGpuForTest, pipelinesWaitedFor, reopenGpu } from "velvet/gpu";
-import { Camera, Sky, World } from "../src/lib";
+import { Camera, Geometry, Material, Object3D, rgb, Sky, vec3, World } from "../src/lib";
 import { Canvas } from "./canvas";
 
 const canvas = (): Canvas => new Canvas(32, 32, 1, { overTime: true });
@@ -36,6 +36,36 @@ function change(exposure: bool): void {
   expect(fresh.every((n, i) => n === pixels[i])).toBe(true);
 }
 
+/** Quiet thin edges at the left. Only the small box on the right will move. */
+function edges(world: World): Object3D {
+  const material = new Material({ color: rgb(0xffffff), unlit: true });
+  const geometry = Geometry.box(0.048, 3.0, 0.02);
+  for (let i = 0; i < 16; i++) {
+    world.add({ geometry, material, position: vec3(-2.2 + i * 0.13, 0.0, -5.0) });
+  }
+  return world.add({ geometry: Geometry.box(0.4), material, position: vec3(3.0, 0.0, -10.0) });
+}
+
+/** Mean change out of 255, on the left half alone. */
+function left(a: u8[], b: u8[]): f64 {
+  let total = 0.0;
+  for (let i: i64 = 0; i < 96 * 96; i++) {
+    if (i % 96 < 48) {
+      total += Math.abs((a[i * 4] as f64) - (b[i * 4] as f64));
+    }
+  }
+  return total / (48.0 * 96.0);
+}
+
+function settled(c: Canvas, world: World, camera: Camera): u8[] {
+  for (let i = 0; i < 8; i++) {
+    c.draw(world, camera);
+  }
+  const pixels = c.picture(world, camera).pixels;
+  expect(c.renderer.settles).toBe(false);
+  return pixels;
+}
+
 describe("smoothing a still picture", () => {
   it("prepares the mix before the first picture", async () => {
     loseGpuForTest();
@@ -49,4 +79,46 @@ describe("smoothing a still picture", () => {
 
   it("starts again when only exposure changes", () => change(true));
   it("starts again when only the sky changes", () => change(false));
+
+  it("keeps the edges elsewhere when one box moves after a rest", () => {
+    const [world, camera] = [new World(), new Camera()];
+    const box = edges(world);
+    const make = (): Canvas => new Canvas(96, 96, 1, { overTime: true });
+    const seen = make();
+    const before = settled(seen, world, camera);
+    world.setPosition(box, vec3(3.2, 0.0, -10.0));
+    const first = seen.picture(world, camera).pixels;
+    expect(seen.renderer.settles).toBe(true);
+    for (let i = 0; i < 3; i++) {
+      world.setPosition(box, vec3(3.4 + i * 0.2, 0.0, -10.0));
+      seen.draw(world, camera);
+    }
+    const last = settled(seen, world, camera);
+    const fresh = settled(make(), world, camera);
+    const jump = left(before, first);
+    const off = left(last, fresh);
+    console.log(`quiet edges: first ${jump.toFixed(3)}, at rest ${off.toFixed(3)}`);
+    // A restart throws away the thin edges for one picture (over 20 levels here).
+    expect(jump < 4.0 && off < 4.0).toBe(true);
+  });
+
+  it("keeps accumulating while exposure glides over a second", () => {
+    const [world, camera] = [new World(), new Camera()];
+    edges(world);
+    const make = (): Canvas => new Canvas(96, 96, 1, { overTime: true });
+    const seen = make();
+    settled(seen, world, camera);
+    for (let i = 1; i <= 60; i++) {
+      camera.exposure = 1.0 - i / 120.0;
+      seen.draw(world, camera);
+      expect(seen.renderer.settles).toBe(true);
+    }
+    const last = seen.target.read();
+    const fresh = settled(make(), world, camera);
+    const off = left(last, fresh);
+    const one = left(make().picture(world, camera).pixels, fresh);
+    console.log(`end of glide: ${off.toFixed(3)}, one picture ${one.toFixed(3)}`);
+    expect(off < one * 0.5).toBe(true);
+    settled(seen, world, camera);
+  });
 });
