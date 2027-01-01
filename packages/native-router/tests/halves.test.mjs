@@ -78,6 +78,8 @@ test("a step that is heard in time is told with the places written by then, and 
   assert.equal(program.way_address(), "");
   assert.equal(program.way_at(), 0);
   program.way_put("#/b", true);
+  // (At once, and not only when the page has said where it is.)
+  assert.equal(program.way_at(), 0);
   pageHears();
   programHears();
   assert.equal(history.state.velvet, 0);
