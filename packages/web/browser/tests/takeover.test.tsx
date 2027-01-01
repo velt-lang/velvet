@@ -149,6 +149,44 @@ test("a parent that renders for another reason makes no component render that re
   same([state.name, state.other], ["c", "typed"]);
 });
 
+test("takeover: what is typed stays when an element in front of its field is missing", async (root) => {
+  let text!: Signal<string>;
+  const Box = component(({ signal }) => {
+    text = signal("");
+    return () => <form><b>new</b><i>i</i><label>name <input model={text} /></label><b>mid</b><u>u</u><input title="other" /><u>end</u></form>;
+  });
+  root.innerHTML = '<form><i>i</i><label>name <input value=""></label><b>mid</b><input title="other"><u>end</u></form>';
+  const input = root.querySelector("input")!, other = root.querySelector<HTMLInputElement>("[title]")!, { warn } = console;
+  input.value = "typed";
+  other.value = "too";
+  input.focus();
+  console.warn = () => {};
+  hydrate(Box, root);
+  console.warn = warn;
+  await settled();
+  same([text.peek(), root.querySelector("input") === input, document.activeElement === input, root.textContent], ["typed", true, true, "newiname miduend"]);
+  same([root.querySelector("[title]") === other, other.value], [true, "too"]);
+});
+
+test("takeover: a long list whose rows have all lost their first element is mended in one go", async (root) => {
+  // (Counted, not timed: how often a node is asked for the next one.)
+  const n = 2000, all = Array.from({ length: n }, (_, i) => i);
+  const List = component(() => () => <p>{all.map((x) => [<b>{x}</b>, <i>{x}</i>])}</p>);
+  root.innerHTML = `<p>${all.map((x) => `<i>${x}</i>`).join("")}</p>`;
+  const next = Object.getOwnPropertyDescriptor(Node.prototype, "nextSibling")!, { warn } = console;
+  let asked = 0;
+  console.warn = () => {};
+  Object.defineProperty(Node.prototype, "nextSibling", { ...next, get(this: Node) { asked++; return next.get!.call(this); } });
+  try {
+    hydrate(List, root);
+  } finally {
+    Object.defineProperty(Node.prototype, "nextSibling", next);
+    console.warn = warn;
+  }
+  await settled();
+  same([root.firstElementChild!.childElementCount, asked < 50 * n], [2 * n, true]);
+});
+
 test("takeover: an address that runs goes, however it is written, also when the app gives the same", async (root) => {
   const all = ["javascript:window.bad=1", " JavaScript:window.bad=1", "\u0001javascript:window.bad=1", "java\nscr\tipt\r:window.bad=1", "VBSCRIPT:x", "data:text/html,x"];
   const List = component(() => () => <p>{all.map((x) => <a key={x} href={x}>x</a>)}</p>);

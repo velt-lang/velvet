@@ -10,6 +10,10 @@ export function differs(found: N, wanted: string): void {
   said.once = true;
 }
 
+const FIELD = "input,select,textarea";
+/** What isn't passed over in looking for an element: a comment, which may be a mark of the server's, and a field, in which somebody may have typed. */
+const stays = (n: N): unknown => n instanceof Comment || n.matches?.(FIELD) || n.querySelector?.(FIELD);
+
 /** A place: before `next` in `parent`. While a page is taken over (`hydrate`), `next` is the node to take. */
 export class Cursor {
   constructor(readonly parent: N, public next: N, public hydrate: boolean) {}
@@ -46,9 +50,10 @@ export class Cursor {
 
   element(tag: string): { el: N; found: boolean } {
     if (this.hydrate) {
-      // What somebody put in front goes, if the element follows; else it is for the next one to look at. (A comment may be a mark of the server's.)
+      // What somebody put in front goes, if the element follows; else it is for the next one to look at. Not for ever: this
+      // is asked anew for each element that is missing.
       let n = this.next;
-      while (n !== null && n.localName !== tag && !(n instanceof Comment)) n = n.nextSibling;
+      for (let i = 0; n !== null && n.localName !== tag && i < 32 && !stays(n); i++) n = n.nextSibling;
       if (n !== this.next || n === null) differs(this.next, `<${tag}>`);
       if (n !== null && n.localName === tag) {
         this.rest(n);
