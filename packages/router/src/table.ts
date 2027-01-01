@@ -117,7 +117,7 @@ function take(
           throw new Error(
             DEV
               ? `pages: "${was.route.path}" and "${path}" have the same addresses`
-              : `pages: "${was.route.path}" and "${path}" 9`,
+              : `pages: "${path}" 9`,
           );
         }
         rows.push({ entry, route, layouts });
