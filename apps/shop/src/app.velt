@@ -1,12 +1,12 @@
 // shop: the app, and a server's answer to a request. Whoever listens gives `answer` the requests; the tests call it themselves.
 
-import { getCookies } from "velt/net/http";
+import { getCookies, setCookie } from "velt/net/http";
 import { layout, page, pages } from "velvet/router";
 import { component, Html } from "velvet/web";
 import { RouterProvider } from "velvet/web/router";
 import { pageResponse, ServerOut } from "velvet/web/ssr";
 import type { Shell } from "velvet/web/ssr";
-import { basket, wanted } from "./basket";
+import { Basket, basket, kept, wanted } from "./basket";
 import { catalogue, Shelf } from "./books";
 import type { Catalogue } from "./books";
 import { BasketPage, BookPage, Failed, Frame, List, Nowhere } from "./pages";
@@ -33,9 +33,67 @@ const SHELL: Shell = {
     "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title></title><link rel=\"stylesheet\" href=\"/shop.css\"></head><body><!--app--></body></html>",
 };
 
+/** The most that the basket's form may be, in bytes: a browser's own is some twenty. */
+const FORM = 256;
+
 /**
- * The page for a request. `gone`: ends when whoever asked has gone. The basket is what the reader's browser kept of it, ids and counts; what each
- * book is called and costs is asked of the shop here, so that nobody buys at a price of their own.
+ * A request's basket, as the reader's browser kept it: ids and counts. What each book is called and costs is asked of the shop here, with one
+ * question for all of them, so that nobody buys at a price of their own.
+ */
+async function basketOf(request: Request, out: ServerOut): Promise<Basket> {
+  const mine = out.inject(basket);
+  const lines = wanted(getCookies(request.headers)["basket"] ?? "");
+  const found = lines.length === 0 ? [] : await out.inject(catalogue).some(lines.map((l) => l.id));
+  for (const line of lines) {
+    const it = found.find((b) => b.id === line.id);
+    if (it !== undefined) {
+      mine.put(it.id, it.title, it.price, line.count);
+    }
+  }
+  return mine;
+}
+
+/**
+ * The basket's form was sent: one more of a book, or one fewer. The answer is where to go next, and what the browser is to keep from now on. Only
+ * what the form's own two buttons say changes anything: a form that says something else, or nothing, leaves the basket as it was.
+ */
+async function put(request: Request, out: ServerOut): Promise<Response> {
+  // Only the shop's own pages may send it: another site's form would come with the reader's basket.
+  if ((request.headers.get("origin") ?? "") !== new URL(request.url).origin) {
+    return new Response("Not from here.", { status: 403 });
+  }
+  // Asked before a byte of it is read: whoever says more, or doesn't say how much, is told so. This bounds what the request SAYS of its length. That
+  // no more bytes are read than it says, and never more than the listener's own limit, is the listener's part (`maxBodySize` in main.velt).
+  if (!(Number(request.headers.get("content-length") ?? "NaN") <= FORM)) {
+    return new Response("Too much for this form.", { status: 413 });
+  }
+  const mine = await basketOf(request, out);
+  const said = new URLSearchParams(await request.text());
+  const how = said.get("more");
+  const more = how === "1" ? 1 : how === "-1" ? -1 : 0;
+  const it = more === 0 ? null : await out.inject(catalogue).one(said.get("id") ?? "");
+  if (it !== null) {
+    const then = (mine.lines.find((l) => l.id === it.id)?.count ?? 0) + more;
+    // No line has more than 99. (Fewer of a line that has gone meanwhile, from a page that stayed open, is nothing to the basket itself.)
+    if (then < 100) {
+      mine.put(it.id, it.title, it.price, more);
+    }
+  }
+  // (`.href` of a place is its address while the shop lies at the root, with no base: a handler has no router to ask.)
+  const headers = new Headers({ location: inBasket.to().href });
+  setCookie(headers, {
+    name: "basket",
+    value: kept(mine.lines),
+    path: "/",
+    httpOnly: true,
+    sameSite: "Lax",
+  });
+  return new Response(null, { status: 303, headers });
+}
+
+/**
+ * The answer to a request: a page, or what comes of the basket's form. `gone`: ends when whoever asked has gone. `from`: who has the books; a test
+ * gives one that fails, or that waits until it is told.
  */
 export async function answer(
   request: Request,
@@ -43,18 +101,19 @@ export async function answer(
   from: Catalogue = new Shelf(2),
 ): Promise<Response> {
   const out = new ServerOut(request, gone);
-  // (`from`: who has the books. A test gives one that fails, or that waits until it is told.)
   out.provide(catalogue, from);
-  const mine = out.inject(basket);
-  const lines = wanted(getCookies(request.headers)["basket"] ?? "");
-  // One question for all of them, not one for each line.
-  const found = lines.length === 0 ? [] : await from.some(lines.map((l) => l.id));
-  for (const line of lines) {
-    const it = found.find((b) => b.id === line.id);
-    if (it !== undefined) {
-      mine.put(it.id, it.title, it.price, line.count);
+  if (request.method === "POST") {
+    try {
+      // (Compared as a text: right at the root, and for this one address.)
+      return new URL(request.url).pathname === inBasket.to().href
+        ? await put(request, out)
+        : new Response("No such form.", { status: 404 });
+    } finally {
+      // (A page's answer ends its request itself; here nobody else does.)
+      out.end();
     }
   }
+  const _ = await basketOf(request, out);
   return await pageResponse(
     (out) => App({}, out),
     out,
