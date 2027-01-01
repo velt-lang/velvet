@@ -6,7 +6,7 @@ The C compiles for Android as it is, and `gpu/vulkan.c` fills in `os.h`. To do, 
 
 | What | Why | Proposal |
 |---|---|---|
-| **The frame's format is always BGRA8** (`src/surface.velt`, `configure` and `acquire`) | Android's screens offer RGBA8; BGRA8 only on some | the surface says which one it has (`vgpu_surface_format`), asked once of wgpu; pipelines that draw to a window take it. On today's systems it says BGRA8, and nothing changes |
+| **The frame's format is always BGRA8** (`src/surface.velt`, `configure` and `acquire`) | Android's windows offer RGBA8; its own Vulkan loader (`swapchain.cpp`) names that one on Android 10 already, and BGRA8 not at all | a fact of the system, known before there is a window: `vgpu_os_window_format`, here in `gpu/vulkan.c`. `windowFormat()` is then the default of pipelines and renderers. On the desktops it stays BGRA8 |
 | A surface goes and comes back as another | done: `vgpu_phone` in `os.h`, `native/phone/handle.c` | the picture here stands on it |
 | Turning | the driver may want the picture turned already (`preTransform`), and says "suboptimal" when it isn't: the system then turns it, which costs it a pass | see what wgpu asks for, and measure on a real phone; not now |
 | `clear`, a window that shows what is behind it | Android's Vulkan offers "inherit" only | refused in words, as today on other systems |
