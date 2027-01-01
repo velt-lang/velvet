@@ -1,0 +1,220 @@
+// app: reads `app.config.velt` or a library's `needs.velt` as DATA. Nothing of the file is run, and no compiler is asked: the text is
+// `import type` lines and `export const <name> = <one literal>`. A call, a name, a spread, a computed key, a value import and a key
+// written twice are refused with the place. The file is a stranger's: it has a largest size and depth, and is read to its end once.
+
+import { Data, Fault, FLAG, LIST, NUMBER, RECORD, TEXT } from "./data";
+import { Text } from "./text";
+
+/** A file larger than this is refused unread. */
+export const LARGEST: i64 = 262144;
+/** Records and lists inside each other. */
+export const DEEPEST: i64 = 12;
+
+/** What `read` gives: the literal, or what is wrong. */
+export class Read {
+  readonly data: Data | null;
+  readonly faults: Fault[];
+
+  constructor(data: Data | null, faults: Fault[]) {
+    this.data = data;
+    this.faults = faults;
+  }
+}
+
+/** Thrown inside, caught by `read`: the first thing that is wrong ends the reading. */
+class Wrong extends Error {
+  readonly fault: Fault;
+
+  constructor(fault: Fault) {
+    super(fault.says);
+    this.fault = fault;
+  }
+}
+
+const ONLY = "The file is read as data and never run: write the value itself";
+
+class Reader {
+  readonly #t: Text;
+  readonly #file: string;
+
+  constructor(text: string, file: string) {
+    this.#t = new Text(text);
+    this.#file = file;
+  }
+
+  #wrong(field: string, says: string): Wrong {
+    return new Wrong(new Fault(this.#file, this.#t.line, field, says));
+  }
+
+  /** The whole file, whose one exported constant is called `name`. */
+  file(name: string): Data {
+    const t = this.#t;
+    t.skip();
+    while (t.word("import")) {
+      t.skip();
+      if (!t.word("type")) {
+        throw this.#wrong("", `an import of a value. ${ONLY}; only \`import type\` may stand here`);
+      }
+      if (!t.upTo(";")) {
+        throw this.#wrong("", "an import without its `;`");
+      }
+      t.skip();
+    }
+    if (!t.word("export") || !t.skipped() || !t.word("const") || !t.skipped() || !t.word(name)) {
+      throw this.#wrong(
+        "",
+        `expected \`export const ${name}\` here: nothing else may stand in the file`,
+      );
+    }
+    t.skip();
+    if (t.take(":")) {
+      // (The type's name: the compiler checks the file against it, this reader against its own list of fields.)
+      t.skip();
+      if (t.name() === "") {
+        throw this.#wrong("", "expected the name of a type after `:`");
+      }
+      t.skip();
+    }
+    if (!t.take("=")) {
+      throw this.#wrong("", `expected \`=\` after \`export const ${name}\``);
+    }
+    const data = this.#value("", 0);
+    t.skip();
+    const _ = t.take(";");
+    t.skip();
+    if (!t.ended) {
+      throw this.#wrong("", "something after the value: one constant is the whole file");
+    }
+    return data;
+  }
+
+  #value(field: string, depth: i64): Data {
+    const t = this.#t;
+    t.skip();
+    const line = t.line;
+    if (t.take("{")) {
+      return this.#record(field, depth, line);
+    }
+    if (t.take("[")) {
+      return this.#list(field, depth, line);
+    }
+    if (t.quote) {
+      const text = t.quoted();
+      if (text === null) {
+        throw this.#wrong(
+          field,
+          "a text that doesn't end on its line, or has a `\\` this reader doesn't know",
+        );
+      }
+      return new Data(TEXT, line, text);
+    }
+    if (t.take("`")) {
+      throw this.#wrong(field, "a text in backticks: write it in double quotes");
+    }
+    if (t.take("...")) {
+      throw this.#wrong(field, `a spread. ${ONLY}`);
+    }
+    const number = t.number();
+    if (number !== null) {
+      return new Data(NUMBER, line, "", number);
+    }
+    const name = t.name();
+    if (name === "true" || name === "false") {
+      return new Data(FLAG, line, "", 0.0, name === "true");
+    }
+    if (name === "") {
+      throw this.#wrong(field, "expected a text, a number, true, false, a list or a record");
+    }
+    t.skip();
+    throw this.#wrong(field, `${t.take("(") ? "a call" : "a name"}, \`${name}\`. ${ONLY}`);
+  }
+
+  #deeper(field: string, depth: i64): i64 {
+    if (depth >= DEEPEST) {
+      throw this.#wrong(field, `more than ${DEEPEST} records and lists inside each other`);
+    }
+    return depth + 1;
+  }
+
+  #record(field: string, depth: i64, line: i64): Data {
+    const t = this.#t;
+    const inner = this.#deeper(field, depth);
+    const record = new Data(RECORD, line);
+    t.skip();
+    while (!t.take("}")) {
+      if (t.take("[")) {
+        throw this.#wrong(field, `a key that is worked out. ${ONLY}`);
+      }
+      if (t.take("...")) {
+        throw this.#wrong(field, `a spread. ${ONLY}`);
+      }
+      const quoted = t.quote ? t.quoted() : null;
+      const key = quoted ?? t.name();
+      if (key === "") {
+        throw this.#wrong(field, "expected a field's name");
+      }
+      const at = field === "" ? key : `${field}.${key}`;
+      if (record.names.includes(key)) {
+        throw this.#wrong(at, "stands twice in its record");
+      }
+      t.skip();
+      if (!t.take(":")) {
+        throw this.#wrong(at, `expected \`:\` and the value. ${ONLY}`);
+      }
+      const value = this.#value(at, inner);
+      record.names.push(key);
+      record.values.push(value);
+      t.skip();
+      if (!t.take(",")) {
+        t.skip();
+        if (!t.take("}")) {
+          throw this.#wrong(at, "expected `,` or `}` after the value");
+        }
+        break;
+      }
+      t.skip();
+    }
+    return record;
+  }
+
+  #list(field: string, depth: i64, line: i64): Data {
+    const t = this.#t;
+    const inner = this.#deeper(field, depth);
+    const list = new Data(LIST, line);
+    t.skip();
+    while (!t.take("]")) {
+      const at = `${field}[${list.items.length}]`;
+      list.items.push(this.#value(at, inner));
+      t.skip();
+      if (!t.take(",")) {
+        t.skip();
+        if (!t.take("]")) {
+          throw this.#wrong(at, "expected `,` or `]` after the value");
+        }
+        break;
+      }
+      t.skip();
+    }
+    return list;
+  }
+}
+
+/**
+ * The literal that `text`, the content of `file`, exports as `name` (`app`, or `needs`), or the first thing that is wrong with it.
+ * `file` is only said in what is wrong: nothing is opened here.
+ */
+export function read(text: string, file: string, name: string): Read {
+  if (text.length > LARGEST) {
+    return new Read(null, [
+      new Fault(file, 1, "", `larger than ${LARGEST} letters: a file of settings is small`),
+    ]);
+  }
+  try {
+    return new Read(new Reader(text, file).file(name), []);
+  } catch (e) {
+    if (e instanceof Wrong) {
+      return new Read(null, [e.fault]);
+    }
+    throw e;
+  }
+}
