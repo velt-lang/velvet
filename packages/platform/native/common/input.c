@@ -107,8 +107,8 @@ void vui_told_text(vui_window *w, const char *text) {
   }
   vui_wake(NULL);
 }
-void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text) {
-  if (code < 0 || code >= VUI_KEYS || (!action && !w->keys[code])) return; // told up already
+int32_t vui_told_key_only(vui_window *w, int32_t code, int32_t action, int32_t mods) {
+  if (code < 0 || code >= VUI_KEYS || (!action && !w->keys[code])) return -1;
   w->keys[code] = action != 0;
   // A modifier's own event has it as it is after it; the systems tell that a little later.
   int32_t key = vui_key_of(code);
@@ -117,7 +117,13 @@ void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, con
     mods = action || (other >= 0 && w->keys[other]) ? mods | 1 << kind : mods & ~(1 << kind);
   }
   push_key(w, code, action, mods);
-  int32_t means = action && vui_ime_on(w) ? vui_edit_of(key, mods, text) : 0;
+  vui_wake(NULL);
+  return mods;
+}
+void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text) {
+  mods = vui_told_key_only(w, code, action, mods);
+  if (mods < 0) return;
+  int32_t means = action && vui_ime_on(w) ? vui_edit_of(vui_key_of(code), mods, text) : 0;
   if (means) {
     vui_event e = vui_event_of(w, VUI_EDIT);
     e.a = means;
