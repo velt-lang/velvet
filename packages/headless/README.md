@@ -303,3 +303,94 @@ A button that shows and hides what belongs to it.
   **Taken:** the two slots and their value.
 - [Radix's Collapsible](https://www.radix-ui.com/primitives/docs/components/collapsible) has Root, Trigger and Content, with `disabled`.
   **Taken:** `off`.
+
+## Menu
+
+A button that opens a list of things to do. It has whether it is open, the item the keys are on, and what was typed to find one. Showing the
+list beside its button, closing it at a press elsewhere and putting the focus where the part says it belongs are the target's own.
+
+```tsx
+// In a page and in a server's HTML (velvet/web). The list and its items are there only while it is open.
+<Menu ids={["rename", "copy", "delete"]} model={open} label={(id) => NAMES[id]}
+  onChoose={(id) => act(id)} onClose={(why) => { if (why !== "tab") button.focus(); }} slots={{
+  button: (m) => (
+    <button id="more" aria-haspopup="menu" aria-expanded={m.open} aria-controls="more-menu"
+      onClick={() => m.toggle()} onKeyDown={(e) => m.pressButton(e.key) && e.preventDefault()}>More</button>
+  ),
+  list: (f) => (
+    <ul id="more-menu" role="menu" aria-labelledby="more" tabIndex={-1}
+      onKeyDown={(e) => f.menu.press(e.key, e.timeStamp / 1000) && e.preventDefault()}>{f.items}</ul>
+  ),
+  item: (i) => (
+    <li role="menuitem" tabIndex={i.active ? 0 : -1} aria-disabled={i.off}
+      onClick={() => i.choose()} onPointerEnter={() => i.point()}>{NAMES[i.id]}</li>
+  ),
+}} />
+```
+
+```tsx
+// In a window (velvet/native), whose keys have other names: it hands them to the moves themselves.
+<Menu ids={ids} model={open} label={(id) => NAMES[id]} onChoose={(id) => act(id)} slots={{
+  button: (m) => (
+    <view role="button" label="More" expanded={m.open} focusable onPress={() => m.toggle()}>
+      <text>More</text>
+    </view>
+  ),
+  list: (f) => <view role="menu" label="More">{f.items}</view>,
+  item: (i) => (
+    <view role="menuitem" label={NAMES[i.id]} disabled={i.off} onPress={() => i.choose()}
+      onHover={(e) => e.inside && i.point()}>
+      <text>{NAMES[i.id]}</text>
+    </view>
+  ),
+}} />
+```
+
+(The window's code above is untried until it is used in an app; `velvet/native` has a Menu of its own, with menus in it, which the kit
+shows. The two do the same at every key: the menu's rows of `tests/keys-table.velt`.)
+
+| | |
+|---|---|
+| `ids` | the items, in the order they are shown in |
+| `model` | whether it is open: a signal, or a function that reads one field |
+| `off` | `(id) => boolean`: an item that can't be used now. The keys pass it by, a press on it does nothing |
+| `label` | `(id) => string`: what an item says, for whoever types to find it; its id when not given |
+| `wrap` | the arrows go round at the ends; true when not said |
+| `onChoose` | `(id) => void`: an item was chosen. The menu has closed already |
+| `onClose` | `(why) => void`: it closed by one of its own ways: `"chosen"`, `"escape"`, `"tab"`, `"outside"` |
+| slot `button` | is given the menu: `open`, `active`, `toggle()`, `show()`, `showFirst()`, `showLast()`, `close(why)`, `pressButton(name)` |
+| slot `list` | `items`, to put into the element that is the menu, and `menu`, to hand its keys to: `press(name, seconds)` or the moves `next()`, `previous()`, `first()`, `last()`, `choose()`, `type(text, seconds)` |
+| slot `item` | `id`, `index`, `active`, `off`, `choose()`, `point()` |
+
+- **On the button:** Enter, a space and the arrow down open it with the keys on its first item that can be used, the arrow up on its last; a
+  press opens it with the keys on none, and closes it when it is open.
+- **In the menu:** the arrows up and down move, past what is off, and go round; from no item down comes to the first and up to the last. Home
+  and End. Enter or a space choose: it closes, then `onChoose` is told. Escape closes it. Tab closes it and `press` is false for it, so the
+  target goes on to what comes next.
+- **Letters** find the next item whose label begins with them. With `seconds` (any clock of the target's), letters within a second are one
+  word, a space is one of them, and the item the keys are on stays while the word still fits it; the same letter again and again goes from
+  one item that begins with it to the next. Without `seconds` every letter begins anew.
+- **Where the focus belongs:** on the item that is `active`; on the list while it is open and none is; on the button again after it closed
+  as `"chosen"` or `"escape"`; on the list too when the item the keys were on has gone. The part moves no focus.
+- `close("outside")` is for the target to call at a press beside the menu. The button counts as inside: where the target closes on the
+  press going down and the button toggles on its release, a press on the button that is not left out closes the menu and opens it again.
+- After `"outside"` and `"tab"` the focus stays where that press or Tab put it; it does not go back to the button.
+- **A target whose menu is written in parts** (a root, a button and items as children, with lines and names between them) makes a
+  `MenuState` itself, from a `MenuGiven`, and leaves the component: its items name themselves to `ids` as they are made, and what stands
+  between two items never comes into `ids`.
+- **Not there yet:** menus in menus, and items that stay when they are chosen (a tick, one of several).
+
+### How others do it
+
+- The [menu button pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/menu-button/) and its
+  [menu pattern](https://www.w3.org/WAI/ARIA/apg/patterns/menubar/): the button has `aria-haspopup` and `aria-expanded`; Enter, a space and
+  the arrow down open it on the first item, the arrow up on the last; in it the arrows go round, Home and End, a letter finds an item, Enter
+  does what the item is for and closes, Escape closes and the focus is on the button again. **Taken:** all of it as the rule for the keys.
+- [Radix's Dropdown Menu](https://www.radix-ui.com/primitives/docs/components/dropdown-menu) has Root, Trigger, Content and Item, with `loop`,
+  `disabled` items, `onSelect`, and typing to find an item by its `textValue`. **Taken:** `wrap`, `off`, `onChoose`, `label`; the parts as
+  slots.
+- [Headless UI's Menu](https://headlessui.com/react/menu) gives its items `focus` and `disabled` to draw by, and the button `open`.
+  **Taken:** that is what the slots are given.
+- [React Aria's `useMenu`](https://react-spectrum.adobe.com/react-aria/useMenu.html) keeps the state of what is open apart from the state
+  of the items, and hands props to spread. **Otherwise here:** one state for the button and the list, and nothing to spread: the app
+  writes its target's own attributes.

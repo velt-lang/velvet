@@ -7,11 +7,11 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 source scripts/env.sh
-target() { local v=${1^^}; [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
+target() { local v; v=$(printf %s "$1" | tr a-z A-Z); [ -n "${!v:-}" ] && echo "${!v}" || sed -n "s/^$1 //p" common/targets.txt; }
 read -r package server <<< "$(target server)"
 root=$PWD
 work=$PWD/target/common/one; mkdir -p "$work"
-if [ $# -gt 0 ]; then names=("$@"); else mapfile -t names < <(grep -l 'from "./lines"' common/apps/*.tsx | sed 's|.*/||; s|\.tsx$||'); fi
+if [ $# -gt 0 ]; then names=("$@"); else names=(); while read -r name; do names+=("$name"); done < <(grep -l 'from "./lines"' common/apps/*.tsx | sed 's|.*/||; s|\.tsx$||'); fi
 # <folder's name> [the only apps it has] [the apps it hasn't]
 program() {
   ONLY=${2:-} LEFT_OUT=${3:-} node common/run/gather.mjs "$package" "$server" "$work/$1" server/main.velt || return 1

@@ -6,8 +6,9 @@
 import { execFile } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const common = new URL("./", import.meta.url).pathname, root = new URL("../", import.meta.url).pathname, work = `${resolve(process.argv[2])}/breaks`;
+const common = fileURLToPath(new URL("./", import.meta.url)), root = fileURLToPath(new URL("../", import.meta.url)), work = `${resolve(process.argv[2])}/breaks`;
 const lines = readFileSync(`${common}breaks.txt`, "utf8").split("\n").filter((l) => l !== "" && !l.startsWith("#") && l.includes(process.argv[3] ?? "")).map((l) => l.split(" | "));
 const run = (args, env = {}) => new Promise((done) => {
   execFile(process.execPath, args, { env: { ...process.env, ...env }, timeout: 60000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out: out + err }));

@@ -22,5 +22,6 @@ export { modalDialog } from "./dialog";
 export { rawHtml } from "./trusted";
 export { child } from "./part";
 export { spread } from "./props";
+export { raw } from "./raw";
 export { setAll as attributes } from "./spread";
 export { setStyle as style } from "./style";

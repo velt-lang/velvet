@@ -17,6 +17,9 @@ int vui_has_input(const vui_window *w) { return w != NULL; }
 static int looks;
 void vui_os_paused(vui_window *w) { (void)w, looks++; }
 
+static char fell[64];
+static void falls(const char *message) { snprintf(fell, sizeof fell, "%s", message); }
+
 static int failed;
 #define IS(what) if (!(what)) failed = printf("FAILED line %d: %s\n", __LINE__, #what)
 
@@ -67,12 +70,35 @@ int main(void) {
   IS(!vui_is_variant_name("xxx.") && !vui_is_variant_name("st\xC3\xB6re"));
   long_one[64] = 0;
   IS(vui_is_variant_name(long_one) && vui_is_variant_name("Dev_1") && vui_is_variant_name("007") && vui_is_variant_name("staging-2"));
+  // By keys, until a phone's host says otherwise.
+  IS(!vui_types_on_screen());
+  vui_told_types_on_screen(1);
+  IS(vui_types_on_screen() == 1);
+  vui_test_types_on_screen(0);
+  IS(!vui_types_on_screen());
   // One that was packed and is no name is not "none": the program hears that it is wrong, and a right one after it comes too late.
   IS(!*vui_app_variant() && !vui_app_variant_wrong());
   vui_told_variant("xxx/store");
   IS(!*vui_app_variant() && vui_app_variant_wrong());
   vui_told_variant("store");
   IS(!*vui_app_variant() && vui_app_variant_wrong());
+
+  // An app's own error: to nobody where nobody asked for it, as on a desktop; else to the one who did, and never a NULL.
+  vui_failed("Error: before anybody");
+  vui_failed("Error: and a second");
+  IS(!*fell);
+  vui_fails_by(falls);
+  IS(!strcmp(fell, "Error: before anybody")); // (the first is the cause)
+  *fell = 0;
+  vui_fails_by(falls); // and it is told once
+  IS(!*fell);
+  vui_failed("Error: it fell");
+  IS(!strcmp(fell, "Error: it fell"));
+  vui_failed(NULL);
+  IS(!*fell);
+  vui_fails_by(NULL);
+  vui_failed("nobody again");
+  IS(!*fell);
 
   rewind(log);
   char line[256];
