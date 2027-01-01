@@ -1,20 +1,9 @@
 // scene3d (internal): `Past`, smoothing over several pictures: each is drawn with one sample a pixel and the camera a part of a pixel aside, and
 // mixed with what the ones before had at the same places of the world.
 
-import {
-  Blend,
-  ComputePass,
-  Format,
-  hasGpu,
-  Pass,
-  Pipeline,
-  PipelineOptions,
-  Sampler,
-  Texture,
-} from "velvet/gpu";
+import { Blend, Format, Pass, Pipeline, PipelineOptions, Sampler, Texture } from "velvet/gpu";
 import { Mat4, Quat, Vec3, Vec4 } from "velvet/math";
 import { Camera } from "./camera";
-import { DIRECT, FRAGMENT, GATHERS, SHARED, TILE } from "./past_tile";
 import { TOLD } from "./shader_moves";
 import { Stage } from "./stage";
 import { Uniforms } from "./uniforms";
@@ -72,8 +61,7 @@ fn share(part: f32, falls: f32, fast: f32) -> f32 {
   return min(part * mix(falls, clamp(falls, 1.0 - room, 1.0 + room), fast), 1.0);
 }`;
 
-function mixing(tile: bool): string {
-  return `
+const MIX = `
 struct How {
   back: mat4x4f,   // from where a place is in this picture to where it was in the last, both without the shift
   drawn: vec2f,    // pixels
@@ -90,7 +78,9 @@ struct How {
 @group(0) @binding(3) var past: texture_2d<f32>;
 @group(0) @binding(4) var smoothly: sampler;
 ${TOLD}
-${tile ? TILE : FRAGMENT}
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
 ${KEEP}
 fn more(c: vec4f) -> vec4f {
   let light = max(c.rgb, vec3f(0.0));
@@ -119,12 +109,8 @@ fn before(uv: vec2f) -> vec4f {
     + textureSampleLevel(past, smoothly, vec2f(b.x, c.y), 0.0) * (w12.x * w3.y);
   return max(sum / (w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y), vec4f(0.0));
 }
-fn colour(drawn: vec4f) -> vec4f {
-  // More than 1 is no alpha but a way: shader_moves.velt.
-  return less(sound(vec4f(drawn.rgb, min(drawn.a, 1.0))));
-}
-fn mixed(pos: vec2f, start: vec2i) -> vec4f {
-  let uv = pos / how.shown;
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let uv = pos.xy / how.shown;
   // Where the pixel's middle is among those that were drawn.
   let s = uv * how.drawn + how.shift;
   let middle = vec2i(floor(s));
@@ -137,11 +123,21 @@ fn mixed(pos: vec2f, start: vec2i) -> vec4f {
   var squares = vec4f(0.0);
   var near = 0.0;
   var way = 1.0;
-${tile ? "" : GATHERS}
+  // A gather gives bottom left, bottom right, top right, top left. Use the
+  // four corners of the middle texel. Keep row order, including tied depths.
+  let corner = vec2f(middle) / how.drawn;
+  let a = textureGather(depth, smoothly, corner);
+  let b = textureGather(depth, smoothly, corner, vec2i(1, 0));
+  let c0 = textureGather(depth, smoothly, corner, vec2i(0, 1));
+  let e = textureGather(depth, smoothly, corner, vec2i(1, 1));
+  let rows = mat3x3f(vec3f(a.wz, b.z), vec3f(a.xy, b.y), vec3f(c0.xy, e.y));
   for (var y = -1; y <= 1; y++) {
     for (var x = -1; x <= 1; x++) {
       let p = middle + vec2i(x, y);
-${tile ? SHARED : DIRECT}
+      let on = clamp(p, vec2i(0), last);
+      let drawn = textureLoad(light, on, 0);
+      // (More than 1 is no alpha but a way: shader_moves.velt.)
+      let c = less(sound(vec4f(drawn.rgb, min(drawn.a, 1.0))));
       let d = vec2f(p) + 0.5 - s;
       // A bell about as wide as a pixel: one of the target's, and one of the picture's.
       let w = exp(-${BELL} * dot(d * ratio, d * ratio));
@@ -152,9 +148,10 @@ ${tile ? SHARED : DIRECT}
       mean += c / 9.0;
       squares += c * c / 9.0;
       // An edge goes with what stands in front.
+      let z = rows[y + 1][x + 1];
       if (z > near) {
         near = z;
-        way = alpha;
+        way = drawn.a;
       }
     }
   }
@@ -184,10 +181,7 @@ ${tile ? SHARED : DIRECT}
   // A pixel that no place fell near to in this picture learns little of it.
   return more(mix(old, now, part));
 }`;
-}
 
-const MIX = mixing(false);
-const TILED = mixing(true);
 const OPTIONS: PipelineOptions = {
   format: Format.Rgba16f,
   blend: Blend.None,
@@ -196,11 +190,7 @@ const OPTIONS: PipelineOptions = {
 
 /** Makes its shader without keeping the thread. */
 export async function preparePast(): Promise<void> {
-  if (hasGpu()) {
-    const _ = await Pipeline.computeAsync(TILED, "main", "scene3d/past");
-  } else {
-    const _ = await Pipeline.renderAsync(MIX, OPTIONS);
-  }
+  const _ = await Pipeline.renderAsync(MIX, OPTIONS);
 }
 
 /** The mean weight of the nearest drawn pixel, for a target that is so many times as wide. */
@@ -326,23 +316,6 @@ export class Past {
     this.#how.send();
     this.#was = toClip;
     [this.#seen, this.#now] = [this.#now, this.#seen];
-    if (hasGpu()) {
-      const pipeline = Pipeline.compute(TILED, "main", "scene3d/past");
-      const out = whole.light;
-      const bound = pipeline.bind(0, [
-        this.#how.buffer,
-        small.light,
-        small.depth,
-        before,
-        smoothly,
-        out,
-      ]);
-      const pass = new ComputePass("scene3d/past");
-      pass.run(pipeline, [bound], (out.width + 7) / 8, (out.height + 7) / 8);
-      pass.end();
-      bound.dispose();
-      return;
-    }
     const pipeline = Pipeline.render(MIX, OPTIONS);
     const bound = pipeline.bind(0, [this.#how.buffer, small.light, small.depth, before, smoothly]);
     const pass = new Pass({ name: "scene3d/past", color: whole.light });
