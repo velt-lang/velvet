@@ -11,7 +11,7 @@ export const REACTIVE = ["signal", "state", "frame", "view", "scopes", "owner", 
 /** `velvet/core`'s: what knows no element. All other files are `velvet/web`'s, or its router's. */
 export const CORE = ["own-path", "props", "stores", "watch", "ref", "dev", "data", "refresh", "sent", "cx", "part", "component", "begins", "scope"];
 /** What only a page has. (A type of a program's own, `Element` of JSX, is none of these.) */
-const DOM = /\b(document|window|HTML[A-Za-z]*Element|addEventListener|removeEventListener|Node|Text|Range)\b/;
+const DOM = /\b(document|Document|window|location|history|HTML[A-Za-z]*Element|addEventListener|removeEventListener|MutationObserver|Node|Text|Comment|Range)\b/;
 const side = (name) => (REACTIVE.includes(name) ? 0 : CORE.includes(name) ? 1 : 2);
 const names = ["velvet/reactive", "velvet/core", "velvet/web"];
 /** Where a file of the lists is: in its package once it has moved, else here. */
