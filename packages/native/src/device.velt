@@ -1,0 +1,206 @@
+// native: `useDevice`, what a component may ask of the phone that its window fills: what covers it, whether it is paused, "back", and links. On a
+// desktop nothing is covered and nothing of the rest comes, so nobody asks where the app runs. An app that doesn't call it has none of this.
+
+import { inject, onCleanup, Signal, signal } from "velvet/reactive";
+import { Event } from "velvet/platform";
+import { NONE } from "velvet/layout";
+import { Clip, Sides } from "velvet/scene";
+import { AppWindow, WINDOW } from "./app-window";
+import { elements } from "./element";
+import { Layers, LAYERS } from "./layers";
+import { onPhone } from "./phone";
+import { Stage } from "./stage";
+import { Style } from "./style";
+import { clientIn } from "./text-client";
+
+export class Device {
+  readonly #window: AppWindow;
+  readonly #layers: Layers;
+  /** What covers the window: top, right, bottom, left, the keyboard; `#moves` tells who reads it. */
+  #covered: readonly f64[];
+  readonly #moves: Signal<i64> = signal<i64>(0);
+  readonly #paused: Signal<bool> = signal(false);
+  /** Who would go back, and who takes links: the last one of each is asked. */
+  #backs: (() => void)[] = [];
+  #follows: ((url: string) => void)[] = [];
+  /** (Core's own.) How many components have it. */
+  users: i64 = 0;
+
+  constructor(window: AppWindow, layers: Layers) {
+    this.#window = window;
+    this.#layers = layers;
+    const told = onPhone.window === window;
+    this.#covered = told ? onPhone.covered.slice() : [0.0, 0.0, 0.0, 0.0, 0.0];
+  }
+
+  #edge(which: i64): f64 {
+    const _ = this.#moves.value;
+    return this.#covered[which];
+  }
+
+  /**
+   * What of the window is covered by a camera, round corners and bars, so many points from each edge. `inside` is made of it, and of
+   * `keyboard`.
+   */
+  get covered(): Sides {
+    return { top: this.#edge(0), right: this.#edge(1), bottom: this.#edge(2), left: this.#edge(3) };
+  }
+
+  /** How high the keyboard on the screen stands from the bottom edge, over what is covered there; 0: there is none. */
+  get keyboard(): f64 {
+    return this.#edge(4);
+  }
+
+  /**
+   * The paddings that keep a page inside of what is covered, and above the keyboard while that is there. An app whose page goes to the
+   * edges spreads them into the style of what has to be seen whole:
+   *
+   * ```tsx
+   * const device = useDevice();
+   * return () => <view style={{ height: "100%", background: theme.surface, ...device.inside }}><Page /></view>;
+   * ```
+   */
+  get inside(): Style {
+    return {
+      paddingTop: this.#edge(0),
+      paddingRight: this.#edge(1),
+      paddingBottom: Math.max(this.#edge(2), this.#edge(4)),
+      paddingLeft: this.#edge(3),
+    };
+  }
+
+  /**
+   * Nothing of the app is seen, as another one is in front of it. No picture is drawn, and what `persist` keeps is written. The system may
+   * end the app without another word: whatever else must not be lost is written by who follows this, at once.
+   */
+  get paused(): bool {
+    return this.#paused.value;
+  }
+
+  /**
+   * `go` is called when the user goes back, by the phone's gesture or its button. Say it while there is somewhere to go, and take it away
+   * with what this gives once there isn't: then "back" leaves the app. Of several, the last one is called. An open dialog or menu comes
+   * first, and needs nothing of this.
+   */
+  onBack(go: () => void): () => void {
+    const one = (): void => go();
+    this.#backs = [...this.#backs, one];
+    return () => {
+      this.#backs = this.#backs.filter((b) => b !== one);
+    };
+  }
+
+  /**
+   * `follow` is called with each address that opens the app or comes while it runs, also with those that came before this. Anybody can
+   * send one: trust nothing in it. What this gives takes `follow` away again.
+   */
+  onLink(follow: (url: string) => void): () => void {
+    const one = (url: string): void => follow(url);
+    this.#follows = [...this.#follows, one];
+    this.#link();
+    return () => {
+      this.#follows = this.#follows.filter((f) => f !== one);
+    };
+  }
+
+  /** Those that wait, one at a time: when somebody fails at one, the rest still waits. */
+  #link(): void {
+    const all = this.#follows;
+    while (all.length > 0 && onPhone.links.length > 0) {
+      const url = onPhone.links[0];
+      onPhone.links = onPhone.links.slice(1);
+      all[all.length - 1](url);
+    }
+  }
+
+  /** (Core's own.) Whether it is of this window. */
+  of(window: AppWindow): bool {
+    return this.#window === window;
+  }
+
+  /** (Core's own.) "Back" has somewhere to go: a layer closes, or somebody said so. */
+  get goesBack(): bool {
+    return this.#backs.length > 0 || this.#layers.closes;
+  }
+
+  /** (Core's own.) The system says so. */
+  hear(e: Event, stage: Stage): void {
+    if (e.kind === "covered") {
+      this.#covered = [e.top, e.right, e.bottom, e.left, e.keyboard];
+      this.#moves.value++;
+      // (Also when it is up already: the phone was turned, and there is less room than before.)
+      if (e.keyboard > 0.0) {
+        showTyped(stage);
+      }
+    } else if (e.kind === "paused") {
+      this.#paused.value = e.on;
+    } else if (e.kind === "link") {
+      this.#link();
+    } else if (e.kind === "back" && e.phase === "end" && !this.#layers.back()) {
+      // (A whole one or the end of one. What is on the way shows nothing yet.)
+      const all = this.#backs;
+      if (all.length > 0) {
+        all[all.length - 1]();
+      }
+    }
+  }
+}
+
+/** One for each window that has components which asked. */
+let devices: Device[] = [];
+
+/**
+ * The phone that the component's window fills, asked for in its setup.
+ *
+ * ```tsx
+ * const Page = component(({ onUnmounted }) => {
+ *   const device = useDevice();
+ *   onUnmounted(device.onLink((url) => open(url)));
+ *   return () => <view style={{ height: "100%", ...device.inside }}>{device.paused ? null : <Clock />}</view>;
+ * });
+ * ```
+ */
+export function useDevice(): Device {
+  const window = inject(WINDOW);
+  const there = devices.find((d) => d.of(window));
+  const device = there ?? new Device(window, inject(LAYERS));
+  if (there === undefined) {
+    devices.push(device);
+    onPhone.hears = hear;
+    onPhone.goesBack = goesBack;
+  }
+  device.users += 1;
+  onCleanup(() => {
+    device.users -= 1;
+    if (device.users === 0) {
+      devices = devices.filter((d) => d !== device);
+    }
+  });
+  return device;
+}
+
+function hear(e: Event, stage: Stage): void {
+  devices.find((d) => d.of(stage.window))?.hear(e, stage);
+}
+
+function goesBack(stage: Stage): bool {
+  return devices.find((d) => d.of(stage.window))?.goesBack ?? false;
+}
+
+/** What one types into stays in sight, as the keyboard takes the room: the line with the caret, in all that scrolls around it. */
+function showTyped(stage: Stage): void {
+  const id = stage.focused;
+  const client = id === NONE ? null : clientIn(id);
+  if (client === null) {
+    return;
+  }
+  const [place, seat] = [elements.named(id), client.seat];
+  elements.asked.push({ place, view: "nearest", ring: true });
+  if (seat !== null) {
+    // One that is higher than what is left shows the caret, whose place in the field is the same before and after a layout.
+    const [left, top] = elements.within(id, seat.x, seat.y);
+    const part: Clip = { left, top, right: left + seat.width, bottom: top + seat.height };
+    elements.asked.push({ place, view: "nearest", part });
+  }
+  elements.dirty = true;
+}
