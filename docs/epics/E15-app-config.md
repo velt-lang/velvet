@@ -258,9 +258,13 @@ string to its own choices. **The name is no constant in the program: one
 program serves every variant.** The packer writes the chosen name beside
 it, as a small file in the packed app, and `appVariant()` reads that once,
 before a window exists. On Android a packed file is none on disk, so our
-Java host hands the name over at the start. Under `velt dev` and `velt run`
-it is an environment variable, and `dev` without one. What was tried in
-staging is then the very program that goes to the store.
+Java host hands the name over at the start. The platform passes it on
+with `packedBy` of `velvet/app/running` as it is loaded. `appVariant()`
+asks that first and looks elsewhere only when no name was packed. A packed
+name that is none is an error and never a reason to look elsewhere. Under
+`velt dev` and `velt run` it is an environment variable, and `dev` without
+one. What was tried in staging is then the very program that goes to the
+store.
 
 Use `velt dev` to run the app and `velt build` to build it. The proposed
 package command `velt pack` makes the archive. `velt pack --plan` prints
@@ -529,3 +533,26 @@ should get a separate design before it adds another field here.
    output against its manifest and what the browser can register. In every
    case compare the shipped files with the printed result. A writer that
    drops the selected variant or brings back a removed permission fails.
+
+### For the Android writer
+
+Notes from the reading of step 1, each to be checked against Android's
+current pages when the writer is built.
+
+- Write the variant as `<meta-data android:name="velvet.variant"
+  android:value="=<name>"/>` in the activity. The `=` keeps a name of
+  digits a text.
+- A permission implies hardware features that Play treats as required.
+  Write each implied `uses-feature` with `required="false"` unless a
+  package requires it. This needs a table beside the permissions.
+- Android's own prompt shows no sentence of the app's. Say in the plan
+  that the sentence is not shipped there.
+- One of our names can be several permissions that differ by version:
+  location, bluetooth, notifications and photos. Prefer the system's
+  photo picker, which needs none. Leave `localNetwork` out where Android
+  has no such permission.
+- Settle who asks for network access: every app, or the packages that
+  use it in their `needs.velt`.
+- Refuse the `manifest.application` attributes our host relies on, and
+  `debuggable` in a store copy, with the reason.
+- Translated titles go into resources, not into the manifest.

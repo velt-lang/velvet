@@ -1,7 +1,7 @@
 // app: an app's libraries are found by its lock file, each read as data inside the project, and what isn't looked at stops the plan.
 import { describe, expect, it } from "velt/test";
 import { Found, plan } from "../src/command";
-import { lockedIn, reached } from "../src/packages";
+import { lockedIn, reached, twice } from "../src/packages";
 import { Disk, gather, Gathered } from "../src/project";
 import { readValue } from "../src/read";
 import { Around } from "../src/resolve";
@@ -19,8 +19,20 @@ function plain(path: string): string {
   return `/${parts.join("/")}`;
 }
 
+/** A disk for a test, and every path whose text was read from it. */
+class Fake {
+  readonly disk: Disk;
+  readonly read: string[];
+
+  constructor(disk: Disk, read: string[]) {
+    this.disk = disk;
+    this.read = read;
+  }
+}
+
 /** A disk of these files: path, text, path, text … `links`: a path, where it leads, … */
-function disk(files: readonly string[], links: readonly string[] = []): Disk {
+function fake(files: readonly string[], links: readonly string[] = []): Fake {
+  const read: string[] = [];
   const real = (path: string): string | null => {
     let at = plain(path);
     for (let i: i64 = 0; i < links.length; i += 2) {
@@ -35,14 +47,27 @@ function disk(files: readonly string[], links: readonly string[] = []): Disk {
     }
     return null;
   };
-  return new Disk(
+  const disk = new Disk(
     (path) => {
+      read.push(plain(path));
       const at = files.indexOf(plain(path));
       return at < 0 || at % 2 === 1 ? null : files[at + 1];
     },
     real,
   );
+  return new Fake(disk, read);
 }
+
+const CONFIG = `export const app = { title: "Notes", id: "org.example.notes" };\n`;
+/** These files, and the app's own file in `folder`. */
+const site = (files: readonly string[], folder: string = "/work/notes"): string[] => [
+  ...files,
+  `${folder}/app.config.velt`,
+  CONFIG,
+];
+/** A disk of these files with the app's own in /work/notes. */
+const disk = (files: readonly string[], links: readonly string[] = []): Disk =>
+  fake(site(files), links).disk;
 
 const PACKAGE = (
   name: string,
@@ -85,7 +110,9 @@ describe("the packages a lock file names", () => {
       entry("c", "path+c", ["a"]),
       entry("d", "path+d"),
     ];
-    const led = (all: string[]) => reached("app", ["b", "a"], lock(all)).map((r) => r.led).join();
+    const led = (all: string[]) => reached("app", ["b", "a"], lock(all))
+      .found.map((r) => r.led)
+      .join();
     expect(led(entries)).toBe("app -> a,app -> b,app -> a -> c");
     expect(led([...entries].reverse())).toBe("app -> a,app -> b,app -> a -> c");
   });
@@ -98,6 +125,22 @@ describe("the packages a lock file names", () => {
     ]);
     expect(all.map((p) => p.folder).join()).toBe("packages/a,../b,");
   });
+
+  it("are missing when something depends on them and the lock has no entry, however deep", () => {
+    const reach = reached(
+      "app",
+      ["a", "gone"],
+      lock([entry("a", "path+a", ["b"]), entry("b", "path+b", ["lost", "a"])]),
+    );
+    expect(reach.found.map((r) => r.led).join()).toBe("app -> a,app -> a -> b");
+    expect(reach.missing.join()).toBe("app -> gone,app -> a -> b -> lost");
+  });
+
+  it("can't stand twice under one name: which is meant can't be told", () => {
+    const all = lock([entry("a", "path+a"), entry("b", "path+b"), entry("a", "registry")]);
+    expect(twice(all).join()).toBe("a (lines 4 and 6)");
+    expect(twice(lock([entry("a", "path+a"), entry("b", "path+b")])).length).toBe(0);
+  });
 });
 
 describe("an app's libraries", () => {
@@ -107,6 +150,7 @@ describe("an app's libraries", () => {
     // (The notebook has no such file and asks for nothing.)
     expect(found(all)).toBe("notes -> notebook -> camera=camera/needs.velt");
     expect(all.libraries[0].needs.text).toBe(CAMERA);
+    expect(all.app!.text).toBe(CONFIG);
   });
 
   it(
@@ -127,9 +171,12 @@ describe("an app's libraries", () => {
         "/work/packages/spy/needs.velt",
         CAMERA,
       ];
-      expect(found(gather(disk(files), "/work/apps/notes", null, []))).toBe(
+      const tried = fake(site(files, "/work/apps/notes"));
+      expect(found(gather(tried.disk, "/work/apps/notes", null, []))).toBe(
         "notes -> camera=camera/needs.velt",
       );
+      // (What a neighbour reaches is not even read.)
+      expect(tried.read.includes("/work/packages/spy/needs.velt")).toBe(false);
     },
   );
 
@@ -142,8 +189,12 @@ describe("an app's libraries", () => {
       "/work/camera/needs.velt",
       CAMERA,
     ];
-    const all = gather(disk(files), "/work/notes", null, []);
+    const tried = fake(site(files));
+    const all = gather(tried.disk, "/work/notes", null, []);
     expect(found(all)).toBe("");
+    expect(tried.read.toSorted().join()).toBe(
+      "/work/notes/app.config.velt,/work/notes/package.velt,/work/notes/velt.lock.json",
+    );
     expect(all.unread.join()).toBe(
       "notes -> camera\ncamera lies outside the project (path+../camera): nothing is read there.\n" +
         `Name the folder that holds both with --within, when it is yours. Give its needs.velt by hand: --needs "notes -> camera=<file>" (an empty one when it asks for nothing).`,
@@ -168,15 +219,36 @@ describe("an app's libraries", () => {
     );
     expect([found(folder), folder.unread.length].join()).toBe(",1");
     expect(folder.unread[0]).toContain("camera lies outside the project");
-    const files = [...NOTES, "/etc/secret", "root:x"];
-    const file = gather(
-      disk(files, ["/work/notes/lib/camera/needs.velt", "/etc/secret"]),
-      "/work/notes",
-      null,
-      [],
-    );
+    const files = site([...NOTES, "/etc/secret", "root:x"]);
+    const tried = fake(files, ["/work/notes/lib/camera/needs.velt", "/etc/secret"]);
+    const file = gather(tried.disk, "/work/notes", null, []);
     expect([found(file), file.unread.length].join()).toBe(",1");
     expect(file.unread[0]).toContain("camera lies outside the project");
+    expect(tried.read.some((path) => !path.startsWith("/work/notes/"))).toBe(false);
+  });
+
+  it(
+    "are not looked for when one of the app's own files, or the lock, is a link out of the project",
+    () => {
+      for (const own of ["app.config.velt", "package.velt", "velt.lock.json"]) {
+        const tried = fake(site([...NOTES, "/etc/secret", "root:x"]), [
+          `/work/notes/${own}`,
+          "/etc/secret",
+        ]);
+        expect(gather(tried.disk, "/work/notes", null, []).wrong).toBe(
+          `${own} in /work/notes leads out of the project: nothing is read there.`,
+        );
+        expect(tried.read.includes("/etc/secret")).toBe(false);
+      }
+    },
+  );
+
+  it("are not looked for when the app itself lies outside the folder that was named", () => {
+    const tried = fake(site(NOTES));
+    expect(gather(tried.disk, "/work/notes", "/work/other", []).wrong).toBe(
+      "/work/notes lies outside /work/other, the folder named with --within: nothing is read.",
+    );
+    expect(tried.read.length).toBe(0);
   });
 
   it(
@@ -205,17 +277,40 @@ describe("an app's libraries", () => {
     );
   });
 
-  it("that the lock doesn't know yet are said: the lock is older than package.velt", () => {
+  it(
+    "that the lock doesn't know are said with the whole way to them, also below another package",
+    () => {
+      const files = [...NOTES];
+      files[1] = PACKAGE(
+        "notes",
+        `notebook: { path: "lib/notebook" }, scan: "^1.0.0", "velt/x": "^1.0.0"`,
+      );
+      const all = gather(disk(files), "/work/notes", null, []);
+      expect(all.unread.join("|")).toBe(
+        "notes -> scan\nscan isn't in velt.lock.json, though it is depended on: nothing of it was looked at.\nInstall the project's packages, then ask again.",
+      );
+      expect(gather(disk(files), "/work/notes", null, ["scan"]).unread.length).toBe(0);
+      // (The notebook is there, and its camera's entry is gone.)
+      const deep = [...NOTES];
+      deep[3] = LOCK([entry("notebook", "path+lib/notebook", ["camera"])]);
+      const below = gather(disk(deep), "/work/notes", null, []);
+      expect([found(below), below.unread.length].join()).toBe(",1");
+      expect(below.unread[0]).toContain(
+        "notes -> notebook -> camera\ncamera isn't in velt.lock.json, though it is depended on",
+      );
+    },
+  );
+
+  it("can't be told when the lock has a name twice: no plan is made", () => {
     const files = [...NOTES];
-    files[1] = PACKAGE(
-      "notes",
-      `notebook: { path: "lib/notebook" }, scan: "^1.0.0", "velt/x": "^1.0.0"`,
+    files[3] = LOCK([
+      entry("camera", "path+lib/camera"),
+      entry("notebook", "path+lib/notebook", ["camera"]),
+      entry("camera", "registry"),
+    ]);
+    expect(gather(disk(files), "/work/notes", null, []).wrong).toBe(
+      "velt.lock.json has a package twice: camera (lines 4 and 6). Which is meant can't be told: install the project's packages anew.",
     );
-    const all = gather(disk(files), "/work/notes", null, []);
-    expect(all.unread.join("|")).toBe(
-      "notes -> scan\nscan isn't in velt.lock.json, which is older than package.velt.\nInstall the project's packages, then ask again.",
-    );
-    expect(gather(disk(files), "/work/notes", null, ["scan"]).unread.length).toBe(0);
   });
 
   it("include those of its tests, with a note that the list may hold more", () => {
@@ -272,6 +367,9 @@ describe("an app's libraries", () => {
       );
       expect(gather(disk([]), "/work/notes", null, []).wrong).toBe(
         "No package.velt in /work/notes: an app's folder has one.",
+      );
+      expect(gather(fake(NOTES).disk, "/work/notes", null, []).wrong).toBe(
+        "No app.config.velt in /work/notes: an app's folder has one.",
       );
     },
   );
