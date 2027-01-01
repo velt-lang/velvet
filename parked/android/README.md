@@ -13,7 +13,7 @@ AndroidX or Kotlin; and how it becomes an `.apk`. Lowest: Android 10, 64-bit, Vu
 | `gpu/vulkan.c` | `os.h` of the gpu package for Android |
 | `picture/` | a small app in C in the place where Velt's library comes (`native/phone/velt.h`), over `vui.h` and `gpu.h`: a triangle that turns and a finger takes along |
 | `pack.sh <SDK> <manifest> <libraries> <file.apk>` | the packing |
-| `tries/host.sh` | what the app hears when an emulator is turned, left, entered, typed into: some 35 steps |
+| `tries/host.sh` | what the app hears when an emulator is turned, left, entered, typed into: 32 steps |
 | `tries/keyboard` | a keyboard for the screen that a script types with, as test systems have none |
 | `tries/fonts.c`, `sound.c` | what the system says of its fonts and its sound |
 | `NOTES.md` | what in the gpu package is only for a desktop; text, sound and TalkBack; what `velt` needs to pack by itself |
