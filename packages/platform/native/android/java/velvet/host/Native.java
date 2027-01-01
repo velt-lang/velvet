@@ -14,7 +14,14 @@ final class Native {
   static final int TEXT_MARK = 0, TEXT_INSERT = 1, TEXT_UNMARK = 2, TEXT_SELECT = 3;
   static final int EDIT_DELETE_BACK = 64, EDIT_DELETE_FORWARD = 65, EDIT_NEWLINE = 80;
   static final int FINGER_NUMBERS = 6; // id, what, x, y, width, time
+  // A field's VUI_KIND_… and VUI_FIELD_… (vui.h).
+  static final int KIND_TEXT = 0, KIND_MAIL = 1, KIND_ADDRESS = 2, KIND_NUMBER = 3, KIND_PHONE = 4, KIND_SEARCH = 5, KIND_DECIMAL = 6,
+                   KIND_CODE = 7;
+  static final int FIELD_SECRET = 1, FIELD_LINES = 2, FIELD_GO = 4, FIELD_FIND = 8, FIELD_SEND = 16, FIELD_NEXT = 32, FIELD_DONE = 64;
+  static final int FIELD_NUMBERS = 5; // where its text begins, selected from and to, kind, flags
 
+  // Which copy of the app was packed; before `begin`, or not at all.
+  static native void variant(String name);
   static native long begin();
   static native long turn();
   // `surface` null: it is gone, and nothing uses it once this returns. Size and edges in points.
@@ -27,6 +34,10 @@ final class Native {
   static native long text(int window, int what, String text, int selectedFrom, int selectedTo, int clauseFrom, int clauseTo,
                           int replaceFrom, int replaceTo);
   static native long edit(int window, int edit);
+  // So many units, or with `points` 1 code points, go before and after the caret: where the view has no text to count in.
+  static native long delete(int window, int before, int after, int points);
+  // The field that is typed into, as the last call left it (vui_host_field_now): its text, "" of a secret one; null: none is.
+  static native String field(int window, int[] numbers);
   static native long keyboard(int window, double height, double seconds);
   static native long front(int window, int how);
   static native long back(int window, int what, double howFar, int edge);

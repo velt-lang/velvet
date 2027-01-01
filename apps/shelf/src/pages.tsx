@@ -7,12 +7,11 @@ import { bookRules, books, people } from "./lines";
 import type { Book } from "./lines";
 
 /**
- * `useForm` is handed the two pieces of this component that a form uses: `signal`, which keeps what is typed, and `inject`, by which it finds what the server
- * said of a form that it wrote again.
+ * `useForm` is handed the setup's context, whole and first: the form's state is this component's.
  * What is wrong stands beside its field, in the same line: below it, it would move the button away from under the mouse that is pressing it.
  */
-export const SignInPage = component(({ signal, inject }) => {
-  const signing = useForm(people.signIn, { signal, inject }, { first: { name: "", password: "" } });
+export const SignInPage = component((c) => {
+  const signing = useForm(c, people.signIn, { first: { name: "", password: "" } });
   return () => (
     <main>
       <h1>The shelf</h1>
@@ -73,18 +72,16 @@ const Row = component<{ book: Book }>(
  * `who`: who is signed in. `filter`: the text in the address, `/?q=…`. `year`: this one, for a new book. The books it asks for itself, by the server's function
  * called in place: the server waits for them and writes them into the page, a page's script has them from there.
  */
-export const ShelfPage = component<{ who: string; filter: string; year: number }>((
-  { props, signal, inject, useData },
-) => {
+export const ShelfPage = component<{ who: string; filter: string; year: number }>((c) => {
+  const { props, useData } = c;
   const found = useData(() => ["books", props.filter], () => books.all(props.filter));
-  const adding = useForm(
-    books.add,
-    { signal, inject },
-    { first: { title: "", year: props.year }, rules: bookRules },
-  );
+  const adding = useForm(c, books.add, {
+    first: { title: "", year: props.year },
+    rules: bookRules,
+  });
   // (One for the page, not one for each book: what was wrong with a form is found by its line's name.)
-  const lending = useForm(books.lend, { signal, inject });
-  const returning = useForm(books.back, { signal, inject });
+  const lending = useForm(c, books.lend);
+  const returning = useForm(c, books.back);
   return () => (
     <main>
       <h1>The shelf</h1>
