@@ -113,8 +113,8 @@ test("what can't be written isn't sent", async () => {
   assert.equal(sent, null);
 });
 
-/** As a setup gives it: a cell for each value. */
-const context = { signal: (value) => ({ value }) };
+/** As a setup gives it: a cell for each value; an object that is no list is itself, as in a page, and has no `value`. */
+const context = { signal: (value) => (value === null || typeof value !== "object" || Array.isArray(value) ? { value } : value) };
 const input = (kind, issues) => `{"e":{"kind":"${kind}","says":"x","code":"","issues":${JSON.stringify(issues)}}}`;
 
 const FIRST = { title: "", year: 2027 };
