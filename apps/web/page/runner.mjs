@@ -47,7 +47,7 @@ function draw() {
 }
 
 /**
- * The ends between a module's two halves, as packages/web/src/page.mjs has them: a call. With `?messages` in the address each goes by the browser's
+ * The ends between a module's two halves, as packages/wasm/src/page.mjs has them: a call. With `?messages` in the address each goes by the browser's
  * messages instead, as to a worker. And while `velvetWebTest.held` is a list, what the program tells the page waits in it, for the test to let go.
  */
 function ends() {

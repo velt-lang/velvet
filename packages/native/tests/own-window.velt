@@ -1,0 +1,523 @@
+// native: a window of the app's own shape: what `run` opens, and what `useWindow` does with it.
+
+import {
+  AppWindow,
+  Chosen,
+  CLEAR,
+  component,
+  effect,
+  elements,
+  rgb,
+  run,
+  signal,
+  Stage,
+  Style,
+  TitleButtons,
+  UiEvent,
+  useWindow,
+  WHITE,
+  WindowPlace,
+} from "../src/lib";
+import { behind } from "../src/window";
+import { describe, expect, it } from "velt/test";
+import { press } from "./help";
+
+/** Waits for `done`, at most 5 seconds; false when it never came. */
+async function until(done: () => bool): Promise<bool> {
+  for (let i = 0; i < 1000; i++) {
+    if (done()) {
+      return true;
+    }
+    await sleep(5);
+  }
+  return done();
+}
+
+const BUTTON: Style = { height: 10.0 };
+
+const Player = component(() => {
+  const win = useWindow();
+  return () => (
+    <view style={{ width: 100.0, height: 100.0 }}>
+      <view label="top" style={BUTTON} onPress={() => (win.alwaysOnTop = !win.alwaysOnTop)} />
+      <view label="name" style={BUTTON} onPress={() => (win.title = "Song")} />
+      <view label="away" style={BUTTON} onPress={() => win.minimize()} />
+      <view label="close" style={BUTTON} onPress={() => win.close()} />
+      <text>{`${win.title} ${win.alwaysOnTop} ${win.transparent}`}</text>
+    </view>
+  );
+});
+
+/** A bar to drag the window by, and below it what counts its presses; and how often the button went down. */
+const Bar = component(() => {
+  const [pressed, downs] = [signal<i64>(0), signal<i64>(0)];
+  return () => (
+    <view style={{ width: 100.0, height: 100.0 }} onPointerDown={() => (downs.value += 1)}>
+      <view dragsWindow style={{ height: 20.0 }} />
+      <view style={{ height: 60.0 }} />
+      <view style={{ height: 20.0 }} onPress={() => (pressed.value += 1)}>
+        <text>{`${downs.value} ${pressed.value}`}</text>
+      </view>
+    </view>
+  );
+});
+
+/** What the system's buttons take of the window, and how often it was rendered. */
+const Buttons = component(() => {
+  const win = useWindow();
+  let renders: i64 = 0;
+  return () => {
+    const { left, right, height } = win.titleButtons;
+    renders += 1;
+    return <text>{`${left} ${right} ${height}, ${renders}`}</text>;
+  };
+});
+
+/** Takes files once "take" was pressed, and shows their paths. */
+const Takes = component(() => {
+  const [takes, got] = [signal(false), signal("none")];
+  return () => (
+    <view
+      style={{ width: 100.0, height: 100.0 }}
+      onDrop={takes.value ? (e: UiEvent) => (got.value = e.paths.join(" ")) : undefined}
+    >
+      <text>{got.value}</text>
+      <view label="take" style={BUTTON} onPress={() => (takes.value = true)} />
+    </view>
+  );
+});
+
+function shownBy(stage: Stage): string {
+  stage.frame();
+  return stage.dump();
+}
+
+describe("useWindow", () => {
+  it("keeps what it is told where there is no window", () => {
+    const stage = new Stage(100.0, 100.0, 1.0, () => <Player />);
+    try {
+      expect(shownBy(stage)).toContain("text( false false)");
+      for (const label of ["top", "name", "away", "close"]) {
+        press(stage, label);
+      }
+      expect(shownBy(stage)).toContain("text(Song true false)");
+    } finally {
+      stage.dispose();
+    }
+  });
+
+  it("says that it stays on top only where the system does it", () => {
+    const asked = shared(new Mutex<string[]>([]));
+    const note = (s: string) => {
+      asked.with((l) => {
+        l.push(s);
+      });
+    };
+    // As Wayland, which lets no program do that.
+    const window = new AppWindow({
+      close: () => note("close"),
+      minimize: () => note("minimize"),
+      setTitle: (title) => note(title),
+      setAlwaysOnTop: (on) => {
+        note(`top ${on}`);
+        return false;
+      },
+      drag: () => note("drag"),
+    });
+    const stage = new Stage(100.0, 100.0, 1.0, () => <Player />, window);
+    try {
+      stage.frame();
+      for (const label of ["top", "name", "away", "close"]) {
+        press(stage, label);
+      }
+      expect(shownBy(stage)).toContain("text(Song false false)");
+      expect(asked.with((l) => l.join())).toBe("top true,Song,minimize,close");
+    } finally {
+      stage.dispose();
+    }
+  });
+});
+
+/** Opens a folder, and shows which. */
+const Opens = component(() => {
+  const [win, folder] = [useWindow(), signal("none yet")];
+  const open = async () => {
+    const chosen = await win.choose({ folder: true });
+    folder.value = chosen.is === "paths" ? chosen.paths[0] : chosen.is;
+  };
+  return () => (
+    <view
+      label="open"
+      style={{ width: 100.0, height: 100.0 }}
+      onPress={() => {
+        const _ = open();
+      }}
+    >
+      <text>{folder.value}</text>
+    </view>
+  );
+});
+
+describe("the dialog in which the user chooses", () => {
+  it("is asked for by a component, and answered in its window", async () => {
+    const seen = shared(new Mutex<string[]>([]));
+    await run(
+      {
+        ghost: true,
+        width: 100.0,
+        height: 100.0,
+        onReady: async (win, stage) => {
+          await until(() => elements.tree.width[stage.root] === 100.0);
+          const answers: Chosen[] = [{ is: "paths", paths: ["/a/b"] }, { is: "none" }];
+          for (const chosen of answers) {
+            press(stage, "open");
+            const there = win.chooseForTest(chosen);
+            const text = chosen.is === "paths" ? chosen.paths[0] : chosen.is;
+            const told = await until(() => stage.dump().includes(`text(${text})`));
+            seen.with((l) => {
+              l.push(`${there} ${told}`);
+            });
+          }
+          win.close();
+        },
+      },
+      () => <Opens />,
+    );
+    expect(seen.with((l) => l.join())).toBe("true true,true true");
+  });
+
+  it("can't be shown where there is no window, unless a test answers", async () => {
+    expect((await new AppWindow().choose()).is).toBe("cannot");
+    const window = new AppWindow({
+      close: () => {},
+      minimize: () => {},
+      setTitle: (_) => {},
+      setAlwaysOnTop: (on) => on,
+      drag: () => {},
+      choose: async ({ folder }) => ({ is: "paths", paths: [`/${folder}`] }),
+    });
+    const chosen = await window.choose({ folder: true });
+    expect(chosen.is === "paths" ? chosen.paths.join() : chosen.is).toBe("/true");
+  });
+});
+
+describe("a window of its own shape", () => {
+  it("has nothing behind the elements, but white where the system can't show what is there", () => {
+    const red = rgb(0xff0000);
+    expect(behind(undefined, true)).toEqual(CLEAR);
+    expect(behind(undefined, false)).toEqual(WHITE);
+    expect(behind(red, true)).toEqual(red);
+    expect(behind(red, false)).toEqual(red);
+  });
+
+  it("opens as it was asked for, and its app does with it what it wants", async () => {
+    const seen = shared(new Mutex<string[]>([]));
+    await run(
+      {
+        ghost: true,
+        title: "Player",
+        width: 10.0,
+        height: 10.0,
+        minWidth: 100.0,
+        minHeight: 90.0,
+        x: 120.0,
+        y: 130.0,
+        transparent: true,
+        alwaysOnTop: true,
+        onReady: async (win, stage) => {
+          const note = (s: string) => {
+            seen.with((l) => {
+              l.push(s);
+            });
+          };
+          const has = async (text: string) => {
+            note(await until(() => stage.dump().includes(`text(${text})`)) ? text : stage.dump());
+          };
+          note(`${win.width}x${win.height} at ${win.x},${win.y} ${win.hasTitleBar}`);
+          await has("Player true true");
+          // Nothing can be pressed before it has its place.
+          await until(() => elements.tree.width[stage.root] === 100.0);
+          press(stage, "top");
+          press(stage, "name");
+          await has("Song false true");
+          note(`${win.title} ${win.alwaysOnTop}`);
+          win.sendTransparentForTest(false);
+          await has("Song false false");
+          press(stage, "away");
+          note(`${win.visible}`);
+          press(stage, "close");
+          note(`${win.open}`);
+          // Too late for each of them, and no harm.
+          stage.window.title = "late";
+          stage.window.alwaysOnTop = true;
+          stage.window.minimize();
+          stage.window.close();
+          note(`${stage.window.alwaysOnTop}`);
+        },
+      },
+      () => <Player />,
+    );
+    expect(seen.with((l) => l.join("; "))).toBe(
+      "100x90 at 120,130 false; Player true true; Song false true; Song false; Song false false; false; false; false",
+    );
+  });
+
+  it(
+    "says how much room the system's buttons take, and renders for that only when it is another",
+    async () => {
+      const seen = shared(new Mutex<string[]>([]));
+      await run(
+        {
+          ghost: true,
+          width: 100.0,
+          height: 100.0,
+          titleBar: "overlay",
+          onReady: async (win, stage) => {
+            const wide = async (width: f64) => {
+              win.setSize(width, 100.0);
+              const _ = await until(() => elements.tree.width[stage.root] === width);
+            };
+            const has = async (text: string) => {
+              const found = await until(() => stage.dump().includes(`text(${text})`));
+              const said = found ? text : stage.dump();
+              seen.with((l) => {
+                l.push(said);
+              });
+            };
+            // Before the window says anything: on a Mac there are some.
+            const [first, own] = [stage.window.titleButtons, win.titleButtons];
+            const same =
+              first.left === own.left && first.right === own.right && first.height === own.height;
+            seen.with((l) => {
+              l.push(`${same}`);
+            });
+            win.playTitleButtonsForTest({ left: 70.0, right: 5.0, height: 28.0 });
+            await wide(120.0);
+            await has("70 5 28, 2");
+            await wide(140.0);
+            await has("70 5 28, 2");
+            win.setFullScreen(true);
+            await has("0 0 0, 3");
+            win.setFullScreen(false);
+            await has("70 5 28, 4");
+            win.sendCloseForTest();
+          },
+        },
+        () => <Buttons />,
+      );
+      expect(seen.with((l) => l.join("; "))).toBe(
+        "true; 70 5 28, 2; 70 5 28, 2; 0 0 0, 3; 70 5 28, 4",
+      );
+    },
+  );
+
+  it("knows its buttons from the first render, and there are none without a window", () => {
+    const room: TitleButtons = { left: 0.0, right: 90.0, height: 32.0 };
+    for (const [window, want] of [
+      [new AppWindow(null, { titleButtons: room }), "0 90 32, 1"],
+      [new AppWindow(), "0 0 0, 1"],
+    ] as [AppWindow, string][]) {
+      const stage = new Stage(100.0, 100.0, 1.0, () => <Buttons />, window);
+      expect(shownBy(stage)).toContain(`text(${want})`);
+      stage.dispose();
+    }
+  });
+
+  it("has the system's title bar when nothing is said", async () => {
+    const seen = shared(new Mutex<string[]>([]));
+    await run(
+      {
+        ghost: true,
+        onReady: async (win, _) => {
+          const now = `${win.hasTitleBar} ${win.transparent} ${win.alwaysOnTop}`;
+          seen.with((l) => {
+            l.push(now);
+          });
+          win.sendCloseForTest();
+        },
+      },
+      () => <view />,
+    );
+    expect(seen.with((l) => l.join())).toBe("true false false");
+  });
+
+  it(
+    "tells the window its parts, and that it is whole while nothing behind it is seen",
+    async () => {
+      const seen = shared(new Mutex<string[]>([]));
+      await run(
+        {
+          ghost: true,
+          width: 100.0,
+          height: 100.0,
+          transparent: true,
+          onReady: async (win, _) => {
+            const is = async (want: string) => {
+              const now = () => `${win.solidAtForTest(5.0, 5.0)} ${win.solidAtForTest(50.0, 50.0)}`;
+              const _ = await until(() => now() === want);
+              const last = now();
+              seen.with((l) => {
+                l.push(last);
+              });
+            };
+            await is("true false");
+            win.sendTransparentForTest(false);
+            await is("true true");
+            win.sendTransparentForTest(true);
+            await is("true false");
+            win.sendCloseForTest();
+          },
+        },
+        () => <view style={{ width: 20.0, height: 20.0, background: rgb(0xff0000) }} />,
+      );
+      expect(seen.with((l) => l.join("; "))).toBe("true false; true true; true false");
+    },
+  );
+
+  it(
+    "follows the pointer when it is dragged by what has `dragsWindow`, and by nothing else",
+    async () => {
+      const seen = shared(new Mutex<string[]>([]));
+      await run(
+        {
+          ghost: true,
+          width: 100.0,
+          height: 100.0,
+          titleBar: "none",
+          onReady: async (win, stage) => {
+            const _ = await until(() => elements.tree.width[stage.root] === 100.0);
+            const drag = async (y: f64, n: i64) => {
+              win.sendMouseForTest(0, true, 5.0, y);
+              const _ = await until(() => stage.dump().includes(`text(${2 * n - 1} ${n - 1})`));
+              // (A ghost's own movements are without a button, and the system drags only while it is down.)
+              stage.pointerMoved(30.0, y, 0);
+              win.sendMouseForTest(0, false, 30.0, y);
+              // Once this press is heard, all before it was.
+              win.sendMouseForTest(0, true, 5.0, 90.0);
+              win.sendMouseForTest(0, false, 5.0, 90.0);
+              const heard = await until(() => stage.dump().includes(`text(${2 * n} ${n})`));
+              // The second of the three is by the bar. (The system hears of it after the turn.)
+              const once = await until(() => win.stateForTest().includes(`dragged ${n / 2};`));
+              seen.with((l) => {
+                l.push(`${heard} ${once}`);
+              });
+            };
+            await drag(50.0, 1);
+            await drag(5.0, 2);
+            await drag(50.0, 3);
+            win.sendCloseForTest();
+          },
+        },
+        () => <Bar />,
+      );
+      expect(seen.with((l) => l.join("; "))).toBe("true true; true true; true true");
+    },
+  );
+
+  it("takes files while an element does, and gives it their paths", async () => {
+    const seen = shared(new Mutex<string[]>([]));
+    await run(
+      {
+        ghost: true,
+        width: 100.0,
+        height: 100.0,
+        onReady: async (win, stage) => {
+          const _ = await until(() => elements.tree.width[stage.root] === 100.0);
+          // Before anything takes them the system gives none.
+          win.sendDropForTest("files", 5.0, 5.0, ["/early.flac"]);
+          press(stage, "take");
+          const takes = await until(() => stage.takesFiles);
+          const dropped = await until(() => {
+            // (The window is told after the turn that rendered it.)
+            win.sendDropForTest("files", 5.0, 5.0, ["/a b.flac", "/ø.mp3"]);
+            return stage.dump().includes("text(/a b.flac /ø.mp3)");
+          });
+          const early = stage.dump().includes("early");
+          seen.with((l) => {
+            l.push(`${takes} ${dropped} ${early}`);
+          });
+          win.sendCloseForTest();
+        },
+      },
+      () => <Takes />,
+    );
+    expect(seen.with((l) => l.join())).toBe("true true false");
+  });
+});
+
+describe("the place of a window", () => {
+  it("is known to its app, and opens the next one there", async () => {
+    // What an app keeps, as `persist` would; as text, which is what a file holds.
+    const kept = shared(new Mutex<string[]>([]));
+    const Keeper = component(() => {
+      const win = useWindow();
+      effect(() => {
+        const now = JSON.stringify(win.place);
+        kept.with((l) => {
+          l.push(now);
+        });
+      });
+      return () => <view />;
+    });
+    const last = () => kept.with((l) => l[l.length - 1]);
+    const says = (part: string) => until(() => last().includes(part));
+    const seen = shared(new Mutex<string[]>([]));
+    const note = (s: string) => {
+      seen.with((l) => {
+        l.push(s);
+      });
+    };
+    await run(
+      {
+        ghost: true,
+        width: 300.0,
+        height: 200.0,
+        place: null,
+        onReady: async (win, _) => {
+          await until(() => kept.with((l) => l.length) > 0);
+          note(`${win.width}x${win.height}`);
+          win.setPosition(1500.0, 60.0);
+          win.setSize(640.0, 480.0);
+          await until(() => win.x === 1500.0 && win.width === 640.0);
+          note(`${await says('"width":640')}`);
+          const times = kept.with((l) => l.length);
+          win.setPosition(1500.0, 60.0);
+          win.setMaximized(true);
+          note(`${await says('"maximized":true')} ${last().includes('"width":640')}`);
+          // The sizes and places on the way there are none of its own.
+          note(`${kept.with((l) => l.length) - times}`);
+          win.sendCloseForTest();
+        },
+      },
+      () => <Keeper />,
+    );
+    const place = JSON.parse<WindowPlace>(last());
+    await run(
+      {
+        ghost: true,
+        width: 300.0,
+        height: 200.0,
+        place,
+        onReady: async (win, _) => {
+          note(`${await until(() => win.maximized && win.x === 1440.0)}`);
+          win.setMaximized(false);
+          await until(() => !win.maximized && win.x === 1500.0);
+          note(`${win.x},${win.y} ${win.width}x${win.height}`);
+          // Told in the same turn, and kept all the same.
+          win.setSize(555.0, 480.0);
+          win.sendCloseForTest();
+        },
+      },
+      () => <Keeper />,
+    );
+    expect(last()).toContain('"width":555');
+    expect(seen.with((l) => l.join("; "))).toBe(
+      "300x200; true; true true; 1; true; 1500,60 640x480",
+    );
+  });
+
+  it("is nowhere without a window", () => {
+    const { width, height, maximized, at } = new AppWindow().place;
+    expect(`${width} ${height} ${maximized} ${at === null}`).toBe("0 0 false true");
+  });
+});

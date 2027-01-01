@@ -53,7 +53,7 @@ a small lead chosen from the measured delay and jitter. Adjust the lead graduall
 By inspection of [rule 5](E19-engine.md) and the packages, before a server build:
 
 - [Game](../../packages/game/src/game.velt) already orders input, `before`, physics and
-  `after`. It imports `Event` and `Window` and its package requires `velvet-platform`.
+  `after`. It imports `Event` and `Window` and its package requires `velvet/platform`.
   Extract that step order and the part hooks into a small package with no platform dependency.
   Keep window input, pictures, inspector output and the wall clock in adapters. The server
   supplies commands and calls one step at a time. On overload, cut outgoing work first,

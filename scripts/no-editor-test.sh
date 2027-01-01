@@ -8,7 +8,7 @@ mkdir -p "$work/scripts" "$work/tools" "$work/apps/one" "$work/packages/tune/src
 cd "$work" || exit 1
 git init -q . || exit 1
 echo 'import { joinEditor } from "./live/other";' > packages/tune/src/tune.velt
-echo 'import { PORT } from "velvet-tune/live/messages";' > apps/one/main.velt
+echo 'import { PORT } from "velvet/tune/live/messages";' > apps/one/main.velt
 printf 'one\0this editor didn'\''t start the app\0two' > with
 printf 'one\0two' > without
 printf 'one\0two' > window.exe
@@ -31,7 +31,7 @@ all() {
   is 1 "gone isn't there" "a program that isn't there is refused" with gone without || bad=1
   is 1 "empty isn't there" "an empty one is refused" with empty || bad=1
   FIRST="$work/tools:" is 1 "can't be searched" "a search that fails is no answer" with without || bad=1
-  echo 'import { joinEditor } from "velvet-tune/live/app-end";' > apps/one/more.velt
+  echo 'import { joinEditor } from "velvet/tune/live/app-end";' > apps/one/more.velt
   is 1 'apps/one/more.velt:1' "an app that imports it is told of" || bad=1
   rm apps/one/more.velt
   echo 'import { invitation } from "./live/app-end";' > packages/tune/src/more.velt

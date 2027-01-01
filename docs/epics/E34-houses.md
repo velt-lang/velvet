@@ -62,7 +62,7 @@ Shingles are the dear part. If they are too many, the near form becomes a fine m
 
 ## Materials
 
-Wood is made by code first (`velvet-materials`: `woodAt`, `boardAt`), as images made once and not in each pixel: that is 1,500 instructions there. Old wood in rain and sun is grey on the weather side and brown under the eaves; the part says how much weather it gets.
+Wood is made by code first (`velvet/scene3d/materials`: `woodAt`, `boardAt`), as images made once and not in each pixel: that is 1,500 instructions there. Old wood in rain and sun is grey on the weather side and brown under the eaves; the part says how much weather it gets.
 Stones have the ground's scanned rock (`apps/valley/assets/materials`). Scanned planks and shingles only if the wood by code doesn't hold beside the ground: that is judged at the first cabin.
 
 ## Order

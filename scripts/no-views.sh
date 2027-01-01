@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/no-views.sh: velvet-gpu and velvet-scene3d don't bring it about that an array may be a view of another. One cast of an `any` to
+# scripts/no-views.sh: velvet/gpu and velvet/scene3d don't bring it about that an array may be a view of another. One cast of an `any` to
 # an `f32[]` anywhere in a program, and each access to any `f32[]` looks whether that is one: World.update of 10,000 objects took twice as
 # long (velt #7696; packages/gpu/src/held.velt has the way round). It shows in no test, but in the names of the built program.
 # (The apps with a <canvas3d> have such views still, by a rule of Velt's about `Proxy`: docs/velt-gaps.md.)

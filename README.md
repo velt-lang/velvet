@@ -7,7 +7,7 @@ the GPU.
 ![Lamplight, a small game made with Velvet](docs/images/lamplight.png)
 
 ```tsx
-import { component, rgb, run, signal } from "velvet";
+import { component, rgb, run, signal } from "velvet/native";
 
 const Counter = component(() => {
   const count = signal<i64>(0);
@@ -66,9 +66,9 @@ import type { Package } from "velt/package";
 export const pkg: Package = {
   name: "counter",
   version: "0.1.0",
-  jsx: { importSource: "velvet" },
-  allowNative: ["velvet-gpu", "velvet-platform", "velvet-text"],
-  dependencies: { velvet: "^0.1.0" },
+  jsx: { importSource: "velvet/native" },
+  allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"],
+  dependencies: { "velvet/native": "^0.1.0" },
 };
 ```
 
@@ -77,7 +77,7 @@ export const pkg: Package = {
 ```ts
 import type { LocalPackage } from "velt/package";
 
-export const local: LocalPackage = { dependencies: { velvet: { path: "../velvet/packages/ui" } } };
+export const local: LocalPackage = { dependencies: { "velvet/native": { path: "../velvet/packages/native" } } };
 ```
 
 `src/main.velt` is the example above. Then
@@ -92,16 +92,16 @@ builds it and opens its window. The first build also makes [wgpu-native](docs/wg
 half a minute to a minute, once for each clone, and Velt fetches the C compiler it takes. `velt dev` in place of `velt run` keeps the app
 open and brings in what you save, and `velt build --release` makes the fast one.
 
-The app's own files, such as pictures and levels, lie in a folder `assets` beside `package.velt`, and `assets()` of `velvet-files` gives them by name, on
+The app's own files, such as pictures and levels, lie in a folder `assets` beside `package.velt`, and `assets()` of `velvet/files` gives them by name, on
 every system.
 
-For a browser, `velt build --release --host velvet-web` makes a folder `target/velt/counter-web` with the page and its program, and no JavaScript is yours to
+For a browser, `velt build --release --host velvet/wasm` makes a folder `target/velt/counter-web` with the page and its program, and no JavaScript is yours to
 write. It takes some minutes; Velt fetches what it needs for that, and uses an installed clang where it finds one. `scripts/web-app.sh <folder>` in the clone does the
 same, puts what belongs on a server into `target/velt/counter-page`, with the app's files, and shows it at an address of this machine. Without the script a server needs
 `index.html`, `page.mjs`, `velt_web.mjs`, `velt_modules.mjs`, `hosts` and `program.wasm`, and has to give `.wasm` as `application/wasm`. A page may draw only at an https
 address or on the machine itself, and takes a browser with WebGPU. `index.html` is written once: change it as you like.
 
-Velvet's other packages are named in the same way, `"velvet-kit": "^0.1.0"` for the components, and found by that one local file.
+Velvet's other packages are named in the same way, `"velvet/kit": "^0.1.0"` for the components, and found by that one local file.
 `allowNative` lists those with code of the system's; `velt install` names what is missing there. `apps/hello` is such a project, as are most of
 `apps/`. Which package is for what: [docs/layers.md](docs/layers.md).
 
@@ -123,33 +123,33 @@ runs it on all three systems, where the table doesn't say otherwise.
 
 | Part | Package | State |
 |---|---|---|
-| Components, signals, lists, slots, errors, async | `velvet` | works |
-| Styles, themes, looks by state, focus, keys, pointer, touch | `velvet` | works |
-| Scrolling, lists and tables of any length | `velvet` | works |
-| Text fields, menus, dialogs, popovers, tooltips | `velvet` | works |
-| Transforms, blur and glass, springs and transitions | `velvet` | works |
-| See-through windows, dropped files, the system's dialog for a folder, settings that are kept | `velvet` | works |
-| Component kit: buttons, fields, tables, trees, dates, colours, toasts, in light and dark | `velvet-kit` | works |
-| Layout (flexbox and grid), text, 2D drawing, PNG and JPEG pictures | `velvet-layout`, `velvet-text`, `velvet-scene`, `velvet-media` | works |
-| 3D: lamps, shadows, fog, bloom, sky, mirrors, glTF with animation | `velvet-scene3d` | works |
-| 3D as elements in TSX | `velvet-canvas3d` | works |
-| Shaders of your own on 3D things, in Velt or WGSL | `velvet-scene3d` | works |
-| Work of your own on the GPU, in Velt; the same function runs on the processor too | `velvet-gpu` | works |
-| Particles: rain, sparks, steam, dust | `velvet-particles` | works |
-| Trees, wood, rock and moss made by rules; water that things float in | `velvet-plants`, `velvet-materials`, `velvet-water` | works |
-| Models of millions of triangles | `velvet-fine` | works |
-| Physics: bodies, joints, characters, cars, landscapes | `velvet-physics` | works |
-| People: feet on the ground, borrowed movements, falling and getting up | `velvet-scene3d`, `velvet-figure`, `velvet-ragdoll` | works |
-| Crowds that find their ways | `velvet-ways`, `velvet-crowd` | works |
-| Games: actions for keys, mouse and gamepads, cameras, a steady loop | `velvet-game` | works |
-| Levels as data files, seen in the running game when they are saved | `velvet-levels` | works; an editor for them is on its way |
-| Sound: mixer, places in 3D, long files streamed, spectrum | `velvet-sound` | works |
-| What a frame costs and what the engine sees, shown over the app | `velvet-devtools` | works |
-| Live editing: choose something in the running app, change its values, and they are written into its source | `velvet-tune` | works in the gallery; for any app on its way |
+| Components, signals, lists, slots, errors, async | `velvet/native` | works |
+| Styles, themes, looks by state, focus, keys, pointer, touch | `velvet/native` | works |
+| Scrolling, lists and tables of any length | `velvet/native` | works |
+| Text fields, menus, dialogs, popovers, tooltips | `velvet/native` | works |
+| Transforms, blur and glass, springs and transitions | `velvet/native` | works |
+| See-through windows, dropped files, the system's dialog for a folder, settings that are kept | `velvet/native` | works |
+| Component kit: buttons, fields, tables, trees, dates, colours, toasts, in light and dark | `velvet/kit` | works |
+| Layout (flexbox and grid), text, 2D drawing, PNG and JPEG pictures | `velvet/layout`, `velvet/text`, `velvet/scene`, `velvet/media` | works |
+| 3D: lamps, shadows, fog, bloom, sky, mirrors, glTF with animation | `velvet/scene3d` | works |
+| 3D as elements in TSX | `velvet/canvas3d` | works |
+| Shaders of your own on 3D things, in Velt or WGSL | `velvet/scene3d` | works |
+| Work of your own on the GPU, in Velt; the same function runs on the processor too | `velvet/gpu` | works |
+| Particles: rain, sparks, steam, dust | `velvet/scene3d/particles` | works |
+| Trees, wood, rock and moss made by rules; water that things float in | `velvet/scene3d/plants`, `velvet/scene3d/materials`, `velvet/scene3d/water` | works |
+| Models of millions of triangles | `velvet/scene3d/fine` | works |
+| Physics: bodies, joints, characters, cars, landscapes | `velvet/scene3d/physics` | works |
+| People: feet on the ground, borrowed movements, falling and getting up | `velvet/scene3d`, `velvet/scene3d/figure`, `velvet/scene3d/ragdoll` | works |
+| Crowds that find their ways | `velvet/scene3d/ways`, `velvet/scene3d/crowd` | works |
+| Games: actions for keys, mouse and gamepads, cameras, a steady loop | `velvet/scene3d/game` | works |
+| Levels as data files, seen in the running game when they are saved | `velvet/scene3d/levels` | works; an editor for them is on its way |
+| Sound: mixer, places in 3D, long files streamed, spectrum | `velvet/sound` | works |
+| What a frame costs and what the engine sees, shown over the app | `velvet/devtools` | works |
+| Live editing: choose something in the running app, change its values, and they are written into its source | `velvet/tune` | works in the gallery; for any app on its way |
 | A code editor, made of these packages | `apps/code` | on its way |
-| Screen readers | `velvet-a11y` | Linux: works with Orca. Windows: buttons and menus are told, fields not yet, and no reader was tried. macOS: not there |
+| Screen readers | `velvet/a11y` | Linux: works with Orca. Windows: buttons and menus are told, fields not yet, and no reader was tried. macOS: not there |
 | An app as one file to hand on | `scripts/package.sh` | Linux: works, tried on clean systems. Windows: works, tried on one PC. macOS: written, not proved; nothing is signed |
-| In a browser: windows, input, text, 2D | `velvet-web` | new: `apps/hello` runs in Chromium on Linux, by its tests; no other browser and no phone was tried. No files, sound, input methods or screen readers yet |
+| In a browser: windows, input, text, 2D | `velvet/wasm` | new: `apps/hello` runs in Chromium on Linux, by its tests; no other browser and no phone was tried. No files, sound, input methods or screen readers yet |
 | Phones, online play, films in a game, graphics settings | | planned |
 
 `apps/` has what is made with it: *Lamplight* (the picture above) and *Hearth*, a music player, to be played, a city at night, a valley, and

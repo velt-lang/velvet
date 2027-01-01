@@ -1,4 +1,4 @@
-// sound, in a browser: `native_web.velt` calls these. (velvet-platform's platform.mjs says how a page takes such a module in.)
+// sound, in a browser: `native_web.velt` calls these. (velvet/platform's platform.mjs says how a page takes such a module in.)
 //
 // The mixer is the C of all systems, as a WebAssembly module (mixer.mjs), and there are two of it. The page's answers the program at once: which voices
 // play, what is heard, a mix into an array. The other lies in the browser's audio thread, which nothing in the page holds up; it is this very file
