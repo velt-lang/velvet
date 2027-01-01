@@ -1,0 +1,147 @@
+// velvet/rpc/connect: a call from a program that is no browser. The server is the real one; only the wire between is a function.
+
+import { describe, expect, it } from "velt/test";
+import { ServerFnError, Unreachable } from "../src/lib";
+import { connectTo } from "../src/connect";
+import { jarAfter } from "../src/jar";
+import { carry, originOf } from "../src/network";
+import type { Address, Fetch } from "../src/network";
+import { appOf, HOME, lines } from "./asked";
+
+const app = appOf((o) => {
+  o.version = "3";
+});
+const HOUSE: Address = { origin: HOME, version: "3", patience: 30 };
+
+/** To the real server. */
+const wire: Fetch = async (url, init) =>
+  await app.answer(new Request(url, init)) ?? new Response("nothing", { status: 404 });
+
+async function says(
+  send: Fetch,
+  name: string,
+  sent: string = "{}",
+  more: Partial<Address> = {},
+): Promise<string> {
+  try {
+    return (await carry({ ...HOUSE, ...more }, name, sent, "ann", null, send)).text;
+  } catch (e) {
+    return e instanceof ServerFnError
+      ? `${e.status} ${e.code} ${e.message}`
+      : e instanceof Unreachable ? `unreachable: ${e.message}` : `another: ${e}`;
+  }
+}
+
+describe("a call from a program", () => {
+  it("is taken by the server, with its cookies and without a browser's headers", async () => {
+    expect(await says(wire, "me")).toBe('{"v":"ann"}');
+    expect(await says(wire, "books/add", '{"v":{"title":"Kindred"}}')).toBe(
+      "409 taken We have this one already.",
+    );
+  });
+
+  it("from an older program is told so", async () => {
+    expect(await says(wire, "books/gone", "{}", { version: "2" })).toBe(
+      "409  This version is too old for the server.",
+    );
+  });
+
+  it("follows no redirect: the cookies would go along", async () => {
+    const asked: string[] = [];
+    const leads: Fetch = async (url, init) => {
+      asked.push(`${url} ${init.redirect}`);
+      return new Response(null, { status: 307, headers: { location: "https://evil.example/" } });
+    };
+    expect(await says(leads, "me")).toBe(
+      "unreachable: Something else than the app's server answered, with status 307.",
+    );
+    expect(asked.join()).toBe(`${HOME}/rpc/me manual`);
+  });
+
+  it("that reaches something else, or nothing, is unreachable, and isn't sent again", async () => {
+    let times = 0;
+    const page: Fetch = async (_, _init) => {
+      times += 1;
+      return new Response("<html>Sign in to the hotel's network</html>", { status: 200 });
+    };
+    expect(await says(page, "me")).toContain("with status 200");
+    const fails: Fetch = async (_, _init): Promise<Response> => {
+      times += 1;
+      throw new Error("connection refused");
+    };
+    expect(await says(fails, "me")).toContain(
+      "The server can't be reached: Error: connection refused",
+    );
+    expect(times).toBe(2);
+  });
+
+  it("gives up when its time is over", async () => {
+    const silent: Fetch = async (_, init) => {
+      await init.signal?.whenAborted();
+      throw new Error("aborted");
+    };
+    expect(await says(silent, "me", "{}", { patience: 0.02 })).toBe(
+      "unreachable: No answer came within 0.02 seconds.",
+    );
+  });
+
+  it("that its caller gave up ends with the caller's own word", async () => {
+    const stop = new AbortController();
+    const silent: Fetch = async (_, init) => {
+      stop.abort("another key");
+      init.signal?.throwIfAborted();
+      return new Response("{}");
+    };
+    await expect(carry(HOUSE, "me", "{}", "", stop.signal, silent)).rejects.toThrow("another key");
+  });
+});
+
+describe("connectTo", () => {
+  it("takes the address of a server, and none that cookies shouldn't go to", () => {
+    const wrong = (url: string): string => {
+      try {
+        return originOf(url);
+      } catch (e) {
+        const { message } = e as Error;
+        return message.split(`"${url}" `).at(-1) ?? "";
+      }
+    };
+    expect(wrong("https://books.example")).toBe("https://books.example");
+    expect(wrong("https://books.example/")).toBe("https://books.example");
+    expect(wrong("http://localhost:3000")).toBe("http://localhost:3000");
+    expect(wrong("http://127.0.0.1:3000")).toBe("http://127.0.0.1:3000");
+    for (const url of [
+      "http://books.example",
+      "http://localhost.evil.example",
+      "http://127.0.0.1.evil.example",
+      "ftp://books.example",
+    ]) {
+      expect(wrong(url)).toContain("has to begin with https://");
+    }
+    for (const url of [
+      "https://books.example/app",
+      "https://a:b@books.example",
+      "https://books.example?x",
+    ]) {
+      expect(wrong(url)).toBe("has more in it than the server's address");
+    }
+    expect(wrong("books.example")).toContain("is no address");
+  });
+
+  it("is needed before the first call, and the error says so", async () => {
+    await expect(lines.me()).rejects.toThrow(
+      '"me" was called, and nothing says where its server is',
+    );
+    expect(() => connectTo({ url: "http://books.example" })).toThrow("https://");
+  });
+});
+
+describe("the jar", () => {
+  it("has what was given last, and nothing whose time is over", () => {
+    const one = jarAfter("", ["__Host-session=a.b.c; Path=/; Max-Age=60; HttpOnly", "theme=dark"]);
+    expect(one).toBe("__Host-session=a.b.c; theme=dark");
+    expect(jarAfter(one, ["__Host-session=d=e; Path=/"])).toBe("__Host-session=d=e; theme=dark");
+    expect(jarAfter(one, ["__Host-session=; Path=/; Max-Age=0; HttpOnly"])).toBe("theme=dark");
+    expect(jarAfter(one, ["", "=x", "nothing"])).toBe(one);
+  });
+});

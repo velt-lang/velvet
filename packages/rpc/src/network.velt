@@ -1,0 +1,89 @@
+// rpc (internal): a call on its way over the network, from a program that is no browser.
+
+import { Unreachable } from "./errors";
+import { OURS } from "./from";
+import { told } from "./told";
+
+/** Where the server is, as `connectTo` has looked at it. */
+export type Address = {
+  /** "https://books.example", without anything behind it. */
+  readonly origin: string;
+  readonly version: string;
+  /** In seconds. */
+  readonly patience: number;
+};
+
+/** `fetch`, or what a test has in its place. */
+export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
+
+/** Throws for an address that no call should go to: another scheme, http to another machine, a path. */
+export function originOf(url: string): string {
+  const why = (what: string): Error => new Error(`connectTo: "${url}" ${what}`);
+  if (!URL.canParse(url)) {
+    throw why("is no address, as \"https://books.example\" is");
+  }
+  const { protocol, hostname, pathname, search, hash, username, password, origin } = new URL(url);
+  if (
+    protocol !== "https:" &&
+    !(protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname))
+  ) {
+    throw why("has to begin with https:// (only this machine itself may be asked without)");
+  }
+  if (pathname !== "/" || search !== "" || hash !== "" || username !== "" || password !== "") {
+    throw why("has more in it than the server's address");
+  }
+  return origin;
+}
+
+/** What came back: the text of an answer, and its `Set-Cookie`s. */
+export type Back = { text: string; given: string[] };
+
+/**
+ * Throws what the server told, or `Unreachable`. A redirect isn't followed: the cookies would go along to wherever it leads, and no function of ours answers with one. Nothing is sent a
+ * second time by itself, as the function may have run.
+ */
+export async function carry(
+  to: Address,
+  name: string,
+  sent: string,
+  jar: string,
+  signal: AbortSignal | null,
+  send: Fetch,
+): Promise<Back> {
+  const headers = new Headers({ "content-type": "application/json", [OURS]: to.version });
+  if (jar !== "") {
+    headers.set("cookie", jar);
+  }
+  const late = AbortSignal.timeout(to.patience * 1000);
+  let status = 0;
+  let text = "";
+  let given: string[] = [];
+  try {
+    const answer = await send(`${to.origin}/rpc/${name}`, {
+      method: "POST",
+      headers,
+      body: sent,
+      redirect: "manual",
+      signal: signal === null ? late : AbortSignal.any([signal, late]),
+    });
+    status = answer.status;
+    given = answer.headers.getSetCookie();
+    text = await answer.text();
+  } catch (e) {
+    // (Whoever gave up themselves gets their own word back.)
+    signal?.throwIfAborted();
+    throw new Unreachable(
+      late.aborted
+        ? `No answer came within ${to.patience} seconds.`
+        : `The server can't be reached: ${e}`,
+    );
+  }
+  const error = told(status, text);
+  if (error !== null) {
+    throw error;
+  }
+  if (status < 200 || status > 299 || !text.startsWith("{")) {
+    throw new Unreachable(`Something else than the app's server answered, with status ${status}.`);
+  }
+  return { text, given };
+}
