@@ -21,9 +21,9 @@ program all || exit 1
 for name in "${names[@]}"; do program "only-$name" "$name" && program "without-$name" "" "$name" || exit 1; done
 bad=0
 node common/run/one-program.mjs "$work" "${names[@]}" || bad=1
-# The program that measures a server (common/bench/server.velt), built for release as it is measured, with the app `send` in it though its list
-# leaves that out: each of its pages has to be the one written by hand, the shop's too, whose products come by useData.
-WITH=send node common/run/gather.mjs "$package" "$server" "$work/bench" bench/server.velt || exit 1
+# The program that measures a server (common/bench/server.velt), built for release as it is measured, every common app in it: each of its pages has to be
+# the one written by hand, the shop's too, whose products come by useData.
+node common/run/gather.mjs "$package" "$server" "$work/bench" bench/server.velt || exit 1
 (cd "$work/bench" && "$root/scripts/limit.pl" "${LIMIT_RELEASE:-1200}" velt build --release -o "$work/bench.program") > "$work/bench.txt" 2>&1 || { tail -n 20 "$work/bench.txt"; exit 1; }
 for page in list small deep shop; do
   said=$("$root/scripts/limit.pl" 60 "$work/bench.program" "$page" same 1 2>&1)

@@ -17,6 +17,7 @@ ours=(); for p in reactive core use router rpc session headless web-html web web
 step format velt fmt "${ours[@]}" common apps/shop apps/shop-window apps/shelf --check
 step "no cast to a function type" scripts/function-casts.pl
 step "a server takes in no proxy" scripts/server-needs.pl
+step "one commit for Velt" scripts/velt-rev.pl
 [ ! -d apps/hello ] || step "an app takes in what it uses" scripts/app-needs.sh
 # (In a sparse clone the packages that the table names aren't all here.)
 [ ! -d packages/native ] || step "no new any in the packages" scripts/any.pl

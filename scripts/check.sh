@@ -42,6 +42,8 @@ step "no new any in the packages" scripts/any.pl
 step "a new one is found" scripts/any-test.sh
 step "a server takes in no proxy" scripts/server-needs.pl
 step "one it takes in is found" scripts/server-needs-test.sh
+step "one commit for Velt" scripts/velt-rev.pl
+step "another commit is told of" scripts/velt-rev-test.sh
 step "velvet/native's small modules are small" scripts/small-doors.pl
 step "a page has what is asked of it" scripts/web/host-modules.pl
 step "what it lacks is told of" scripts/web/host-modules-test.sh
