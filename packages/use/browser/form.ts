@@ -57,6 +57,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
   const error = signal<Error | null>(over?.error == null ? null : new Error(over.error));
   const pending = signal(false);
   const result = signal<unknown[]>([]);
+  const done = signal(false);
   const all = () => {
     if (!values.value) throw new Error(NO_FIELDS);
     return values.value;
@@ -109,10 +110,12 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
       return;
     }
     pending.value = true;
+    done.value = false;
     try {
       const got = await options.send(sent);
       if (at !== round) return;
       result.value = [got];
+      done.value = true;
       told.value = [];
       error.value = null;
     } catch (e) {
@@ -161,6 +164,9 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
       const whole = tried.value ? rules().find((i) => i.field === "") : undefined;
       return whole ? new Error(whole.says) : error.value;
     },
+    get done() {
+      return done.value;
+    },
     get result() {
       return result.value[0];
     },
@@ -178,6 +184,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
       pending.value = false;
       round += 1;
       result.value = [];
+      done.value = false;
     },
   };
 };
