@@ -1,12 +1,14 @@
 // native: `Scale`, which makes a whole app larger or smaller, or fits it to its window (docs/epics/E9-scale.md). And (internal)
 // how a window does that: its stage is laid out at the window's size divided by the zoom and drawn at the screen's scale times
-// it, and what crosses the window's edge in points is converted there. An app without a `Scale` pays one look at a flag.
+// it, and what crosses the window's edge in points is converted there. Nothing else in the package imports this file but
+// lib.velt: the window finds it by zooming.velt, so an app without a `Scale` has none of it.
 
-import { Event, Rect, TitleButtons } from "velvet/platform";
+import { Event } from "velvet/platform";
 import { effect } from "velvet/reactive";
 import { AppWindow, useWindow } from "./app-window";
 import { component } from "./component";
 import { Stage } from "./stage";
+import { Zooms, zooming } from "./zooming";
 
 /**
  * A size the app is drawn for: it is as large as lets all of that be seen in the window, and the side with room to spare
@@ -52,9 +54,7 @@ class Zoomed {
   }
 }
 
-class Zooms {
-  /** Some app has a `Scale`: until then nothing of this is looked at. */
-  any: bool = false;
+class Asked implements Zooms {
   readonly #all: Zoomed[] = [];
   #askers: i64 = 0;
 
@@ -64,7 +64,7 @@ class Zooms {
     return this.#askers;
   }
 
-  of(window: AppWindow): Zoomed | null {
+  by(window: AppWindow): Zoomed | null {
     return this.#all.find((z) => z.window === window) ?? null;
   }
 
@@ -74,11 +74,11 @@ class Zooms {
         "Scale: a zoom is a number, and a size to fit has a width and a height above 0",
       );
     }
-    let z = this.of(window);
+    let z = this.by(window);
     if (z === null) {
       z = new Zoomed(window);
       this.#all.push(z);
-      this.any = true;
+      zooming.by = this;
     } else if (!z.gone && z.asker !== asker) {
       throw new Error(
         "Scale: this window has a Scale already, and a window has one: put it around the whole app",
@@ -92,7 +92,7 @@ class Zooms {
 
   /** Its `Scale` has gone: it asks for 1 until its window is laid out so again, at the end of this turn, and is dropped then. */
   forget(window: AppWindow, asker: i64): void {
-    const z = this.of(window);
+    const z = this.by(window);
     if (z !== null && z.asker === asker) {
       z.zoom = 1.0;
       z.fit = null;
@@ -105,7 +105,9 @@ class Zooms {
     const at = this.#all.findIndex((z) => z.window === window);
     if (at >= 0) {
       this.#all.splice(at, 1);
-      this.any = this.#all.length > 0;
+      if (this.#all.length === 0) {
+        zooming.by = null;
+      }
     }
   }
 
@@ -113,17 +115,29 @@ class Zooms {
   under(root: i32): f64 {
     return this.#all.find((z) => z.root === root)?.applied ?? 1.0;
   }
+
+  of(stage: Stage): f64 {
+    return this.by(stage.window)?.applied ?? 1.0;
+  }
+
+  fit(stage: Stage, width: f64, height: f64, scale: f64): f64 {
+    return zoomTo(stage, width, height, scale);
+  }
+
+  told(e: Event, stage: Stage): Event {
+    return inStage(e, this.of(stage));
+  }
 }
 
 /** Read and written on the drawing thread only. */
-export const zooms = new Zooms();
+export const zooms = new Asked();
 
 /**
  * The window is `width` by `height` points, at `scale` pixels a point: its stage is laid out and drawn for the zoom that was
  * asked for, which it gives back.
  */
 export function zoomTo(stage: Stage, width: f64, height: f64, scale: f64): f64 {
-  const z = zooms.of(stage.window);
+  const z = zooms.by(stage.window);
   const by = z === null ? 1.0 : z.at(width, height);
   if (z !== null) {
     [z.applied, z.root] = [by, stage.root];
@@ -134,11 +148,6 @@ export function zoomTo(stage: Stage, width: f64, height: f64, scale: f64): f64 {
     zooms.drop(stage.window);
   }
   return by;
-}
-
-/** How many of the window's points one of `stage`'s is. */
-export function zoomOf(stage: Stage): f64 {
-  return zooms.any ? zooms.of(stage.window)?.applied ?? 1.0 : 1.0;
 }
 
 /** `e` as the system tells it, with its places in the points of a stage that is zoomed `by`. */
@@ -158,7 +167,18 @@ export function inStage(e: Event, by: f64): Event {
     case "touch":
       return { ...e, x: e.x / by, y: e.y / by, width: e.width / by };
     case "scroll":
-      return { ...e, x: e.x / by, y: e.y / by, dx: e.dx / by, dy: e.dy / by };
+      // (Written out: `...e` would be a type of its own here, and the program carries what belongs to one.)
+      return {
+        kind: "scroll",
+        x: e.x / by,
+        y: e.y / by,
+        dx: e.dx / by,
+        dy: e.dy / by,
+        precise: e.precise,
+        phase: e.phase,
+        mods: e.mods,
+        time: e.time,
+      };
     case "covered":
       return {
         ...e,
@@ -171,18 +191,6 @@ export function inStage(e: Event, by: f64): Event {
     default:
       return e;
   }
-}
-
-/** A box of a stage that is zoomed `by`, in the window's points: what the system is told of a caret or of a solid part. */
-export function windowBox(x: f64, y: f64, width: f64, height: f64, by: f64): Rect {
-  return { x: x * by, y: y * by, width: width * by, height: height * by };
-}
-
-/** The room that the system's buttons take of the window, in the points of a stage that is zoomed `by`. */
-export function buttonsIn(room: TitleButtons, by: f64): TitleButtons {
-  return by === 1.0
-    ? room
-    : { left: room.left / by, right: room.right / by, height: room.height / by };
 }
 
 /**
