@@ -16,7 +16,8 @@ Not part of the product. The system's side of `packages/platform/native/host.h` 
 | `sound/try.sh <folder>`, `sound/try.m` | a silent trial of it behind `packages/sound`, as an app of its own. In the simulator: 48,000 frames a second, and a new device a tenth of a second after a call took the old one |
 | `play/` | the program behind it, and a tour that goes through all of it by itself |
 | `play.sh <library> <folder>` | makes `Play.app` with clang and codesign |
-| `app.sh <program> <Name.app> <identifier>` | makes an .app of a program that is built for the simulator already |
+| `app.sh <program> <Name.app> <identifier>` | makes an .app of a program that is built for the simulator already. `ASSETS=<folder>` puts the app's own files beside the program (`device.sh` too) |
+| `files/` | a program without a window that reads one of its own files by `assets()` and prints it: built for the simulator and packed with `ASSETS=files/assets`, it says `files: word.txt, 5 bytes, the first is 108`; packed without, `files: none` |
 | `device.sh <program> <Name.app> <identifier> <icon.png> [<identity> <profile>]`, `device/` | the same for a phone itself: refuses a program that is not for arm64 and iOS from 17.4, or is bound to more than Apple's frameworks; an opaque icon and the launch colour through the asset catalogue; the device's Info.plist. Signs only with an identity and a profile given: that last part has never run |
 | `phone.sh <program> <folder> <identifier> <icon.png> [go]`, `device/Stub/` | onto the one phone that is connected. Without `go`: all that needs neither account nor phone. With it, which is the user's to say: Xcode's tools make certificate and profile for a project that is a name alone, the real program is signed with them, installed and started. Prints nothing of the account or the phone. Tried without `go` only |
 
