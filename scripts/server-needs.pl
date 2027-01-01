@@ -7,7 +7,7 @@ use File::Basename 'dirname';
 my $root = @ARGV ? shift : dirname($0) . '/..';
 chdir $root or die "server-needs: no folder $root\n";
 # (velvet/web too: `browser` doesn't hold there, so its imports with a # have their second half.)
-my @begins = grep { -d "packages/$_" } qw(core web-html web-ssr web router session rpc);
+my @begins = grep { -d "packages/$_" } qw(core use web-html web-ssr web router session rpc);
 my @never = qw(packages/reactive/src/object.velt packages/reactive/src/contents.velt);
 
 sub text { my ($file) = @_; open my $in, '<:raw', $file or die "server-needs: can't read $file: $!\n"; local $/; my $t = <$in>; $t =~ s/\r//g; $t }
