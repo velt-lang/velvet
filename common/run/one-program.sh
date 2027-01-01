@@ -3,6 +3,7 @@
 # function also into a program by itself, and into one that has every app but it. A page has to be written the same by the program of all as by
 # itself, and as without each of those apps (common/run/one-program.mjs compares them). Then the release build: see below.
 # Without a name: the apps that import ./lines, where the server's functions are.
+# No quick step: five debug builds and one release build, a minute on a cloud machine whose compiler has built the packages before, several the first time.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 1
 source scripts/env.sh
