@@ -267,12 +267,15 @@ A button that shows and hides what belongs to it.
 | | |
 |---|---|
 | `model` | whether it is open: a signal, or a function that reads one field |
-| `off` | it can't be opened or closed now, and stays as it is |
+| `off` | it can't be opened or closed by its own ways now (`toggle`, `show`, `hide`, the keys). A model that is set from outside still opens and closes it |
 | slots `button`, `panel` | both are given the disclosure: `open`, `off`, `toggle()`, `show()`, `hide()`, `press(name)` |
 
 - Both slots are shown whether it is open or not, and told which: a panel that is to keep what is in it is hidden, one that isn't is left out.
 - `press(name)` is for an element that is no button: Enter or a space toggle, and it is true for those two also while the disclosure is off.
-- **What it leaves to the target:** the button's element, `aria-expanded` and `aria-controls` (or `expanded`), and hiding the panel.
+- `toggle()`, `show()` and `hide()` read the model without following it: an effect that calls one of them is not run again because the
+  disclosure opened or closed.
+- **What it leaves to the target:** the button's element, `aria-expanded` and `aria-controls` (or `expanded`), hiding the panel, and saying
+  that it is off: `disabled={d.off}` on a page's button, `disabled` on a window's.
 
 ### How others do it
 
