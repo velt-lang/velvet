@@ -73,3 +73,8 @@ of the split as the reason. The order that shows it soonest: the split first, al
 3. The `#name`s in `packages/core`, `packages/web`, `packages/router`, `packages/web-router`, and the fronts in Velt with the server's signatures (`unknown` in the stubs where
    the compiler takes it), when the pin has `velt build --js`. `velvet/web/jsx-runtime` gives the checked provider and all seven of `template`, `block`, `child`, `spread`,
    `model`, `style`, `attributes`. From then on `common/page/bundle.mjs` and its aliases are for the two limits alone.
+   The `browser` file of the page's half is `whole.ts`, not `lib.ts`: `velt build --js` and `velt dev --js` write the modules that a file imports and add no
+   import where `useData` is written, so with `lib.ts` a page that loads is told to write the name out, which it has (tried; it needs a coming Velt).
+   `whole.ts` takes in what loads for every page, so a save that brings a page its first `useData` changes nothing in what is there. It goes back to `lib.ts`
+   when a release written by `velt build --js` can leave out a module that nothing in the program needs. Two more things that try showed: `view.ts` had a parameter whose type Velt's
+   writer wants written out (`wait = of.wait`: done), and the server's stubs repeat `model`, `elementRef` and `modalDialog` with their whole return types.

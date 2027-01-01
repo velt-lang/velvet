@@ -33,14 +33,17 @@ async function plain() {
 /** Pages of their own (takes/), so that what one writes brings nothing into another: what loads is in a page where a file of it writes `useData`, whose file ever that is. */
 const TAKES = { library: "a package's component that loads, in an app that loads nothing itself", "hands-on": "a context handed on to another file, which loads through it", wraps: "a package's own function around useData, in an app that never writes the word", script: "a package that comes built, a script that loads through the context it is handed" };
 const SENTENCE = "useData: write its name out, so that the page takes in what loads";
+/** The same page that makes the name up, joined with whole.ts: as `velt build --js` gives it, which adds no import by the word. */
+const WHOLE = 'import "../whole"; import "./takes/made-up";';
 const takes = {};
 async function taking() {
   const rows = [], ui = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
-  for (const file of [...Object.keys(TAKES), "made-up"]) {
-    const outfile = join(work, `${file}.js`), { files } = await bundle({ contents: `import "./takes/${file}";`, folder, ui, outfile });
+  for (const file of [...Object.keys(TAKES), "made-up", "whole"]) {
+    const outfile = join(work, `${file}.js`), { files } = await bundle({ contents: file === "whole" ? WHOLE : `import "./takes/${file}";`, folder, ui, outfile });
     takes[`/${file}.js`] = readFileSync(outfile);
     const has = files.some((name) => name.endsWith("/data.ts"));
-    rows.push(file in TAKES ? [`${TAKES[file]}: what loads is in the page's script`, has ? null : "data.ts is not in it"] : ["a page that makes the name up has nothing of what loads in its script", has ? "data.ts is in it" : null]);
+    const name = file in TAKES ? `${TAKES[file]}: what loads is in the page's script` : file === "whole" ? "the whole half, for a writer that adds no import: what loads is in the page's script" : "a page that makes the name up has nothing of what loads in its script";
+    rows.push([name, has === (file !== "made-up") ? null : has ? "data.ts is in it" : "data.ts is not in it"]);
   }
   return rows;
 }
@@ -79,11 +82,11 @@ async function spread(tab, open) {
 /** What each of those pages said of its load, in the browser. */
 async function said(tab, open) {
   const rows = [];
-  for (const file of [...Object.keys(TAKES), "made-up"]) {
+  for (const file of [...Object.keys(TAKES), "made-up", "whole"]) {
     await open(file);
     const { result } = await tab.send("Runtime.evaluate", { expression: "globalThis.said", returnByValue: true });
-    const wanted = file in TAKES ? "pending" : SENTENCE;
-    rows.push([file in TAKES ? `${TAKES[file]}: it loads` : "a page that makes the name up is told so in a sentence", result.value === wanted ? null : `it said ${JSON.stringify(result.value)}, wanted ${JSON.stringify(wanted)}`]);
+    const wanted = file in TAKES ? "pending" : file === "whole" ? "it loaded" : SENTENCE;
+    rows.push([file in TAKES ? `${TAKES[file]}: it loads` : file === "whole" ? "the whole half: a page loads by a name that no file of it writes" : "a page that makes the name up is told so in a sentence", result.value === wanted ? null : `it said ${JSON.stringify(result.value)}, wanted ${JSON.stringify(wanted)}`]);
   }
   return rows;
 }
