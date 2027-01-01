@@ -24,7 +24,8 @@ packs() {
   printf '  NEEDED               libc.so.6\n  NEEDED               %s\n 0000 GLIBC_2.9 one\n 0000 GLIBC_%s two\n%s\n' "$2" "$1" "$3" > "$work/one"
   echo "version=$4 commit=1" > "$work/source/scripts/wgpu-native/source.sh"
   env PATH="$work/tools:$PATH" HOME=/home/somebody VELVET_NO_APPIMAGE=1 root="$work/root" source="$work/source" built="$work/one" \
-    out="$work/out" app=one name=one version=1.0.0 about=One title=One category=music opens="wav m4a" \
+    out="$work/out" app=one name=one version=1.0.0 about=One title=One category="${category:-music}" opens="${opens:-wav m4a}" \
+    written="${written:-}" \
     bash "$work/root/scripts/package/linux.sh" > "$work/said" 2>&1
   code=$?
 }
@@ -43,6 +44,13 @@ all() {
   packs 2.35 libm.so.6 "" "$version"; tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/assets/deep/a.txt > "$work/said" 2>&1; code=$?
   is "the app's files go along" 0 '^here$'
   tar -tzf "$work/out/One-1.0.0-linux-x86_64.tar.gz" > "$work/said"; ! grep -q '\.kept' "$work/said"; code=$?; is "but none that begins with a point" 0 'share/assets/deep/a.txt'
+  # With an app.config.velt the plan's own files go in, and nothing of them is made up from the old words.
+  mkdir -p "$work/written/share"; printf 'Name=From the plan\n' > "$work/written/share/one.desktop"; echo staging > "$work/written/share/velvet-variant"
+  written=$work/written category=none opens=none packs 2.35 libm.so.6 "" "$version"; is "one with its plan's files is packed" 0 'One-1.0.0-linux-x86_64.tar.gz'
+  tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/one.desktop > "$work/said" 2>&1; code=$?
+  is "with the plan's own desktop file" 0 '^Name=From the plan$'
+  tar -xzOf "$work/out/One-1.0.0-linux-x86_64.tar.gz" One-1.0.0-linux-x86_64/share/velvet-variant > "$work/said" 2>&1; code=$?
+  is "and the name of its copy" 0 '^staging$'
   packs 2.36 libm.so.6 "" "$version"; is "one for newer systems isn't" 1 'needs glibc 2.36'
   packs 2.35 libsome.so.1 "" "$version"; is "one with a library that may be missing isn't" 1 'may not have: libsome.so.1'
   packs 2.35 libm.so.6 "at /home/somebody/code/one.velt" "$version"; is "one that names a home folder isn't" 1 'folder of this machine: /home/somebody/'
@@ -68,6 +76,8 @@ without linux.sh 'glibc=2.35' 'glibc=2.40'
 without linux.sh '|| return 0' '; return 0'
 without linux.sh 'names_no_folder' ':'
 without linux.sh 'm4a) ;;' 'm4a) types+="audio/mp4;" ;;'
+without linux.sh '"$written/share/velvet-variant" "$made/share/"' '"$made/share/"'
+without linux.sh 'if [ -n "${written:-}" ]; then' 'if false; then'
 without common.sh '[ "$has" = "$made" ]' 'true'
 without common.sh 'cat "$graphics"' ':'
 without common.sh 'with one later change of their own' ''

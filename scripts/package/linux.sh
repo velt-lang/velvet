@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # (internal) What scripts/package.sh makes on Linux of a built program: a folder that runs from anywhere, as .tar.gz, and the
 # same as an AppImage where mksquashfs is installed.
-#   bin/<name>  share/<name>.desktop, .png  share/LICENCES.txt  install.sh
+#   bin/<name>  share/<name>.desktop, .png  share/LICENCES.txt  share/velvet-variant (which copy of the app it is)  install.sh
 set -euo pipefail
 here=$root/scripts/package
 source "$here/common.sh"
@@ -20,8 +20,10 @@ fits() {
 fits "$built"
 names_no_folder "$built"
 
+# An app with an app.config.velt has its .desktop file and the name of its variant from its plan ($written, packages/app): then
+# nothing of them is made up here. What follows is for an app that still has an app.txt.
 # Our words for what an app is and opens, as freedesktop.org has them. Not here: m4a, which nothing decodes on Linux yet.
-case "$category" in
+[ -n "${written:-}" ] || case "$category" in
   music) categories="AudioVideo;Audio;Player;" ;;
   game) categories="Game;" ;;
   developer) categories="Development;" ;;
@@ -29,7 +31,7 @@ case "$category" in
   *) echo "package: no such category: $category" >&2; exit 1 ;;
 esac
 types=
-for kind in $opens; do
+[ -n "${written:-}" ] || for kind in $opens; do
   case "$kind" in
     wav) types+="audio/x-wav;" ;;
     flac) types+="audio/flac;" ;;
@@ -45,11 +47,13 @@ install -m 755 "$built" "$made/bin/$name"
 assets "$made/share/assets"
 install -m 644 "$source/apps/$app/icon.png" "$made/share/$name.png"
 # Called as the program is: by that name a desktop finds it for a window. install.sh writes whole paths into its copy.
-{
+if [ -n "${written:-}" ]; then
+  install -m 644 "$written/share/$name.desktop" "$written/share/velvet-variant" "$made/share/"
+else {
   printf '%s\n' "[Desktop Entry]" "Type=Application" "Name=$title" "Comment=$about" "Exec=$name${types:+ %F}" "Icon=$name" \
     "Terminal=false" "Categories=$categories" "StartupWMClass=$name"
   if [ -n "$types" ]; then echo "MimeType=$types"; fi
-} > "$made/share/$name.desktop"
+} > "$made/share/$name.desktop"; fi
 sed "s/@NAME@/$name/g; s/@TITLE@/$title/g" "$here/install.sh" > "$made/install.sh"
 chmod 755 "$made/install.sh"
 
