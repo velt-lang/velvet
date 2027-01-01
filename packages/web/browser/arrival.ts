@@ -11,7 +11,8 @@ export class Arrival {
   /** What a screen reader reads out: the title, when the page is another one. */
   private says: HTMLElement | null = null;
 
-  constructor(private readonly of: BrowserHistory) {
+  /** `title`: of the page that is shown. */
+  constructor(private readonly of: BrowserHistory, private readonly title: () => string) {
     this.shown = of.at;
     history.scrollRestoration = "manual";
     addEventListener("pagehide", this.keep);
@@ -31,14 +32,14 @@ export class Arrival {
   }
 
   /** `level`: the first and the last node of what is new; null: only the query or the `#id` is. */
-  arrives({ to, from, way }: Move, level: { first: N; last: N } | null, still: boolean, title: string): void {
+  arrives({ to, from, way }: Move, level: { first: N; last: N } | null, still: boolean): void {
     this.shown = this.of.at;
     const back = this.of.scrolled.get(this.shown), [path, id] = to.href.split("#");
     // (Another query alone moves nothing.)
     const moves = level !== null || from?.href.split("#")[0] === path;
     if (way !== "start" && level !== null) {
       focus(level);
-      this.say(title);
+      this.say(this.title());
     }
     if (still || !moves) return;
     if (way !== "push" && way !== "replace" && back !== undefined) scrollTo(...back);
@@ -52,7 +53,7 @@ export class Arrival {
       this.says.setAttribute("aria-live", "assertive");
       this.says.setAttribute("aria-atomic", "true");
       // (Seen by nobody, and no reason to scroll. In one line: some readers run words together that stand below each other.)
-      this.says.style.cssText = "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap";
+      this.says.style.cssText = "position:fixed;clip-path:inset(50%);white-space:nowrap";
     }
     this.says.textContent = title;
   }

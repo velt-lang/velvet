@@ -31,6 +31,11 @@ function next(key: string): Question | undefined {
   return found;
 }
 
+/** Before an app begins where another has been: a question that one left open would take the answer. */
+export function forget(): void {
+  open = [];
+}
+
 /** Whether somebody had asked. */
 export function answer(key: string, value: string): boolean {
   const q = next(key);

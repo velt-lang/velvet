@@ -1,0 +1,15 @@
+// velvet/platform (internal), Android: between host.c, which Java calls, and system.c, which calls Java.
+#ifndef VUI_ANDROID_JAVA_H
+#define VUI_ANDROID_JAVA_H
+
+#include <jni.h>
+
+// This thread's; NULL on one that Java doesn't know.
+JNIEnv *vui_java(void);
+// UTF-8 of a Java text, from malloc; a NULL is an empty one.
+char *vui_utf8_of(JNIEnv *e, jstring s);
+// system.c as the library is loaded, and before the app begins. 0: a method isn't there.
+int vui_system_load(JNIEnv *e);
+void vui_system_begin(JNIEnv *e);
+
+#endif

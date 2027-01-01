@@ -74,6 +74,7 @@ the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until 
 | `APPS="rows late" MODES=fresh scripts/quick.sh web` | some apps, one way |
 | `scripts/framework.sh [--breaks] [--budgets]` | everything in one run |
 | `scripts/budgets.sh server workers` | what it costs, and what more workers bring, against `common/budgets.txt` |
+| [native-cost.md](native-cost.md) | what a window pays for the shared core, and what to count after a change of `core`, `reactive` or `native` |
 | `scripts/mutate.sh packages/core` | that the tests can fail |
 
 A browser is found by its name, or named in `$BROWSER`. Nothing uses the network but the first run, which fetches esbuild and typescript by the hashes in

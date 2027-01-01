@@ -21,9 +21,10 @@ const look = readFileSync(new URL("look.js", import.meta.url)), code = modes.joi
 const server = modes.some((m) => m !== "fresh") ? await startServer(process.env.SERVER) : null;
 
 const page = createServer((request, response) => {
-  const [, mode, app] = request.url.split("/");
-  if (mode === "apps.js" || mode === "look.js") return response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(mode === "apps.js" ? code : look);
-  if (app === undefined) return response.writeHead(404).end();
+  // (An app lies at the same address whichever way it runs, as its links say where they lead.)
+  const [, app, mode] = /^\/([^/?]*)\??(.*)$/.exec(request.url) ?? [];
+  if (app === "apps.js" || app === "look.js") return response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" }).end(app === "apps.js" ? code : look);
+  if (!mode) return response.writeHead(404).end();
   const head = `<!doctype html><meta charset="utf-8"><title>${app}</title><script src="/look.js"></script>`;
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   if (mode === "fresh") return response.end(`${head}<body><div id="app"></div>`);
@@ -77,7 +78,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
     while (from < all.length && early(all[from], all[0].tree)) from++;
     if (from === 1) return null;
   }
-  await tab.send("Page.navigate", { url: `${origin}/${mode === "fresh" ? "fresh" : "server"}/${app}` });
+  await tab.send("Page.navigate", { url: `${origin}/${app}?${mode === "fresh" ? "fresh" : "server"}` });
   await until(() => ask(`location.pathname.endsWith("/${app}") && globalThis.common !== undefined && document.getElementById("app") !== null ? 1 : 0`));
   const wrong = [], tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
   if (mode !== "fresh") {
@@ -97,7 +98,8 @@ async function one(tab, ask, app, mode, all, heard, file) {
     await perform(tab, ask, step, app);
     if (step.tree !== null) {
       const want = i === 0 ? all[from - 1] : step;
-      const signs = mode !== "fresh" && i === 0 ? ">+~" : ">+?~";
+      // (What a server began it asks for itself, also later: for what is late in something that came late.)
+      const signs = mode !== "fresh" ? ">+~" : ">+?~";
       // The condition, then once more after everything that was asked for has run: nothing may follow.
       await until(async () => (await ask("common.look()")).join("\n") === want.tree.join("\n"), false);
       await ask("new Promise((done) => setTimeout(done, 0))");

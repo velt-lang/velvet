@@ -1,7 +1,7 @@
 // web: where a page's router keeps the addresses: the browser's own history. Each entry of this app's has its number in the history's state, so that one
 // knows by how many steps the browser went, and whether an entry before this one is the app's.
 
-import { History } from "velvet/router/page";
+import { History, inBase, ownIn } from "velvet/router/page";
 
 export class BrowserHistory extends History {
   /** The entry that the browser is at. It keeps the number: a page that is loaded anew finds its own. */
@@ -25,7 +25,7 @@ export class BrowserHistory extends History {
   get address(): string {
     const { pathname, search, hash } = location;
     // (One that isn't under `base` is none of the app's: its table hasn't it either.)
-    return (this.under(pathname) ?? `/${pathname}`) + search + hash;
+    return (inBase(this.base, pathname) ?? `/${pathname}`) + search + hash;
   }
   get canGoBack(): boolean {
     return this.at > 0;
@@ -70,10 +70,7 @@ export class BrowserHistory extends History {
     return this.base + address;
   }
   own(address: string): string | null {
-    const { origin } = location;
-    if (address.startsWith("/")) return this.under(address) ?? address;
-    // (What only begins as ours does, "https://app.example.org" for "https://app.example", has no "/" there.)
-    return address.startsWith(origin) ? this.under(address.slice(origin.length) || "/") : null;
+    return ownIn(location.origin, this.base, address);
   }
   /** For a page that is loaded anew. */
   keep(): void {
@@ -88,13 +85,9 @@ export class BrowserHistory extends History {
     this.last = this.at;
     for (const n of this.scrolled.keys()) if (n >= this.at) this.scrolled.delete(n);
   }
-  private under(path: string): string | null {
-    const { base } = this, rest = path.slice(base.length);
-    return path.startsWith(base) && (rest === "" || /^[/?#]/.test(rest)) ? (rest.startsWith("/") ? rest : `/${rest}`) : null;
-  }
 }
 
-const KEY = "velvet", KEPT = "velvet scrolled ";
+const KEPT = "velvet scrolled ";
 /** What another load of this tab's page left, of this app and no other of the same origin: the last entry, and how far each was scrolled. */
 function kept(base: string, at: number): [last: number, Map<number, [number, number]>] {
   try {
@@ -104,5 +97,5 @@ function kept(base: string, at: number): [last: number, Map<number, [number, num
     return [at, new Map()];
   }
 }
-const stateOf = (at: number): object => ({ ...(typeof history.state === "object" ? history.state : null), [KEY]: at });
-const numberOf = (state: any): number | null => (typeof state?.[KEY] === "number" ? state[KEY] : null);
+const stateOf = (at: number): object => ({ ...(typeof history.state === "object" ? history.state : null), velvet: at });
+const numberOf = (state: any): number | null => (typeof state?.velvet === "number" ? state.velvet : null);
