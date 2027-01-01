@@ -22,7 +22,7 @@ export const blocks = {
       if (args.path.slice(0, args.path.lastIndexOf("/") + 1) === HERE) return undefined;
       const text = readFileSync(args.path, "utf8");
       // (Nor is the framework's own file of a style's rules a script that writes the word: it comes with the code it would ask for.)
-      const contents = args.path.endsWith("/web-html/src/style.ts") ? text : withStyle(text, withData(text));
+      const contents = /\/web-html\/src\/(?:style|raw)\.ts$/.test(args.path) ? text : withStyle(text, withData(text));
       return contents !== text ? { contents, loader: args.path.endsWith(".ts") ? "ts" : args.path.endsWith("x") ? "jsx" : "js" } : undefined;
     });
   },

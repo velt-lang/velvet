@@ -140,3 +140,15 @@ test("a field that writes later is told of too, though what was typed still wait
   same(fresh.at, 0);
   end();
 });
+
+test("a field that somebody is still in when the script comes is told of by its being left, and not before", async (root) => {
+  const name = new Seen("Ada"), city = new Seen("Lund");
+  root.innerHTML = '<input value="Ada"><input value="Lund">';
+  const [first, second] = root.querySelectorAll("input");
+  first.value = "Ada L";
+  second.value = "Oslo";
+  second.focus();
+  hydrate(component(() => () => <><input model={name} /><input model={city} /></>), root);
+  await settled();
+  same([name.peek(), name.at, city.peek(), city.at], ["Ada L", 1, "Oslo", 0]);
+});
