@@ -139,8 +139,9 @@ int32_t vsnd_heard(vsnd_mixer *m);
 // How many seconds after `vsnd_time` the device lets that be heard: 0.01 to 0.05 as a rule, 0.1 to 0.2 with
 // wireless headphones; 0: unknown, or no device.
 double vsnd_latency(vsnd_mixer *m);
-// For the system's side of an app (a phone's host), never the app. A host that is built without this library has none of these
-// words: it names them as weak ones, and an app without sound links and runs.
+// For the system's side of an app, never the app: a phone's host, or this library's own part for a system that tells it there. A
+// host that is built without this library has none of these words: it names them as weak ones, where its linker takes that, and an
+// app without sound links and runs.
 //
 // The system wants silence for the reason `why`, or no more (`on` 0). While any reason holds, no output of this process has a
 // device and no mixer's time that a device drives goes on, so a sound goes on where it was; when the last is gone a device is
