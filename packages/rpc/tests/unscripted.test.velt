@@ -3,8 +3,6 @@
 
 import { describe, expect, it } from "velt/test";
 import { Last } from "velvet/core";
-import type { Injectable } from "velvet/core";
-import { signalOf } from "velvet/core/target";
 import { everyone } from "velvet/session";
 import type { Asker } from "velvet/session";
 import { InputError, serverForm, ServerFnError, useForm } from "../src/lib";
@@ -12,6 +10,7 @@ import { createServerApp, handleForm, handlers, ServerApp } from "../src/server"
 import type { ServerAppOptions } from "../src/server";
 import { faultOf } from "../src/unscripted";
 import { HOME, users } from "./asked";
+import { setupOver } from "./setup";
 
 type NewBook = { title: string; year: number; secret: string; next?: string };
 type SignIn = { name: string; password: string };
@@ -100,6 +99,9 @@ class Holder {
   noted: string[] = [];
   /** What the last page carried for its script: "key = text". */
   carried: string[] = [];
+  /** So many pages are written at one time: each waits, its forms made, until all of them are there. 0: each by itself. */
+  together: i64 = 0;
+  made: (() => void)[] = [];
 }
 
 const holder = new Holder();
@@ -119,12 +121,21 @@ async function page(request: Request): Promise<Response> {
   const last = new Last(null);
   const asker: Asker = { request, last, gone: new AbortController().signal };
   return await holder.app!.within(asker, async () => {
-    const context = {
-      signal: signalOf(last),
-      inject: <V>(what: Injectable<V>): V => last.inject(what),
-    };
-    const adding = useForm(forms.add, context, { first: { title: "", year: 2027, secret: "" } });
-    const signing = useForm(forms.signIn, context, { first: { name: "", password: "" } });
+    const c = setupOver(last);
+    const adding = useForm(c, forms.add, { first: { title: "", year: 2027, secret: "" } });
+    const signing = useForm(c, forms.signIn, { first: { name: "", password: "" } });
+    if (holder.together > 0) {
+      // Every page that is written at this time has made its forms before any of them is read.
+      await new Promise<void>((go) => {
+        holder.made.push(go);
+        if (holder.made.length === holder.together) {
+          for (const one of holder.made) {
+            one();
+          }
+          holder.made = [];
+        }
+      });
+    }
     const { pathname, search } = new URL(request.url);
     const text = [
       `${request.method} ${pathname}${search} as ${request.headers.get("cookie") ?? "nobody"}`,
@@ -135,7 +146,7 @@ async function page(request: Request): Promise<Response> {
       `action: ${adding.form.action}`,
     ].join("\n");
     // (A second form over the same line, as a page may have one: the script is told once.)
-    const twice = useForm(forms.add, context);
+    const twice = useForm(c, forms.add);
     holder.carried = (last.taken() ?? []).map((it) => `${it.key} = ${it.text} ${twice.tried}`);
     return new Response(text, {
       headers: { "content-type": "text/html; charset=utf-8", "x-page": "1" },
@@ -541,6 +552,25 @@ describe("a form sent without a script", () => {
 function calls(name: string, input: string, more: Record<string, string> = {}): Request {
   return sends(name, `{"v":${input}}`, { "content-type": "application/json", ...more });
 }
+
+describe("two pages written at one time", () => {
+  it("have a form each, with its own fields and what was wrong with its own", async () => {
+    const app = appOf();
+    holder.together = 2;
+    const both = await Promise.all([
+      whole(app, sends("books/add", "title=&year=1815&secret=a")),
+      whole(app, sends("books/add", "title=Kindred&year=18x5&secret=b")),
+    ]);
+    holder.together = 0;
+    expect(
+      both[0].includes("title= year=1815 secret=\ntitle: A book has a title. year: null"),
+    ).toBe(true);
+    expect(
+      both[1].includes("typed: null 18x5\ntitle=Kindred year=2027 secret=\ntitle: null year: "),
+    ).toBe(true);
+    expect(both[0].includes("Kindred") || both[1].includes("1815")).toBe(false);
+  });
+});
 
 describe("a form that a script sent", () => {
   it("has where it leads beside its answer, and says nothing where nothing leads on", async () => {

@@ -158,7 +158,7 @@ const input = (kind, issues) => `{"e":{"kind":"${kind}","says":"x","code":"","is
 const FIRST = { title: "", year: 2027 };
 
 test("a form is the form of velvet/use over the line: its address, its fields, and after sending the answer", async () => {
-  const adding = useForm(add, context, { first: FIRST });
+  const adding = useForm(context, add, { first: FIRST });
   assert.deepEqual([adding.form.action, adding.form.method], ["/rpc/books/add", "post"]);
   const title = adding.field("title");
   assert.deepEqual([title.name, title.model.value, title["aria-invalid"], adding.model("year").value], ["title", "", false, 2027]);
@@ -171,7 +171,7 @@ test("a form is the form of velvet/use over the line: its address, its fields, a
 });
 
 test("a form says what the server found wrong beside its field and of the whole, and never rejects", async () => {
-  const adding = useForm(add, context, { first: FIRST });
+  const adding = useForm(context, add, { first: FIRST });
   answers(400, input("input", [{ field: "title", says: "A book has a title." }]));
   await adding.send();
   assert.deepEqual([adding.shown("title"), adding.shown("year"), adding.error], ["A book has a title.", null, null]);
@@ -197,7 +197,7 @@ test("a form sends nothing that its rules find wrong, and once while one is unde
     return new Response('{"v":1}', { headers: { "x-velvet-rpc": "1" } });
   };
   const rules = (book, issues) => book.title === "" && issues.wrong("title", "Said by the page.");
-  const adding = useForm(add, context, { first: FIRST, rules });
+  const adding = useForm(context, add, { first: FIRST, rules });
   await adding.send();
   assert.deepEqual([calls, adding.shown("title")], [0, "Said by the page."]);
   adding.model("title").value = "Emma";
@@ -210,7 +210,7 @@ test("a form sends nothing that its rules find wrong, and once while one is unde
 });
 
 test("a form that is a button alone takes nothing", async () => {
-  const leaving = useForm(add, context);
+  const leaving = useForm(context, add);
   answers(200, "{}");
   await leaving.send();
   assert.deepEqual([sent.body, leaving.error, leaving.pending], ["{}", null, false]);
@@ -220,17 +220,17 @@ test("a form begins with what the server found wrong when a browser had sent it 
   const fault = { issues: [{ field: "year", says: "it should be a number" }], error: "Not now.", refill: ["title", "year", "lent", "tags"], fields: [["title", ["Emma"]], ["year", ["18x5"]], ["tags", ["old", "dear"]], ["secret", ["never"]]] };
   globalThis.__ui = { carried: { "velvet/rpc form books/add": JSON.stringify(fault), "velvet/rpc form other": "{" } };
   const first = { title: "", year: 2027, lent: true, tags: [], secret: "" };
-  const adding = useForm(add, context, { first });
+  const adding = useForm(context, add, { first });
   assert.deepEqual(adding.values, { title: "Emma", year: 2027, lent: false, tags: ["old", "dear"], secret: "" });
   assert.deepEqual([adding.tried, adding.shown("year"), adding.text("year"), adding.text("title"), adding.error.message], [true, "it should be a number", "18x5", null, "Not now."]);
   assert.deepEqual(Object.keys(globalThis.__ui.carried), ["velvet/rpc form other"]);
   // One that is made anew begins as new; what can't be read is nothing.
-  const again = useForm(add, context, { first });
+  const again = useForm(context, add, { first });
   assert.deepEqual([again.values.title, again.tried, again.error], ["", false, null]);
-  assert.equal(useForm(serverForm("other"), context, { first }).tried, false);
+  assert.equal(useForm(context, serverForm("other"), { first }).tried, false);
   // A number that is one is the value, and no text beside it.
   globalThis.__ui = { carried: { "velvet/rpc form books/add": JSON.stringify({ ...fault, issues: [], fields: [["year", [" 1815 "]]] }) } };
-  const right = useForm(add, context, { first });
+  const right = useForm(context, add, { first });
   assert.deepEqual([right.values.year, right.text("year"), right.values.title], [1815, null, ""]);
   delete globalThis.__ui;
 });
@@ -238,7 +238,7 @@ test("a form begins with what the server found wrong when a browser had sent it 
 test("a form goes where its function leads when that is another page of this site, in place of this one; the same page stays", async () => {
   const went = [];
   globalThis.location = { pathname: "/sign-in", search: "?from=shelf", replace: (to) => went.push(to) };
-  const signing = useForm(serverForm("people/sign-in"), context, { first: { name: "ann" } });
+  const signing = useForm(context, serverForm("people/sign-in"), { first: { name: "ann" } });
   answers(200, '{"n":"/"}');
   await signing.send();
   assert.deepEqual([went, signing.done, signing.error], [["/"], true, null]);
@@ -261,7 +261,7 @@ test("a form goes where its function leads when that is another page of this sit
 test("a form goes nowhere that is no path of this site, whatever the answer says", async () => {
   const went = [];
   globalThis.location = { pathname: "/sign-in", search: "", replace: (to) => went.push(to) };
-  const signing = useForm(serverForm("people/sign-in"), context, { first: { name: "ann" } });
+  const signing = useForm(context, serverForm("people/sign-in"), { first: { name: "ann" } });
   for (const out of ["//evil.example", "https://evil.example/", "/\\evil.example", "/%2f%2fevil.example", "javascript:alert(1)", "/a\r\nb", "evil", "", 7, null, ["/"], { to: "/" }]) {
     answers(200, JSON.stringify({ n: out }));
     await signing.send();
@@ -283,7 +283,7 @@ test("a call that is no form hears nothing of where anything leads", async () =>
 test("a form says in its address on which page it stands, as the server wrote it", () => {
   const actionAt = (pathname, search) => {
     globalThis.location = { pathname, search };
-    return useForm(add, context, { first: FIRST }).form.action;
+    return useForm(context, add, { first: FIRST }).form.action;
   };
   assert.equal(actionAt("/shelf", "?page=2"), "/rpc/books/add?from=%2Fshelf%3Fpage%3D2");
   assert.equal(actionAt("/", ""), "/rpc/books/add?from=%2F");
@@ -293,5 +293,5 @@ test("a form says in its address on which page it stands, as the server wrote it
     assert.equal(actionAt("/rpc/books/add", said), "/rpc/books/add", said);
   }
   delete globalThis.location;
-  assert.equal(useForm(add, context, { first: FIRST }).form.action, "/rpc/books/add");
+  assert.equal(useForm(context, add, { first: FIRST }).form.action, "/rpc/books/add");
 });

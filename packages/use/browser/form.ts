@@ -42,7 +42,7 @@ export class Issues {
 
 const NO_FIELDS = "this form has no fields: useForm was given no `first` values";
 
-export const useForm = (options: Options, { signal }: Context, over: Over | null = null) => {
+export const useForm = ({ signal }: Context, options: Options, over: Over | null = null) => {
   // (None or one, in a list: a signal of an object is that object itself in a page, and has no `value` to put another in.)
   const values = signal<Values[]>(options.first ? [{ ...options.first }] : []);
   const told = signal<Issue[]>(over?.issues ?? []);

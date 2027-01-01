@@ -6,11 +6,11 @@ import type { Issue } from "velvet/use";
 import { InputError } from "./errors";
 
 type Line = ((input: unknown, options?: { led: (n: unknown) => void }) => Promise<unknown>) & { action: string; route: { name: string } };
-type Context = Parameters<typeof form>[1];
+type Context = Parameters<typeof form>[0];
 type Values = Record<string, unknown>;
 interface Start {
   first?: Values;
-  rules?: Parameters<typeof form>[0]["rules"];
+  rules?: Parameters<typeof form>[1]["rules"];
 }
 /** What the server found wrong with this form when a browser had sent it by itself: it wrote the page with it, and carried it here for the script. */
 interface Fault {
@@ -72,10 +72,10 @@ const actionOf = (action: string) => {
   return own === null || own.startsWith("/rpc/") ? action : `${action}?from=${encodeURIComponent(own)}`;
 };
 
-export const useForm = (to: Line, context: Context, start: Start = {}) => {
+export const useForm = (c: Context, to: Line, start: Start = {}) => {
   const fault = carried(to.route.name);
   const again = fault && start.first ? refilled(start.first, fault) : null;
-  return form({ ...start, first: again?.values ?? start.first, send: (input: unknown) => to(input, { led }) }, context, {
+  return form(c, { ...start, first: again?.values ?? start.first, send: (input: unknown) => to(input, { led }) }, {
     action: actionOf(to.action),
     issuesOf: (e) => (e instanceof InputError ? e.issues : null),
     issues: fault?.issues ?? null,
