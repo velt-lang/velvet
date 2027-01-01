@@ -41,6 +41,9 @@ class Half extends PageHalf {
     level.c.part = LevelPart;
     return level;
   }
+  override told(): any {
+    return this.arrival && taking && sent(ASKED)?.value;
+  }
   override leaves(): void {
     this.arrival?.leaves();
   }
@@ -61,9 +64,6 @@ const setup = (cx: Context) => {
   const history = new BrowserHistory(baseOf(props.base)), half = new Half();
   const r = createRouter(cx, { pages: props.pages, history }, half), { moves } = r;
   const arrival = (half.arrival = new Arrival(history, () => r.title));
-  // A server asked its guards before it wrote the page that is taken over now.
-  moves.taken = taking !== null;
-  moves.refused = moves.taken && sent(ASKED)?.value === "missing";
   provide(router as any, r);
   effect(() => {
     const { title } = r;

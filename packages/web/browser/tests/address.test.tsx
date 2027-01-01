@@ -5,7 +5,7 @@ import { start } from "../lib";
 import { page as page_ } from "../sent";
 import { layout, type LayoutProps, page, type PageProps, pages, route, Router, router, RouterView, text } from "velvet/router";
 import { Link, RouterProvider } from "velvet/web/router";
-import { html, press, same, settled, shown, test } from "./kit";
+import { html, press, same, settled, shown, test, unheard } from "./kit";
 
 const home = route("/"), book = route("/books/:id", { query: { q: text() } }), form = route("/form"), auto = route("/auto"), shut = route("/shut"), taken = route("/taken");
 let r: Router, unsaved: { value: boolean }, may: () => boolean, asked: string[] = [];
@@ -303,6 +303,8 @@ test("a server's page is taken over: its guards have run there, and its elements
   const a = root.querySelector("#one");
   asked = [];
   history.replaceState(null, "", "/shop/shut");
+  // (What a server sends whose guards let one in.)
+  page_.data["velvet/router"] = "in";
   // (As `hydrate` does, which gives nothing that ends it: and this one would hear of the next tests' steps.)
   const end = start(App, root);
   await settled();
@@ -321,6 +323,35 @@ test("a server's page is taken over: its guards have run there, and its elements
   same([root.textContent, asked, Object.hasOwn(page_.data, "velvet/router")], ["nobody", [], false]);
   other();
   history.replaceState(null, "", "/");
+});
+
+for (const [what, sends] of [
+  ["its guard failed there", () => { page_.failed = { "velvet/router": "no connection" }; }],
+  ["it sends elsewhere, too late for the server", () => { page_.data["velvet/router"] = "asks"; }],
+  ["nobody knows what it said", () => { page_.data["velvet/router"] = ""; }],
+  ["it said nothing of guards", () => {}],
+] as [string, () => void][]) test(`a server's page whose guards let nobody in asks them again, and shows nothing before: ${what}`, async (root) => {
+  let goes!: () => void;
+  asked = [];
+  const guarded = pages([
+    page(home, component(() => () => <p>home</p>)),
+    page(shut, component(() => { asked.push("made"); return () => <p>secret</p>; }), { beforeEnter: () => { asked.push("guard"); return new Promise((done) => { goes = () => done(home.to()); }); } }),
+  ]);
+  history.replaceState(null, "", "/shop/shut");
+  root.innerHTML = "<p>of the server</p>";
+  sends();
+  const end = start(component(() => () => <RouterProvider pages={guarded} base="/shop" />), root);
+  await settled();
+  const before = [root.textContent, here(), ...asked];
+  goes();
+  await settled();
+  const after = [root.textContent, here(), ...asked];
+  end();
+  history.replaceState(null, "", "/");
+  delete page_.failed;
+  // (That the server's page isn't what stands here is told while one develops.)
+  unheard.length = 0;
+  same([before, after], [["", "/shop/shut", "guard"], ["home", "/shop/", "guard"]]);
 });
 
 test("an id that can't be decoded, on a page that nobody has", async (root) => {

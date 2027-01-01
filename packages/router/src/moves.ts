@@ -23,6 +23,13 @@ export abstract class Half {
   abstract around(item: Item): Child;
   /** What a layout has in its slot: the next level. */
   abstract inside(): Child;
+  /**
+   * What a server's guards said of the first page, which is taken over now: "in" or "missing". Anything else is no answer, and they are asked here: there was no
+   * server, they failed there, or they sent elsewhere when the page was on its way already.
+   */
+  told(): any {
+    return null;
+  }
   /** The page one is at is about to change; what is on the screen is still the old one. */
   leaves(): void {}
   /**
@@ -64,10 +71,6 @@ export class Moves {
   readonly after: Signal<readonly ((move: Move) => void)[]> = new Signal<readonly ((move: Move) => void)[]>(
     [],
   );
-  /** A server has asked for the first page already, and wrote what is taken over now. */
-  taken: boolean = false;
-  /** And its guard said that there is no such page. */
-  refused: boolean = false;
   #ended: boolean = false;
   /** Whether the first page has been let in. */
   isOpen: boolean = false;
@@ -101,11 +104,13 @@ export class Moves {
     if (this.#unheard === null) {
       this.#unheard = listened(this.history, this);
     }
-    if (this.refused) {
+    const told = this.half.told();
+    if (told === "missing") {
       this.now.value = new Spot(this.all.table.find(this.history.address, true));
     }
     const first = this.now.peek();
-    if (!this.taken && this.guards(first, null, "start").length > 0) {
+    // (Nothing of a page is shown that only might have been let in.)
+    if (told !== "in" && told !== "missing" && this.guards(first, null, "start").length > 0) {
       void this.#change(this.history.address, "start", false);
       return false;
     }
