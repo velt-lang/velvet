@@ -87,7 +87,7 @@ while read -r line; do
 done <<< "$(readme 4)"
 [ -n "${ran:-}" ] || old "the app isn't started"
 # (What draws without a window is a package more, which only this test takes.)
-sed -i.bak 's/^  dependencies: { /&"velvet/testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", /' package.velt
+sed -i.bak 's#^  dependencies: { #&"velvet/testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", #' package.velt
 step "a picture" velt run src/drawn.velt
 
 cd "$root"
