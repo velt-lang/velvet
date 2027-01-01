@@ -68,7 +68,7 @@ export const RouterView = component((cx) => {
   const seat = (moves.root = new Seat(moves, r, 0, startedBy(cx.out.begins())));
   moves.fault.value = null;
   showing(cx, seat, () => { if (moves.root === seat) moves.root = null; });
-  if (moves.open()) seat.first();
+  if (moves.shown()) seat.first();
   return () => {
     const { value: fault } = moves.fault;
     if (fault !== null) throw fault;

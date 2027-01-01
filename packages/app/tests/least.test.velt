@@ -1,0 +1,146 @@
+// app: the lowest system an app runs on: Velvet's floor, raised by libraries; the app may ask for more and never for less.
+import { describe, expect, it } from "velt/test";
+import { Data } from "../src/data";
+import { appFields, needsFields } from "../src/fields";
+import { compared, numbers } from "../src/least";
+import { read } from "../src/read";
+import { Library } from "../src/requests";
+import { Plan, resolve } from "../src/resolve";
+import { check } from "../src/shape";
+
+function checked(text: string, file: string, name: string): Data {
+  const got = read(text, file, name);
+  const faults =
+    got.data === null
+      ? got.faults
+      : check(got.data, name === "app" ? appFields() : needsFields(), file);
+  if (got.data === null || faults.length > 0) {
+    throw new Error(faults.map((f) => f.text).join("\n"));
+  }
+  return got.data;
+}
+
+const app = (more: string): Data => checked(
+  `export const app = {\n  title: "Hello",\n  id: "org.example.hello", build: 1,\n  ${more}\n};`,
+  "app.config.velt",
+  "app",
+);
+const library = (led: string, needs: string): Library => new Library(
+  led,
+  led,
+  checked(`export const needs = {\n  ${needs}\n};`, "needs.velt", "needs"),
+);
+const plan = (system: string, more: string, libraries: Library[] = []): Plan => resolve(
+  app(more),
+  "app.config.velt",
+  system,
+  "store",
+  libraries,
+);
+
+/** "17.4 <- what Velvet itself needs" */
+function least(of: Plan, system: string): string {
+  const entry = of.settings.at([system, "minimum"]);
+  return entry === null
+    ? "none"
+    : `${entry.value.kind === 1 ? entry.value.number : entry.value.text} <- ${entry.origin}`;
+}
+
+describe("versions", () => {
+  it("are compared by their numbers, not as texts", () => {
+    expect(numbers("17.4").join()).toBe("17,4");
+    expect(
+      [
+        numbers("17.x").length,
+        numbers("").length,
+        numbers("17.").length,
+        numbers("1e3").length,
+      ].join(),
+    ).toBe("0,0,0,0");
+    expect(compared("17.4", "17.10") < 0).toBe(true);
+    expect(compared("18", "17.10") > 0).toBe(true);
+    expect(compared("17.4", "17.4.0")).toBe(0);
+    expect(compared("10.0.19041", "10.0.22000") < 0).toBe(true);
+  });
+});
+
+describe("the lowest system", () => {
+  it("is Velvet's floor when nobody says more, and none where Velvet names none", () => {
+    expect(least(plan("ios", ""), "ios")).toBe("17.4 <- what Velvet itself needs");
+    expect(least(plan("android", ""), "android")).toBe("29 <- what Velvet itself needs");
+    expect(least(plan("mac", ""), "mac")).toBe("11.0 <- what Velvet itself needs");
+    expect(least(plan("windows", ""), "windows")).toBe("10.0.17134 <- what Velvet itself needs");
+    expect(least(plan("linux", ""), "linux")).toBe("2.35 <- what Velvet itself needs");
+    expect(plan("linux", `linux: { minimum: "2.31" },`).stops.length).toBe(1);
+    expect(least(plan("web", ""), "web")).toBe("none");
+  });
+
+  it("is raised by the library that needs most, which is named, whatever the order", () => {
+    const both = [
+      library("hello -> scan", `ios: { minimum: "18.0" },\n  android: { minimum: 31 },`),
+      library("hello -> old", `ios: { minimum: "16.0" },`),
+    ];
+    for (const libraries of [both, [both[1], both[0]]]) {
+      expect(least(plan("ios", "", libraries), "ios")).toBe("18.0 <- hello -> scan/needs.velt:2");
+      expect(least(plan("android", "", libraries), "android")).toBe(
+        "31 <- hello -> scan/needs.velt:3",
+      );
+    }
+    expect(
+      least(plan("mac", "", [library("hello -> m", `mac: { minimum: "14.2" },`)]), "mac"),
+    ).toBe("14.2 <- hello -> m/needs.velt:2");
+    // Two that need the same: the first by how it is reached is named, in either order.
+    const same = [
+      library("hello -> b", `mac: { minimum: "15.0" },`),
+      library("hello -> a", `mac: { minimum: "15.0" },`),
+    ];
+    for (const libraries of [same, [same[1], same[0]]]) {
+      expect(least(plan("mac", "", libraries), "mac")).toBe("15.0 <- hello -> a/needs.velt:2");
+    }
+  });
+
+  it("may be higher in the app's file, and stays as the app says", () => {
+    const more = plan("ios", `ios: { minimum: "18.2" },`, [
+      library("hello -> scan", `ios: { minimum: "18.0" },`),
+    ]);
+    expect([more.whole, least(more, "ios")].join()).toBe("true,18.2 <- app.ios.minimum");
+    expect(least(plan("android", `android: { minimum: 29 },`), "android")).toBe(
+      "29 <- app.android.minimum",
+    );
+  });
+
+  it(
+    "of a library that is no version stops as the app's own does, with the library, its line and the field",
+    () => {
+      const bad = plan("ios", "", [library("scan", `ios: { minimum: "17.x" },`)]);
+      expect(bad.stops.join()).toBe(
+        `ios / store   scan/needs.velt:2\nscan/needs.velt ios.minimum is "17.x": expected a version as 17.4, of numbers and points.`,
+      );
+      // (It raises nothing, and is not taken for a low one.)
+      expect(least(bad, "ios")).toBe("17.4 <- what Velvet itself needs");
+    },
+  );
+
+  it("can't be lower than what is needed: what needs it is said, and how to mend it", () => {
+    const low = plan("ios", `ios: { minimum: "16.0" },`);
+    expect(low.whole).toBe(false);
+    expect(low.stops.join()).toBe(
+      "ios / store   what Velvet itself needs\napp.config.velt app.ios.minimum is 16.0, and 17.4 is needed.\n" +
+        "Raise it to 17.4, or take out what needs more.",
+    );
+    const lower = plan("android", `android: { minimum: 30 },`, [
+      library("hello -> scan", `android: { minimum: 31 },`),
+    ]);
+    expect(lower.stops.join()).toBe(
+      "android / store   hello -> scan/needs.velt:2\napp.config.velt app.android.minimum is 30, and 31 is needed.\n" +
+        "Raise it to 31, or take out what needs more.",
+    );
+  });
+
+  it("is a version: anything else is said", () => {
+    expect(plan("mac", `mac: { minimum: "Sonoma" },`).stops.join()).toBe(
+      `mac / store\napp.config.velt app.mac.minimum is "Sonoma": expected a version as 17.4, of numbers and points.`,
+    );
+    expect(plan("linux", `linux: { minimum: "2.35" },`).whole).toBe(true);
+  });
+});
