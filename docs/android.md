@@ -11,6 +11,7 @@ Vulkan. An app of Velt's needs a coming Velt, which makes the library; until the
 | `packages/platform/native/android/system.c` | the system's part of `native/common`: the clock, the folder for settings, the user's wishes, links that go out, the clipboard |
 | `packages/gpu/native/android/vulkan.c` | `os.h` of the gpu package |
 | `scripts/android/graphics.sh` | the graphics library for arm64 and x86_64, from the crate in the gpu package |
+| `scripts/android/app.sh`, `tree.py` | one of our apps as an `.apk`, by a coming Velt: from a copy of the repository made ready for it |
 | `scripts/android/library.sh` | our C and the app behind it as one library |
 | `scripts/android/pack.sh` | the `.apk`, by the SDK's own tools |
 | `packages/platform/tests/android` | the app in C, `host.sh`, which turns, leaves, enters and types into an emulator, and a keyboard for it |
@@ -61,7 +62,7 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
   for the sound only while the app has an output, and gets it back when the last is closed. The words are `sound.h`'s, weak ones
   here: an app without sound links and runs. No permission is asked for.
 - **An app's own files** (`assets()` of `velvet/files`) lie in the .apk under `assets/`, as they are, not packed smaller: `pack.sh` puts the
-  app's folder `assets` there, as far as it is in Git. The .apk is a zip file, and each of them a part of that one file: so they are read as
+  app's folder `assets` there, in a checkout only what Git has of it (`assets.sh`). The .apk is a zip file, and each of them a part of that one file: so they are read as
   any piece of a file, by the same `read()`, on any thread, and a sound's reader gets the same part; nothing is copied out. The host
   tells `velvet/files` which file the package is (`vfiles_packed_in`, a weak word in `host.c`). What needs a file with a path of its own (a
   library that opens files by itself) is not supported: there is none. A bundle for a store packs what is under `assets/`

@@ -28,3 +28,5 @@ exit $bad
 #   packages/web/browser/cursor.ts | if (data.startsWith(s)) next.splitText | if (true) next.splitText | translated changed
 #   packages/web/browser/cursor.ts | this.rest(n); | this.next = n; | spaced changed
 #   packages/web/browser/block.ts | if (!got.found || wrong(el, name, fixed[name])) | if (false) | added changed
+#   packages/web/browser/block.ts | if (hole.node?.parentNode === null) lost( | if (false) lost( | replaced later
+#   packages/web/browser/block.ts | if (p?.nodeType) return p; | if (false) return p; | following later

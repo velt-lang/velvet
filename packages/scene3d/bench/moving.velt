@@ -1,0 +1,143 @@
+// bench/moving: the cost of smoothing a crowd in motion. As in the valley's bench/walk,
+// pictures, width, height, then bodies or bones, scale and over (leave it out for four samples).
+// Run the same file with and without the change, in turns. The camera stands still.
+import {
+  adapterName,
+  errorCount,
+  Format,
+  lastError,
+  takeGpuTimes,
+  Texture,
+  TextureUse,
+  timeGpu,
+  waitForGpu,
+} from "velvet/gpu";
+import {
+  Animator,
+  Camera,
+  Geometry,
+  Light,
+  Material,
+  Object3D,
+  Quat,
+  Renderer,
+  rgb,
+  Sky,
+  vec3,
+  World,
+} from "../src/lib";
+import { arm } from "../tests/tube";
+
+const STEP = 1.0 / 60.0;
+
+// Two hundred models, each with thirty bones as in bench/crowd.
+function bones(world: World, material: Material): (i: i64) => void {
+  const model = arm(30, material);
+  const all: Animator[] = [];
+  for (let i: i64 = 0; i < 200; i++) {
+    const position = vec3(((i % 20) as f64) * 5.0 - 47.5, 0.0, ((i / 20) as f64) * -8.0);
+    const animator = new Animator(world, model.addTo(world, { position }));
+    animator.play("wave", { from: (i as f64) * 0.13 });
+    all.push(animator);
+  }
+  return (_i) => {
+    for (const animator of all) {
+      animator.update(STEP);
+    }
+  };
+}
+
+// Ten thousand separate boxes turning about their own centres.
+function bodies(world: World, material: Material): (i: i64) => void {
+  const geometry = Geometry.box(0.7, 0.8, 0.4);
+  const all: Object3D[] = [];
+  for (let i: i64 = 0; i < 10000; i++) {
+    const position = vec3(((i % 100) as f64) - 49.5, 0.5, ((i / 100) as f64) * -0.8);
+    all.push(world.add({ geometry, material, position }));
+  }
+  return (i) => {
+    const turn = Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), (i as f64) * STEP);
+    for (const box of all) {
+      world.setRotation(box, turn);
+    }
+  };
+}
+
+function middle(times: readonly f64[]): f64 {
+  return times.toSorted((a, b) => a - b)[Math.floor(times.length / 2.0)];
+}
+
+function figures(times: readonly f64[]): string {
+  const t = times.toSorted((a, b) => a - b);
+  return `${t[0].toFixed(3)} ${middle(t).toFixed(3)} ${t[t.length - 1].toFixed(3)} ms`;
+}
+
+async function main() {
+  const [pictures, width, height] = [
+    parseInt(process.argv[2] ?? "180") as i64,
+    parseInt(process.argv[3] ?? "2560") as i32,
+    parseInt(process.argv[4] ?? "1440") as i32,
+  ];
+  const kind = process.argv[5] ?? "bodies";
+  if ((kind !== "bones" && kind !== "bodies") || pictures < 1) {
+    throw new Error("moving: give a positive picture count, width, height, bodies or bones");
+  }
+  const scale = parseFloat(process.argv[6] ?? "1");
+  const overTime = (process.argv[7] ?? "") === "over";
+  const world = new World();
+  const to = vec3(-0.9, 1.3, 1.0);
+  world.sky = new Sky({ sun: to });
+  world.add({ light: Light.sun({ intensity: 3.0 }), position: to, lookAt: vec3(0.0, 0.0, 0.0) });
+  world.add({ geometry: Geometry.ground(400.0, 400.0) });
+  const material = new Material({ color: rgb(0xd8543c), roughness: 0.45 });
+  const move = kind === "bones" ? bones(world, material) : bodies(world, material);
+  const camera = new Camera({ position: vec3(0.0, 32.0, 55.0), lookAt: vec3(0.0, 6.0, -30.0) });
+  const renderer = new Renderer({ samples: 4, scale, overTime });
+  const target = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+  await renderer.prepare(world, camera);
+  const [steps, render, card, whole]: [f64[], f64[], f64[], f64[]] = [[], [], [], []];
+  const passes = new Map<string, f64[]>();
+  const timed = timeGpu(true);
+  for (let i: i64 = 0; i < pictures + 12; i++) {
+    const begun = performance.now();
+    move(i);
+    world.update();
+    const from = performance.now();
+    renderer.render(world, camera, target);
+    const drawn = performance.now();
+    waitForGpu();
+    const end = performance.now();
+    const times = takeGpuTimes();
+    if (i < 12) {
+      continue;
+    }
+    steps.push(from - begun);
+    render.push(drawn - from);
+    whole.push(end - from);
+    const by = new Map<string, f64>();
+    for (const { name, ms } of times) {
+      by.set(name, (by.get(name) ?? 0.0) + ms);
+    }
+    card.push([...by.values()].reduce((sum, ms) => sum + ms, 0.0));
+    for (const [name, ms] of by) {
+      const list = passes.get(name) ?? [];
+      list.push(ms);
+      passes.set(name, list);
+    }
+  }
+  timeGpu(false);
+  if (errorCount() > 0) {
+    throw new Error(lastError());
+  }
+  console.log(`${adapterName()} | ${kind}, scale ${scale}, over ${overTime}`);
+  console.log(`walk, ${pictures} pictures of ${width} by ${height} | step ${figures(steps)}`);
+  console.log(`walk | render ${figures(render)} | card ${timed ? figures(card) : "has no clock"}`);
+  const late = whole.filter((ms) => ms > 1000.0 / 60.0).length;
+  console.log(`walk | whole ${figures(whole)} | late ${late} of ${pictures}`);
+  const parts = [...passes].map(([name, list]) => `${name} ${middle(list).toFixed(3)}`);
+  console.log(`walk | by pass | ${parts.join(", ")}`);
+  const { sent, draws, triangles } = renderer.stats;
+  console.log(`walk | last picture ${sent} bytes, ${draws} draw calls, ${triangles} triangles`);
+  renderer.dispose();
+  target.dispose();
+}

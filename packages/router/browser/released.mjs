@@ -5,8 +5,9 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createContext, runInContext } from "node:vm";
 import { bundle } from "../../../common/page/bundle.mjs";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("../../../", import.meta.url).pathname, router = `${root}packages/router/`, ui = `${root}packages/web/browser`;
+const root = fileURLToPath(new URL("../../../", import.meta.url)), router = `${root}packages/router/`, ui = `${root}packages/web/browser`;
 const work = mkdtempSync(`${tmpdir()}/released-`), outfile = `${work}/script.js`;
 let red = 0;
 const must = (is, what) => { if (!is) { red++; console.log(`RED  ${what}`); } };

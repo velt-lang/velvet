@@ -37,8 +37,8 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   ours=("$platform"/android/*.c "$platform"/common/*.c "$platform"/phone/*.c "$platform"/*.c "$platform/linux/file.c"
     "$gpu"/android/vulkan.c "$gpu"/phone/handle.c "$gpu"/{wgpu,limits,layouts,states,passes,idle,reads,window_format,wgsl}.c "$gpu"/none/*.c)
   graphics=("$wgpu/$target/libwgpu_native.a")
-  # (What Velt has built by itself is in the app's archive: tree.py.)
-  case " ${VELT_DOES:-} " in *" c "*) ours=() program=("${archives[0]}" "$TEXT/$target/libtext.a" -lz) ;; esac
+  # (What Velt has built by itself is in the app's archive.)
+  case " ${VELT_DOES:-} " in *" c "*) [ -d "$app" ] || { echo "library.sh: VELT_DOES with c is for an app of Velt's, a folder of archives, and not for $app" >&2; exit 2; }; ours=() program=("${archives[0]}" "$TEXT/$target/libtext.a" -lz) ;; esac
   case " ${VELT_DOES:-} " in *" crate "*) graphics=() ;; esac
   echo '{ global: JNI_OnLoad; local: *; };' > "$out/seen"
   "$tools/${target}29-clang" -shared -fPIC -std=gnu11 -O2 -g -Wall -Wextra -Werror -fvisibility=hidden -ffile-prefix-map="$root"=/velvet \

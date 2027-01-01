@@ -4,6 +4,7 @@
 package velvet.host;
 
 import android.graphics.Rect;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.View;
@@ -137,8 +138,10 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
       // What is a text is one to the reader too: it reads it, and spells it when asked, which a description isn't for.
       n.setText(texts[NAME].isEmpty() ? value : texts[NAME]);
     } else {
-      n.setContentDescription(texts[NAME].isEmpty() ? value : texts[NAME]);
-      if (!texts[NAME].isEmpty() && !value.isEmpty()) n.setStateDescription(value);
+      // (Android 10 has no place for a value: there it is said after the name.)
+      boolean both = !texts[NAME].isEmpty() && !value.isEmpty(), apart = Build.VERSION.SDK_INT >= 30;
+      n.setContentDescription(texts[NAME].isEmpty() ? value : both && !apart ? texts[NAME] + ", " + value : texts[NAME]);
+      if (both && apart) n.setStateDescription(value);
     }
     String more = texts[DESCRIPTION];
     if (!texts[STATES_SAID].isEmpty()) more = more.isEmpty() ? texts[STATES_SAID] : texts[STATES_SAID] + ", " + more;

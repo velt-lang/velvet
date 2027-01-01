@@ -35,7 +35,13 @@ sub code {
       next;
     }
     if ($t =~ m{\G(//[^\n]*|/\*.*?\*/)}gcs) { $out .= $1 =~ s/[^\n]/ /gr }
-    elsif ($t =~ /\G("(?:[^"\\\n]|\\.)*+"|'(?:[^'\\\n]|\\.)*+')/gc) { $out .= '""' . ' ' x (length($1) - 2) }
+    # (Piece by piece, not as one pattern: a Mac's perl 5.34 gives up after 65534 turns of a group, and a grammar's text is longer.)
+    elsif ($t =~ /\G(["'])/gc) {
+      my ($q, $from) = ($1, pos($t));
+      1 while $q eq '"' ? $t =~ /\G(?:[^"\\\n]+|\\.)/gcs : $t =~ /\G(?:[^'\\\n]+|\\.)/gcs;
+      if ($t =~ /\G$q/gc) { $out .= '""' . ' ' x (pos($t) - $from - 1) }
+      else { pos($t) = $from; $out .= $q }
+    }
     elsif ($t =~ /\G`/gc) { push @open, '`'; $out .= '`' }
     elsif ($t =~ /\G\{/gc) { push @open, '{' if @open; $out .= '{' }
     elsif ($t =~ /\G\}/gc) { pop @open if @open; $out .= '}' }
@@ -125,6 +131,8 @@ if ($mode eq 'since') {
   my $then = `git show $base:$list 2>/dev/null`;
   exit 0 if $? != 0;
   for (split /\n/, $then) { $was{$1} = $2 if /^(\S+) (\d+)/ }
+  # A file that was moved since keeps what the list allowed it where it was: git says which that was.
+  for (split /\n/, `git diff --name-status -M $base 2>/dev/null`) { $was{$2} //= $was{$1} if /^R\d*\t(\S+)\t(\S+)$/ && defined $was{$1} }
   for (sort keys %allowed) {
     next if $allowed{$_} <= ($was{$_} // 0);
     my $says = "$_: the list allows $allowed{$_}, and " . ($was{$_} // 'none') . " at $since";

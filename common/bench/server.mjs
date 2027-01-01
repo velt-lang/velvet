@@ -9,7 +9,7 @@ async function count(page, who, times) {
   const { stderr } = await run("valgrind", ["--tool=cachegrind", "--cache-sim=no", "--cachegrind-out-file=/dev/null", program, page, who, String(times)], { env: { ...process.env, VELT_THREADS: "1" } });
   return Number(/I +refs: +([\d,]+)/.exec(stderr)[1].replaceAll(",", ""));
 }
-for (const [page, few, many] of [["list", 20, 120], ["small", 100, 600], ["deep", 2, 12]]) {
+for (const [page, few, many] of [["list", 20, 120], ["small", 100, 600], ["deep", 2, 12], ["shop", 20, 120]]) {
   const same = (await run(program, [page, "same", "1"])).stdout.trim();
   if (same !== "same") throw new Error(`the page "${page}" isn't what is written by hand:\n${same}`);
   const [a, b, c, d] = await Promise.all([count(page, "velvet", few), count(page, "velvet", many), count(page, "hand", few), count(page, "hand", many)]);

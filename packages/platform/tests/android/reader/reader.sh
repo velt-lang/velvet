@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # packages/platform/tests/android/reader/reader.sh <SDK> [adb]: a screen reader's own actions on apps/hello, on an EMULATOR that has the app
-# (scripts/android/app.sh; NO_CARD=1 does): a press and the reader's focus go to the node itself (java/velvet/reader/Reader.java), with no
+# (made with NO_CARD=1 it does): a press and the reader's focus go to the node itself (java/velvet/reader/Reader.java), with no
 # finger, and the count must follow. It takes a JDK (17 or later) and <SDK>'s platforms/android-36 and build-tools.
 # Seen failing with Heard.java's performAction deaf to ACTION_CLICK: the count stays, and each press says so.
 set -uo pipefail

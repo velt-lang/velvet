@@ -1,6 +1,6 @@
 # E15: Packaging
 
-**Folders:** `scripts/package.sh`, `scripts/package/`, `apps/*/app.txt`. **Goal:** somebody who has neither Velt nor this
+**Folders:** `scripts/package.sh`, `scripts/package/`, `apps/*/app.config.velt`, `packages/app`. **Goal:** somebody who has neither Velt nor this
 repository gets one file, and starts the app by a double click. **Done when:** `hello` and Hearth do so on a clean macOS, Windows
 and Linux, and a test on each system fails when a file is left out. Nothing is uploaded by any of this.
 
@@ -22,19 +22,28 @@ differs lies in `scripts/package/{mac,win,linux}.sh`. Velt builds and links, and
 
 ## What an app says about itself
 
-Name, version and description are in `package.velt`. Velt refuses keys there that it doesn't know, so the rest is in
-`apps/<app>/app.txt`, lines that a shell script reads on all three systems without further tools:
+Name, version and description are in `package.velt`. The rest is in `apps/<app>/app.config.velt`
+([E15 · What the system knows about an app](E15-app-config.md)), which is read as data and never run:
 
-```
-title: Hearth
-id: io.github.velt_lang.Hearth
-icon: icon.png
-category: music
-opens: wav flac mp3 m4a
+```ts
+import type { AppConfig } from "velvet/app";
+
+export const app: AppConfig = {
+  title: "Hearth",
+  id: "io.github.velt_lang.Hearth",
+  icon: "icon.png",
+  category: "music",
+  opens: ["wav", "flac", "mp3", "m4a"],
+  linux: { opens: ["wav", "flac", "mp3"] },
+};
 ```
 
-- `icon`: a square PNG of 1024 pixels; the script makes each system's sizes. Neither app has one yet.
-- `category`, `opens`: words of our own; one table in `scripts/package/` turns them into each system's names.
+- `scripts/package.sh` asks `packages/app` for the app's plan for this system and variant, and is given its files: each system's
+  own (the `.desktop` file, `Info.plist`), the name of the variant where the program reads it, and the values it read of
+  `app.txt` before. `VELVET_VARIANT_PACKED` names another copy than the store's; it lands in `target/package/<variant>/`.
+- `icon`: a square PNG of 1024 pixels; the script makes each system's sizes.
+- `category`, `opens`: words of our own; one table in `packages/app` (`src/kinds.velt`) turns them into each system's names.
+- An app that still has an `app.txt` is packed from that as before. One with both files is refused.
 
 ## How it finds its files
 
@@ -79,7 +88,7 @@ graphics card's driver gives X its pictures in another way, so there it should n
 ## Making one on Linux
 
 ```sh
-VELVET_PACKAGE_TOOLCHAIN=velvet/kit scripts/package.sh hello
+VELVET_PACKAGE_TOOLCHAIN=velvet-kit scripts/package.sh hello
 scripts/package/try-linux.sh target/package/Hello-0.1.0-linux-x86_64.tar.gz
 ```
 
@@ -92,7 +101,7 @@ The toolchain with Velt's own linker, beside the pinned one, from the folder whe
 host=x86_64-unknown-linux-gnu
 cp -r dist/velt-0.6.0-$host ../kit && mkdir -p ../kit/lib/velt && cp -L "$(command -v lld)" ../kit/lib/velt/lld
 target/release/velt-kit build --target $host --lld ../kit/lib/velt/lld --out ../kit/lib/targets/$host
-velt toolchain link velvet/kit "$PWD/../kit"
+velt toolchain link velvet-kit "$PWD/../kit"
 ```
 
 ## Making one on a Mac
@@ -106,7 +115,7 @@ packed there yet.** What is still to be seen there:
   only by the user's leave.
 - What an app opens isn't told to macOS until `platform` takes the event for it (task 6).
 - `VELVET_SIGN` names a Developer ID; without it the app is signed for itself only, as `scripts/app.sh` does. That one stays until
-  this one has made a package, and the apps that use it have an `app.txt`.
+  this one has made a package, and the apps that use it have an `app.config.velt`.
 
 ## Making one on Windows
 

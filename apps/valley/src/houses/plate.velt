@@ -1,0 +1,200 @@
+// valley (internal): `Plate`, what the sign at a tee tells: the hole's number, how many metres it is, and a map of it with the throw going up.
+
+import { Vec3, vec3 } from "velvet/math";
+import { Format, generateMips, Texture, TextureUse } from "velvet/gpu";
+import { Geometry, Material, rgb, World } from "velvet/scene3d";
+import { linesAt, toPool } from "../shape";
+import { TreePlace } from "../wood";
+import { turnOf } from "./house";
+import { Paint, Painting, share } from "./paint";
+import { awayFrom, Standing } from "./places";
+import { FACE } from "./tee";
+
+export type Hole = { readonly number: i64; readonly tee: Vec3; readonly pin: Vec3 };
+
+/** The first hole: from its mat to where that one's line in the list ends. */
+export function firstHole(built: readonly Standing[]): Hole {
+  const { x, z, to: [ahead, aside] } = built.find((s) => s.row.kind === "mat")!.row;
+  return { number: 1, tee: vec3(x, 0.0, z), pin: vec3(x + ahead, 0.0, z + aside) };
+}
+
+/** Pixels. */
+const SIZE = { wide: 640 as i64, high: 448 as i64 };
+/** The map on it: its edges, the column of the throw, and the rows of basket and tee. */
+export const MAP = {
+  left: 214.0,
+  right: 616.0,
+  top: 28.0,
+  low: 420.0,
+  middle: 415.0,
+  pin: 78.0,
+  tee: 366.0,
+};
+/** The land is asked in every so many pixels, and is even enough between them. */
+const EACH: f64 = 6.0;
+
+const PALE: Paint = [226.0, 214.0, 184.0];
+const DARK: Paint = [48.0, 62.0, 44.0];
+const GRASS: Paint = [188.0, 194.0, 138.0];
+const TREE: Paint = [92.0, 120.0, 74.0];
+const WATER: Paint = [112.0, 156.0, 176.0];
+const TRODDEN: Paint = [206.0, 178.0, 134.0];
+const HOUSE: Paint = [122.0, 82.0, 54.0];
+const RED: Paint = [186.0, 52.0, 34.0];
+
+/** From the land onto the map: the way from tee to pin goes straight up. */
+export class Chart {
+  /** Metres that a pixel covers. */
+  readonly scale: f64;
+  readonly #tee: Vec3;
+  readonly #ahead: Vec3;
+  readonly #right: Vec3;
+
+  constructor({ tee, pin }: Hole) {
+    const way = vec3(pin.x - tee.x, 0.0, pin.z - tee.z);
+    this.#tee = tee;
+    this.#ahead = way.normalized();
+    this.#right = vec3(-this.#ahead.z, 0.0, this.#ahead.x);
+    this.scale = way.length() / (MAP.tee - MAP.pin);
+  }
+
+  /** The place on the land below a pixel. */
+  under(x: f64, y: f64): Vec3 {
+    const [aside, on] = [(x - MAP.middle) * this.scale, (MAP.tee - y) * this.scale];
+    return this.#tee + this.#right * aside + this.#ahead * on;
+  }
+
+  /** The pixel of a place, x and y. */
+  of(at: Vec3): Vec3 {
+    const off = vec3(at.x - this.#tee.x, 0.0, at.z - this.#tee.z) * (1.0 / this.scale);
+    return vec3(MAP.middle + off.dot(this.#right), MAP.tee - off.dot(this.#ahead), 0.0);
+  }
+}
+
+/** Metres from the edge of each thing at a place, less than 0 in it. */
+struct Edges {
+  readonly water: f64;
+  readonly way: f64;
+  readonly house: f64;
+}
+
+function edgesAt(at: Vec3, built: readonly Standing[]): Edges {
+  const { toStream, toWay } = linesAt(at.x, at.z);
+  // (So wide that one still sees the way and the stream from two steps away.)
+  return {
+    water: Math.min(toPool(at.x, at.z), toStream - 1.6),
+    way: toWay - 0.9,
+    house: awayFrom(built, at.x, at.z, 8.0) - 0.3,
+  };
+}
+
+function lands(p: Painting, chart: Chart, built: readonly Standing[]): void {
+  const columns = Math.ceil((MAP.right - MAP.left) / EACH) as i64 + 1;
+  const rows = Math.ceil((MAP.low - MAP.top) / EACH) as i64 + 1;
+  const asked: Edges[] = [];
+  for (let j: i64 = 0; j < rows; j++) {
+    for (let i: i64 = 0; i < columns; i++) {
+      const at = chart.under(MAP.left + (i as f64) * EACH, MAP.top + (j as f64) * EACH);
+      asked.push(edgesAt(at, built));
+    }
+  }
+  for (let y = MAP.top as i64; y < (MAP.low as i64); y++) {
+    for (let x = MAP.left as i64; x < (MAP.right as i64); x++) {
+      const [u, v] = [((x as f64) - MAP.left) / EACH, ((y as f64) - MAP.top) / EACH];
+      const [i, j] = [Math.floor(u) as i64, Math.floor(v) as i64];
+      const [s, t] = [u - (i as f64), v - (j as f64)];
+      const n = j * columns + i;
+      const [a, b, c, d] = [asked[n], asked[n + 1], asked[n + columns], asked[n + columns + 1]];
+      const between = (e: f64, f: f64, g: f64, h: f64): f64 =>
+        ((e * (1.0 - s) + f * s) * (1.0 - t) + (g * (1.0 - s) + h * s) * t) / chart.scale;
+      p.over(x, y, GRASS, 1.0);
+      p.over(x, y, TRODDEN, share(0.5 - between(a.way, b.way, c.way, d.way)));
+      p.over(x, y, WATER, share(0.5 - between(a.water, b.water, c.water, d.water)));
+      p.over(x, y, HOUSE, share(0.5 - between(a.house, b.house, c.house, d.house)));
+    }
+  }
+}
+
+function isOnMap({ x, y }: Vec3, edge: f64): bool {
+  return x > MAP.left + edge && x < MAP.right - edge && y > MAP.top + edge && y < MAP.low - edge;
+}
+
+/** The sign's face as pixels. `built`: what else stands there; the mat isn't a house. */
+export function painted(
+  hole: Hole,
+  built: readonly Standing[],
+  wood: readonly TreePlace[],
+): Painting {
+  const p = new Painting(SIZE.wide, SIZE.high, PALE);
+  const chart = new Chart(hole);
+  const houses = built.filter(({ row: { kind } }) => kind === "clubhouse" || kind === "cabin");
+  lands(p, chart, houses);
+  for (const { at, size } of wood) {
+    const on = chart.of(at);
+    const wide = 5.0 * size / chart.scale * 0.8;
+    if (isOnMap(on, wide * 0.5)) {
+      p.dot(on.x, on.y, wide, TREE);
+    }
+  }
+  const [from, to] = [MAP.tee - 16.0, MAP.pin + 20.0];
+  for (let y = from; y > to; y -= 18.0) {
+    p.line(MAP.middle, y, MAP.middle, Math.max(y - 8.0, to), 4.0, RED);
+  }
+  p.line(MAP.middle - 9.0, MAP.tee, MAP.middle + 9.0, MAP.tee, 12.0, DARK);
+  p.dot(MAP.middle, MAP.pin, 28.0, RED);
+  p.dot(MAP.middle, MAP.pin, 18.0, PALE);
+  p.dot(MAP.middle, MAP.pin, 8.0, RED);
+  p.dot(106.0, 140.0, 150.0, DARK);
+  p.text(`${hole.number}`, 106.0, 140.0, 84.0, PALE);
+  const metres = Math.round(Math.hypot(hole.pin.x - hole.tee.x, hole.pin.z - hole.tee.z));
+  p.text(`${metres} m`, 106.0, 300.0, 54.0, DARK);
+  return p;
+}
+
+export class Plate {
+  readonly #painting: Painting;
+  readonly #material: Material;
+  #image: Texture;
+
+  constructor(world: World, sign: Standing, painting: Painting) {
+    this.#painting = painting;
+    this.#image = imageOf(painting);
+    this.#material = new Material({ color: rgb(0xffffff), roughness: 0.8, map: this.#image });
+    const turn = turnOf(sign.place.turn);
+    world.add({
+      geometry: Geometry.plane(FACE.wide, FACE.high),
+      material: this.#material,
+      position: sign.place.at + turn.rotate(FACE.at + vec3(0.0, 0.0, 0.002)),
+      rotation: turn,
+      castsShadow: false,
+    });
+  }
+
+  /** Before each picture: its image goes with a graphics card that was lost, and is made again for the next. */
+  keep(): void {
+    if (this.#material.imagesLost) {
+      this.#image.dispose();
+      this.#image = imageOf(this.#painting);
+      this.#material.set({ map: this.#image });
+    }
+  }
+
+  dispose(): void {
+    this.#image.dispose();
+  }
+}
+
+function imageOf({ width, height, pixels }: Painting): Texture {
+  const [w, h] = [width as i32, height as i32];
+  const image = Texture.make({
+    name: "valley/plate",
+    width: w,
+    height: h,
+    format: Format.Rgba8Srgb,
+    use: TextureUse.Target | TextureUse.Sampled,
+    mips: 0,
+  });
+  image.write(0, 0, w, h, pixels);
+  generateMips(image);
+  return image;
+}

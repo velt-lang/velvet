@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# packages/platform/tests/android/sound.sh [adb]: when the sound of an app rests, on an EMULATOR that has apps/player (scripts/android/app.sh) and the
+# packages/platform/tests/android/sound.sh [adb]: when the sound of an app rests, on an EMULATOR that has apps/player and the
 # keyboard for tries (keyboard/pack.sh), whose package has the other app too (Takes.java). The player has its output open from its start, and nothing to play.
 # At rest our device is closed: so the system's list of who plays has the app or hasn't. Each step waits for that, DEADLINE (20) seconds at most.
 # Not tried by it: headphones pulled out, which only the system may say (the broadcast is a protected one).
-# APP: the player's id, where it was packed with another (app.sh's ID).
+# APP: the player's id, where it was packed with another.
 set -uo pipefail
 adb=${1:-adb}; app=${APP:-velvet.player}; failed=0
 case $("$adb" shell getprop ro.kernel.qemu | tr -d '\r') in 1) ;; *) echo "sound.sh: only for an emulator" >&2; exit 2 ;; esac

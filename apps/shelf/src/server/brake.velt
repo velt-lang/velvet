@@ -1,10 +1,9 @@
 // shelf (its server alone): the brake on signing in. Whoever tries passwords is slowed three ways, each with a table of its own: by where they call from,
 // by the name they try from there, and, far later, by the name alone. The first few tries are free, then each miss doubles a wait.
 
-import { AsyncLocalStorage } from "velt/async_context";
 import { ServerFnError } from "velvet/rpc";
 import type { Middleware } from "velvet/rpc/server";
-import { placeOf } from "./place";
+import { networkOf, placeOf } from "./place";
 
 /** So many misses cost nothing: from one place, and for one name from one place. */
 export const FREE = 3;
@@ -30,6 +29,8 @@ class Try {
 
 /** How long a new one waits when a table has room for nobody, in milliseconds. */
 const NO_ROOM = 60000;
+/** So many places of one network that wait, in a table that holds nothing else, are folded into one line for the network. */
+export const FOLDS = 8;
 
 /**
  * A table of tries, each half in the order of who was seen last. `light`: those that may go when it is full, the one not seen for the longest time first.
@@ -41,6 +42,9 @@ class Tries {
   held: Map<string, Try> = new Map<string, Try>();
   /** When those of `held` that nobody has seen for an hour were last taken out. */
   swept: number = 0;
+  /** When places were last looked through for networks to fold. */
+  looked: number = 0;
+  looks: number = 0;
 }
 
 /** The oldest of a half: its first, as each that is seen is put at its end. */
@@ -129,6 +133,74 @@ function counted(
   return 0;
 }
 
+/** Whether a network's places have been folded into one line. (One that nobody has seen for an hour begins anew where it is counted, as any line does.) */
+function folded(tries: Tries, network: string): boolean {
+  return tries.held.has(network);
+}
+
+/**
+ * A table that holds nothing but places that wait: those of one network, when they are many, become one line for the network, which has missed as often as
+ * the worst of them and waits as long. So a flood from one block of addresses is braked as one caller, and doesn't take the table from everybody else.
+ * Whether anything was folded.
+ */
+function fold(tries: Tries, now: number): boolean {
+  const networks = new Map<string, string[]>();
+  for (const place of tries.held.keys()) {
+    const network = networkOf(place);
+    if (network !== place) {
+      const places = networks.get(network) ?? [];
+      places.push(place);
+      networks.set(network, places);
+    }
+  }
+  let any = false;
+  for (const network of networks.keys()) {
+    const places = networks.get(network) ?? [];
+    if (places.length >= FOLDS) {
+      const one = tries.held.get(network) ?? new Try();
+      for (const place of places) {
+        const it = tries.held.get(place);
+        one.misses = Math.max(one.misses, it?.misses ?? 0);
+        one.until = Math.max(one.until, it?.until ?? 0);
+        tries.held.delete(place);
+      }
+      one.seen = now;
+      tries.held.set(network, one);
+      any = true;
+    }
+  }
+  return any;
+}
+
+/**
+ * By which line a place is counted: its network's when that was folded, its own otherwise. A browser that signed in before is always counted by its own
+ * place: sharing a block of addresses with a flood doesn't keep it out.
+ */
+function lineOf(tries: Tries, place: string, known: boolean): string {
+  const network = networkOf(place);
+  return !known && folded(tries, network) ? network : place;
+}
+
+/** A try from a place: counted by its network when that was folded, and folding when the table has room for nobody. */
+function countedFrom(
+  tries: Tries,
+  place: string,
+  most: number,
+  now: number,
+  known: boolean,
+): number {
+  const wait = counted(tries, lineOf(tries, place, known), FREE, most, now, known);
+  // (Folding goes through all that is held: once a minute at most, whoever asks and however often.)
+  if (wait !== NO_ROOM || tries.looked + NO_ROOM > now) {
+    return wait;
+  }
+  tries.looked = now;
+  tries.looks += 1;
+  return fold(tries, now)
+    ? counted(tries, lineOf(tries, place, known), FREE, most, now, known)
+    : wait;
+}
+
 /** The one try that went well is taken back, and the wait that it began: what was missed before it stays. */
 function takenBack(tries: Tries, who: string, free: number, now: number): void {
   const it = tries.held.get(who) ?? tries.light.get(who);
@@ -177,14 +249,18 @@ export class Brake {
    */
   enterFrom(address: string, known: boolean): void {
     const [now, most, who] = [this.#now(), this.#most, placeOf(address)];
-    refuse(this.#places.with((tries): number => counted(tries, who, FREE, most, now, known)));
+    refuse(this.#places.with((tries): number => countedFrom(tries, who, most, now, known)));
   }
   /** It went well from there: that one try is taken back, and no more. What a place missed before is never forgiven, it only ages. */
-  backFrom(address: string): void {
+  backFrom(address: string, known: boolean): void {
     const [now, who] = [this.#now(), placeOf(address)];
     this.#places.with((tries) => {
-      takenBack(tries, who, FREE, now);
+      takenBack(tries, lineOf(tries, who, known), FREE, now);
     });
+  }
+  /** How often the places were looked through for networks to fold, for a test. */
+  get looks(): number {
+    return this.#places.with((tries): number => tries.looks);
   }
   /**
    * Counts a try for `name` from `address` before it is made. `device`: what a browser has from an earlier signing in as that name that went well, or null. A
@@ -234,17 +310,10 @@ export class Brake {
   }
 }
 
-/** Where the call comes from that is being answered: a function isn't told, a middleware is, and `brakeOn` keeps it for the function here. */
-const FROM = new AsyncLocalStorage<string>();
-
-/** The caller's address, inside a function that `brakeOn` stands around; "" anywhere else. */
-export function callerOf(): string {
-  return FROM.getStore() ?? "";
-}
-
 /**
  * The brake by where a call comes from, around the function called `name`: counted before anybody has looked at what was sent; when it went well, that one try
- * is taken back. (The brake by the name that is tried can't stand here: a middleware has not read what was sent. It is the function's first line.)
+ * is taken back. (The brake by the name that is tried can't stand here: a middleware has not read what was sent. It is the function's first line, which is told
+ * the same address as `from`.)
  * `known`: whether the request's browser has what an earlier signing in that went well gave it; only a signature is looked at.
  */
 export function brakeOn(
@@ -256,11 +325,12 @@ export function brakeOn(
     if (call.name !== name) {
       return await go();
     }
-    brake.enterFrom(call.from, known(call.request));
-    const went = await FROM.run(call.from, go);
+    const isKnown = known(call.request);
+    brake.enterFrom(call.from, isKnown);
+    const went = await go();
     // (503: told to come again before any password was looked at. That was no try either.)
     if (went.status < 400 || went.status === 503) {
-      brake.backFrom(call.from);
+      brake.backFrom(call.from, isKnown);
     }
     return went;
   };

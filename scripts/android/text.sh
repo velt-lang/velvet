@@ -13,8 +13,8 @@ take() { # <address> <sum>
 }
 take https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz 0550350666d427c74daeb85d5ac7bb353acba5f76956395995311a9c6f063289
 take https://github.com/harfbuzz/harfbuzz/releases/download/10.4.0/harfbuzz-10.4.0.tar.xz 480b6d25014169300669aa1fc39fb356c142d5028324ea52b3a27648b9beaad8
-take https://download.sourceforge.net/libpng/libpng-1.6.44.tar.xz 60c4da1d5b7f0aa8d158da48e8f8afa9773c1c8baa5d21974df61f1886b8ce8e
-ft=$out/freetype-2.13.3/src png=$out/libpng-1.6.44 hb=$out/harfbuzz-10.4.0/src
+take https://download.sourceforge.net/libpng/libpng-1.6.59.tar.xz d80dd2a38a37f803cb9b6ac7b14bd6e74ddc3b654780a8380bdf93523fdb4389
+ft=$out/freetype-2.13.3/src png=$out/libpng-1.6.59 hb=$out/harfbuzz-10.4.0/src
 cp "$png/scripts/pnglibconf.h.prebuilt" "$png/pnglibconf.h"
 mkdir -p "$out/config"
 # Its modules: in place of FreeType's own list, which has every kind of font there ever was.

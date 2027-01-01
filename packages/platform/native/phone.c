@@ -45,6 +45,26 @@ static void tell(vui_event e) {
   vui_wake(NULL);
 }
 
+// An app may fail before its host is there to hear of it, as its program begins first: that one waits here.
+static void (*fails_by)(const char *message);
+static char fell_early[512];
+static int early;
+void vui_fails_by(void (*tell_it)(const char *message)) {
+  fails_by = tell_it;
+  if (!fails_by || !early) return;
+  early = 0;
+  fails_by(fell_early);
+}
+const char *vui_test_failed(void) {
+  if (!early) return "";
+  early = 0;
+  return fell_early;
+}
+void vui_failed(const char *message) {
+  if (fails_by) fails_by(message ? message : "");
+  else if (!early) early = 1, snprintf(fell_early, sizeof fell_early, "%s", message ? message : "");
+}
+
 int vui_is_paused(const vui_window *w) {
   const phone *p = known(w);
   return p && p->paused;

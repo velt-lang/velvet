@@ -36,10 +36,10 @@ for from in "$libraries"/*/; do
 done
 (cd "$work/apk" && zip -q -X -0 -r "$work/plain.apk" lib && zip -q -X "$work/plain.apk" classes.dex)
 # The app's own files, as they are too: `assets()` of velvet/files reads each where it lies in the .apk (packages/files/src/stored.velt),
-# and one that is packed smaller it refuses. (Not what begins with a point.)
+# and one that is packed smaller it refuses.
 if [ -n "$assets" ] && [ -d "$assets" ]; then
-  mkdir "$work/own" && cp -R "$assets" "$work/own/assets"
-  (cd "$work/own" && zip -q -X -0 -r "$work/plain.apk" assets -x '*/.*')
+  mkdir "$work/own" && "$here/assets.sh" "$assets" "$work/own/assets"
+  (cd "$work/own" && zip -q -X -0 -r "$work/plain.apk" assets)
 fi
 # 4. Each library at a multiple of 16 KB in the file, as pages of that size want it.
 "$tools/zipalign" -P 16 -f 4 "$work/plain.apk" "$work/aligned.apk"
