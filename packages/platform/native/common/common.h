@@ -208,6 +208,9 @@ int vui_ime_composes(vui_window *w);
 void vui_told_mark(vui_window *w, const char *text, vui_span selected, vui_span clause, vui_span replace);
 void vui_told_insert(vui_window *w, const char *text, vui_span replace); // typed, in place of what is composed
 void vui_told_unmark(vui_window *w);                                     // what is composed counts as typed
+// The caret goes to `to`, and `from` to `to` is selected: places of the input method's text. Nothing where the program told nothing
+// of its text. What is composed counts as typed first.
+void vui_told_select(vui_window *w, vui_span r);
 // So much goes before and after what is selected: UTF-16 units, or with `points` whole code points. For who has no text to count
 // in: the places are found here, in what the program told of its text, and half a letter is never left. What is composed counts as
 // typed first. Where the program told nothing of its text, a VUI_EDIT_DELETE_BACK or _FORWARD for each, 64 at most.
