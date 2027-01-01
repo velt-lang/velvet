@@ -192,7 +192,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
     await until(() => ask(`common.look().length`));
     tell(all[0], faults({ ...all[0], said: [] }, await ask("common.look()"), [], ""));
     if (mode === "written") {
-      const said = server.said(app), wanted = all[0].said.filter((s) => ">?~".includes(s.sign)).map((s) => s.line);
+      const said = server.said(app), wanted = all[0].said.filter((s) => ">?~&".includes(s.sign)).map((s) => s.line);
       if (said.join("\n") !== wanted.join("\n")) tell(all[0], [`    said:   ${said.join(" / ") || "nothing"}`, `    wanted: ${wanted.join(" / ") || "nothing"}`]);
     }
     if (wrong.length > 0) return ["  what the server wrote:", ...wrong];
@@ -212,7 +212,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
     if (step.tree !== null) {
       const want = i === 0 ? all[from - 1] : step;
       // (What a server began it asks for itself, also later: for what is late in something that came late.)
-      const signs = mode !== "fresh" ? ">+~" : ">+?~";
+      const signs = mode !== "fresh" ? ">+~&" : ">+?~&";
       // The condition, then once more after everything that was asked for has run: nothing may follow.
       await until(async () => (await ask("common.look()")).join("\n") === want.tree.join("\n"), false);
       await ask("new Promise((done) => setTimeout(done, 0))");

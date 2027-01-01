@@ -88,7 +88,8 @@ JSON; two that stand side by side are one. A block may name only what changed: a
 
 What was said begins with `>`; with `+` where only a page that stays says it (a server runs no effects); with `?` for a question to the outside,
 which a page that a server began doesn't ask again; with `*` when only the last thing said counts; with
-`~` for renders that only a page promises: in an app that has it, what other targets say isn't looked at.
+`~` for renders that only a page promises: in an app that has it, what other targets say isn't looked at; with `&` on lines side by side that
+may be said in either order (a line of reason stands with them).
 
 ## Running them
 
