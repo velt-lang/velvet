@@ -29,6 +29,7 @@ load with `addLive`; a server tells it of none.
 **One question for a key.** Who wants the same key (and type) at one time waits for one question, in an app or in one request (`question.velt`, `Last.loads`). The loader of who came first is
 asked. Nothing is kept: one that comes after the answer asks anew. A `refresh()` of one replaces the question for all who wait, and who waits no more leaves it; with the last of them it is
 aborted. So a component that goes and comes back at once asks twice, and the first question is aborted.
+One key, one type: that is the app's to keep. In Velt two types under one key are two questions; a page knows no types, so there both get the answer of the first.
 
 **Common apps:** all of them, through the targets. Yours by name: `slots`, `props`, `model`, `inject`, `store`, `children`, `faults`, `late`.
 
