@@ -27,11 +27,11 @@ copy_inputs() {
 }
 cd "$root"
 version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
-# With $WINDOW=1 also what a window needs, and step 7: its graphics library is built for this machine, which takes ten minutes more.
+# With $WINDOW=1 also what a window needs, and step 5: its graphics library is built for this machine, which takes ten minutes more.
 names="reactive core web-html web-ssr web router web-router session use rpc"
 steps=$([ "$guide" = start ] && echo "1 2 3 4" || (cd "$root/scripts/outside/full" && ls | sort -n | tr '\n' ' '))
 if [ -n "${WINDOW:-}" ]; then
-  names="$names a11y layout threads wasm gpu platform text scene native"; steps="$steps 7"
+  names="$names a11y layout threads wasm gpu platform text scene native"; steps="$steps 5"
   case "$(uname -s)/$(uname -m)" in
     MINGW*/x86_64|MSYS*/x86_64) host=x86_64-pc-windows-msvc ;;
     Linux/x86_64) host=x86_64-unknown-linux-gnu ;;
@@ -70,9 +70,9 @@ one_step() {
     step 1-run run src/main.velt && grep -qF '<button id="count">Pressed 0 times</button>' "$top/said/1-run.txt" || { echo "FAIL start: step 1 didn't write its button" >&2; exit 1; }
     exit 0
   fi
-  if [ "$guide$n" = start7 ]; then
+  if [ "$guide$n" = start5 ]; then
     # The window's half without a screen: what it shows is made, its button pressed, and the shared component counts.
-    step 7-window run src/unseen.velt && grep -qF 'window: the shared component counted a press' "$top/said/7-window.txt" || { echo "FAIL start: step 7's window" >&2; tail -n 20 "$top/said/7-window.txt" >&2; bad=1; }
+    step 5-window run src/unseen.velt && grep -qF 'window: the shared component counted a press' "$top/said/5-window.txt" || { echo "FAIL start: step 5's window" >&2; tail -n 20 "$top/said/5-window.txt" >&2; bad=1; }
   fi
   # The server, at a port that is free here (the page says 3000; only this copy says another), and its page in a browser.
   port=$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
