@@ -1,14 +1,15 @@
 // app (internal): the steps of `velt pack` in their order, from the words that were typed to the archive that is written, and each
 // refusal as one message with its exit code: 2 for a wrong call, 1 for a plan or a step that stops, 0 when it is made. The
-// machine is handed in: the tool gives the real one, a test its own. The three desktops are packed so far.
+// machine is handed in: the tool gives the real one, a test its own. The three desktops are packed so far, and a window in a page.
 
 import { Program, PackedFile, planOf } from "../../command";
+import { gzip } from "velt/compress";
 import { packedFiles } from "../../packed-files";
 import { planText } from "../../plan";
-import { Disk, gather } from "../../project";
+import { Disk, gather, Gathered } from "../../project";
 import { Around, Plan } from "../../resolve";
 import { argumentsOf, HELP_LINES } from "./arguments";
-import { assetsIn } from "./assets";
+import { assetsIn, Called, THE_APPS } from "./assets";
 import { linuxArchive, linuxFolder } from "./linux";
 import { macBundle, macFolder, macImage, stripped } from "./mac";
 import { Done, Machine, NONE } from "./machine";
@@ -17,6 +18,7 @@ import { packageFiles } from "./package-files";
 import { packageNotices } from "./package-notices";
 import { tooShort } from "./paths-inside";
 import { Entry } from "./tar";
+import { SERVING, webFolder } from "./web";
 import { windowsArchive, windowsFolder } from "./windows";
 
 /** The folders a workspace is looked for in above the app's. */
@@ -34,10 +36,14 @@ export function projectOf(disk: Disk, folder: string): string {
   return folder;
 }
 
-/** The app's own files as entries, or why not, as a text. */
-function ownFiles(machine: Machine): Entry[] | string {
-  const folder = `${machine.folder}/assets`;
-  const assets = assetsIn(machine.tree, folder);
+/** The visible files of `folder` as entries, `before` in front of each path; or why not, as a text. `called`: as messages say it, the app's assets without it. */
+function filesIn(
+  machine: Machine,
+  folder: string,
+  before: string,
+  called: Called = THE_APPS,
+): Entry[] | string {
+  const assets = assetsIn(machine.tree, folder, called);
   if (assets.wrong !== "") {
     return assets.wrong;
   }
@@ -45,9 +51,9 @@ function ownFiles(machine: Machine): Entry[] | string {
   for (const path of assets.files) {
     const bytes = machine.bytes(`${folder}/${path}`);
     if (bytes === null) {
-      return `assets/${path} can't be read.`;
+      return `${called.said}/${path} can't be read.`;
     }
-    all.push({ path: `assets/${path}`, starts: false, bytes });
+    all.push({ path: `${before}${path}`, starts: false, bytes });
   }
   return all;
 }
@@ -144,7 +150,7 @@ function desktop(machine: Machine, job: Job, done: Done): Done {
     const what = bytes[0] === null ? `the program velt build made` : `the icon ${icon}`;
     return done.stop(1, `${head} stopped: ${what} can't be read. ${NONE}`);
   }
-  const assets = ownFiles(machine);
+  const assets = filesIn(machine, `${machine.folder}/assets`, "assets/");
   if (typeof assets === "string") {
     return done.stop(1, `${assets} ${NONE}`);
   }
@@ -176,6 +182,66 @@ function desktop(machine: Machine, job: Job, done: Done): Done {
   return done;
 }
 
+/** What an app on the web is, by the packages that it has; `wrong`: why neither. */
+type OnWeb = { said: string; server: bool; wrong: string };
+
+/** Nothing is guessed from the app's files: a window and a server are two programs, and a package has one. */
+function onWeb(found: Gathered): OnWeb {
+  const has = (name: string): bool => found.packages.some(
+    (one) => one.ships && one.led.endsWith(` -> ${name}`),
+  );
+  const [window, server] = [has("velvet/native"), has("velvet/web/ssr")];
+  const wrong =
+    window && server
+      ? "This package has a window and a server. Pack them from a package each."
+      : window || server
+        ? ""
+        : "Web needs velvet/native or velvet/web/ssr. Install the app's dependencies.";
+  return { said: server ? "pages that a server writes" : "a window in a page", server, wrong };
+}
+
+/** So many bytes, as one reads it. */
+function inMegabytes(bytes: i64): string {
+  return `${((bytes as f64) / 1000000.0).toFixed(1)} MB`;
+}
+
+/** Builds a window in a page and puts its folder in the place of the last one. */
+function page(machine: Machine, job: Job, done: Done): Done {
+  const { plan, program } = job;
+  const head = `Web ${plan.variant}`;
+  const inside = `target/web/${plan.variant}`;
+  const built = `${machine.folder}/${inside}/work/page`;
+  const code = machine.build(machine.folder, built, "web");
+  if (code !== 0) {
+    return done.stop(1, `${head} stopped at velt build (exit ${code}). ${NONE}`);
+  }
+  const [of, own] = [
+    filesIn(machine, built, "", { said: "the built page", whose: "the page's" }),
+    filesIn(machine, `${machine.folder}/assets`, "assets/"),
+  ];
+  if (typeof of === "string" || typeof own === "string") {
+    return done.stop(1, `${typeof of === "string" ? of : own} ${NONE}`);
+  }
+  const licences = licencesText(plan.settings.text(["title"]) ?? program.name, job.notices);
+  const site = webFolder({ built: of, assets: [...own, ...job.brought], licences }, machine.places);
+  if (site.wrong.length > 0) {
+    done.err.push(...site.wrong);
+    return done.stop(1, NONE);
+  }
+  const why = machine.put(`${machine.folder}/${inside}/site`, site.entries);
+  if (why !== "") {
+    return done.stop(1, `Cannot write ${inside}/site: ${why}. ${NONE}`);
+  }
+  const wasm = site.entries.find((one) => one.path === "program.wasm")!.bytes;
+  const sizes = [wasm.length as i64, gzip(wasm).length as i64].map(inMegabytes);
+  done.out.push(
+    `Made ${inside}/site/`,
+    `The program has ${sizes[0]}, ${sizes[1]} with gzip.`,
+    ...SERVING,
+  );
+  return done;
+}
+
 /** `velt pack` with `words` after it, on `machine`. */
 export function packing(words: readonly string[], machine: Machine): Done {
   const done = new Done();
@@ -204,16 +270,24 @@ export function packing(words: readonly string[], machine: Machine): Done {
   if (brought.wrong !== "") {
     return done.stop(1, `${brought.wrong} ${NONE}`);
   }
+  const web = system === "web" ? onWeb(found) : null;
   if (asked.plan) {
-    done.out.push(planText(plan).trimEnd(), `project  ${project}`, ...brought.lines);
+    const is = web === null || web.wrong !== "" ? [] : [`is       ${web.said}`];
+    done.out.push(planText(plan).trimEnd(), ...is, `project  ${project}`, ...brought.lines);
     done.err.push(...brought.notes.map((note) => `note: ${note}`));
     done.code = plan.whole ? 0 : 1;
     return done;
   }
-  if (PACKED[system] === undefined) {
-    return done.stop(1, `Packing for ${system} is not available yet. ${NONE}`);
+  if (web !== null && web.wrong !== "") {
+    return done.stop(1, `${web.wrong} ${NONE}`);
   }
-  if (machine.system !== system) {
+  if (web?.server ?? PACKED[system] === undefined) {
+    return done.stop(
+      1,
+      `Packing ${web === null ? `for ${system}` : web.said} is not available yet. ${NONE}`,
+    );
+  }
+  if (web === null && machine.system !== system) {
     const see = `Use velt pack ${system} --plan to inspect the plan here.`;
     return done.stop(
       1,
@@ -254,5 +328,5 @@ export function packing(words: readonly string[], machine: Machine): Done {
     brought: brought.entries,
     identity,
   };
-  return desktop(machine, job, done);
+  return web === null ? desktop(machine, job, done) : page(machine, job, done);
 }
