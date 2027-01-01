@@ -8,6 +8,8 @@ import { owned, Owner, owner } from "./owner";
 import { LINKS, setAttr } from "./place";
 import type { Bound, Model } from "./props";
 
+declare const __DEV__: boolean;
+
 type Fields = Record<string, unknown>;
 const fields = (v: unknown): Fields => (typeof v === "object" && v !== null ? (v as Fields) : {});
 
@@ -66,6 +68,7 @@ function setModel(el: HTMLInputElement, model: unknown, found: boolean): void {
 /** `found`: a server wrote all of it, and only handlers and a `model` are still to be bound. */
 export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = false): void {
   const now = fields(value), old = fields(was);
+  if (__DEV__ && now.ref != null) throw new Error("ref: write it on the tag itself, ref={…}: one out of a spread isn't taken");
   if (!found) for (const key in { ...old, ...now }) {
     const name = safe(key);
     if (now[key] !== old[key] && name !== "") (name === "style" ? setStyle(el, now[key], old[key]) : setAttr(el, name, now[key]));

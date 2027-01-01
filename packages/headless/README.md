@@ -37,6 +37,7 @@ A list one chooses from with the keys.
 
 ```tsx
 // In a window (velvet/native). The chosen row has the app's colour, the row the keys are on is raised: two looks, as they are two things.
+// A row is no stop for Tab (`focusable={false}`): the list has the focus, and what can be pressed would be a stop by itself.
 <Choice ids={books.map((b) => b.id)} model={chosen} slots={{
   frame: (f) => (
     <view role="listbox" label="Books" focusable onKey={keys({
@@ -49,6 +50,7 @@ A list one chooses from with the keys.
       role="option"
       label={title(r.id)}
       selected={r.chosen}
+      focusable={false}
       style={{ background: r.chosen ? theme.primary : r.active ? theme.raised : undefined }}
       onPress={() => r.choose()}
     >
