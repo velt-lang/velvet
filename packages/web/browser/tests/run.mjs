@@ -29,7 +29,7 @@ async function plain() {
   return ["a page that asks for none of them has nothing of a model, a style, a view, a portal, a modal dialog or of what loads in its script", files.length < 5 ? `only ${files.length} sources were found in it` : there.length > 0 ? `it has ${there.join(", ")}` : null];
 }
 /** Pages of their own (takes/), so that what one writes brings nothing into another: what loads is in a page where a file of it writes `useData`, whose file ever that is. */
-const TAKES = { library: "a package's component that loads, in an app that loads nothing itself", "hands-on": "a context handed on to another file, which loads through it", wraps: "a package's own function around useData, in an app that never writes the word" };
+const TAKES = { library: "a package's component that loads, in an app that loads nothing itself", "hands-on": "a context handed on to another file, which loads through it", wraps: "a package's own function around useData, in an app that never writes the word", script: "a package that comes built, a script that loads through the context it is handed" };
 const SENTENCE = "useData: write its name out, so that the page takes in what loads";
 const takes = {};
 async function taking() {

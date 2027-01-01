@@ -14,12 +14,12 @@ export const blocks = {
   name: "blocks",
   setup(build) {
     build.onLoad({ filter: /\.tsx$/ }, (args) => ({ contents: transform(args.path, readFileSync(args.path, "utf8")), loader: "ts" }));
-    // A file of an app or of a package that is no `.tsx` may still hand a context on and load through it.
-    build.onLoad({ filter: /\.ts$/ }, (args) => {
       // (The page's half itself, the files beside this one and those of a package's `src/page`, takes it in by its own imports.)
       if (args.path.slice(0, args.path.lastIndexOf("/") + 1) === HERE || args.path.includes("/src/page/")) return undefined;
+    // A file of an app or of a package that is no `.tsx` may still hand a context on and load through it: a `.ts`, or a script as a package that comes built has it.
+    build.onLoad({ filter: /\.(?:ts|[cm]?jsx?)$/ }, (args) => {
       const text = readFileSync(args.path, "utf8");
-      return text.includes("useData") ? { contents: withData(text), loader: "ts" } : undefined;
+      return text.includes("useData") ? { contents: withData(text), loader: args.path.endsWith(".ts") ? "ts" : args.path.endsWith("x") ? "jsx" : "js" } : undefined;
     });
   },
 };
