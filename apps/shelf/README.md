@@ -8,7 +8,7 @@ same page again and what was wrong (422).
 
 ```
 velt install
-velt test                                   # 43 tests, none needs a network
+velt test                                   # 48 tests, none needs a network
 SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 ```
 
