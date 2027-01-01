@@ -13,7 +13,7 @@ never in a circle.
 | 4a | **3D, the ground:** no window, no GPU | `scene3d/fine` `scene3d/physics` `scene3d/ways` `scene3d/levels` | 1, 2a, 4a |
 | 4b | **3D, pictures:** a world and what one puts into it; knows no page and no window | `scene3d` `scene3d/materials` `scene3d/particles` `scene3d/plants` `scene3d/ragdoll` `scene3d/characters` `scene3d/sequences` `scene3d/level-view` | 1, 2a, 3a to 4b |
 | 4c | **Games** | `scene3d/game` `scene3d/crowd` `scene3d/figure` `scene3d/water` | 1 to 4c |
-| 5a | **Renderers of text and pages:** what a tag is in a server's answer and on a web page, later in a terminal; fetches no engine and no code of a system | `web/ssr` `web` `web/router`; later `terminal` | 1, `web` also `web/ssr`, `web/router` also both |
+| 5a | **Renderers of text and pages:** what a tag is in a server's answer and on a web page, later in a terminal; fetches no engine and no code of a system | `web/ssr` `web` `web/router`; later `terminal` | 1, `web` also `web/ssr`, `web/router` also `web`, `web/router` also `web/ssr` |
 | 5b | **Renderers with the engine:** a tag is an element in a window of ours | `native` | 1 to 3b |
 | 6a | **On top, the ground:** what an editor knows, and no element of it | `code/json` `lsp` `textmate` | 1, 2a, 6a |
 | 6b | **On top** | `kit` `canvas3d` `code` `code/languages` | 1 to 4b, 5b to 6b |
