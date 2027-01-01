@@ -49,7 +49,8 @@ A level is a small component of the router's own, without tags. `RouterView` sho
 - **What is begun has a component of the router's around the page,** without tags, for three things. It gives the page its props and follows them, as only the query may change later. It has the `errorScope` with the page's `failed`, so that the
   layouts stay when the page fails. (A page that fails while it is unseen ends at once: its `onUnmounted` comes before that of the page it would have replaced.) And it provides a `Router` of its own, which already stands at the next place: `router.place` of the app is still the old one, and a link or a key that reads `router.at(…)` would see the wrong page.
   Going somewhere by that one goes there in the app's.
-- **Focus and scrolling** are set in that component's `onMounted`. It runs before the page's own (parents first), so a page that sets its focus itself has the last word.
+- **Focus and scrolling** are set in that component's `onMounted`. It runs before the page's own (parents first), so a page that sets its focus itself has the last word. Who is writing in a field of a layout when the page changes, as in a search that goes along with
+  each letter, keeps the focus: only the title is read out.
 - **On a page** the code for what is begun is behind a door of its own, `velvet/web/begun`. `velvet/web`'s half of the router (`browser/router.ts`, where `RouterProvider` is) imports it, so no app has to. `velvet/router` itself keeps to `velvet/core`.
 - **On a server** nothing is begun: a level shows its page plainly, `begins()` is only asked for.
 - **A window's stack:** pages below stay given in the level's render, each through a component without tags and in a view of the window's that shows nothing. What a render no longer gives has ended. `RouterProvider` of the window brings that view.

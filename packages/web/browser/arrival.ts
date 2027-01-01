@@ -1,7 +1,7 @@
 // web: what a page's router does when the next page is in its place: the title, for the ears too, the focus, and how far it is scrolled. The browser does
 // all of this when it loads a page, so a page that changes by itself has to.
 
-import type { Item, Move } from "velvet/router/page";
+import { idOf, type Move } from "velvet/router/page";
 import type { BrowserHistory } from "./address";
 import type { N } from "./part";
 
@@ -42,7 +42,7 @@ export class Arrival {
     }
     if (still || !moves) return;
     if (way !== "push" && way !== "replace" && back !== undefined) scrollTo(...back);
-    else if (id !== undefined) document.getElementById(decodeURIComponent(id))?.scrollIntoView();
+    else if (id !== undefined) document.getElementById(idOf(id))?.scrollIntoView();
     else if (way !== "start") scrollTo(0, 0);
   }
 
@@ -58,8 +58,12 @@ export class Arrival {
   }
 }
 
-/** To what has `autofocus` in the level, else to its first element: reading and the next Tab go on from there. */
+/**
+ * To what has `autofocus` in the level, else to its first element: reading and the next Tab go on from there. Who is writing in a field that stays, a search in a
+ * layout, goes on writing.
+ */
 function focus({ first, last }: { first: Node; last: Node }): void {
+  if (document.activeElement?.matches(":read-write")) return;
   let begin: HTMLElement | null = null;
   for (let n: Node | null = first; n !== null; n = n === last ? null : n.nextSibling) {
     if (!(n instanceof HTMLElement)) continue;

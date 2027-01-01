@@ -22,13 +22,13 @@ export function placeIn(table: Table, address: string): Place | null {
 
 /** Null: nobody has it. */
 export function placeOf({ route, params, search, hash }: Found): Place | null {
-  return route === null ? null : route.place(params, search).at(idOf(hash));
+  return route === null ? null : route.place(params, search).at(idOf(hash.slice(1)));
 }
 
-/** "" for one that can't be decoded. */
-function idOf(hash: string): string {
+/** What is after the "#", decoded: "" for what can't be. */
+export function idOf(hash: string): string {
   try {
-    return decodeURIComponent(hash.slice(1));
+    return decodeURIComponent(hash);
   } catch {
     return "";
   }
