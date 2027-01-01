@@ -13,6 +13,16 @@ export class BrowserHistory extends History {
   private due: number[] = [];
   /** The last one that forward leads to. */
   private last: number = this.at;
+  /**
+   * The app's address, and whether it is a new entry, while the browser refuses it: Safari throws past 100 changes in 30 seconds, Chrome drops them past 200
+   * in 10 without a word, steps too. The app stays where it is, and the last address is written once the browser takes changes again.
+   */
+  private owed: string | null = null;
+  /** The entry one is at was never written. */
+  private made: boolean = false;
+  /** Tries again, or gives up a step that hasn't come. */
+  private timer: number | undefined;
+  private run!: (address: string, by: number) => void;
   /** How far each entry's page was scrolled when it was left. */
   readonly scrolled: Map<number, [x: number, y: number]> = new Map();
 
@@ -25,17 +35,46 @@ export class BrowserHistory extends History {
   get address(): string {
     const { pathname, search, hash } = location;
     // (One that isn't under `base` is none of the app's: its table hasn't it either.)
-    return (inBase(this.base, pathname) ?? `/${pathname}`) + search + hash;
+    return this.owed ?? (inBase(this.base, pathname) ?? `/${pathname}`) + search + hash;
   }
   get canGoBack(): boolean {
     return this.at > 0;
   }
   push(address: string): void {
-    history.pushState(stateOf(++this.at), "", this.href(address));
+    // (Several that are refused are one entry.)
+    if (!this.made) this.at++;
+    this.made = true;
+    this.replace(address);
     this.forget();
   }
   replace(address: string): void {
-    history.replaceState(stateOf(this.at), "", this.href(address));
+    // (While one is owed the browser isn't asked again for each letter that somebody writes.)
+    if (this.owed === null) this.write(address);
+    else this.owed = address;
+  }
+  private write(address: string): void {
+    const to = this.href(address);
+    try {
+      history[this.made ? "pushState" : "replaceState"](stateOf(this.at), "", to);
+    } catch {}
+    if (numberOf(history.state) === this.at && new URL(to, location.href).href === location.href) this.settled();
+    else {
+      this.owed = address;
+      this.timer = setTimeout(() => this.write(this.owed!), AGAIN);
+    }
+  }
+  /** Nothing is owed or waited for. */
+  private settled(): void {
+    clearTimeout(this.timer);
+    this.owed = null;
+    this.made = false;
+  }
+  private step(by: number): void {
+    // (From an entry that was never written back to where the browser is: no step at all.)
+    if (this.made) by++;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(this.gone, by && AGAIN);
+    if (by) history.go(by);
   }
   go(by: number): boolean {
     by = Math.trunc(by);
@@ -43,29 +82,37 @@ export class BrowserHistory extends History {
     if (!(to <= this.last) || by === 0) return false;
     // (Before the first one is where one came from: the browser leaves. Not in the middle of other steps, which it would forget.)
     if (to < 0) {
-      if (this.due.length === 0) history.go(by);
+      if (!this.due[0]) history.go(by);
       return false;
     }
-    if (this.due.push(by) === 1) history.go(by);
+    if (this.due.push(by) === 1) this.step(by);
     return true;
   }
   listen(run: (address: string, by: number) => void): () => void {
-    const gone = (): void => {
-      let to = numberOf(history.state);
-      // (A plain `<a href="#notes">`, or a script of somebody else's: a new entry.)
-      const made = to === null;
-      if (to === null) history.replaceState(stateOf((to = this.at + 1)), "");
-      const by = to - this.at;
-      this.at = to;
-      // (One of the browser's buttons may have come between and taken its place: whoever wanted to be elsewhere sees where it is, and asks again.)
-      this.due.shift();
-      if (this.due.length > 0) history.go(this.due[0]);
-      if (made) this.forget();
-      run(this.address, by);
+    this.run = run;
+    addEventListener("popstate", this.gone);
+    return () => {
+      removeEventListener("popstate", this.gone);
+      this.settled();
     };
-    addEventListener("popstate", gone);
-    return () => removeEventListener("popstate", gone);
   }
+  /** The browser went, or never did. */
+  private gone = (): void => {
+    const { at, due, made } = this;
+    this.settled();
+    let to = numberOf(history.state);
+    // (The browser's own back from an entry that was never written went one too far.)
+    if (made && !due[0] && to === at - 2) return this.step(1);
+    // (A plain `<a href="#notes">`, or a script of somebody else's: a new entry.)
+    const other = to === null;
+    if (to === null) history.replaceState(stateOf((to = at + 1)), "");
+    this.at = to;
+    // (One of the browser's buttons may have come between and taken its place: whoever wanted to be elsewhere sees where it is, and asks again.)
+    due.shift();
+    if (due[0]) this.step(due[0]);
+    if (other) this.forget();
+    this.run(this.address, to - at);
+  };
   href(address: string): string {
     return this.base + address;
   }
@@ -88,6 +135,8 @@ export class BrowserHistory extends History {
 }
 
 const KEPT = "velvet ";
+/** So long (ms) until a refused change is tried again, and until a step that hasn't come never will. (A try that fails counts against the browser's limit too.) */
+const AGAIN = 1000;
 /** What another load of this tab's page left, of this app and no other of the same origin: the last entry, and how far each was scrolled. */
 function kept(base: string, at: number): [last: number, Map<number, [number, number]>] {
   try {
