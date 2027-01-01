@@ -7,50 +7,16 @@
 // $COMMON_NODE: the folder with esbuild (scripts/quick.sh tools). $BROWSER: the browser.
 
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { until, withBrowser } from "../web/browser.mjs";
+import { pageScript } from "./page-script.mjs";
 
 const [app, installed, program] = process.argv.slice(2, 5).map((p) => resolve(p)), at = process.argv[5], step = Number(process.argv[6]);
-const root = fileURLToPath(new URL("../..", import.meta.url));
-const ui = join(root, "packages/web/browser"), router = join(root, "packages/router/browser");
 const LIMIT = 20000;
 
-/** The packages the app resolved to that aren't Velvet's own, each in the folder `velt install` put it in. */
-const packages = JSON.parse(readFileSync(join(app, "velt.lock.json"), "utf8")).packages
-  .filter((p) => !p.name.startsWith("velvet/") && !p.name.startsWith("velt/"))
-  .map((p) => ({ name: p.name, folder: join(installed, `${p.name.replaceAll("/", ".")}-${p.version}`) }))
-  .sort((a, b) => b.name.length - a.name.length);
-function moduleOf(name) {
-  const p = packages.find((p) => name === p.name || name.startsWith(`${p.name}/`));
-  if (p === undefined) return null;
-  const file = join(p.folder, "src", `${name === p.name ? "lib" : name.slice(p.name.length + 1)}.velt`);
-  if (!existsSync(file)) throw new Error(`start: ${name} is not installed: no ${file}`);
-  return file;
-}
-
-const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const { transform } = await import(pathToFileURL(join(ui, "transform.mjs")));
-const lib = join(ui, "lib.ts");
-await build({
-  stdin: { contents: 'import { start } from "velvet"; import { App } from "./src/app.velt"; start(App, document.getElementById("app"));', resolveDir: app, loader: "ts" },
-  outfile: join(app, "page.js"), bundle: true, minify: true, format: "iife", target: "es2022", charset: "utf8", logLevel: "warning",
-  tsconfigRaw: { compilerOptions: { useDefineForClassFields: false } }, define: { __DEV__: "false" },
-  resolveExtensions: [".velt", ".ts", ".tsx", ".js"],
-  alias: { "ui/jsx": join(ui, "jsx.ts"), "ui/begun": join(ui, "begun.ts"), velvet: lib, "velvet/core": lib, "velvet/core/target": join(ui, "dev.ts"), "velvet/web": lib, "velvet/web/page": lib,
-    "velvet/web/html/style": join(root, "packages/web-html/src/style.ts"), "velvet/web/router": join(ui, "routing.ts"), "velvet/router": join(router, "index.ts"),
-    "velvet/router/page": join(router, "page.ts"), "velvet/rpc": join(root, "packages/rpc/browser/lib.ts"), "velvet/use": join(root, "packages/use/browser/lib.ts"), "velvet/core/wire": join(root, "packages/core/browser/wire.ts") },
-  plugins: [{
-    name: "installed",
-    setup(build) {
-      build.onResolve({ filter: /^[^.]/ }, (args) => { const path = moduleOf(args.path); return path === null ? null : { path }; });
-      build.onLoad({ filter: /\.velt$/ }, (args) => ({ contents: transform(args.path, readFileSync(args.path, "utf8")), loader: "ts" }));
-    },
-  }],
-});
+await pageScript({ app, installed, contents: 'import { start } from "velvet"; import { App } from "./src/app.velt"; start(App, document.getElementById("app"));', outfile: join(app, "page.js") });
 const script = readFileSync(join(app, "page.js"), "utf8");
 for (const word of ["createServerApp", "We have no such book", "readFile"]) if (script.includes(word)) throw new Error(`start: the page's script has the server's "${word}" in it`);
 

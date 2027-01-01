@@ -29,7 +29,8 @@ test("a modal dialog is shown by `open`: the focus goes in, and comes back when 
   open.value = true;
   await settled();
   dialog.close();
-  await new Promise((done) => dialog.addEventListener("close", done, { once: true }));
+  // (Heard on the way down, so that a dialog that keeps the word to itself makes this red and doesn't hold it up for ever.)
+  await new Promise((done) => root.addEventListener("close", done, { capture: true, once: true }));
   await settled();
   same([open.peek(), dialog.open], [false, false]);
   open.value = true;

@@ -3,9 +3,10 @@
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const [name, folder, to, main] = process.argv.slice(2);
-const common = new URL("../", import.meta.url).pathname;
+const common = fileURLToPath(new URL("../", import.meta.url));
 mkdirSync(`${to}/src`, { recursive: true });
 
 /** Only written when it is another one, so that a build that has nothing to do stays quick. */
@@ -46,7 +47,8 @@ ${names.map((n) => `    case "${n}":\n      return <${upper(n)} />;`).join("\n")
   }
 }
 `);
-const at = (path) => relative(resolve(to), resolve(path));
+// (With / on Windows too: the path is written into a package file, where a \ begins something else.)
+const at = (path) => relative(resolve(to), resolve(path)).replaceAll("\\", "/");
 const needs = { [name]: at(folder), ...Object.fromEntries(Object.entries(more.dependencies ?? {}).map(([n, path]) => [n, at(`${common}../${path}`)])) };
 // Velt's own packages that are in no registry yet, by their folder among them: "velt": { "velt/net/http/server": "http-server" }. scripts/env.sh says where they are.
 // Only a program whose main file imports one has it: the others build on a machine that hasn't fetched them.

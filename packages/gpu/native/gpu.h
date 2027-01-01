@@ -29,7 +29,8 @@ enum { VGPU_FORMAT_NONE = 0, VGPU_FORMAT_BGRA8 = 1, VGPU_FORMAT_RGBA8 = 2, VGPU_
        VGPU_FORMAT_RGBA32F = 12, VGPU_FORMAT_DEPTH24_STENCIL8 = 13 };
 // How a shader sees a texture: texture_2d, texture_2d_array, texture_cube (texture_cube_array with 12 layers or more).
 enum { VGPU_SHAPE_FLAT = 0, VGPU_SHAPE_ARRAY = 1, VGPU_SHAPE_CUBE = 2 };
-enum { VGPU_BLEND_NONE = 0, VGPU_BLEND_PREMULTIPLIED = 1, VGPU_BLEND_ADD = 2, VGPU_BLEND_MULTIPLY = 3 };
+enum { VGPU_BLEND_NONE = 0, VGPU_BLEND_PREMULTIPLIED = 1, VGPU_BLEND_ADD = 2,
+       VGPU_BLEND_MULTIPLY = 3, VGPU_BLEND_OVER_MAX = 4, VGPU_BLEND_ADD_MAX = 5 };
 enum { VGPU_COMPARE_ALWAYS = 0, VGPU_COMPARE_LESS = 1, VGPU_COMPARE_LESS_EQUAL = 2, VGPU_COMPARE_GREATER = 3,
        VGPU_COMPARE_GREATER_EQUAL = 4, VGPU_COMPARE_EQUAL = 5, VGPU_COMPARE_NOT_EQUAL = 6, VGPU_COMPARE_NEVER = 7 };
 enum { VGPU_STENCIL_KEEP = 0, VGPU_STENCIL_ZERO = 1, VGPU_STENCIL_REPLACE = 2, VGPU_STENCIL_INVERT = 3,
@@ -116,6 +117,7 @@ void vgpu_lose(void);                // gives the device up, as if it were lost 
 const char *vgpu_error(void);        // the last failure, "" when none; valid until the next call
 int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program
 const char *vgpu_adapter_name(void);
+int32_t vgpu_adapter_kind(void);     // what kind of card it is: 0 unknown, 1 integrated (shares the memory), 2 discrete, 3 software
 int32_t vgpu_most_buffers(void);     // storage buffers that one shader may have: 8 to 16
 int32_t vgpu_most_textures(void);    // textures that one shader may have in slots: 16 to 64
 int32_t vgpu_most_in_array(void);    // textures that the arrays of one shader may have together: 0 without arrays, else up to 1024
