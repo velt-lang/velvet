@@ -2,7 +2,8 @@
 // Only a page that names it has this in its script.
 
 import { owned, owner } from "./owner";
-import { Child, Part, removeNodes, type N } from "./part";
+import { Child, Part, type N } from "./part";
+import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
 import { told } from "./scopes";

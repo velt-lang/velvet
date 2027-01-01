@@ -1,5 +1,5 @@
 // scripts/outside (tool): one step of docs/start.md's app in a browser, behind its own server. usage: node start-page.mjs <app's folder> <folder of
-// installed packages> <the server's program> <its address> <the step: 2 to 4, or 7, whose page is step 4's>
+// installed packages> <the server's program> <its address> <the step: 2 to 4, or 5, whose page is step 4's>
 // The page's script is made of the app's own files as they were copied, and of Velvet's half for a page out of this checkout: a stand-in for what
 // `velt build --js` will make (as common/page/bundle.mjs is), written to page.js in the app's folder, where its server looks for it. Then the server is
 // started there and the page is opened at its address: what the server wrote comes alive without being made anew, a press counts, a link leads to
@@ -42,7 +42,7 @@ await build({
   resolveExtensions: [".velt", ".ts", ".tsx", ".js"],
   alias: { "ui/jsx": join(ui, "jsx.ts"), "ui/begun": join(ui, "begun.ts"), velvet: lib, "velvet/core": lib, "velvet/core/target": join(ui, "dev.ts"), "velvet/web": lib, "velvet/web/page": lib,
     "velvet/web/html/style": join(root, "packages/web-html/src/style.ts"), "velvet/web/router": join(ui, "routing.ts"), "velvet/router": join(router, "index.ts"),
-    "velvet/router/page": join(router, "page.ts"), "velvet/rpc": join(root, "packages/rpc/browser/lib.ts"), "velvet/core/wire": join(root, "packages/core/browser/wire.ts") },
+    "velvet/router/page": join(router, "page.ts"), "velvet/rpc": join(root, "packages/rpc/browser/lib.ts"), "velvet/use": join(root, "packages/use/browser/lib.ts"), "velvet/core/wire": join(root, "packages/core/browser/wire.ts") },
   plugins: [{
     name: "installed",
     setup(build) {

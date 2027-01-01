@@ -316,16 +316,14 @@ async function answer(request: Request): Promise<Response> {
 
 `packages/rpc/README.md` has the rest: what happens to a call in which order, errors, what a server has to be told, sessions, and tests without a network.
 
-## 7. The same app in a window
-
-(Steps 5 and 6 are still to come: see the end of this page.)
+## 5. The same app in a window
 
 A page has HTML's tags and a window has its own (`<view>`, `<text>`), so a component that writes a tag belongs to one of them. What an app shares
 between the two is what has no tag: its state, what it works out, and the file of the server's functions. Here the counter's state moves into a
 component of its own, on `velvet/core`. It takes the button from whoever uses it, as a function. The comment on a file's first line says whose tags
 the JSX of that one file has, where it isn't the folder's own.
 
-**`scripts/outside/start/7/src/counting.velt`**
+**`scripts/outside/start/5/src/counting.velt`**
 ```tsx
 /** @jsxImportSource velvet/core */
 import { component, type Child } from "velvet/core";
@@ -342,7 +340,7 @@ export const Counting = component<Props>(({ props, signal }) => {
 
 The page gives it HTML's button, and is what it was:
 
-**`scripts/outside/start/7/src/count.velt`**
+**`scripts/outside/start/5/src/count.velt`**
 ```tsx
 import { component } from "velvet/web";
 import { Counting } from "./counting";
@@ -354,7 +352,7 @@ export const Count = component<{}>(() => () => (
 
 The window gives it its own:
 
-**`scripts/outside/start/7/src/shelf.velt`**
+**`scripts/outside/start/5/src/shelf.velt`**
 ```tsx
 /** @jsxImportSource velvet/native */
 import { component } from "velvet/native";
@@ -374,7 +372,7 @@ export const Shelf = component<{}>(() => () => (
 ));
 ```
 
-**`scripts/outside/start/7/src/window.velt`**
+**`scripts/outside/start/5/src/window.velt`**
 ```tsx
 /** @jsxImportSource velvet/native */
 import { run } from "velvet/native";
@@ -393,10 +391,7 @@ others. The first build also makes the graphics library, which takes Rust and so
 What a window can't do yet: call the server. `books.all()` is the same line for a window, which says once where its server is (`connectTo` of
 `velvet/rpc/connect`); that waits for Velt's next compiler, and this step gets its list then.
 
-## What comes
+## Where it goes on
 
-These steps are written when their pieces are in, each as a folder that runs:
-
-5. **A form with one set of rules:** the same function checks what is typed in the page and what arrives at the server, and the form works before the
-   script is there.
-6. **Signing in,** with `velvet/session`: a signed cookie, and functions that only somebody who is signed in may call.
+[A whole app](full-stack.md) begins where step 4 ended: a form whose rules are written once and that works before the script is there, a store that a
+test asks, signing in, and things that only their owner may take away.

@@ -63,9 +63,12 @@ for p in "$@"; do
     ! ls "packages/$p"/tests/*.test.velt > /dev/null 2>&1 || step "$p: tests" velt_in test "$p"
   fi
   case $p in
-    web-html) step "web-html: styles in a browser" styles ;;
+    web-html)
+      step "web-html: the tags for tsc are up to date" python3 packages/web-html/for_tsc.py --check
+      step "web-html: styles in a browser" styles ;;
     web)
       step "web: the page's types" page_types
+      step "web: the core's files take nothing of the page's" node packages/web/browser/sides.mjs
       step "web: its signals" signals
       step "web: the page's own tests" page_tests
       step "web: the apps' script" script &&
@@ -81,6 +84,7 @@ for p in "$@"; do
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
     app) step "app: files an app writes, right and wrong" packages/app/tests/files/check.sh ;;
     use) step "use: a page's form" use_page ;;
+    native-router) step "native-router: the two halves of its page" node --test --test-reporter=dot packages/native-router/tests/halves.test.mjs ;;
     rpc)
       step "rpc: a page's calls" rpc_page
       step "rpc: the apps' functions behind Velt's own server" rpc_behind

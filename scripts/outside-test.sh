@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # scripts/outside-test.sh --packages [new folder]: the separate trial with a local directory registry.
+# scripts/outside-test.sh --start | --full [new folder]: each step of docs/start.md or docs/full-stack.md, as scripts/outside/start.sh says.
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
 # folder outside this one, in two parts:
 # - the app that README.md begins with, made as its part "Your own app" says it: its files and its commands are taken from there, word by

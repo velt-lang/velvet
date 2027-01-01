@@ -28,9 +28,12 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
 3. **A form** is `velvet/use`'s `useForm` (L17), one for every target; it has what is wrong and since when it is said (touched, tried), the whole
    form's state, sending once, and what a server answers beside each field. A page's part (there, `browser/tests/form.test.tsx`): a field of
    `{...form.field("age")}` is bound by its `model` and marks itself touched by the `onBlur` that comes with it; a number's field tells the form's model
-   (`unread`) what stands in it when that is no number, in the browser's words where it has some, and once when it is one again; `focusWrong(form)` of
-   `velvet/web` puts the focus into the first field whose name has an issue (`wrong.ts`; false on a server). Left: a common app with a real form, when
-   `velvet/use` is on framework/next.
+   (`unread`) what stands in it when that is no number, in the browser's words where it has some, and once when it is one again; at the takeover a field whose text or tick in the document is another than the
+   model's tells the model `wasAt()`, also through a view, after it took the value (or let it wait, for one that writes later): nobody saw that field
+   left, and the form would take it for untouched; `focusWrong(form)` of
+   `velvet/web` puts the focus into the first field whose name has an issue (`wrong.ts`; false on a server). The common app `fields` (there) is a form of `useForm` with a field of every
+   kind, on every way: what is typed and ticked before the script is there is the form's, and the server says what it took of each field. Its button
+   stands first: what a field says when it is left comes into the page on the very press that leaves it, and a button that it moved would not be pressed.
 4. **Portal** as a component (there, `portal.ts`, `browser/tests/portal.test.tsx` and the common app `portal`): `<Portal to="#layer">`, a selector, and
    without one the end of the body. A place that the same render brings is found when the render is done; one that is nowhere is an error in a
    development build, and the body otherwise. In what is made before it is shown (a router's next page) the content comes when that is shown, and never
@@ -46,7 +49,7 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    tag itself, one out of a spread isn't taken). The common app `focus` has it on every way. Focus on the first field that is wrong: step 3.
 6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too (there: `nodes.ts` and the common app `icon`, fresh and takeover).
 
-**Common apps:** `form`, `model`, `kinds`, `later`, `portal`, `focus`, `dialog`; `icon` for SVG. A step the runners can't do yet goes into
+**Common apps:** `form`, `fields`, `model`, `kinds`, `later`, `portal`, `focus`, `dialog`; `icon` for SVG. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
 **Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`: no other field is written, and one text changes.

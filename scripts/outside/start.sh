@@ -27,11 +27,11 @@ copy_inputs() {
 }
 cd "$root"
 version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
-# With $WINDOW=1 also what a window needs, and step 7: its graphics library is built for this machine, which takes ten minutes more.
+# With $WINDOW=1 also what a window needs, and step 5: its graphics library is built for this machine, which takes ten minutes more.
 names="reactive core web-html web-ssr web router web-router session use rpc"
 steps=$([ "$guide" = start ] && echo "1 2 3 4" || (cd "$root/scripts/outside/full" && ls | sort -n | tr '\n' ' '))
 if [ -n "${WINDOW:-}" ]; then
-  names="$names a11y layout threads wasm gpu platform text scene native"; steps="$steps 7"
+  names="$names a11y layout threads wasm gpu platform text scene native"; steps="$steps 5"
   case "$(uname -s)/$(uname -m)" in
     MINGW*/x86_64|MSYS*/x86_64) host=x86_64-pc-windows-msvc ;;
     Linux/x86_64) host=x86_64-unknown-linux-gnu ;;
@@ -56,8 +56,8 @@ cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src"
 
 (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL start: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
 # Each step of the page is an app by itself, in a folder of its own: installed by version, every file checked, and run.
-bad=0
-for n in $steps; do
+one_step() {
+  local n=$1 bad=0 file port
   copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests
   cd "$top/step$n"
   if grep -Eq 'registry:|path: |"workspace"' package.velt; then echo "start: step $n must use the registry alone"; exit 2; fi
@@ -68,11 +68,11 @@ for n in $steps; do
   [ ! -d tests ] || step "$n-test" test || exit 1
   if [ "$guide$n" = start1 ]; then
     step 1-run run src/main.velt && grep -qF '<button id="count">Pressed 0 times</button>' "$top/said/1-run.txt" || { echo "FAIL start: step 1 didn't write its button" >&2; exit 1; }
-    continue
+    exit 0
   fi
-  if [ "$guide$n" = start7 ]; then
+  if [ "$guide$n" = start5 ]; then
     # The window's half without a screen: what it shows is made, its button pressed, and the shared component counts.
-    step 7-window run src/unseen.velt && grep -qF 'window: the shared component counted a press' "$top/said/7-window.txt" || { echo "FAIL start: step 7's window" >&2; tail -n 20 "$top/said/7-window.txt" >&2; bad=1; }
+    step 5-window run src/unseen.velt && grep -qF 'window: the shared component counted a press' "$top/said/5-window.txt" || { echo "FAIL start: step 5's window" >&2; tail -n 20 "$top/said/5-window.txt" >&2; bad=1; }
   fi
   # The server, at a port that is free here (the page says 3000; only this copy says another), and its page in a browser.
   port=$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
@@ -83,5 +83,17 @@ for n in $steps; do
   else
     echo "FAIL start: $top/said/$n-page.txt" >&2; grep -v '^    at ' "$top/said/$n-page.txt" | tail -n 20 | cut -c1-3000 >&2; bad=1
   fi
+  exit "$bad"
+}
+# The steps know nothing of each other, so they run side by side, as many as limit.pl has places; what each said is shown in the page's order.
+running=()
+for n in $steps; do
+  (one_step "$n") > "$top/said/step$n.txt" 2>&1 &
+  running+=("$n:$!")
+done
+bad=0
+for one in "${running[@]}"; do
+  wait "${one#*:}" || bad=1
+  cat "$top/said/step${one%%:*}.txt"
 done
 exit "$bad"

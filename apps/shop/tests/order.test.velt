@@ -1,0 +1,242 @@
+// shop: the order's form, asked as a browser without a script asks: the page, then the form sent to its address.
+
+import { describe, expect, it } from "velt/test";
+import { Shop } from "../src/server";
+
+const SHOP = "http://shop.example";
+const shop = new Shop(SHOP);
+const GOOD =
+  "name=Ann+Lee&email=ann%40example.org&street=1+Road&city=Lund&country=se&delivery=post&floor=2&day=2027-02-01&gift=on&note=Ring+twice";
+
+type Answer = { status: number; to: string; keeps: string; body: string };
+
+async function told(r: Response): Promise<Answer> {
+  return {
+    status: r.status,
+    to: r.headers.get("location") ?? "nowhere",
+    keeps: r.headers.get("set-cookie") ?? "nothing",
+    body: await r.text(),
+  };
+}
+
+/** The order's page, with what a browser kept of a basket. */
+async function page(basket: string): Promise<Answer> {
+  const headers = new Headers();
+  if (basket !== "") {
+    headers.set("cookie", `basket=${basket}`);
+  }
+  return await told(
+    await shop.answer(new Request(`${SHOP}/order`, { headers }), new AbortController().signal),
+  );
+}
+
+/** The form sent by a browser itself from the order's page. */
+async function sent(
+  body: string,
+  basket: string = "kindred.2",
+  origin: string = SHOP,
+): Promise<Answer> {
+  const headers = new Headers({
+    "content-type": "application/x-www-form-urlencoded",
+    "content-length": `${body.length}`,
+    origin,
+    referer: `${SHOP}/order`,
+  });
+  if (basket !== "") {
+    headers.set("cookie", `basket=${basket}`);
+  }
+  const request = new Request(`${SHOP}/rpc/shop/order`, { method: "POST", headers, body });
+  return await told(await shop.answer(request, new AbortController().signal));
+}
+
+describe("the order's page", () => {
+  it(
+    "has a form that a browser can send by itself, with a field of every kind, and what the basket comes to",
+    async () => {
+      const p = await page("kindred.2");
+      expect(p.status).toBe(200);
+      expect(p.body).toContain("<p id=\"sum\">2 books, 25.80</p>");
+      expect(p.body).toContain("<form id=\"order\" action=\"/rpc/shop/order\" method=\"post\">");
+      for (const field of [
+        "<input name=\"name\" aria-invalid=\"false\" maxlength=\"100\" autocomplete=\"name\" value=\"\">",
+        "type=\"email\" name=\"email\"",
+        "type=\"radio\" value=\"post\" name=\"delivery\" aria-invalid=\"false\" checked>",
+        "type=\"radio\" value=\"collect\" name=\"delivery\" aria-invalid=\"false\">",
+        "<select name=\"country\"",
+        "<option value=\"se\" selected>Sweden</option>",
+        "type=\"number\" min=\"0\" max=\"60\" name=\"floor\" aria-invalid=\"false\" value=\"0\">",
+        "type=\"date\" name=\"day\"",
+        "type=\"checkbox\" name=\"gift\" aria-invalid=\"false\">",
+        "<textarea name=\"note\"",
+      ]) {
+        expect(`${field}: ${p.body.includes(field)}`).toBe(`${field}: true`);
+      }
+      expect(p.body.includes("class=\"wrong\"")).toBe(false);
+    },
+  );
+});
+
+describe("an order that a browser sends by itself", () => {
+  it(
+    "is taken: the answer leads to the thanks with its number, and the basket is empty from then on",
+    async () => {
+      const r = await sent(GOOD);
+      expect(r.status).toBe(303);
+      expect(r.to.startsWith("/thanks/")).toBe(true);
+      expect(r.to.length).toBe("/thanks/".length + 8);
+      expect(r.keeps).toContain("basket=;");
+    },
+  );
+
+  it(
+    "is written again with what was wrong beside its fields, and with what was sent in them, when the server finds something",
+    async () => {
+      const r = await sent(
+        "name=+&email=ann&street=&city=Lund&country=no&delivery=post&floor=2&day=soon&note=Ring+twice",
+      );
+      expect(`${r.status} ${r.to} ${r.keeps}`).toBe("422 nowhere nothing");
+      for (const said of [
+        "<span class=\"wrong\" id=\"name-wrong\">A name, please.</span>",
+        "<span class=\"wrong\" id=\"email-wrong\">An address to write to, as ann@example.org.</span>",
+        "<span class=\"wrong\" id=\"street-wrong\">A street, to send it to.</span>",
+        "<span class=\"wrong\" id=\"day-wrong\">A day, as 2027-01-31.</span>",
+        // What was sent stands in the fields again, of every kind.
+        "name=\"email\" aria-invalid=\"true\" maxlength=\"254\" autocomplete=\"email\" value=\"ann\">",
+        "name=\"city\" aria-invalid=\"false\" maxlength=\"100\" autocomplete=\"address-level2\" value=\"Lund\">",
+        "<option value=\"no\" selected>Norway</option>",
+        "name=\"floor\" aria-invalid=\"false\" value=\"2\">",
+        "Ring twice</textarea>",
+      ]) {
+        expect(`${said}: ${r.body.includes(said)}`).toBe(`${said}: true`);
+      }
+      expect(r.body.includes("id=\"city-wrong\"")).toBe(false);
+      expect(r.body.includes("<option value=\"se\" selected>")).toBe(false);
+      // The basket is as it was.
+      expect(r.body).toContain("Basket (2)");
+    },
+  );
+
+  it(
+    "takes an address to write to for one only when it has a name, a place and no gap",
+    async () => {
+      for (const email of ["%40example.org", "ann%40", "ann+lee%40example.org", "ann"]) {
+        const r = await sent(GOOD.replace("ann%40example.org", email));
+        expect(`${email}: ${r.status} ${r.body.includes("id=\"email-wrong\"")}`).toBe(
+          `${email}: 422 true`,
+        );
+      }
+    },
+  );
+
+  it("takes no name, street, town or address longer than a shop would keep", async () => {
+    const long = (field: string, was: string, n: i64): string => GOOD.replace(
+      `${field}=${was}`,
+      `${field}=${"x".repeat(n)}`,
+    );
+    const tries: [string, string, i64][] = [
+      ["name", "Ann+Lee", 100],
+      ["street", "1+Road", 200],
+      ["city", "Lund", 100],
+    ];
+    for (const [field, was, most] of tries) {
+      const fits = await sent(long(field, was, most));
+      const over = await sent(long(field, was, most + 1));
+      expect(
+        `${field}: ${fits.status} ${over.status} ${over.body.includes(`id="${field}-wrong"`)}`,
+      ).toBe(`${field}: 303 422 true`);
+    }
+    const at = "%40example.org";
+    // (254 with the twelve of "@example.org".)
+    expect((await sent(GOOD.replace(`ann${at}`, `${"a".repeat(242)}${at}`))).status).toBe(303);
+    const over = await sent(GOOD.replace(`ann${at}`, `${"a".repeat(243)}${at}`));
+    expect(`${over.status} ${over.body.includes("id=\"email-wrong\"")}`).toBe("422 true");
+    // Also for somebody who collects, and is asked for no street.
+    const collected = await sent(
+      GOOD.replace("delivery=post", "delivery=collect").replace(
+        "street=1+Road",
+        `street=${"x".repeat(201)}`,
+      ),
+    );
+    expect(collected.status).toBe(422);
+  });
+
+  it(
+    "is the shop's own only from the address the shop is known by, whatever name the request came by",
+    async () => {
+      // (Somebody's own name that leads here: without the shop's word of where it is, its pages would count as the shop's.)
+      const theirs = "http://theirs.example";
+      const headers = new Headers({
+        "content-type": "application/x-www-form-urlencoded",
+        "content-length": `${GOOD.length}`,
+        origin: theirs,
+        referer: `${theirs}/order`,
+        cookie: "basket=kindred.1",
+      });
+      const request = new Request(`${theirs}/rpc/shop/order`, {
+        method: "POST",
+        headers,
+        body: GOOD,
+      });
+      const r = await told(await shop.answer(request, new AbortController().signal));
+      expect(`${r.status} ${r.keeps}`).toBe("403 nothing");
+    },
+  );
+
+  it("keeps a tick and the other way of delivery, and asks for no street then", async () => {
+    const r = await sent(
+      "name=&email=ann%40example.org&street=&city=&country=se&delivery=collect&floor=0&day=&gift=on&note=",
+    );
+    expect(r.status).toBe(422);
+    expect(r.body).toContain(
+      "type=\"radio\" value=\"collect\" name=\"delivery\" aria-invalid=\"false\" checked>",
+    );
+    expect(r.body).toContain("type=\"checkbox\" name=\"gift\" aria-invalid=\"false\" checked>");
+    expect(
+      `${r.body.includes("street-wrong")} ${r.body.includes("city-wrong")} ${r.body.includes("name-wrong")}`,
+    ).toBe("false false true");
+  });
+
+  it("shows what somebody typed as a text, never as a part of the page", async () => {
+    const r = await sent(
+      `name=%22%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E&email=x&street=s&city=c&country=se&delivery=post&floor=0&day=&note=%3C%2Ftextarea%3E%3Cb%3E`,
+    );
+    expect(r.status).toBe(422);
+    expect(r.body.includes("<script>alert(1)")).toBe(false);
+    expect(r.body.includes("</textarea><b>")).toBe(false);
+    expect(r.body).toContain("value=\"&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;\"");
+  });
+
+  it("says of a field of numbers what stood in it when that was none", async () => {
+    const r = await sent(
+      "name=Ann&email=ann%40example.org&street=s&city=c&country=se&delivery=post&floor=2nd&day=&note=",
+    );
+    expect(r.status).toBe(422);
+    expect(r.body).toContain("id=\"floor-wrong\"");
+  });
+
+  it(
+    "is an error of the whole when there is nothing in the basket, and changes nothing",
+    async () => {
+      const r = await sent(GOOD, "");
+      expect(r.status === 303).toBe(false);
+      expect(r.body).toContain(
+        "<p id=\"order-wrong\">There is nothing in the basket to order.</p>",
+      );
+      const unknown = await sent(GOOD, "none.1");
+      expect(unknown.body).toContain("There is nothing in the basket to order.");
+    },
+  );
+
+  it("is refused from another site's page", async () => {
+    const r = await sent(GOOD, "kindred.2", "https://elsewhere.example");
+    expect(`${r.status} ${r.keeps}`).toBe("403 nothing");
+  });
+
+  it("leads to a page that thanks, by the number", async () => {
+    const r = await told(
+      await shop.answer(new Request(`${SHOP}/thanks/0a1b2c3d`), new AbortController().signal),
+    );
+    expect(r.status).toBe(200);
+    expect(r.body).toContain("<p id=\"number\">Your order is 0a1b2c3d.</p>");
+  });
+});

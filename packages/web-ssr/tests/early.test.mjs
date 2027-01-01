@@ -84,6 +84,8 @@ function places(script, late) {
     ["an element before it with an id like a late part's", '<p id="ui0">theirs</p><div><!--0-->old<!--/0--></div>', "<b>new</b>"],
     ["a part whose place is gone, behind a template of theirs", "<div><!--0-->old<!--/0--></div><template>theirs</template>", "old", "", ""],
     ["an element between the template and its script", "<div><!--0-->old<!--/0--></div>", "<b>new</b>", "", "0", true],
+    // (Something took the mark away: what stands there stays, and nothing is thrown.)
+    ["a place whose end mark is gone", "<div><!--0-->old</div>", "old"],
     ...OWN.map((name) => [`a form called ${name}`, `<form name="${name}"></form><div><!--0--><input>old<!--/0--></div>`, "<b>new</b>"]),
     ...OWN.map((name) => [`a picture called ${name}`, `<img name="${name}"><div><!--0-->old<!--/0--></div>`, "<b>new</b>"]),
     ...OWN.map((name) => [`a picture called ${name} in the place`, `<div><!--0--><img name="${name}">old<!--/0--></div>`, "<b>new</b>"]),
@@ -105,7 +107,7 @@ function places(script, late) {
     onerror = (message) => { wrong = message; };
     late(id, html, between);
     onerror = null;
-    const all = document.querySelector("div").innerHTML, place = all.slice(all.indexOf("<!--0-->") + 8, all.indexOf("<!--/0-->"));
+    const all = document.querySelector("div").innerHTML, end = all.indexOf("<!--/0-->"), place = all.slice(all.indexOf("<!--0-->") + 8, end < 0 ? all.length : end);
     const other = [...Document.prototype.querySelectorAll.call(document, "svg *")].filter((e) => e.namespaceURI !== "http://www.w3.org/2000/svg").length;
     return [name, wrong, place, other, html, beside(), theirs + (between ? 1 : 0)];
   });
