@@ -1,6 +1,6 @@
 // What a component's setup is given in a page. Each name is a getter, so that a component costs only what it takes out.
 
-import type { Begun } from "./begun";
+import type { Begun } from "./begins";
 import { Loads, type AsyncState, type Keyed, type Load } from "./data";
 import { target, type N } from "./part";
 import { owned, Owner } from "./owner";

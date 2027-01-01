@@ -13,7 +13,7 @@ import { onSeen } from "./sleep";
 import { page } from "./sent";
 import { build, unread } from "./signal";
 
-export type { Begun } from "./begun";
+export type { Begun } from "./begins";
 export { refreshLoads } from "./data";
 export { ownPath } from "./own-path";
 export { Portal } from "./portal";
@@ -28,7 +28,6 @@ export { debounce, numberOrNull, numeric, trimmed, view, whenLeft } from "./view
 Object.assign(target, {
   part,
   patched,
-  beside: () => new Cursor(document.createDocumentFragment(), null, false),
   seen: onSeen,
   loading: () => document.readyState === "loading",
   gone,
