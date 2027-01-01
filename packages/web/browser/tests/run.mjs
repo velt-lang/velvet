@@ -1,4 +1,5 @@
-// web: runs the page's own tests (*.test.tsx beside this) in a browser. usage: node run.mjs [a part of a test's name]
+// web: runs the page's own tests (*.test.tsx beside this) in a browser, and those of a development build (*.dev.tsx) in a script built as one.
+// usage: node run.mjs [a part of a test's name]
 // $COMMON_NODE: a folder with esbuild and typescript (scripts/quick.sh makes it). $BROWSER: the Chromium to use. No network: all comes from here.
 
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
@@ -13,26 +14,34 @@ const { bundle } = await import(here("common/page/bundle.mjs"));
 const { withBrowser } = await import(here("scripts/web/browser.mjs"));
 
 const folder = fileURLToPath(new URL("./", import.meta.url)), work = mkdtempSync(join(tmpdir(), "velvet-web-tests-"));
-const files = readdirSync(folder).filter((f) => f.endsWith(".test.tsx")).sort();
-const contents = `import "ui/begun";\n${files.map((f) => `import "./${f}";`).join("\n")}\nimport { results } from "./kit";\nObject.assign(window, { results });`;
+/** The script of the tests whose names end so. */
+async function script(ending, dev) {
+  const files = readdirSync(folder).filter((f) => f.endsWith(ending)).sort(), outfile = join(work, `${dev ? "dev" : "tests"}.js`);
+  const contents = `import "ui/begun";\n${files.map((f) => `import "./${f}";`).join("\n")}\nimport { results } from "./kit";\nObject.assign(window, { results });`;
+  await bundle({ contents, folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile, dev });
+  return readFileSync(outfile);
+}
 let red = 0, all = [];
 try {
-  await bundle({ contents, folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile: join(work, "tests.js") });
-  const code = readFileSync(join(work, "tests.js"));
+  const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true) };
   const server = createServer(({ url }, response) => {
-    const script = url === "/tests.js";
-    response.writeHead(200, { "content-type": `text/${script ? "javascript" : "html"}; charset=utf-8` }).end(script ? code : '<!doctype html><title>tests</title><script src="/tests.js"></script><body>');
+    const code = scripts[url];
+    response.writeHead(200, { "content-type": `text/${code ? "javascript" : "html"}; charset=utf-8` }).end(code ?? `<!doctype html><title>tests</title><script src="/${url === "/dev" ? "dev" : "tests"}.js"></script><body>`);
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   // (Without its guard against a page that writes its history without an end: after some 200 entries it would take no more, and the router's tests need them.)
   await withBrowser(work, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox", "--disable-ipc-flooding-protection"] : [] }, async (tab) => {
     await tab.send("Page.enable");
-    const loaded = new Promise((done) => tab.on("Page.loadEventFired", done));
-    await tab.send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
-    await loaded;
-    const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `results(${JSON.stringify(process.argv[2] ?? "")})`, returnByValue: true, awaitPromise: true });
-    if (e) throw new Error(e.exception?.description ?? e.text);
-    all = result.value;
+    let loaded = () => {};
+    tab.on("Page.loadEventFired", () => loaded());
+    for (const page of ["", "dev"]) {
+      const there = new Promise((done) => { loaded = done; });
+      await tab.send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/${page}` });
+      await there;
+      const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `results(${JSON.stringify(process.argv[2] ?? "")})`, returnByValue: true, awaitPromise: true });
+      if (e) throw new Error(e.exception?.description ?? e.text);
+      all.push(...result.value);
+    }
   });
   server.close();
 } finally {

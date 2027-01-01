@@ -27,41 +27,47 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     if (one) {
       if (el.checked) model.value = el.value;
     } else if (box) model.value = !Array.isArray(now) ? el.checked : el.checked ? [...now, el.value] : now.filter((v: string) => v !== el.value);
-    else if (many) model.value = options((o) => o).filter((o) => o.selected).map((o) => o.value);
+    else if (many) {
+      // What of the list has no option yet stays in it, after those that are chosen: it is chosen when its option comes.
+      const all = options((o) => o.value);
+      model.value = [...options((o) => o).filter((o) => o.selected).map((o) => o.value), ...now.filter((v: string) => !all.includes(v))];
+    }
     else if (typeof now !== "number") model.value = el.value;
     else model.value = decimal(el.value) ?? now;
   };
   // An input method writes in steps, and between them the field isn't the program's to change.
   let composing = false;
+  // What was typed is taken at each key, or later where the model says so (view.ts): then at the latest when the field is left, or goes. While it
+  // waits the field is its writer's too: what the value becomes meanwhile is shown when the typed text has been taken, if it is still another.
+  let wait = (of as Later).wait, waits = false, timer = 0;
   const put = (): void => {
-    const now = shown(), list = unread(() => model.value);
-    if (composing) return;
+    const now = shown(), value = unread(() => model.value);
+    if (composing || waits) return;
     // While somebody types "1." into a number, the number is 1: what they typed stays.
-    if (typeof list === "number" && Number(el.value) === Number(now) && el.value !== "") return;
+    if (typeof value === "number" && Number(el.value) === Number(now) && el.value !== "") return;
     if (now !== is()) {
       if (box || one) el.checked = now as boolean;
-      else if (many) options((o) => (o.selected = list.includes(o.value)));
+      else if (many) options((o) => (o.selected = value.includes(o.value)));
       else el.value = now as string;
     }
   };
   const show = (): void => {
     effect(put);
     if (!select) return;
-    // A select's options may come later than its value, in the same render or in a later one.
+    // A select's options may come later than its value, in the same render or in a later one; and one that stays may get another value.
     const late = new MutationObserver(put);
-    late.observe(el, { childList: true, subtree: true });
+    late.observe(el, { childList: true, subtree: true, attributeFilter: ["value"] });
     by.onEnd(() => late.disconnect());
   };
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
+  // (The taking comes before any render that could take the field away: it was asked for first. The showing may find it gone.)
   if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
   else owned(by, show);
-  const on = (name: string, run: () => void): void => {
+  const on = (name: string, run: (e: Event) => void): void => {
     // (Before the handlers, wherever they stand in the tag: they find the new value in the model.)
     el.addEventListener(name, run, true);
     by.onEnd(() => el.removeEventListener(name, run, true));
   };
-  // What was typed is taken at each key, or later where the model says so (view.ts): then at the latest when the field is left, or goes.
-  let wait = (of as Later).wait, waits = false, timer = 0;
   // (A timer that is still on its way finds nothing that waits.)
   const now = (): void => {
     if (waits) take();
@@ -77,6 +83,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   else {
     on("input", typed);
     on("change", now);
+    // (At the key itself: a handler of Enter on the field finds the value as it was typed. `change` comes after it.)
+    on("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") now(); });
     by.onEnd(now);
   }
   on("compositionstart", () => { composing = true; });
@@ -90,6 +98,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   return Object.assign(model, {
     end: () => by.end(),
     give(next: Model): void {
+      // (What was typed for the model that was there is its own: taken before another one comes.)
+      if (waits) now();
       wait = (next as Later).wait;
       Bound.prototype.give.call(model, next);
     },

@@ -62,6 +62,37 @@ test("options that come after the value are chosen when they come", async (root)
   end();
 });
 
+test("what of a list has no option yet stays in it when somebody chooses, and is chosen when its option comes", async (root) => {
+  const many = new Signal(["fi", "de"]), all = new Signal(["de", "en"]);
+  const end = await shown(component(() => () => (
+    <select multiple model={many}>{all.value.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+  )), root);
+  toggled(root, "en");
+  same(many.peek(), ["de", "en", "fi"]);
+  toggled(root, "de");
+  same(many.peek(), ["en", "fi"]);
+  all.value = ["de", "en", "fi"];
+  await settled();
+  same([chosen(root), many.peek()], [["en", "fi"], ["en", "fi"]]);
+  end();
+});
+
+test("an option that stays and gets another value is looked at again", async (root) => {
+  const one = new Signal("b"), many = new Signal(["b"]), names = new Signal(["a", "x"]);
+  // (Without keys: the two options stay, and only what they say changes.)
+  const end = await shown(component(() => () => (
+    <p>
+      <select model={one}>{names.value.map((c) => <option value={c}>{c}</option>)}</select>
+      <select multiple model={many}>{names.value.map((c) => <option value={c}>{c}</option>)}</select>
+    </p>
+  )), root);
+  const [first, second] = root.querySelectorAll("select"), were = [...root.querySelectorAll("option")];
+  names.value = ["a", "b"];
+  await settled();
+  same([chosen(first), chosen(second), were.every((o) => o.isConnected)], [["b"], ["b"], true]);
+  end();
+});
+
 test("options that are there from the start are chosen at the start", async (root) => {
   const one = new Signal("b");
   const end = await shown(component(() => () => <select model={one}>{["a", "b"].map((c) => <option key={c} value={c}>{c}</option>)}</select>), root);
