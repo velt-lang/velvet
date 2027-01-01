@@ -12,6 +12,13 @@ The types by concern: `global.velt` (every tag's, and the choices that several s
 `event.velt`. `for_tsc.py` writes `packages/web/browser/tags/*.d.ts` from them, a file for a file: run it after every change (`--check` says whether they are up to
 date), and never edit those by hand.
 
+**Done of step 6:** a package adds a tag with `declare module "velvet/web/jsx-runtime" { interface IntrinsicElements { "my-map": Attributes<UiElement> & { … } } }`, one text for
+both checkers (`common/types/both/own-tag.tsx`; a server writes it: `written/own-tag.velt`). `tsc` checks the tag's attributes by that type, and refuses a tag that nobody
+added. Velt takes a tag with a `-` in its name, and all its attributes, as they are: a handler there names its event itself.
+`Attributes` has no `children`: the package says what its tag holds, `children?: string` for a text, `children?: Child | Child[]` (`Child` of `velvet/core`) for
+elements; without it `tsc` refuses `<my-box><p>…</p></my-box>`. A package names its tags with a prefix of its own, as custom elements do anyway: where two packages
+add one tag with two types, `tsc` keeps the first and says so in the second package's file, which an app may never see, and Velt checks neither.
+
 **Done of step 3:** `aria.velt`: `role` is one of ARIA 1.2's roles, and 49 `aria-…` have their values: a truth (also "true" and "false"), words, a number, a text. An
 `aria-…` that isn't named is still open. **Left of it:** `tsc` checks their values; Velt checks `role` alone, since it takes every attribute with a `-` in its name as it is,
 also one that has a type (README.md, the gaps). Which `aria-…` a role may have is for step 5, what only reading finds.
@@ -46,5 +53,7 @@ words needs both writers to join one); a form's `method` is a text until `velvet
 - Velt and `tsc` have to agree: put each case into `common/types/both` and `common/types/wrong`.
 - `IntrinsicElements` has to stay an `interface`, or nobody can add to it.
 - A type made of `Omit` and `&` for each of 110 tags is slow to check: written out it is quick.
+- `url(...)` in `fill`, `stroke`, `mask`, `clip-path`, `filter`, `marker-start`, `marker-mid`, `marker-end` and `cursor` of an SVG loads from that address: the server and
+  the page write it as it stands, so a value that somebody else chose is checked by the app before it goes there, the same as with `style`.
 - **Names are HTML's** on a page's tags, in small letters as the standard has them: `class`, `for`, `tabindex`, `readonly`, `maxlength`, `colspan`; an event's handler is
   `onClick`. Who writes `tabIndex` gets an error that names `tabindex`. (A window's tags and the props of components aren't HTML: they stay in camelCase.)

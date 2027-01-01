@@ -5,10 +5,14 @@ import type { Tags } from "./tags/lib";
 
 export type * from "./tags/lib";
 
+/** Another package may add tags, in the words that Velt has for it too: `declare module "velvet/web/jsx-runtime" { interface IntrinsicElements { … } }`. */
+export interface IntrinsicElements extends Tags<Child | Child[]> {}
+type Added = IntrinsicElements;
+
 export namespace JSX {
   type Element = Part;
   interface ElementChildrenAttribute { children: {} }
   interface IntrinsicAttributes { key?: Key }
-  interface IntrinsicElements extends Tags<Child | Child[]> {}
+  interface IntrinsicElements extends Added {}
 }
 export declare const jsx: any, jsxs: any, Fragment: any;

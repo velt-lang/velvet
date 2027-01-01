@@ -66,6 +66,12 @@ export const Right = component(({ signal }) => {
       <h2 aria-level="2" />
       {/* @ts-expect-error: a truth, or "mixed" */}
       <button aria-pressed="yes" />
+      {/* @ts-expect-error: a tag that no package added (own-tag.tsx adds my-map) */}
+      <my-mop />
+      {/* @ts-expect-error: the added tag's own attribute is a number */}
+      <my-map zoom="3" place="Lund" />
+      {/* @ts-expect-error: the added tag needs its place */}
+      <my-map zoom={3} />
       {/* @ts-expect-error: a page in an attribute is left out */}
       <iframe srcdoc="<p>" />
     </main>
