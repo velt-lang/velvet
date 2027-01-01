@@ -57,6 +57,12 @@ rpc_behind() {
   [ -n "${VELT_PACKAGES:-}" ] || { echo "     left out: Velt's own packages aren't on this machine (scripts/framework-toolchain.sh fetches them)"; return 0; }
   program listen server/listen.velt server && LISTEN=$work/listen.program node --test --test-reporter=dot common/run/listen.test.mjs
 }
+# The common apps in a window; those that call a server's function beside that server, where Velt's own web server is on this machine.
+native_apps() {
+  local run=("$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-})
+  [ -n "${VELT_PACKAGES:-}" ] || { "${run[@]}"; return; }
+  program listen server/listen.velt server && node common/run/beside.mjs "$work/listen.program" "${run[@]}"
+}
 use_page() { tools && node --test --test-reporter=dot packages/use/tests/page.test.mjs; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 if [ "$1" = tools ]; then tools; exit; fi
@@ -84,7 +90,7 @@ for p in "$@"; do
     native)
       # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
       step "native: the program of the common apps" program native native/main.velt native &&
-        step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
+        step "native: the common apps" native_apps ;;
     app) step "app: files an app writes, right and wrong" packages/app/tests/files/check.sh ;;
     use) step "use: a page's form" use_page ;;
     native-router) step "native-router: the two halves of its page" node --test --test-reporter=dot packages/native-router/tests/halves.test.mjs ;;

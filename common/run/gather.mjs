@@ -1,4 +1,4 @@
-// common: puts a program of the common apps together. usage: [ONLY=<apps>] [LEFT_OUT=<apps>] [WITH=<apps>] node gather.mjs <package> <its folder> <to> <main file, "server/main.velt">
+// common: puts a program of the common apps together. usage: [ONLY=<apps>] [LEFT_OUT=<apps>] node gather.mjs <package> <its folder> <to> <main file, "server/main.velt">
 // common/run/steps.velt and target.velt go with it, for a target written in Velt. The files are copied, since the package a file lies in says whose JSX it is; `velvet` becomes the target's name in the copies.
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,7 +17,7 @@ const copy = (from, file) => put(file, readFileSync(from, "utf8").replace(/from 
 
 // What the program itself needs beside the framework, and the apps it can't have yet, with the reason: program.json.
 const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {};
-// What one main file alone needs of Velt's own packages, or can't have, stands beside it, under its name: server/listen.json, bench/server.json.
+// What one main file alone needs of Velt's own packages, or can't have, stands beside it, under its name: server/listen.json.
 const own = `${common}${main.replace(/\.velt$/, ".json")}`;
 if (existsSync(own)) {
   const mine = JSON.parse(readFileSync(own, "utf8"));
@@ -27,8 +27,6 @@ if (existsSync(own)) {
 // $ONLY: the apps that the program has and no others, "calls,send"; $LEFT_OUT: those it hasn't. What is written is compared between such programs.
 const only = process.env.ONLY ? process.env.ONLY.split(",") : null;
 for (const left of process.env.LEFT_OUT ? process.env.LEFT_OUT.split(",") : []) more.without = { ...more.without, [left]: "left out" };
-// $WITH: the apps that it has though its list leaves them out.
-for (const kept of process.env.WITH ? process.env.WITH.split(",") : []) if (more.without) delete more.without[kept];
 const apps = readdirSync(`${common}apps`).filter((f) => /\.tsx?$/.test(f) && !(basename(f, ".tsx") in (more.without ?? {})) && (only === null || !f.endsWith(".tsx") || only.includes(basename(f, ".tsx"))));
 for (const f of apps) copy(`${common}apps/${f}`, `${to}/src/${f}`);
 for (const f of readdirSync(`${common}${dirname(main)}`)) if (/\.(velt|tsx?)$/.test(f)) copy(`${common}${dirname(main)}/${f}`, `${to}/${f}`);
