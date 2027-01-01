@@ -7,7 +7,7 @@
 # always as in a release, so what is measured with it counts.) --again: builds it though it is there.
 # Needs: Linux or macOS, rustup, clang 16 or newer, git, 6 GB of room. $VELVET_BUILT: the folder where it is built and stays (~/.cache/velvet/toolchains).
 set -euo pipefail
-commit=f37eb87297836dc150ca2a330c075874cf78531c # the only line to change for another one
+commit=7acbbae53380dea57fbd0f1eaff4bbd085bd1628 # the only line to change for another one
 source_of=https://github.com/velt-lang/velt
 name=velvet-${commit:0:4}
 root=$(cd "$(dirname "$0")/.." && pwd)
