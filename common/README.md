@@ -23,6 +23,8 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `portal` | content whose place in the page is elsewhere: it follows the state of where it is written, and goes with it |
 | `later` | a field whose value is written when it is left, or at Enter, and not at each key |
 | `fields` | a form of `useForm` with a field of every kind (a text, a number, several lines, one of two, one of a list, a tick, ticks that are a list): what is typed and ticked before the script is there is the form's; every rule speaks when sending is tried; the server says what it took of each field |
+| `raw` | `html={trustedHtml(…)}`: HTML that its author vouches for, as a tag's content: the same written by a server and set by a page, left alone at the takeover, and written anew only when its text is another |
+| `rawlate` | the same in a place that waits for its data: what came late with a server's page is taken over as it stands, and nothing is asked again |
 | `kinds` | the inputs that are neither a text nor a tick: a day, a time, a colour, a range, several of a list whose options come later |
 | `begun` | a page begun before it is shown, given up, failed |
 | `samekey` | a key that is worked out again and is the same: its load goes on |

@@ -6,11 +6,11 @@ import { readFileSync } from "node:fs";
 const ts = createRequire(process.env.COMMON_NODE + "/")("typescript");
 
 /** What a hole is: the library needs no look at the value to know how to write it. */
-export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, STYLE = 5, SPREAD = 6, REF = 8, MODAL = 12;
+export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, STYLE = 5, SPREAD = 6, REF = 8, MODAL = 12, HTML = 16;
 /** What does the kinds above 3, by its name in jsx.ts: a template is given those that it has, so that a page has no more in its script. */
 // What a text is in a <script> or a <style>: the rule that a server has, read from the one file of it. ($VELVET_ROOT: a copy with a break is tried from elsewhere.)
 const { rawKind, RUNS } = await import(`data:text/javascript,${encodeURIComponent(ts.transpileModule(readFileSync(process.env.VELVET_ROOT ? `${process.env.VELVET_ROOT}/packages/web-html/src/raw.ts` : new URL("../../web-html/src/raw.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText)}`);
-const MORE = { [MODEL]: "_m", [STYLE]: "_st", [SPREAD]: "_sp", [REF]: "_r", [MODAL]: "_d" };
+const MORE = { [MODEL]: "_m", [STYLE]: "_st", [SPREAD]: "_sp", [REF]: "_r", [MODAL]: "_d", [HTML]: "_h" };
 
 export const blocks = {
   name: "blocks",
@@ -95,6 +95,14 @@ export function transform(path, text) {
       }
       const name = a.name.getText(file);
       if (name === "key") continue;
+      if (name === "html") {
+        // What its author vouches for as HTML is the tag's whole content. (A hole of its own, also beside a spread: only what `trustedHtml` made is one.)
+        if (ts.isJsxElement(n) && children(n, [], []).length > 0) throw new Error(`${path}: html: this <${parts(n).tagName.getText(file)}> has children as well; it is one or the other`);
+        live.push([name, holes.length]);
+        kinds.push(HTML);
+        holes.push(value(a));
+        continue;
+      }
       if (modal && name === "open") {
         live.push([name, holes.length]);
         kinds.push(MODAL);
@@ -115,11 +123,14 @@ export function transform(path, text) {
         holes.push(value(a));
       }
     }
-    if (spreads) holes[first] = `{ ${all.join(", ")} }`;
     const tag = parts(n).tagName.getText(file);
     // (A type that a program works out, and every attribute beside a spread, is not among the fixed: such a script has no type here, and counts as one that runs.)
     const raw = rawKind(tag, fixed.type ?? null, true);
-    return [tag, fixed, live, ts.isJsxSelfClosingElement(n) ? [] : children(n, holes, kinds, raw)];
+    // (Set once the children are known; they are written after it, so the order of the holes stays.)
+    const kids = ts.isJsxSelfClosingElement(n) ? [] : children(n, holes, kinds, raw);
+    // A tag with children takes no `html` out of its spread: it is one or the other, and the children stand in the source.
+    if (spreads) holes[first] = `{ ${[...all, ...(kids.length > 0 ? ['"html": false'] : [])].join(", ")} }`;
+    return [tag, fixed, live, kids];
   }
 
   /** Children of a template: texts, holes by number, elements. */
@@ -174,7 +185,7 @@ export function transform(path, text) {
   }
 
   const body = source(file);
-  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r", "modalDialog as _d", "raw as _raw"];
+  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r", "modalDialog as _d", "raw as _raw", "rawHtml as _h"];
   return withStyle(text, withData(`import { ${names.join(", ")} } from "ui/jsx";\n${templates.join("\n")}\n${body}`));
 }
 

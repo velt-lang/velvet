@@ -19,6 +19,7 @@ export { ownPath } from "./own-path";
 export { Portal } from "./portal";
 export { focusWrong } from "./wrong";
 export { Ref, ref } from "./ref";
+export { TrustedHtml, trustedHtml } from "./trusted";
 export { replace } from "./replace";
 export { Computed, Signal } from "./signal";
 export { defineInjectable, Injectable } from "./stores";

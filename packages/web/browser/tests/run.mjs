@@ -12,6 +12,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = (path) => pathToFileURL(join(process.env.VELVET_ROOT ?? fileURLToPath(new URL("../../../../", import.meta.url)), path));
 const { bundle } = await import(here("common/page/bundle.mjs"));
 const { withBrowser } = await import(here("scripts/web/browser.mjs"));
+// (The one beside these tests: in a copy with a break in it, the copy's.)
+const { transform } = await import(new URL("../transform.mjs", import.meta.url));
 
 const folder = fileURLToPath(new URL("./", import.meta.url)), work = mkdtempSync(join(tmpdir(), "velvet-web-tests-"));
 /** The script of the tests whose names end so. */
@@ -22,7 +24,7 @@ async function script(ending, dev) {
   return readFileSync(outfile);
 }
 /** What only a page that asks for it has in its script: a `model`, a `style` or a spread on a tag, a view, a portal, a modal dialog, `useData`. The others pay nothing for them. */
-const ASKED_FOR = ["model.ts", "style.ts", "styled.ts", "spread.ts", "view.ts", "portal.ts", "dialog.ts", "wrong.ts", "data.ts"];
+const ASKED_FOR = ["model.ts", "style.ts", "styled.ts", "spread.ts", "view.ts", "portal.ts", "dialog.ts", "wrong.ts", "data.ts", "trusted.ts"];
 async function plain() {
   const { files } = await bundle({ contents: 'import { component, start } from "velvet"; start(component(() => () => "x"), document.body);', folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile: join(work, "plain.js") });
   const there = ASKED_FOR.filter((f) => files.some((name) => name.endsWith(`/${f}`)));
@@ -85,9 +87,24 @@ async function said(tab, open) {
   }
   return rows;
 }
+/** What the transform refuses when a script is built: `html` beside children. */
+function refusals() {
+  const said = (source) => { try { transform("x.tsx", source); return "taken"; } catch (e) { return e.message; } };
+  const both = said('const a = <div html={h}>more</div>;'), kid = said('const a = <div html={h}><i /></div>;'), alone = said('const a = [<div html={h} />, <div html={h}></div>];');
+  return ["html beside children is refused when the script is built", both.includes("this <div> has children as well") && kid.includes("this <div> has children as well") && alone === "taken" ? null : `${both} / ${kid} / ${alone}`];
+}
+/** The tags that can't have `html` are one list, written twice: the page's and the server's. */
+function lists() {
+  const page = readFileSync(new URL("../trusted.ts", import.meta.url), "utf8").match(/const REFUSES = \/\^\((.*?)\)\$\//)[1].split("|").sort();
+  const velt = readFileSync(here("packages/web-ssr/src/raw.velt"), "utf8"), from = velt.indexOf("function refuses");
+  const server = [...velt.slice(from, velt.indexOf("default:", from)).matchAll(/case "([a-z]+)":/g)].map((m) => m[1]).sort();
+  return ["the tags that can't have html are the same on a page and on a server", page.length > 5 && `${page}` === `${server}` ? null : `the page has ${page}, the server ${server}`];
+}
 let red = 0, all = [];
 try {
   all.push(await plain(), ...(await taking()), ...(await spreading()));
+  all.push(refusals());
+  all.push(lists());
   const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true), ...takes };
   const server = createServer(({ url }, response) => {
     const code = scripts[url];
