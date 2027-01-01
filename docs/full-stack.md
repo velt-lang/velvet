@@ -60,7 +60,10 @@ password say, is nowhere in the answer.
     handler: async ({ input }) => {
       const title = input.title.trim();
       const year = input.year;
-      const id = shelf.with((s): number => s.books.push({ id: s.books.length + 1, title, year }));
+      const id = shelf.with((s): number => {
+        s.years.push(year);
+        return s.titles.push(title);
+      });
       return { id, title, year };
     },
     invalidates: () => ["books"],
