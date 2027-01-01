@@ -2,7 +2,8 @@
 # scripts/check.sh [--full]: what a change must pass before it is merged: format, no OS's code outside
 # its place, no file too long, every package's tests (they build and type-check it), the apps' builds.
 # --full: also proves the tests can fail (scripts/mutate.sh), looks into built programs, and checks the types of whole packages, with what
-# no test and no app reaches (velt check, some half an hour). Whoever makes a round runs that once.
+# no test and no app reaches (velt check, some half an hour). Whoever makes a round runs that once. With WEB=1 it also builds a game for a browser
+# and has it played there.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 bad=0
@@ -71,6 +72,8 @@ if [ "${1:-}" = --full ]; then
   step "the code editor starts" scripts/starts.sh apps/code/target/velt/code
   # (After tune.sh, which makes files that one of them needs.)
   step "every file's types" env LIMIT="${LIMIT:-1200}" scripts/dev.sh check
+  # (In a browser, as the apps of outside-test.sh: with WEB=1.)
+  [ "${WEB:-}" != 1 ] || step "a game's page, played by fingers" scripts/web/lamplight-page.sh
   step mutations scripts/mutate.sh
 fi
 exit $bad
