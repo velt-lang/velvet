@@ -35,7 +35,7 @@ export interface Form<I, O> {
   readonly tried: boolean;
   readonly pending: boolean;
   readonly error: Error | null;
-  /** An answer is here: it went well. No more once it is sent anew or begun again. */
+  /** An answer is here: it went well. No more at the next try to send, also one that the rules stop, or when it is begun again. */
   readonly done: boolean;
   readonly result: O | undefined;
   readonly form: FormProps;
