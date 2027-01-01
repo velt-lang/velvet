@@ -3,7 +3,7 @@
 
 import { ServerFnError } from "velvet/rpc";
 import type { Middleware } from "velvet/rpc/server";
-import { placeOf } from "./place";
+import { networkOf, placeOf } from "./place";
 
 /** So many misses cost nothing: from one place, and for one name from one place. */
 export const FREE = 3;
@@ -29,6 +29,8 @@ class Try {
 
 /** How long a new one waits when a table has room for nobody, in milliseconds. */
 const NO_ROOM = 60000;
+/** So many places of one network that wait, in a table that holds nothing else, are folded into one line for the network. */
+export const FOLDS = 8;
 
 /**
  * A table of tries, each half in the order of who was seen last. `light`: those that may go when it is full, the one not seen for the longest time first.
@@ -128,6 +130,69 @@ function counted(
   return 0;
 }
 
+/** Whether a network's places have been folded into one line, which is still remembered. */
+function folded(tries: Tries, network: string, now: number): boolean {
+  const it = tries.held.get(network);
+  return it !== undefined && it.seen + HOUR >= now;
+}
+
+/**
+ * A table that holds nothing but places that wait: those of one network, when they are many, become one line for the network, which has missed as often as
+ * the worst of them and waits as long. So a flood from one block of addresses is braked as one caller, and doesn't take the table from everybody else.
+ * Whether anything was folded.
+ */
+function fold(tries: Tries, now: number): boolean {
+  const networks = new Map<string, string[]>();
+  for (const place of tries.held.keys()) {
+    const network = networkOf(place);
+    if (network !== place) {
+      const places = networks.get(network) ?? [];
+      places.push(place);
+      networks.set(network, places);
+    }
+  }
+  let any = false;
+  for (const network of networks.keys()) {
+    const places = networks.get(network) ?? [];
+    if (places.length >= FOLDS) {
+      const one = tries.held.get(network) ?? new Try();
+      for (const place of places) {
+        const it = tries.held.get(place);
+        one.misses = Math.max(one.misses, it?.misses ?? 0);
+        one.until = Math.max(one.until, it?.until ?? 0);
+        tries.held.delete(place);
+      }
+      one.seen = now;
+      tries.held.set(network, one);
+      any = true;
+    }
+  }
+  return any;
+}
+
+/** A try from a place: counted by its network when that was folded, and folding when the table has room for nobody. */
+function countedFrom(
+  tries: Tries,
+  place: string,
+  most: number,
+  now: number,
+  known: boolean,
+): number {
+  const network = networkOf(place);
+  const wait = counted(
+    tries,
+    folded(tries, network, now) ? network : place,
+    FREE,
+    most,
+    now,
+    known,
+  );
+  if (wait !== NO_ROOM || !fold(tries, now)) {
+    return wait;
+  }
+  return counted(tries, folded(tries, network, now) ? network : place, FREE, most, now, known);
+}
+
 /** The one try that went well is taken back, and the wait that it began: what was missed before it stays. */
 function takenBack(tries: Tries, who: string, free: number, now: number): void {
   const it = tries.held.get(who) ?? tries.light.get(who);
@@ -176,13 +241,14 @@ export class Brake {
    */
   enterFrom(address: string, known: boolean): void {
     const [now, most, who] = [this.#now(), this.#most, placeOf(address)];
-    refuse(this.#places.with((tries): number => counted(tries, who, FREE, most, now, known)));
+    refuse(this.#places.with((tries): number => countedFrom(tries, who, most, now, known)));
   }
   /** It went well from there: that one try is taken back, and no more. What a place missed before is never forgiven, it only ages. */
   backFrom(address: string): void {
     const [now, who] = [this.#now(), placeOf(address)];
     this.#places.with((tries) => {
-      takenBack(tries, who, FREE, now);
+      const network = networkOf(who);
+      takenBack(tries, folded(tries, network, now) ? network : who, FREE, now);
     });
   }
   /**
