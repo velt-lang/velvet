@@ -8,7 +8,7 @@ const Search = component<{ of: string }>(({ props, signal, useData }) => {
   const found = useData(() => props.of, () => ask(props.of), { late: true });
   return () => (
     <section id={props.of}>
-      <input id={`${props.of}-field`} model={typed} />
+      <input id={`${props.of}-field`} model={() => typed.value} />
       <b>{found.match({ pending: () => "Loading", error: (e) => e.message, ready: (v) => v })}</b>
       <i>{typed.value}</i>
     </section>
