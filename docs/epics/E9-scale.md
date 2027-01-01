@@ -75,15 +75,19 @@ Nothing is said at an element. It goes by the field, in the one place where a st
 
 | Grows as its text (`sized`) | Grows beside it: as running text does, by the factor itself, and never below what is written | Never |
 |---|---|---|
-| `fontSize`, `letterSpacing` | `minHeight`, a symbol's size (`<Icon>`, a check, a caret's arrow) | `padding…`, `gap`, `margin…`, `minWidth`, `width`, `height`, `maxWidth`, lines and borders, radii, shadows, pictures, offsets, everything in a canvas or a 3D view |
+| `fontSize`, `letterSpacing` | `minHeight`, the kit's controls and symbols, through the theme's `unit` | `padding…`, `gap`, `margin…`, `minWidth`, `width`, `height`, `maxWidth`, lines and borders, radii, shadows, pictures, offsets, everything in a canvas or a 3D view |
 
 Room doesn't grow: at 2, and at the iPhone's 3.1, it would eat the width of a phone that the words need. A row is higher all the same, by
 its text and its `minHeight`, and a column that was written as 320 wide stays 320 and shows fewer words to a
-line. A `height` written as a number doesn't grow: the kit's controls say `minHeight` where they say `height` today (`t.unit * 8`), which is
-this plan's only change to them, and a stage in tests names every element whose text is cut at 2.
+line. A `height` written as a number doesn't grow, in an app's own rows: those say `minHeight`.
 
-The other way, which we don't propose: native grows `fontSize` only, and the kit's provider makes a theme with larger `unit` and `space`. It is
-less code in native, but an app's own rows, written without the theme, stay too low.
+**The kit's own controls grow as wholes, through the theme.** They take every height and every symbol's side from the theme's `unit`
+already. The provider gives its skin a theme whose `unit` is the factor times as large (1 at least, 2 at most), and what has a height of its
+own holds its text at the same 2 (`textSizeMost`), so a text never outgrows its control. Why not `minHeight` in each control, as this plan
+said first: at 2 an icon's button and a round badge were no squares and circles any more, check boxes and switches stayed small, and one
+picture of the desktop changed at the usual size. This way squares stay squares, none of the kit's files changes, and at the usual size the
+theme is the very object that was given. The widths of whole panels (a dialog, a menu, a toast, a tooltip) are as written. It comes after
+`adapt`: the unit from looks and touch first, then times the factor. Text that stands free follows the person's setting in full.
 
 ### The highest size
 
@@ -179,8 +183,8 @@ sessions have.
 ## Settled (1 January 2027)
 
 1. The header's word is `vui_text_scale`, with `VUI_TEXT_SCALE` and `vui_test_text_scale`.
-2. What grows goes by the field, and beside text only `minHeight` and symbols do. If the gallery at 2 is cramped in its height, pictures are
-   shown before a field is added.
+2. What grows goes by the field, and beside text only `minHeight` does; the kit's controls and symbols grow through the theme's `unit`
+   (above), agreed with pictures.
 3. The highest size is `textSizeMost` in a `Style` and `textMost` on `Scale`.
 4. The factor lives in the stage alone; no look asks for it.
 5. At 1 and without a `Scale`, heapcount, native's cost and the desktop's pictures are the same: a step that changes one of them stops.
