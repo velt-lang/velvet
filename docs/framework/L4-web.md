@@ -25,7 +25,8 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | `errors.ts`, `scopes.ts` | error scopes |
 | `data.ts` | loads and their states |
 | `place.ts`, `handler.ts` | an element's attribute; its handlers |
-| `style.ts` | a style as an object, and a spread: what is no longer given goes, and what a server leaves out is left out here; in the script only where a tag has one |
+| `style.ts`, `styled.ts` | a style as an object: what is no longer given goes, and what a server leaves out is left out here; in the script only where a tag has one, or where some script of the page writes the word `style` (then a spread may hold one) |
+| `spread.ts` | a spread on a tag: attributes, handlers, a `model`; in the script only where a tag has one. A style in it that is an object and has a name that nobody wrote (put together when the program runs, or come as data) is left out, and a development build says so: a server writes such a style, the page leaves what the server wrote as it is at the takeover, and a later change of it does nothing in a page for readers |
 | `model.ts`, `portal.ts` | an input's two ways to a value, in the script only where a tag has a `model`; content whose place is elsewhere ([L5](L5-web-inputs.md)) |
 | `sent.ts` | what the server's page brought and still sends |
 | `stores.ts`, `watch.ts`, `sleep.ts`, `ref.ts` | `inject` and `provide`, `watch`, `onSleep` and `onWake`, `expose` of a context |
@@ -52,6 +53,10 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 ## Traps
 
 - The parser joins texts that stand side by side and drops empty ones: on takeover a text is split, or made.
+- A browser's translator takes each text out of the living page and puts a `<font>` of its own in its place. A text that is written and no longer stands in
+  the page is put back where it stood (`block.ts`, `lost`): the block walks its own template to the place. Not found, and left as it is without an error: a
+  text that an extension took out and put nothing for; a list whose rows are texts without a tag; the first text of a block that has no tag around it.
+  `common/page/changed.sh` has a translator and what else changes a page.
 - A row that moves keeps its focus only with `moveBefore`. Browsers without it lose it: put it back.
 - `<circle>` in a component of its own is SVG only because of where it goes.
 - What was typed or ticked before the script came counts (`early`). All of it is taken before any is shown: showing one radio button unticks another.

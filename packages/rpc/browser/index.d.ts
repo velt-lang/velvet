@@ -1,7 +1,7 @@
 // velvet/rpc for tsc: the same names and rules as src/*.velt, where they are explained.
-import type { FieldProps, Form, FormContext, FormProps, Issue, Rules } from "velvet/use";
+import type { FieldProps, Form, FormProps, Issue, Rules, Setup } from "velvet/use";
 
-export type { FieldProps, FormContext, FormProps, Issue } from "velvet/use";
+export type { FieldProps, FormProps, Issue, Setup } from "velvet/use";
 
 export interface CallOptions { signal?: AbortSignal }
 export interface Route { readonly name: string; readonly form: boolean }
@@ -21,4 +21,4 @@ export declare class Unreachable extends Error {}
 
 export type FormState<I, O> = Form<I, O>;
 export interface FormStart<I> { first?: I; rules?: Rules<I> }
-export declare function useForm<I, O>(to: ServerForm<I, O>, context: FormContext, start?: FormStart<I>): Form<I, O>;
+export declare function useForm<I, O>(c: Setup, to: ServerForm<I, O>, start?: FormStart<I>): Form<I, O>;

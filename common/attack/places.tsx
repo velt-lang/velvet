@@ -36,8 +36,7 @@ const Texts = component<{ text: string }>(({ props }) => () => (
 ));
 
 const Attributes = component<{ text: string }>(({ props }) => {
-  const others: Record<string, string> = { title: "fine" };
-  others[props.text] = "named";
+  const others: Record<string, string> = { title: "fine", [props.text]: "named" };
   const values: Record<string, string> = { title: props.text, lang: props.text, href: props.text };
   // (HTML takes capitals for small letters.)
   const loud: Record<string, string> = { HREF: props.text };

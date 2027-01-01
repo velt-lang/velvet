@@ -29,12 +29,43 @@ test("a modal dialog is shown by `open`: the focus goes in, and comes back when 
   open.value = true;
   await settled();
   dialog.close();
-  await new Promise((done) => dialog.addEventListener("close", done, { once: true }));
+  // (Heard on the way down, so that a dialog that keeps the word to itself makes this red and doesn't hold it up for ever.)
+  await new Promise((done) => root.addEventListener("close", done, { capture: true, once: true }));
   await settled();
   same([open.peek(), dialog.open], [false, false]);
   open.value = true;
   await settled();
   same(modal(root), true);
+  end();
+});
+
+test("a dialog that the program opens again before the browser has told of its closing stays open", async (root) => {
+  document.body.append(root);
+  const open = new Signal(true);
+  let told = 0;
+  const end = await shown(component(() => () => (
+    <p><dialog modal open={open.value} onClose={() => { told += 1; open.value = false; }}><input id="asked" /></dialog></p>
+  )), root);
+  const dialog = root.querySelector("dialog")!;
+  same(modal(root), true);
+  // Within one task: a browser tells of a closing a task after `close()`, and a press may come before that.
+  const turns = async (): Promise<void> => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+  // (Heard on the way down to the dialog, whatever the dialog's own listeners do with it.)
+  const closing = new Promise((done) => root.addEventListener("close", done, { capture: true, once: true }));
+  open.value = false;
+  await turns();
+  same([dialog.open, told], [false, 0]);
+  open.value = true;
+  await turns();
+  same([modal(root), told], [true, 0]);
+  await closing;
+  await settled();
+  same([open.peek(), modal(root), told], [true, true, 0]);
+  // What somebody closes afterwards is told as before.
+  dialog.close();
+  await new Promise((done) => root.addEventListener("close", done, { capture: true, once: true }));
+  await settled();
+  same([open.peek(), dialog.open, told], [false, false, 1]);
   end();
 });
 
