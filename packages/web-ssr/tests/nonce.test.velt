@@ -1,0 +1,94 @@
+// velvet/web/ssr: a page that says a nonce has it on every script that the server writes, also on those of late parts, so that a
+// Content-Security-Policy can refuse every other one. Without one nothing changes.
+
+import { describe, expect, it } from "velt/test";
+import { component, pageResponse, ServerOut } from "../src/lib";
+import type { Shell } from "../src/lib";
+
+const SHELL: Shell = { html: "<!doctype html><title></title><body><!--app--></body>" };
+const NONCE = "Zm9v+/-_8A==";
+
+/** Answers when the test says so. */
+class Later {
+  good: (value: string) => void = (value) => {};
+  readonly answer: Promise<string>;
+
+  constructor() {
+    this.answer = new Promise<string>((good) => {
+      this.good = good;
+    });
+  }
+}
+
+const Loads = component<{ from: Later; nonce: string }>(({ props, response, useData }) => {
+  if (props.nonce !== "") {
+    response.nonce = props.nonce;
+    response.headers.set("content-security-policy", `script-src 'nonce-${response.nonce}'`);
+  }
+  const data = useData("k", () => props.from.answer, { late: true });
+  return () => <p>{data.match<string>({ pending: () => "…", ready: (v) => v })}</p>;
+});
+
+/** All of an answer with a late part: the page and what came after it. */
+async function sent(nonce: string): Promise<[string, string | null]> {
+  const from = new Later();
+  const out = new ServerOut(new Request("http://x/"), new AbortController().signal);
+  const r = await pageResponse((out) => Loads({ from, nonce }, out), out, SHELL);
+  from.good("late");
+  let all = "";
+  const text = new TextDecoder();
+  if (r.body !== null) {
+    for await (const chunk of r.body) {
+      all += text.decode(chunk);
+    }
+  }
+  return [all, r.headers.get("content-security-policy")];
+}
+
+const count = (all: string, what: string): number => all.split(what).length - 1;
+
+describe("a nonce", () => {
+  it("is on no script unless the app says one", async () => {
+    const [all, policy] = await sent("");
+    expect(count(all, "<script>") > 1).toBe(true);
+    expect(count(all, "<script>")).toBe(count(all, "<script"));
+    expect(all.includes("nonce")).toBe(false);
+    expect(policy).toBe(null);
+  });
+
+  it("is on every script of the page and of what comes late", async () => {
+    const [plain] = await sent("");
+    const [all, policy] = await sent(NONCE);
+    expect(count(all, `<script nonce="${NONCE}">`)).toBe(count(plain, "<script>"));
+    expect(count(all, "<script")).toBe(count(plain, "<script>"));
+    expect(all.includes("late")).toBe(true);
+    expect(policy).toBe(`script-src 'nonce-${NONCE}'`);
+  });
+
+  it(
+    "that isn't one is refused where it is set, and so is one after the head went out",
+    async () => {
+      const said = (nonce: string): string => {
+        const out = new ServerOut(new Request("http://x/"), new AbortController().signal);
+        try {
+          out.response.nonce = nonce;
+          return `taken: ${out.response.nonce}`;
+        } catch (e) {
+          return e instanceof Error ? e.message : "";
+        } finally {
+          out.end();
+        }
+      };
+      expect(said(NONCE)).toBe(`taken: ${NONCE}`);
+      for (const bad of ["a b", "a\"><script>", "'unsafe-inline'", "a;b", "é", ""]) {
+        expect(said(bad).startsWith("response.nonce: ")).toBe(true);
+      }
+      const out = new ServerOut(new Request("http://x/"), new AbortController().signal);
+      out.response.send();
+      expect(() => {
+        out.response.nonce = NONCE;
+      }).toThrow();
+      out.end();
+    },
+  );
+});
