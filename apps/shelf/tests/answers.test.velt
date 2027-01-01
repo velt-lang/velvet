@@ -9,7 +9,7 @@ import { Brake, brakeOn, FREE, FREE_FOR_A_NAME, LONGEST_WAIT, MOST } from "../sr
 import { Gate } from "../src/server/gate";
 import { hashPassword } from "../src/server/passwords";
 import { openShelf, shelf, Store } from "../src/server/store";
-import { known, openSessions, session, users } from "../src/server/users";
+import { isKnown, known, openSessions, session, users } from "../src/server/users";
 
 const HOME = "https://shelf.example";
 /** (Few rounds: the tests ask for many passwords.) */
@@ -51,7 +51,7 @@ class World {
     const app = createServerApp({
       functions: shelfAnswers(brake, gate),
       known: HOME,
-      middleware: [brakeOn("people/sign-in", brake)],
+      middleware: [brakeOn("people/sign-in", brake, isKnown)],
       onError: (_, _name, _id) => {},
     });
     return new World(store, app, clock, brake);
@@ -344,6 +344,61 @@ describe("the brake", () => {
   );
 
   it(
+    "never forgets one that is braked to make room: filling the table makes nobody new again",
+    async () => {
+      const world = await World.make(new Gate(100000, 0), 50);
+      let place = 0;
+      const guess = async (name: string): Promise<number> => {
+        place += 1;
+        return (await world.signIn(
+          name,
+          "a guess",
+          "",
+          `10.${Math.floor(place / 60000)}.${Math.floor(place / 250) % 240}.${place % 250}`,
+        ))[0];
+      };
+      let reached = 0;
+      for (let i = 0; i < 400; i++) {
+        reached += (await guess("ann")) === 403 ? 1 : 0;
+      }
+      expect(reached).toBe(FREE_FOR_A_NAME);
+      // Fifty other names in between, as many as the table has room for, and again at ann: twenty times over.
+      for (let round = 0; round < 20; round++) {
+        for (let i = 0; i < 50; i++) {
+          await guess(`other ${round} ${i}`);
+        }
+        for (let i = 0; i < 40; i++) {
+          reached += (await guess("ann")) === 403 ? 1 : 0;
+        }
+      }
+      expect(reached).toBe(FREE_FOR_A_NAME);
+    },
+  );
+
+  it(
+    "tells a new one to wait when all its table holds is braked, and lets a browser in that signed in before",
+    async () => {
+      const world = await World.make(new Gate(100000, 0), 5);
+      expect((await world.signIn("ann", "ann's secret", "", "192.0.2.1"))[0]).toBe(200);
+      const anns = world.device;
+      // Five places miss until each waits: the table of places holds nothing else.
+      for (let p = 0; p < 5; p++) {
+        for (let i = 0; i < FREE; i++) {
+          await world.signIn(`name ${p} ${i}`, "a guess", "", `198.51.100.${p}`);
+        }
+      }
+      const [status, , says] = await world.signIn("ben", "ben's secret", "", "192.0.2.50");
+      expect(`${status} ${says.includes("Wait 60 seconds")}`).toBe("429 true");
+      // The five are still braked: nobody was pushed out for it.
+      expect((await world.signIn("name 0 9", "a guess", "", "198.51.100.0"))[0]).toBe(429);
+      expect((await world.signIn("ann", "ann's secret", anns, "192.0.2.51"))[0]).toBe(200);
+      // What nobody has seen for an hour has aged, and there is room again.
+      world.clock.now += 3600000 + 60001;
+      expect((await world.signIn("ben", "ben's secret", "", "192.0.2.50"))[0]).toBe(200);
+    },
+  );
+
+  it(
     "compares so many passwords at one time and no more; who is told to come again was not counted",
     async () => {
       const world = await World.make(new Gate(1));
@@ -355,6 +410,20 @@ describe("the brake", () => {
       expect(statuses.join()).toBe("200,503");
       const told = both.find(([status]) => status === 503)!;
       expect(told[2].includes("Try again in a moment.")).toBe(true);
+      // Some of the room is kept for a browser that signed in before: a stranger at the same moment doesn't take it.
+      const wide = await World.make(new Gate(2, 1));
+      await wide.signIn("ann", "ann's secret", "", "192.0.2.1");
+      const anns = wide.device;
+      const known = await Promise.all([
+        wide.signIn("ben", "ben's secret", "", "192.0.2.2"),
+        wide.signIn("ann", "ann's secret", anns, "192.0.2.1"),
+      ]);
+      expect(known.map(([status]) => status).join()).toBe("200,200");
+      const strangers = await Promise.all([
+        wide.signIn("ben", "ben's secret", "", "192.0.2.2"),
+        wide.signIn("ann", "ann's secret", "", "192.0.2.3"),
+      ]);
+      expect(strangers.map(([status]) => status).join()).toBe("200,503");
       // Many who were told so, one after the other: none of it was a try.
       const from = "192.0.2.9";
       for (let i = 0; i < FREE * 3; i++) {

@@ -14,7 +14,10 @@ export const FREE_FOR_A_NAME = 100;
 const FIRST = 2;
 /** The longest wait, in seconds: however many misses, after this long one more try is taken. */
 export const LONGEST_WAIT = 300;
-/** So many are remembered in each table. When one is full, the one that was not seen for the longest time goes: nobody shares a place with anybody. */
+/**
+ * So many are remembered in each table. When one is full, the one that was not seen for the longest time goes, of those that neither wait nor have missed more
+ * than is free: nobody shares a place with anybody, and nobody is new again by filling the table.
+ */
 export const MOST = 20000;
 const HOUR = 3600000;
 
@@ -25,50 +28,114 @@ class Try {
   seen: number = 0;
 }
 
-type Tries = Map<string, Try>;
+/** How long a new one waits when a table has room for nobody, in milliseconds. */
+const NO_ROOM = 60000;
 
-/** The oldest of a table: its first, as each that is seen is put at its end. */
-function oldest(tries: Tries): string | null {
-  for (const name of tries.keys()) {
+/**
+ * A table of tries, each half in the order of who was seen last. `light`: those that may go when it is full, the one not seen for the longest time first.
+ * `held`: those that wait, or have missed more than is free: they stay while they are remembered, or whoever is braked would only have to fill the table to be
+ * new again.
+ */
+class Tries {
+  light: Map<string, Try> = new Map<string, Try>();
+  held: Map<string, Try> = new Map<string, Try>();
+  /** When those of `held` that nobody has seen for an hour were last taken out. */
+  swept: number = 0;
+}
+
+/** The oldest of a half: its first, as each that is seen is put at its end. */
+function oldest(half: Map<string, Try>): string | null {
+  for (const name of half.keys()) {
     return name;
   }
   return null;
 }
 
-/** How long to wait, in milliseconds, or 0 with the try counted as a miss. (Plain functions: they run under a lock.) */
-function counted(tries: Tries, who: string, free: number, most: number, now: number): number {
-  let it = tries.get(who) ?? null;
+/** Puts it where it belongs now, at the end. */
+function kept(tries: Tries, who: string, it: Try, free: number, now: number): void {
+  tries.light.delete(who);
+  tries.held.delete(who);
+  (now < it.until || it.misses > free ? tries.held : tries.light).set(who, it);
+}
+
+/** Makes room for one more; false: there is none. Never by taking out one that is held, unless `pushes` says so. */
+function room(tries: Tries, most: number, now: number, pushes: boolean): boolean {
+  if (tries.light.size + tries.held.size < most) {
+    return true;
+  }
+  const goes = oldest(tries.light);
+  if (goes !== null) {
+    tries.light.delete(goes);
+    return true;
+  }
+  // Only such as are held: those that nobody has seen for an hour have aged. (Looked for once a minute at most: it goes through all of them.)
+  if (tries.swept + NO_ROOM <= now) {
+    tries.swept = now;
+    const aged: string[] = [];
+    for (const name of tries.held.keys()) {
+      if ((tries.held.get(name)?.seen ?? 0) + HOUR < now) {
+        aged.push(name);
+      }
+    }
+    for (const name of aged) {
+      tries.held.delete(name);
+    }
+  }
+  if (tries.light.size + tries.held.size < most) {
+    return true;
+  }
+  const pushed = pushes ? oldest(tries.held) : null;
+  if (pushed !== null) {
+    tries.held.delete(pushed);
+  }
+  return pushed !== null;
+}
+
+/**
+ * How long to wait, in milliseconds, or 0 with the try counted as a miss. `pushes`: it is somebody known, who gets a place also in a table that holds only
+ * such as wait; anybody else is told to wait then, so that a flood is what is braked and not the memory of it. (Plain functions: they run under a lock.)
+ */
+function counted(
+  tries: Tries,
+  who: string,
+  free: number,
+  most: number,
+  now: number,
+  pushes: boolean,
+): number {
+  let it = tries.held.get(who) ?? tries.light.get(who) ?? null;
   if (it !== null && it.seen + HOUR < now) {
     // (Not seen for an hour: it has aged, and begins anew.)
     it = null;
   }
-  // Taken out and put in again: the table stays in the order of who was seen last.
-  tries.delete(who);
+  tries.light.delete(who);
+  tries.held.delete(who);
   if (it === null) {
-    it = new Try();
-    const goes = tries.size >= most ? oldest(tries) : null;
-    if (goes !== null) {
-      tries.delete(goes);
+    if (!room(tries, most, now, pushes)) {
+      return NO_ROOM;
     }
+    it = new Try();
   }
-  tries.set(who, it);
   it.seen = now;
   if (now < it.until) {
+    kept(tries, who, it, free, now);
     return it.until - now;
   }
   it.misses += 1;
   // (The last free miss begins the first wait: so the free ones get through, and not one more.)
   const over = it.misses - free + 1;
   it.until = over < 1 ? 0 : now + 1000 * Math.min(LONGEST_WAIT, FIRST * 2 ** (over - 1));
+  kept(tries, who, it, free, now);
   return 0;
 }
 
 /** The one try that went well is taken back, and the wait that it began: what was missed before it stays. */
-function takenBack(tries: Tries, who: string, now: number): void {
-  const it = tries.get(who);
+function takenBack(tries: Tries, who: string, free: number, now: number): void {
+  const it = tries.held.get(who) ?? tries.light.get(who);
   if (it !== undefined) {
     it.misses = Math.max(0, it.misses - 1);
     it.until = Math.min(it.until, now);
+    kept(tries, who, it, free, now);
   }
 }
 
@@ -83,7 +150,7 @@ function refuse(wait: number): void {
 }
 
 function table(): shared<Mutex<Tries>> {
-  return shared(new Mutex<Tries>(new Map<string, Try>()));
+  return shared(new Mutex<Tries>(new Tries()));
 }
 
 /** Which tries of a name were counted, so that the same ones are taken back. `name` null: the name alone wasn't. */
@@ -106,16 +173,17 @@ export class Brake {
   /**
    * Counts a try from `address` BEFORE it is made, as a miss: of a hundred that come at the same moment only the free ones get through, where counting afterwards
    * would let all of them try. Throws 429 with how long to wait when it is too soon; a try that is refused so isn't counted, or the wait would never end.
+   * `known`: the browser has what an earlier signing in that went well gave it.
    */
-  enterFrom(address: string): void {
+  enterFrom(address: string, known: boolean): void {
     const [now, most, who] = [this.#now(), this.#most, placeOf(address)];
-    refuse(this.#places.with((tries): number => counted(tries, who, FREE, most, now)));
+    refuse(this.#places.with((tries): number => counted(tries, who, FREE, most, now, known)));
   }
   /** It went well from there: that one try is taken back, and no more. What a place missed before is never forgiven, it only ages. */
   backFrom(address: string): void {
     const [now, who] = [this.#now(), placeOf(address)];
     this.#places.with((tries) => {
-      takenBack(tries, who, now);
+      takenBack(tries, who, FREE, now);
     });
   }
   /**
@@ -125,17 +193,19 @@ export class Brake {
   enterName(name: string, address: string, device: string | null): Entered {
     const [now, most] = [this.#now(), this.#most];
     const pair = device === null ? `${name}\n${placeOf(address)}` : `${name}\ndevice ${device}`;
-    refuse(this.#pairs.with((tries): number => counted(tries, pair, FREE, most, now)));
+    refuse(
+      this.#pairs.with((tries): number => counted(tries, pair, FREE, most, now, device !== null)),
+    );
     if (device !== null) {
       return { pair, name: null };
     }
     const wait = this.#names.with(
-      (tries): number => counted(tries, name, FREE_FOR_A_NAME, most, now),
+      (tries): number => counted(tries, name, FREE_FOR_A_NAME, most, now, false),
     );
     if (wait > 0) {
       // (Refused by the name alone: the try from this place didn't happen either.)
       this.#pairs.with((tries) => {
-        takenBack(tries, pair, now);
+        takenBack(tries, pair, FREE, now);
       });
     }
     refuse(wait);
@@ -143,7 +213,7 @@ export class Brake {
   }
   /** How many places are remembered, for a test. */
   get places(): number {
-    return this.#places.with((tries): number => tries.size);
+    return this.#places.with((tries): number => tries.light.size + tries.held.size);
   }
   /** No password was looked at after all: that was no try. */
   wasNoTry(entered: Entered): void {
@@ -154,11 +224,11 @@ export class Brake {
     const now = this.#now();
     const { pair, name } = entered;
     this.#pairs.with((tries) => {
-      takenBack(tries, pair, now);
+      takenBack(tries, pair, FREE, now);
     });
     if (name !== null) {
       this.#names.with((tries) => {
-        takenBack(tries, name, now);
+        takenBack(tries, name, FREE_FOR_A_NAME, now);
       });
     }
   }
@@ -175,13 +245,18 @@ export function callerOf(): string {
 /**
  * The brake by where a call comes from, around the function called `name`: counted before anybody has looked at what was sent; when it went well, that one try
  * is taken back. (The brake by the name that is tried can't stand here: a middleware has not read what was sent. It is the function's first line.)
+ * `known`: whether the request's browser has what an earlier signing in that went well gave it; only a signature is looked at.
  */
-export function brakeOn(name: string, brake: Brake): Middleware {
+export function brakeOn(
+  name: string,
+  brake: Brake,
+  known: (request: Request) => boolean,
+): Middleware {
   return async (call, go) => {
     if (call.name !== name) {
       return await go();
     }
-    brake.enterFrom(call.from);
+    brake.enterFrom(call.from, known(call.request));
     const went = await FROM.run(call.from, go);
     // (503: told to come again before any password was looked at. That was no try either.)
     if (went.status < 400 || went.status === 503) {
