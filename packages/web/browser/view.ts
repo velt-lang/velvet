@@ -32,8 +32,11 @@ export const view = <A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) =
 const same = <T>(x: T): T => x;
 /** What is typed reaches the value when the field is left, or at Enter, not at each key. */
 export const whenLeft = <T>(of: Model<T>): Model<T> => seen(of, same, same, WHEN_LEFT);
-/** What is typed reaches the value `ms` after the last key, and at once when the field is left. */
-export const debounce = <T>(of: Model<T>, ms: number): Model<T> => seen(of, same, same, ms);
+/** What is typed reaches the value `ms` after the last key, and at once when the field is left. 0 is at each key; what is no time throws. */
+export const debounce = <T>(of: Model<T>, ms: number): Model<T> => {
+  if (!(ms >= 0) || ms === Infinity) throw new Error(`debounce: ${ms} is no time to wait; whenLeft waits until the field is left`);
+  return seen(of, same, same, ms);
+};
 
 export const trimmed = (of: Model<string>): Model<string> => view(of, (s) => s, (s) => s.trim());
 
