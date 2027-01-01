@@ -73,6 +73,7 @@ for p in "$@"; do
       # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
       step "native: the program of the common apps" program native native/main.velt native &&
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
+    app) step "app: files an app writes, right and wrong" packages/app/tests/files/check.sh ;;
     rpc)
       step "rpc: a page's calls" rpc_page
       step "rpc: the types' promises" rpc_types ;;
