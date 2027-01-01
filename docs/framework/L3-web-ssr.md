@@ -49,4 +49,5 @@ attribute's name from a spread may be no name (left out); an address that would 
 - `<!--id-->` marks around late parts and around a scope's fallback are what the page finds its place by: agree on every change with L4.
 - A variable of the module puts all requests under one lock (rule 8). So does a `const` that holds an object, a `Map` or a regular expression.
 - A regular expression for each attribute costs more than the rest of the page.
-- A reader that goes away in the middle of a stream: the loads that are under way are aborted, and nobody waits for them.
+- A reader that goes away in the middle of a stream: the loads that are under way are aborted, and nobody waits for them. Each has the signal
+  `gone`, which ends with the request too, however that ends. Whoever waits for something in a request does it through `arrives`.

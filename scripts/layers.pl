@@ -92,6 +92,11 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
       $leaves{$folder}{substr $_, 1 + length $folder} //= $said if $1 eq 'apps' || $folder =~ m{^apps/};
     }
     return if !$ships;
+    # (velvet/core/wire lies below the core, for velvet/rpc too, though it has no package of its own.)
+    if (m{^packages/core/src/wire(/|\.velt$)}) {
+      my $own = $1 eq '/' ? qr{^\./} : qr{^\./wire/};
+      $_ !~ $own and fault("packages/core/src/wire", "names $_, which isn't its own") for keys %import;
+    }
     while ($code =~ /($quoted|$template)/gs) {
       my $said = substr $1, 1, -1;
       $paths{$folder}{substr $_, 1 + length $folder} //= $said

@@ -17,6 +17,8 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `faults` | errors in a setup, a render, a computed value, an effect and a handler |
 | `form` | every kind of input, and what is wrong with it |
 | `begun` | a page begun before it is shown, given up, failed |
+| `samekey` | a key that is worked out again and is the same: its load goes on |
+| `named` | the slot between the tags, given by name too |
 | `life` | an app is started, ended and started again |
 | `attributes` | a spread and a style that change: what is no longer given goes, and nothing in them runs |
 | `foreign` | text that others wrote, in every place it can stand |

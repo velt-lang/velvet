@@ -9,8 +9,8 @@ import { StringBuilder } from "velt/text";
 import { escapeHtml } from "velt/text";
 import { escaped, leads, runs, withChosen, withModel } from "./attributes";
 import { ResponseHead } from "./head";
-import { Catch, Hole, Pieces } from "./late";
-import type { Ask, Render } from "./late";
+import { Asked, Catch, Hole, Loaded, Pieces, Places } from "./late";
+import type { Render } from "./late";
 import { plain } from "./plain";
 import { special } from "./special";
 import { cssOf } from "./style";
@@ -28,25 +28,25 @@ export class ServerOut extends Html implements Asker {
   /** What is written now; what stands before it is in `sealed`. */
   html: StringBuilder = new StringBuilder(16384);
   readonly request: Request;
-  readonly response: ResponseHead = new ResponseHead();
-  /** Aborted when the browser has gone, or the page is sent. */
-  readonly gone: AbortSignal;
 
   // (All of what follows is the package's own.)
-  sealed: string[] = [];
-  /** What the setup that ran last asked for besides signals; `asks`: anything at all. */
-  asks: boolean = false;
-  asked: Ask[] = [];
-  created: Hook[] = [];
-  scope: ErrorScopeOptions | null = null;
-  /** What was written before each place that waits, those places, and the scope around. */
-  parts: string[] = [];
-  holes: Hole[] = [];
+  /** The caller's: aborted when the browser has gone. */
+  private readonly caller: AbortSignal;
+  /** Aborted at the end of the request; made for the first who asks, since most pages ask for nothing. */
+  private own: AbortController | null = null;
+  private both: AbortSignal | null = null;
+  /** Nobody waits any more; a signal that is asked for now is aborted from the start. */
+  private over: boolean = false;
+  // Most pages ask for nothing but signals, so each of these is made for the first who needs it.
+  private head: ResponseHead | null = null;
+  private sealed: string[] | null = null;
+  /** What the setup that ran last asked for besides signals; null: nothing. */
+  asked: Asked | null = null;
+  loaded: Loaded | null = null;
+  /** The places that wait in what is written now, and the scope around. */
+  places: Places | null = null;
   catches: Catch | null = null;
   nextHole = 0;
-  /** `"key":json` of each value that has come and isn't sent yet, and the loads that failed. */
-  data: string[] = [];
-  failed: Load[] = [];
   /** Whether late data may follow the page. */
   streams = true;
   /** A tag whose `model` waits for the tag's end (FIELD), or for `</select>` (CHOICE). */
@@ -56,9 +56,42 @@ export class ServerOut extends Html implements Asker {
   constructor(request: Request, gone: AbortSignal) {
     super(new Last(null));
     this.request = request;
-    this.gone = gone;
+    this.caller = gone;
   }
 
+  get response(): ResponseHead {
+    const head = this.head ?? new ResponseHead();
+    this.head = head;
+    return head;
+  }
+  /** Aborted when the browser has gone, or the page is sent. */
+  get gone(): AbortSignal {
+    if (this.both !== null) {
+      return this.both;
+    }
+    const own = new AbortController();
+    const both = AbortSignal.any([this.caller, own.signal]);
+    this.own = own;
+    if (this.over) {
+      own.abort();
+    }
+    this.both = both;
+    return both;
+  }
+  /** Whether nobody reads the page any more. */
+  get left(): boolean {
+    return this.over || this.caller.aborted;
+  }
+  /** The reader has gone: what is under way for the page is aborted, and `arrives` waits no longer. */
+  leave(): void {
+    this.over = true;
+    this.own?.abort();
+  }
+  /** Waits for a load, but not for a reader that has gone: throws then, also when the load takes no notice of its signal. */
+  async arrives(work: Promise<void>): Promise<void> {
+    await Promise.race([work, this.gone.whenAborted()]);
+    this.gone.throwIfAborted();
+  }
   get follows(): null {
     return null;
   }
@@ -94,32 +127,9 @@ export class ServerOut extends Html implements Asker {
       throw misplaced(c, HERE);
     }
   }
-  /** Markup that is finished. */
+  /** Markup that is finished. (JSX appends it to `html` itself, so nothing else may happen here.) */
   markup(s: string): void {
-    if (this.open === NOTHING) {
-      this.html.append(s);
-    } else {
-      this.closing(s);
-    }
-  }
-  /** `<tag`, of an element that is a value. */
-  opens(tag: string): void {
-    if (this.open === NOTHING) {
-      this.html.append("<");
-      this.html.append(tag);
-    } else {
-      this.closing(`<${tag}`);
-    }
-  }
-  /** `</tag>`. */
-  closes(tag: string): void {
-    if (this.open === NOTHING) {
-      this.html.append("</");
-      this.html.append(tag);
-      this.html.append(">");
-    } else {
-      this.closing(`</${tag}>`);
-    }
+    this.html.append(s);
   }
   /** `name` stands in the source; one out of a spread is looked at first (jsx-runtime.velt). */
   attribute(name: string, value: any): void {
@@ -138,9 +148,10 @@ export class ServerOut extends Html implements Asker {
       this.html.append(" ");
       this.html.append(name);
     } else if (name === "model") {
+      this.finish();
       this.model = typeof value === "function" ? value() : value.value;
       this.unseal();
-      this.open = this.html.length > 0 && this.startsWith("<select") ? CHOICE : FIELD;
+      this.open = this.html.toString().startsWith("<select") ? CHOICE : FIELD;
     } else if (name === "style" && typeof value === "object" && value !== null) {
       const css = cssOf(value as Record<string, string | number>);
       if (css !== "") {
@@ -157,26 +168,50 @@ export class ServerOut extends Html implements Asker {
   }
   /** Writes what a setup gave, after what that setup asked for. */
   run(render: Render): void {
-    if (this.asks) {
-      special(render, this);
+    const { asked } = this;
+    if (asked !== null) {
+      this.asked = null;
+      special(render, asked, this);
     } else {
       render(this);
     }
   }
   hook(moment: Moment, run: Hook): void {
     if (moment === "created") {
-      this.created.push(run);
-      this.asks = true;
+      this.asks().created.push(run);
     }
   }
   errorScope(options: ErrorScopeOptions): void {
-    this.scope = options;
-    this.asks = true;
+    this.asks().scope = options;
   }
   load(load: Load): void {
     // All start at once, wherever they stand.
-    this.asked.push({ load, work: load.run(this.gone) });
-    this.asks = true;
+    this.asks().loads.push({ load, work: load.run(this.gone) });
+  }
+  private asks(): Asked {
+    const asked = this.asked ?? new Asked();
+    this.asked = asked;
+    return asked;
+  }
+  /** A load is done: its value is for the page's script, or it failed. */
+  arrived(load: Load): void {
+    const loaded = this.loaded ?? new Loaded();
+    this.loaded = loaded;
+    const json = load.sent();
+    if (json === null) {
+      loaded.failed.push(load);
+    } else {
+      loaded.data.push(`${JSON.stringify(load.key)}:${json}`);
+    }
+  }
+  /** `hole` is here. `holds`: the page waits for it, so what is written next is another piece. */
+  waits(hole: Hole, holds: boolean): void {
+    const places = this.places ?? new Places();
+    this.places = places;
+    places.holes.push(hole);
+    if (holds) {
+      places.parts.push(this.take());
+    }
   }
   expose(api: any): void {}
   writes(read: () => any): null {
@@ -185,23 +220,28 @@ export class ServerOut extends Html implements Asker {
 
   /** All that was written since the last time. */
   take(): string {
-    if (this.sealed.length === 0) {
-      return this.html.take();
+    this.finish();
+    const { sealed } = this;
+    const now = this.html.take();
+    if (sealed === null) {
+      return now;
     }
-    this.sealed.push(this.html.take());
-    const all = this.sealed.join("");
-    this.sealed = [];
-    return all;
+    this.sealed = null;
+    sealed.push(now);
+    return sealed.join("");
+  }
+  /** Written, and not looked at again. */
+  private seal(html: string): void {
+    const sealed = this.sealed ?? [];
+    this.sealed = sealed;
+    sealed.push(html);
   }
   /** Leaves in `html` only the tag that is written now. */
   private unseal(): void {
     const all = this.html.take();
     const from = all.lastIndexOf("<");
-    this.sealed.push(all.slice(0, from));
+    this.seal(all.slice(0, from));
     this.html.append(all.slice(from));
-  }
-  private startsWith(tag: string): boolean {
-    return this.html.toString().startsWith(tag);
   }
   /** An address that isn't written. */
   private refused(address: string): boolean {
@@ -209,63 +249,75 @@ export class ServerOut extends Html implements Asker {
     if (is !== "data") {
       return is === "yes";
     }
-    this.unseal();
-    return !this.startsWith("<img");
+    this.finish();
+    if (this.open === NOTHING) {
+      this.unseal();
+    }
+    const html = this.html.toString();
+    return !html.startsWith("<img", html.lastIndexOf("<"));
   }
-  /** Markup while a tag's `model` waits. */
-  private closing(s: string): void {
-    const mark = this.open === FIELD ? ">" : "</select>";
-    const end = s.indexOf(mark);
-    if (end < 0) {
-      this.html.append(s);
+  /** Works a `model` into its tag, if that is written to its end by now. Asked where it matters: at the next `model`, and where `html` is taken away. */
+  private finish(): void {
+    if (this.open === NOTHING) {
       return;
     }
-    const is = this.open;
-    this.open = NOTHING;
-    if (is === FIELD) {
-      this.sealed.push(withModel(this.html.take() + s.slice(0, end), this.model));
-    } else {
-      this.sealed.push(withChosen(this.html.take() + s.slice(0, end), this.model));
-      this.html.append(mark);
+    // (`html` begins with the tag since its `model` was met.)
+    const mark = this.open === FIELD ? ">" : "</select>";
+    const all = this.html.toString();
+    const end = all.indexOf(mark);
+    if (end < 0) {
+      return;
     }
+    const tag = all.slice(0, end);
+    const _ = this.html.take();
+    this.seal(
+      this.open === FIELD ? withModel(tag, this.model) : withChosen(tag, this.model) + mark,
+    );
+    this.open = NOTHING;
     this.model = null;
-    // (More of the kind may stand in the same piece only behind an attribute, so not in this one.)
-    this.html.append(s.slice(end + mark.length));
+    this.html.append(all.slice(end + mark.length));
   }
 
   /** Takes away what is written so far; what is written then stands by itself until `back`. */
   aside(): Pieces {
-    const was = new Pieces(this.parts, this.take(), this.holes, this.open, this.model);
-    this.parts = [];
-    this.holes = [];
-    this.open = NOTHING;
-    this.model = null;
+    const was = this.pieces();
     // (A setup that threw may have asked for something.)
-    this.asks = false;
-    this.asked = [];
-    this.created = [];
-    this.scope = null;
+    this.asked = null;
     return was;
   }
   /** Goes on after `before`; gives what was written since `aside`. */
   back(before: Pieces): Pieces {
-    const now = new Pieces(this.parts, this.take(), this.holes, NOTHING, null);
-    this.parts = before.parts;
-    this.holes = before.holes;
+    const now = this.pieces();
+    this.places = before.places;
     this.open = before.open;
     this.model = before.model;
-    this.html.append(before.end);
+    if (before.tag !== "") {
+      this.seal(before.end);
+      this.html.append(before.tag);
+    } else {
+      this.html.append(before.end);
+    }
     return now;
+  }
+
+  private pieces(): Pieces {
+    this.finish();
+    const tag = this.open === NOTHING ? "" : this.html.take();
+    const { places, open, model } = this;
+    this.places = null;
+    this.open = NOTHING;
+    this.model = null;
+    return new Pieces(places, this.take(), tag, open, model);
   }
 
   /** The request is over, however it ended. */
   end(): void {
     this.last.end();
+    // (Loads that nobody waited for, as a scope around them had failed.)
+    this.leave();
     this.offers = null;
-    this.asked = [];
-    this.created = [];
-    this.scope = null;
-    this.holes = [];
+    this.asked = null;
+    this.places = null;
     this.catches = null;
   }
 }

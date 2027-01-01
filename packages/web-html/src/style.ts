@@ -61,7 +61,7 @@ function closes(value: string, from: number): boolean {
       quote = c === quote ? 0 : quote;
     } else if (c === 92 || (c === 47 && value.charAt(i + 1) === "*")) {
       return false;
-    } else if (address && (c === 34 || c === 39 || c === 40)) {
+    } else if (address && (c === 34 || c === 39 || c === 40 || c === 91)) {
       return false;
     } else if (c === 34 || c === 39) {
       quote = c;
@@ -82,14 +82,20 @@ function closes(value: string, from: number): boolean {
   return open === 0 && quote === 0 && !escaped;
 }
 
+/** What CSS takes for a space, and no other: `trim` takes more away. */
+function isSpace(c: number): boolean {
+  return c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
+}
+
 /** Whether the bracket at `at` begins an address without quotes: `url(a.png`. */
 function isAddress(value: string, at: number): boolean {
   if (value.slice(at < 3 ? 0 : at - 3, at).toLowerCase() !== "url") {
     return false;
   }
-  const first = value
-    .slice(at + 1)
-    .trim()
-    .charAt(0);
+  let from = at + 1;
+  while (from < value.length && isSpace(value.charCodeAt(from))) {
+    from += 1;
+  }
+  const first = value.charAt(from);
   return first !== "\"" && first !== "'";
 }
