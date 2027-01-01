@@ -200,6 +200,25 @@ for (const how of ["throws", "drops"]) {
     assert.equal(location.hash, "#/g");
   });
 
+  test(`two steps back by the browser while a new place is owed (it ${how}) are the browser's: it stays where it went`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let refused = "";
+    const { program, step, pageHears, programHears } = await both(() => refused);
+    for (const to of ["#/a", "#/b"]) program.way_put(to, false);
+    pageHears();
+    refused = how;
+    program.way_put("#/c", false);
+    pageHears();
+    refused = "";
+    step(-2);
+    await new Promise((go) => queueMicrotask(go));
+    programHears();
+    t.mock.timers.tick(1000);
+    assert.equal(location.hash, "");
+    assert.equal(program.way_address(), "");
+    assert.equal(program.way_at(), 0);
+  });
+
   test(`an app that ends owes the browser nothing (it ${how})`, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let refused = "";
