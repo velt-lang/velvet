@@ -3,7 +3,7 @@
 // caption and the kite of the two packages are read from it, the label that only a page has, and one press changes what a package shows.
 // $COMMON_NODE: the folder with esbuild and typescript (scripts/quick.sh tools). $BROWSER: the browser.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { until, withBrowser } from "../web/browser.mjs";
 import { pageScript } from "./page-script.mjs";
@@ -14,6 +14,9 @@ const LIMIT = 20000;
 mkdirSync(work, { recursive: true });
 await pageScript({ app, installed, contents: 'import { start } from "velvet"; import { Page } from "./src/page.velt"; start(Page, document.getElementById("app"));', outfile: join(work, "page.js") });
 writeFileSync(join(work, "index.html"), '<!doctype html><meta charset="utf-8"><title>outside</title><link rel="icon" href="data:,"><body><div id="app"></div><script src="page.js"></script>');
+
+// The font of the package glyphs, at the address that the page's rule names, as an app's server would give it there.
+copyFileSync(join(installed, "glyphs.font-1.0.0", "src", "assets", "marks.ttf"), join(work, "marks.ttf"));
 
 /** The page says it, or this ends with what the page has instead. */
 async function wait(tab, what, expression) {
@@ -43,6 +46,18 @@ await withBrowser(work, { path: process.env.BROWSER, flags: process.platform ===
   await wait(tab, "the ring larger after the press", 'Math.abs(document.querySelector("#ring path").getBoundingClientRect().width - 20) < 0.01 && document.querySelector("#ring svg").getBoundingClientRect().width === 24');
   // A package with two files of the same exports: here the page's is taken, which asks the browser once the page is shown.
   await wait(tab, "what the browser says of the machine", 'document.querySelector("#machine")?.textContent === `${navigator.hardwareConcurrency} processors`');
+  // A letter of the package's font: its box is as large before the font is there as after it, and what the browser draws by that name is the ring.
+  const box = 'document.querySelector("#letter span")?.getBoundingClientRect().width === 20';
+  await wait(tab, "the letter in its box", `${box} && document.querySelector("#letter span").textContent === "\\u{E005}"`);
+  await wait(tab, "the package's font, by the page's rule", `[...document.fonts].some((f) => f.family.replaceAll('"', "") === "glyphs" && f.status === "loaded")`);
+  await wait(tab, "the ring as the font's letter: its hole, its band and the corner", `(() => {
+    const pen = new OffscreenCanvas(240, 240).getContext("2d");
+    pen.font = '240px "glyphs"';
+    pen.fillText("\\u{E005}", 0, 192);
+    const ink = (x, y) => pen.getImageData(x * 10 + 5, y * 10 + 5, 1, 1).data[3];
+    return [ink(12, 12), ink(12, 4), ink(0, 0)].join() === "0,255,0";
+  })()`);
+  await wait(tab, "the letter's box as large as before", box);
   if (errors.length > 0) throw new Error(`page: the page threw: ${errors.join("; ")}`);
 });
 console.log("page: caption, kite, the ring as SVG, the page's label and the browser's own word of the machine; a press made the kite and the ring larger");
