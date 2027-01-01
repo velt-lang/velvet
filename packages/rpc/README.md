@@ -69,7 +69,8 @@ A call is then `await books.add({ title: "Kindred" })`, wherever it stands.
    any more), `last` and `inject`, which finds the stores of this request.
 6. **`invalidates`** names what is another now, by the keys of `useData`: `"books"` covers `"books"`, `["books"]` and `["books", 7]`, never
    `"bookshop"`. Each load that the caller shows and that is covered asks anew by itself, in a page and in all windows of a program, before the
-   call's own promise is through. Nobody waits for the loads.
+   call's own promise is through. Nobody waits for the loads. Two callers ask for nothing anew: a call that runs in place while a page is written, as that
+   page is written once; and a program that answers calls itself, whose own calls come from the threads of its requests.
 
 ## Errors
 
