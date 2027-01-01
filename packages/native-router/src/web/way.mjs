@@ -57,6 +57,7 @@ export default function way(_, page, start) {
     },
     way_go: (by) => page.tell("go", by),
     way_under: (to) => page.tell("under", to),
+    way_title: (title) => page.tell("title", title),
     way_end: () => page.tell("end"),
     way_came: () => new Promise((resolve) => (waits.push(resolve), answer())),
   };
@@ -184,6 +185,7 @@ way.page = (page, program) => {
       for (const wait of [late, righting]) clearTimeout(wait);
       asked = 0;
     },
+    title: (title) => void (document.title = title),
     under(to) {
       // (The program tells only a place of this app, which velvet/core's `ownPath` has let through; "": the pointer is on no link.)
       page.linkMenu = to !== "";
