@@ -4,21 +4,24 @@ A plan, before anything moves. Today the page's half of the framework is TypeScr
 (4 files), joined by esbuild through a list of aliases (`common/page/bundle.mjs`). `velt build --js` joins nothing by aliases: a package's half for a page is the
 `browser` file of a `#name` in its own `package.velt`, below its own `src/`, with the same signatures as the server's half. So each package brings both of its halves.
 
-Decided: what knows no DOM goes to `packages/core/src`; what makes or finds elements goes to `packages/web/src`; core may not import web, and where the page's core needs
+Decided: the page's signals go to `packages/reactive/src`, what else knows no DOM to `packages/core/src`; what makes or finds elements goes to `packages/web/src`; core may not import web, and where the page's core needs
 an element made, the web half gives itself to the core, as a target does in Velt. One pull request that only moves (L3+L4); the `#name`s follow when the pin knows them.
 
 ## Each file
 
 | To | Files (lines) | What has to change in them |
 |---|---|---|
-| `packages/core/src/page/` as they are | `signal` (274), `state` (130), `frame` (62), `view` (37), `own-path` (64), `props` (77), `scopes` (30), `stores` (32), `watch` (14), `ref` (17), `dev` (5) | nothing: they import each other and `owner`, `cx` |
-| core, one type less | `owner` (108): its `root: HTMLElement` becomes the core's own type for a target's root (`unknown` to the core). `data` (199): `import type { Cursor }` becomes that same opaque type | two lines |
+| `packages/reactive/src/page/`: the page's signals, which `scripts/quick.sh` runs `velvet/reactive/frame`'s tests against | `signal` (274), `state` (130), `frame` (62), `view` (37), `scopes` (30), `owner` (108) | they import only each other. `owner`'s `root: HTMLElement` becomes a type that the graph doesn't know (`unknown`): the one cut. In Velt the core has no graph of its own either, and a second `Signal` in the core would be one too many |
+| `packages/core/src/page/` as they are | `own-path` (64), `props` (77), `stores` (32), `watch` (14), `ref` (17), `dev` (5) | imports of the six above become `velvet/reactive/…`. (`watch` takes a type of `cx`, so it is the core's) |
+| core, which has a page's half already | `packages/core/browser/wire.ts`: to `packages/core/src/page/wire.ts` with the rest | its path in `common/page/bundle.mjs` and in the core's tests |
+| core, one type less | `data` (199): `import type { Cursor }` becomes a type that the core doesn't know | one line |
 | core, with the DOM taken out | `sent` (88): what a server sent, by key. Its three lines of `document` (whether the answer has ended, a late part's template, `DOMContentLoaded`) go to web and are given. `cx` (115): `onSeen` of `sleep`, `errorScope` of `errors` and `root` come from what is given | see "what web gives" |
 | core and web, split in two | `component` (81), `begun` (111), `errors` (145): each is one class that is both the thing (an instance with its setup, effects and render; a page begun; an error's scope) and a `Part` that stands in the page. The thing goes to core, the `Part` stays in web and holds it | the split is the only change that is more than a move: it is a pull request of its own BEFORE the move, in `packages/web/browser`, where today's tests and the common apps hold it |
 | `packages/web/src/page/` as they are | `nodes` (33), `cursor` (85), `part` (67), `place-part` (27), `place` (24), `order` (54), `list` (107), `block` (223), `handler` (20), `model` (50), `style` (76), `portal` (32), `jsx` (22), `sleep` (10), `transform.mjs` | imports of the files above become `velvet/core/…` |
 | web | `lib` (57): `start` stays (it makes the first cursor); what it hands on of the core (`Signal`, `ref`, `numeric` …) is the core's own export then | the list of names shrinks |
 | `packages/web-router/src/page/` | `address` (101), `arrival` (85), `link` (24), `routing` (82) | they are `velvet/web/router`'s half, and import `velvet/router/page` already |
 | `packages/router/src/page/` | `packages/router/browser`: `index`, `page`, `pages`, `view` | none |
+| `packages/rpc/src/page/` | `packages/rpc/browser`: `ask`, `errors`, `lib` | none |
 | stay, for `tsc` | `index.d.ts`, `web.d.ts`, `page.d.ts`, `router.d.ts`, `page-router.d.ts`, `jsx-runtime.d.ts`, `tags/` | they describe the halves to `tsc`; their paths in the `tsconfig.json` of `common/types` and of the tests |
 | stay | `tests/`, `types/` | their imports |
 
@@ -36,7 +39,17 @@ the core names no module of web:
 | `document.readyState`, `getElementById("ui" + id)`, `DOMContentLoaded` | `sent` | `ended()`: whether the server's answer has ended; `late(id)`; `atEnd(run)` |
 | the types `Cursor`, `Part`, `N` | `component`, `begun`, `errors`, `data` | opaque to the core |
 
-The server's half has the same shape already: the core writes to an `Out` that a target gives it.
+The server's half has such an object already: the core writes to an `Out` that a target gives it. The two won't have the same shape everywhere: `show` and `shown`
+are `Out.child`, `seen` has its counterpart there, and a page begun is `Out.begins()`, which gives it whole; `aside`, `take`, `ended`, `late` and `atEnd` are the
+page's own, since only a page takes a part out again or waits for the answer's end. The split's pull request names each of the nine with its counterpart or as the page's own.
+
+## A page's file below `src/`
+
+A `.ts` below `src/` is today one source for Velt and for a page (the router's `src/*.ts`). The files of `src/page/` are the page's alone, and the folder's name is how
+that is told: `velt check` of a package reads one only as the `browser` file of a `#name`, for its signatures, and never as a module of its own (no Velt file imports
+`./page/…` by its path; `scripts/layers.pl` refuses one that does). `layers.pl` reads their imports as any file's, and so does `file-sizes.pl` their lines.
+`function-casts.pl` and `any.pl` are about Velt's sources: they leave out `src/page/` as they leave out `browser/` today, in the same commit as the move, so that no
+list grows by 37 files of a page's own `any`.
 
 ## What it costs in the two limits
 
