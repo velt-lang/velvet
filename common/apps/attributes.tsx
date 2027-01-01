@@ -1,11 +1,16 @@
 // Common app: attributes out of a spread and styles, as they come, change and go. What a spread has may be anybody's: a name whose text a browser would run is
-// left out, in capitals too. A value of a style that isn't closed is left out, though a browser would close it by itself.
+// left out, in capitals too. What stands after a spread wins over it, what stands before doesn't. A value of a style that isn't closed is left out, though a browser would close it by itself.
 
 import { component } from "velvet";
 
 type Any = Record<string, string | number | boolean>;
 const first: Any = { title: "one", hidden: true, onclick: "window.bad=1", ONMOUSEDOWN: "window.bad=2", srcdoc: "<script>parent.bad=3</script>", HREF: "javascript:window.bad=4", "data-n": 1, "a b": 1, "c>": 1 };
 const second: Any = { title: "two", HREF: "/books", OnClick: "window.bad=5" };
+
+const none: Any = {};
+
+/** Hands on all that it is given. */
+const Handed = component<{ title: string; lang: string }>(({ props }) => () => <i id="handed" {...props}>handed</i>);
 
 export const App = component(({ signal }) => {
   const turn = signal(0);
@@ -17,6 +22,9 @@ export const App = component(({ signal }) => {
   return () => (
     <main>
       <a id="spread" {...(turn.value === 0 ? first : second)}>spread</a>
+      <a id="after" {...(turn.value === 0 ? first : second)} title="mine" lang={turn.value === 0 ? "en" : "sv"}>after</a>
+      <a id="before" title="mine" {...(turn.value === 2 ? none : second)}>before</a>
+      <Handed title={`turn ${turn.value}`} lang="en" />
       <p id="style" style={styles()[turn.value]}>style</p>
       <button id="turn" onClick={() => { turn.value += 1; }}>Turn</button>
     </main>

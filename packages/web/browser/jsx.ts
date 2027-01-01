@@ -9,6 +9,10 @@
 // three is given to the templates that have one, by its kind, so that a page without any has nothing of them in its script:
 //
 //     template(["input", {}, [["model", 0], ["...", 1]], []], [4, 6], { 4: model, 6: attributes })
+//
+// A tag with a spread has one hole of kind 6 for all of its attributes but `key`, `model` and handlers, an object in the order of the source, so that what
+// stands later wins: `<a title="x" {...others} href={to}>` gives `{ "title": "x", ...others, "href": to }`. A `style` is of kind 5 only when its value is an
+// expression; a text is a fixed attribute as any.
 
 export { block, template } from "./block";
 export { bindModel as model } from "./model";
