@@ -10,7 +10,7 @@ import { ErrorPart } from "./errors";
 import { gone } from "./late";
 import { Scoped } from "./scope";
 import { onSeen } from "./sleep";
-import { page } from "./sent";
+import { ended, page } from "./sent";
 import { build, unread } from "./signal";
 
 export type { Begun } from "./begins";
@@ -29,11 +29,12 @@ Object.assign(target, {
   part,
   patched,
   seen: onSeen,
-  loading: () => document.readyState === "loading",
   gone,
-  atEnd: (run: () => void) => document.addEventListener("DOMContentLoaded", run),
 });
 Scoped.part = ErrorPart;
+// Once the page is read to its end nothing more comes from the server: who still waits for it asks for itself.
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", ended);
+else ended();
 
 /** `setup` runs once for each place the component stands in; the function it gives runs again when something it read changes. */
 export function component(setup: (cx: Context) => () => unknown): any {

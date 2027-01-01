@@ -45,11 +45,7 @@ export interface Target {
   patched(p: Part, v: unknown): Part;
   beside(): Place;
   seen(own: unknown, hidden: boolean, f: () => unknown): void;
-  /** Whether the server's answer is still on its way. */
-  loading(): boolean;
   /** A late part's template, which has done its work. */
   gone(id: string | number): void;
-  /** `run` when the answer has ended. */
-  atEnd(run: () => void): void;
 }
 export const target = {} as Target;

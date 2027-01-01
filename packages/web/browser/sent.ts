@@ -44,8 +44,10 @@ interface Waits {
 const waiting = new Set<Waits>();
 /** Keys that a load has waited for: an answer that comes when nobody does, or a second time for another place, isn't kept, or it would be old when somebody asks. */
 const left = new Set<string>();
-/** Whether the answer is still on its way. Once the page is read to its end the server sends nothing more. */
-export const awaited = (key: string): boolean => target.loading() && Object.hasOwn(page.wait ?? {}, key);
+/** Whether the page is read to its end: the server sends nothing more then. (lib.ts says so: only a page knows.) */
+let over = false;
+/** Whether the answer is still on its way. */
+export const awaited = (key: string): boolean => !over && Object.hasOwn(page.wait ?? {}, key);
 export function wait(load: Waits): void {
   listen();
   waiting.add(load);
@@ -66,7 +68,8 @@ function arrived(): void {
 }
 
 /** The server has sent all it will, or its answer broke off: whoever still waits asks for itself. */
-function ended(): void {
+export function ended(): void {
+  over = true;
   // (All of one key stop waiting by that.)
   for (const load of waiting) load.refresh();
 }
@@ -85,5 +88,4 @@ function listen(): void {
     flush();
     for (const key of left) forget(key);
   };
-  target.atEnd(ended);
 }
