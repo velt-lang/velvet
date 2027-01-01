@@ -78,22 +78,9 @@ const char *vui_settings_folder(void) {
   return kept;
 }
 
-// --- Not there yet: what a screen reader hears (UIAccessibility) and gamepads (GameController). What is to be said aloud is.
+// --- Not there yet: gamepads (GameController). What a screen reader hears is kept by native/phone/reader.c; the view doesn't ask
+// it yet (UIAccessibility), so nothing is read or said aloud.
 
-void vui_os_heard(vui_window *w, int32_t what) {
-  (void)w, (void)what;
-}
-void vui_window_heard(vui_window *w, const void *bytes, int64_t length) {
-  (void)w, (void)bytes, (void)length;
-}
-void vui_window_announce(vui_window *w, const char *text, int32_t urgent) {
-  (void)w;
-  @autoreleasepool {
-    NSDictionary *how = @{UIAccessibilitySpeechAttributeQueueAnnouncement : @(!urgent)};
-    NSAttributedString *said = [[[NSAttributedString alloc] initWithString:[NSString stringWithUTF8String:text] ?: @"" attributes:how] autorelease];
-    UIAccessibilityPostNotification(UIAccessibilityAnnouncementNotification, said);
-  }
-}
 void vui_os_pads_start(void) {}
 void vui_os_pads_stop(void) {}
 int32_t vui_os_pad_rumble(int32_t pad, double strong, double weak, double seconds) {
