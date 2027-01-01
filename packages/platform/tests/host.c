@@ -156,6 +156,8 @@ static void writes_same(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "
 // "a", a face of two units, "b", a face: the caret at the end.
 static void faces(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "a\xF0\x9F\x98\x80" "b\xF0\x9F\x98\x80", 0, 6, 6); }
 static void writes_ax(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "ax", 0, 2, 2); }
+static void asks_keyboard(void) { vui_window_ask_keyboard(win); }
+static void types_nothing(void) { vui_window_set_text_input(win, 0, 0, 0, 0, 0, "", -1, 0, 0); }
 static void mail(void) { vui_window_set_text_kind(win, VUI_KIND_MAIL, VUI_FIELD_NEXT); }
 static void secret(void) {
   vui_window_set_text_kind(win, VUI_KIND_TEXT, VUI_FIELD_SECRET);
@@ -464,6 +466,7 @@ int main(void) {
   clock_now = 110;
 
   // "Back" is the program's as soon as it says so.
+  OK(vui_leads_back());
   OK(!(vui_host_back(0, VUI_TOUCH_END, 0, 0).wants & VUI_WANTS_BACK));
   IS("");
   vui_window_set_takes_back(win, 1);
@@ -473,6 +476,24 @@ int main(void) {
 
   reader();
   clock_now = 110;
+
+  // The keyboard that "back" sent away comes again by a tap on the field, which has the text input all the while.
+  in_turn = writes;
+  vui_host_turn();
+  vui_host_keyboard(0, 300, 0);
+  OK(!(vui_host_back(0, VUI_TOUCH_END, 0, 0).wants & VUI_WANTS_KEYBOARD));
+  OK(!(vui_host_keyboard(0, 0, 0.2).wants & VUI_WANTS_KEYBOARD));
+  in_turn = writes;
+  OK(!(vui_host_turn().wants & VUI_WANTS_KEYBOARD));
+  in_turn = asks_keyboard;
+  OK(vui_host_turn().wants & VUI_WANTS_KEYBOARD);
+  // (Once: sent away again, it stays away.)
+  vui_host_keyboard(0, 300, 0);
+  vui_host_back(0, VUI_TOUCH_END, 0, 0);
+  OK(!(vui_host_turn().wants & VUI_WANTS_KEYBOARD));
+  in_turn = types_nothing;
+  OK(!(vui_host_turn().wants & VUI_WANTS_KEYBOARD));
+  said[0] = 0;
 
   // What is typed. The system hears of the text when the program changed it, and not of what it typed itself.
   in_turn = writes;
@@ -607,6 +628,20 @@ int main(void) {
   dark = 1;
   vui_host_wishes();
   IS("[26 1;]");
+  // Larger text: told once, held in its bounds, and nothing when it is the same.
+  text_scale = 1.3;
+  vui_host_wishes();
+  IS("[40 0;]");
+  OK(vui_text_scale() == 1.3);
+  vui_host_wishes();
+  IS("[]");
+  text_scale = 9;
+  vui_host_wishes();
+  OK(vui_text_scale() == 3.5);
+  IS("[40 0;]");
+  text_scale = 1;
+  vui_host_wishes();
+  IS("[40 0;]");
   vui_host_memory();
   IS("[35 0;]");
 

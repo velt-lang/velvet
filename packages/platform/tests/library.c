@@ -12,7 +12,7 @@ double vui_now(void) {
 }
 #include "phone_os.h"
 
-extern int played_refusal, played_turn, played_end, played_ends; // velt_played.c
+extern int played_refusal, played_turn, played_end, played_ends, played_throws, played_last; // velt_played.c
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rung = PTHREAD_COND_INITIALIZER;
@@ -64,7 +64,9 @@ static int ends_badly(void) {
 }
 
 int main(int count, char **words) {
-  if (count > 1) return words[1][0] == 'r' ? refused() : words[1][0] == 'm' ? mistaken() : ends_badly();
+  if (count > 1 && words[1][0] != 't') return words[1][0] == 'r' ? refused() : words[1][0] == 'm' ? mistaken() : ends_badly();
+  // "thrown": the app's own code threw. Its program hears of the app's end before it is ended, and so the error is told.
+  played_throws = count > 1;
   vui_next next = vui_host_begin(wake, NULL);
   // The app waits for its timer first: nothing else may say so. (A sum of two times may be a little more.)
   if (!(next.due > 0 && next.due <= 0.021)) return printf("FAILED due in %g s, and its timer is one of 0.02\n", next.due);
@@ -72,6 +74,8 @@ int main(int count, char **words) {
     if (!wait_for(next.due)) return printf("FAILED nothing woke it after %d turns\n", turns);
     next = vui_host_turn();
   }
-  if (next.due >= 0 || faults) return printf("FAILED it is over, and due in %g s, with %d faults\n", next.due, faults);
+  if (failures != played_throws) return printf("FAILED the process was ended %d times by a fault\n", failures);
+  if (next.due >= 0 || faults != played_throws) return printf("FAILED it is over, and due in %g s, with %d faults\n", next.due, faults);
+  if (played_last != 2 || played_ends != 1) return printf("FAILED %d turns after the app's end, %d ends\n", played_last, played_ends);
   return 0;
 }

@@ -2,16 +2,19 @@
 
 import type { Define, Out } from "velvet/core";
 import { DEV } from "velvet/core/target";
-import { component, useWindow } from "velvet/native";
+import { component, usePageMoves, useWindow } from "velvet/native";
+import type { BackWay } from "velvet/native";
 import { NativeOut } from "velvet/native/out";
 import { router, RouterView } from "velvet/router";
 import { routerOf } from "velvet/router/create";
 import type { Pages, Place } from "velvet/router";
+import { tableOf } from "velvet/router/pages";
 import { placeOf } from "velvet/router/resolve";
 import { Going } from "velvet/router/stack";
 import type { Stack } from "velvet/router/stack";
 import { WindowHistory } from "./history";
 import { Focus, Levels } from "./levels";
+import { Moving } from "./moving";
 import { cameBy, LONGEST } from "./opened";
 
 export type ProviderProps = Define.Slot<"default"> & {
@@ -39,6 +42,10 @@ export type ProviderProps = Define.Slot<"default"> & {
  *
  * A phone's "back" leads to the page before, and on the first one it is the system's, which leaves the app. A dialog or a menu that is open closes first.
  *
+ * Under a finger a page comes in from the side over the one before, and goes back that way; where the system shows a finger on its way back, both pages go
+ * along with it. `usePageMoves` (`velvet/native`) around the provider says another movement. With a mouse, and where the user wants less motion, a page is at
+ * its place at once.
+ *
  * An address that opens the app, or comes while it runs, is followed when it begins with one of `links`; any other is dropped without a word, and so is
  * one of more than 2,000 characters: anybody can send one. The one that opened the app is its first page, and under it lie the pages one would have come by,
  * so that back leads somewhere: `start`, then each beginning of its path that a page has ("/books" under "/books/7"). One that comes later is gone to from
@@ -51,13 +58,14 @@ export type ProviderProps = Define.Slot<"default"> & {
  *
  * The focus: a page says where it begins with `autoFocus` on an element; without one nothing in the new page has the focus until a key moves it there.
  * Coming back, the focus is where it was. A key that no page takes still reaches what stands around the provider, so an app's own keys belong there:
- * on a desk, going back by a key or a mouse's button is the app's to say (`r.back()`); only a phone's "back" comes by itself.
+ * on a desk, going back by a key of its choice is the app's to say (`r.back()`). A phone's "back" comes by itself, and so do that button at a mouse's side
+ * and that key of a keyboard.
  */
 export const RouterProvider = component<ProviderProps>((
-  { props, slots, out, provide, effect, onUnmounted },
+  { props, slots, out, provide, computed, effect, onUnmounted },
 ) => {
   const win = useWindow();
-  const { table } = props.pages;
+  const { table, options } = tableOf<NativeOut>(props.pages as Pages<NativeOut>);
   if (DEV && props.start === undefined && table.reach("/").route === null) {
     throw new Error('RouterProvider: no page has "/", and no `start` says where the app begins');
   }
@@ -87,16 +95,20 @@ export const RouterProvider = component<ProviderProps>((
     }
   }
   const focus = new Focus();
+  // How pages move here: as something around said (`usePageMoves` of velvet/native), else the router's own way.
+  const moving = new Moving(usePageMoves(), win);
+  onUnmounted(() => moving.end());
   const stack: Stack = {
     going: new Going(),
     keep: props.keep ?? 10,
     at: () => history.position,
-    levels: (all) => {
+    levels: (all, seat) => {
       focus.shown(all);
-      return new Levels(all, focus);
+      return new Levels(seat, moving.shown(seat, all), focus, moving);
     },
+    ended: (seat) => moving.ended(seat),
   };
-  const r = routerOf(out, { table, options: props.pages.options }, history, stack);
+  const r = routerOf(out, { table, options }, history, stack);
   provide(router, r);
   const follow = (url: string): void => {
     const address = own(url);
@@ -109,10 +121,25 @@ export const RouterProvider = component<ProviderProps>((
   onUnmounted(win.onLink(follow));
   onUnmounted(() => history.end());
   // (Only while there is a page to go back to: else a phone's "back" would never leave the app.)
+  // (As one value: what hears of a finger's beginning is to hear of its end as well, whatever page came meanwhile.)
+  const leads = computed(() => r.canGoBack);
   effect((onCleanup) => {
-    if (r.canGoBack) {
-      onCleanup(win.onBack(() => r.back()));
+    if (leads.value) {
+      const { swipe } = moving;
+      const follows: BackWay = (phase, far, _) => {
+        if (phase === "begin") {
+          swipe.begins(far, history.position, () => moving.pair(history.position - 1));
+        } else if (phase === "move") {
+          swipe.moves(far);
+        } else if (phase === "end") {
+          swipe.lifts();
+        } else {
+          swipe.cancels();
+        }
+      };
+      onCleanup(win.onBack(() => swipe.ends(() => r.back(), history.position), follows));
     }
   });
+  effect(() => moving.swipe.rests());
   return () => slots.default?.() ?? <RouterView />;
 });

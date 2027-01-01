@@ -25,10 +25,17 @@ export async function pageScript({ app, installed, contents, outfile }) {
     if (!existsSync(file)) throw new Error(`page-script: ${name} is not installed: no ${file}`);
     return file;
   }
+  /** A package's own choice between two files: the one of `imports` in its manifest that a browser's script takes. */
+  function halfOf(name, importer) {
+    const p = packages.find((p) => importer.startsWith(join(p.folder, "src")));
+    const [, choices] = p === undefined ? [] : readFileSync(join(p.folder, "package.velt"), "utf8").match(new RegExp(`"${name}": \\{([^}]*)\\}`)) ?? [];
+    const [, file] = choices?.match(/\bbrowser: "([^"]+)"/) ?? choices?.match(/\bdefault: "([^"]+)"/) ?? [];
+    return file === undefined ? null : join(p.folder, file);
+  }
   const files = {
     name: "installed",
     setup(build) {
-      build.onResolve({ filter: /^[^.]/ }, (args) => { const path = moduleOf(args.path); return path === null ? null : { path }; });
+      build.onResolve({ filter: /^[^.]/ }, (args) => { const path = args.path.startsWith("#") ? halfOf(args.path, args.importer) : moduleOf(args.path); return path === null ? null : { path }; });
       build.onLoad({ filter: /\.velt$/ }, (args) => ({ contents: transform(args.path, readFileSync(args.path, "utf8")), loader: "ts" }));
     },
   };

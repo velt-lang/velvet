@@ -48,6 +48,7 @@ No code asks for a system or a card.
 | Darker corners | no | no | yes | yes |
 | Edges of shadows | all as sharp | all as sharp | softer the farther from what throws them | as `fine` |
 | Shadows end at | 90 m | 130 m | 170 m | 240 m |
+| Their maps | 2 of 1024 | 4 of 1024 | 4 of 2048 | 4 of 2048 |
 | Trees have all twigs to, and are cards from | 14 m, 45 m | 19 m, 57 m | 25 m, 70 m | 40 m, 110 m |
 | Ferns end at | 35 to 60 m | 55 to 85 m | 75 to 110 m | 105 to 150 m |
 | The pool's mirror | 0.35 of the picture | 0.5 | 0.75 | 1 |
