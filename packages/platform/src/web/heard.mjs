@@ -45,7 +45,7 @@ heardHost.page = (page, program) => {
     e.setAttribute("aria-live", live);
     return e;
   });
-  canvas.after(all, ...spoken);
+  (page.around ?? canvas).after(all, ...spoken);
   page.heard = all;
 
   /** Its element: one that can be set to a number is a slider of the browser's, as each reader knows how to move that. */
