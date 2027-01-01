@@ -517,6 +517,8 @@ const char *vui_test_resize_times(void);
 // Tests: a stand-in for the input method. `vui_test_ime` puts it in place and gives it one more call
 // to make: 0 mark, 1 insert, 2 unmark, 3 a command (-1: none), with `text` and the ranges selected,
 // replaced and converted (from -1: none). It makes them at the next key, or at `vui_test_ime_run`.
+// 4: the caret is put at the selected range, as a phone's input does; only the stand-in that all systems share
+// (native/common/test.c) knows it, as no desktop's own input has such a call.
 void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, int64_t to,
                   int64_t replace_from, int64_t replace_to, int64_t clause_from, int64_t clause_to);
 void vui_test_ime_run(vui_window *w);
