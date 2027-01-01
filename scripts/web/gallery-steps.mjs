@@ -1,5 +1,5 @@
 // web: apps/gallery in a browser (app-test.mjs), the whole kit: it starts, a button counts, another page opens, a field takes what is typed,
-// and the wheel scrolls.
+// the wheel scrolls, and it follows the browser's own text size.
 
 export default async function gallery(hand) {
   await hand.tab.send("Emulation.setDeviceMetricsOverride", { width: 1040, height: 720, deviceScaleFactor: 1, mobile: false });
@@ -7,13 +7,30 @@ export default async function gallery(hand) {
   console.log(`first picture after ${await hand.started()} ms`);
   await hand.keep("gallery");
 
+  // The browser's text size twice as large and back, while the page is open; then from the start. (Looked at is the heading: further down something turns.)
+  const textSize = (px) => hand.tab.send("Page.setFontSizes", { fontSizes: { standard: px } });
+  const title = [250, 30, 500, 40];
+  const usual = await hand.seen(...title);
+  await textSize(32);
+  const large = await hand.other(usual, ...title);
+  await hand.keep("gallery-text-200");
+  await textSize(16);
+  await hand.other(large, ...title);
+  hand.check("the text is larger with the browser's own, and as it was after it", hand.last === usual);
+  await textSize(32);
+  await hand.open();
+  await hand.started();
+  hand.check("and it is so from the first picture on", (await hand.seen(...title)) === large);
+  await textSize(16);
+  await hand.open();
+  await hand.started();
+
   const saved = [604, 612, 120, 28];
   const never = await hand.seen(...saved);
   await hand.press(...SAVE);
   await hand.other(never, ...saved);
   hand.check("a press is counted", true);
 
-  const title = [250, 30, 500, 40];
   const buttons = await hand.seen(...title);
   await hand.press(...FIELDS);
   await hand.other(buttons, ...title);
