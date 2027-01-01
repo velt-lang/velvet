@@ -372,7 +372,8 @@ that has none. Where the plan above and what is there differ:
 - **A missing system is told late.** The plan wants "no implementation for Linux" with the way to the package, before linking. The install and
   `velt check --target` are silent and the build ends with the linker's undefined reference. A browser is told at check time, by the C function's name.
   The words need a coming Velt.
-- **A system that `targets` leaves out isn't a refusal.** Its C is built from the published sources when the app is. Only a missing file is.
+- **`targets` is no list of what it runs on.** A system that it leaves out gets the C built from the published sources when the app is: that is the rule, and
+  only a missing file is a refusal.
 - **C needs one source for all systems.** A library with files for each system alone is refused in the manifest, so the shared file is there always.
 - **Page or server, in one package.** The condition `browser` works for the page's script and is called "never chosen" by Velt, as no package it knows
   brings it. So `icons/web` and the like shouldn't need two files: better ask once the component is shown, which a server's never is.

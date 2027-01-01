@@ -526,9 +526,10 @@ What to know before you publish one:
   it builds doesn't say that it works: run it on each.
 - **Who uses it has to allow it**, by name: `allowNative: ["machine/native"]` in the app. Without that the install stops and says so. An app for the web
   names `machine/web` alone and allows nothing.
-- **A system that `targets` doesn't name** gets the C built from your sources, which are published too. One for which you have no file fails only when
-  an app is built, in the linker's words ("undefined reference to `machine_about_bytes`"): neither the install nor `velt check` tells. Say in your
-  README which systems there are.
+- **`targets` are the systems you build for, not the only ones it runs on.** For any other the C is built from your sources, which are published too, when an
+  app is. So give each system its file, and name in `targets` those you want to spare your users the building.
+- **A system for which you have no file** is told only when an app is built, in the linker's words ("undefined reference to `machine_about_bytes`"):
+  neither the install nor `velt check` tells. Say in your README which systems there are.
 - **A page's two files.** `machine/web` names its page's and its server's file by the condition `browser`, as Velvet's own packages do. Velt warns that
   this one is never chosen, and takes the server's: the page's script, which has it, isn't built by Velt yet.
 - The C library's name is everybody's: take one that no other package would.
