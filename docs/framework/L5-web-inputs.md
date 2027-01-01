@@ -28,7 +28,9 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    beside each field. As a store of its own over signals, with nothing in the core. Propose its types before you write it.
 4. **Portal** as a component (there, `portal.ts`, `browser/tests/portal.test.tsx` and the common app `portal`): `<Portal to="#layer">`, a selector, and
    without one the end of the body. A place that the same render brings is found when the render is done; one that is nowhere is an error in a
-   development build, and the body otherwise. On a server it writes nothing. **Dialog:** the element `<dialog>` first; focus goes in, stays in, and
+   development build, and the body otherwise. In what is made before it is shown (a router's next page) the content comes when that is shown, and never
+   when it is given up. The place is looked for once and has to outlive what is put there; two portals to one place stand in the order in which they
+   were made. On a server it writes nothing. **Dialog:** the element `<dialog>` first; focus goes in, stays in, and
    comes back: `showModal()` for `open` beside a new attribute `modal`, which waits for the tag's type (L6).
 5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.test.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
    tag itself, one out of a spread isn't taken). Left: a common app for it, which waits for `ref` and the element's type in the server's half; focus on the

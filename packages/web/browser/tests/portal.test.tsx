@@ -1,6 +1,6 @@
 // web: `Portal`: content whose place in the page is elsewhere, and which lives and ends with the place where it is written.
 
-import { hydrate, Portal, Signal } from "velvet/core";
+import { type Begun, hydrate, Portal, Signal } from "velvet/core";
 import { component, mount } from "velvet/web/page";
 import { html, press, same, settled, shown, test, unheard } from "./kit";
 
@@ -111,4 +111,33 @@ test("a server writes nothing for a portal: on its page the content is made, and
   await settled();
   same([root.querySelector("p") === p, html(root), html(layer), unheard.length], [true, "<p>beforeafter</p>", "<b>x</b>", 0]);
   layer.remove();
+});
+
+test("a portal in what is begun before it is shown has its content when that is shown, with or without a place of its own", async (root) => {
+  document.body.append(root);
+  const show = new Signal(false);
+  const Page = component(() => () => <main><Portal><u id="begun-over">over</u></Portal><Portal to="#begun-late">late</Portal><div id="begun-late"></div></main>);
+  const end = await shown(component(({ out }) => {
+    const it = out.begins()(<Page />);
+    return () => <section>{show.value && it}</section>;
+  }), root);
+  same([document.getElementById("begun-over"), html(root)], [null, "<section></section>"]);
+  show.value = true;
+  await settled();
+  same([document.body.lastElementChild?.id, html(root)], ["begun-over", '<section><main><div id="begun-late">late</div></main></section>']);
+  end();
+  same(document.getElementById("begun-over"), null);
+});
+
+test("and never stands anywhere when what was begun is given up unseen", async (root) => {
+  let it!: Begun;
+  const end = await shown(component(({ out }) => {
+    it = out.begins()(<p><Portal><u id="given-up">over</u></Portal></p>);
+    return () => <section></section>;
+  }), root);
+  same(document.getElementById("given-up"), null);
+  it.end();
+  await settled();
+  same(document.getElementById("given-up"), null);
+  end();
 });
