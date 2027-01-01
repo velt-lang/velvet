@@ -61,7 +61,7 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
   for the sound only while the app has an output, and gets it back when the last is closed. The words are `sound.h`'s, weak ones
   here: an app without sound links and runs. No permission is asked for.
 - **An app's own files** (`assets()` of `velvet/files`) lie in the .apk under `assets/`, as they are, not packed smaller: `pack.sh` puts the
-  app's folder `assets` there, as far as it is in Git. The .apk is a zip file, and each of them a part of that one file: so they are read as
+  app's folder `assets` there, in a checkout only what Git has of it (`assets.sh`). The .apk is a zip file, and each of them a part of that one file: so they are read as
   any piece of a file, by the same `read()`, on any thread, and a sound's reader gets the same part; nothing is copied out. The host
   tells `velvet/files` which file the package is (`vfiles_packed_in`, a weak word in `host.c`). What needs a file with a path of its own (a
   library that opens files by itself) is not supported: there is none. A bundle for a store packs what is under `assets/`

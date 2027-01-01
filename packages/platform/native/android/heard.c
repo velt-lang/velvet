@@ -68,7 +68,7 @@ static jlong heard_focus(JNIEnv *e, jclass c, jint window) {
   (void)e; (void)c;
   return vui_host_heard_focus(window);
 }
-// Gives the kinds, and how many nodes changed (-1: read all anew) in the first place of `ids`' own count: Java's array is as long as it asks for.
+// Gives the kinds; how many nodes changed goes into `many` (-1: read all anew), and their numbers into `ids`, as many as that has room for.
 static jint heard_changed(JNIEnv *e, jclass c, jint window, jlongArray ids, jintArray many) {
   (void)c;
   jsize most = (*e)->GetArrayLength(e, ids);
