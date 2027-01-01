@@ -66,6 +66,9 @@ static int32_t now(int i) {
 }
 @end
 
+// The size of text, as a test plays it (0: it doesn't), and as the windows know it.
+static double text_played, text_told = 1;
+
 void vui_wishes_begin(void) {
   static VuiWishes *watch;
   NSApp.appearance = nil;
@@ -93,7 +96,6 @@ int32_t vui_dark(void) { return now(1); }
 int32_t vui_accent(void) { return now(2); }
 
 // The size of text: macOS has no setting for all programs that another program may read, so it is 1 unless a test plays one.
-static double text_played, text_told = 1;
 double vui_text_scale(void) { return text_played > 0 ? fmin(fmax(text_played, 0.5), 3.5) : 1; }
 void vui_test_text_scale(double times) {
   text_played = times > 0 ? times : 0;
