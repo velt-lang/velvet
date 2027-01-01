@@ -26,7 +26,7 @@
 // The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
 // event (`turn`): so what it draws for a new size is on the screen with that size.
 
-const [RESIZE, CLOSE, FRAME, LESS_MOTION, CLIPBOARD, DARK, TEXT_SCALE] = [6, 8, 9, 20, 24, 26, 40];
+const [RESIZE, CLOSE, FRAME, LESS_MOTION, CLIPBOARD, DARK, TEXT_SCALE, LESS_TRANSPARENCY, MORE_CONTRAST] = [6, 8, 9, 20, 24, 26, 40, 41, 42];
 const PAGE = 65536;
 /** An event for the program: so many numbers, then its text. */
 const [FIELDS, TEXT] = [13, 104];
@@ -39,6 +39,8 @@ const MOST = 64 << 20;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 /** (Coarse: what one points with first here is a finger, as on a tablet; with a mouse at it some browsers say it is fine.) */
 const [DARKER, STILLER, COARSE] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce", "pointer: coarse"];
+/** (A browser that doesn't know the first says no. Colours that the user chose for every page, as Windows' contrast themes, count as contrast.) */
+const [PLAINER, STRONGER] = ["prefers-reduced-transparency: reduce", "prefers-contrast: more) or (forced-colors: active"];
 /**
  * An element as wide as the text size that the person chose in the browser, or, on Android, in the system. Not the root's size: a page's own sheet
  * sets that, and here nothing of a sheet wins over `!important` in the element. ("medium" is smaller with a font of one width.)
@@ -60,7 +62,7 @@ function cannot(what) {
 /** The program's half. `start`: what the page's gave. */
 export default function platformHost(host, page, start) {
   const { Deferred } = host;
-  let { size: [width, height, scale], seen, dark, still, touched, times } = start;
+  let { size: [width, height, scale], seen, dark, still, plain, strong, touched, times } = start;
   const { variant } = start;
   const queue = [];
   let [rt, window, windows] = [null, 0, 0];
@@ -164,6 +166,8 @@ export default function platformHost(host, page, start) {
     },
     dark: (on) => say({ kind: DARK, a: (dark = on) }),
     still: (on) => say({ kind: LESS_MOTION, a: (still = on) }),
+    plain: (on) => say({ kind: LESS_TRANSPARENCY, a: (plain = on) }),
+    strong: (on) => say({ kind: MORE_CONTRAST, a: (strong = on) }),
     touched: (on) => void (touched = on),
     times: (now) => say({ kind: TEXT_SCALE, x: (times = now) }),
   };
@@ -200,6 +204,8 @@ export default function platformHost(host, page, start) {
     },
     now: () => performance.now() / 1000,
     less_motion: () => still,
+    less_transparency: () => plain,
+    more_contrast: () => strong,
     dark: () => dark,
     types_on_screen: () => touched,
     text_scale: () => times,
@@ -253,7 +259,7 @@ platformHost.page = (page, program) => {
   observer.observe(canvas);
   const density = () => wants(`resolution: ${devicePixelRatio}dppx`).addEventListener("change", () => (sized(), density()), { once: true });
   density();
-  for (const [what, name] of [[DARKER, "dark"], [STILLER, "still"], [COARSE, "touched"]]) {
+  for (const [what, name] of [[DARKER, "dark"], [STILLER, "still"], [PLAINER, "plain"], [STRONGER, "strong"], [COARSE, "touched"]]) {
     wants(what).addEventListener("change", (e) => program.tell(name, e.matches ? 1 : 0));
   }
   const chosen = document.createElement("div");
@@ -341,5 +347,5 @@ platformHost.page = (page, program) => {
   };
   // Which copy of the app this is, as the packer wrote it into the page.
   const variant = document.querySelector('meta[name="velvet.variant"]')?.content ?? null;
-  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), touched: wish(COARSE), times, variant };
+  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), plain: wish(PLAINER), strong: wish(STRONGER), touched: wish(COARSE), times, variant };
 };

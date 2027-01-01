@@ -1,6 +1,7 @@
 // velvet/platform (internal), Android: what our C asks of the system (system.c). On the first thread, but for `folder`.
 package velvet.host;
 
+import android.app.UiModeManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -21,12 +22,13 @@ final class Asks {
     return app.getFilesDir().getPath();
   }
 
-  // Bit 32: less motion, 33: dark; below them the user's colour as 0xRRGGBB, or all ones: none.
+  // Bit 32: less motion, 33: dark, 34: more contrast; below them the user's colour as 0xRRGGBB, or all ones: none.
   static long wishes() {
     float speed = Settings.Global.getFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1);
     int night = app.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
     long colour = Build.VERSION.SDK_INT >= 31 ? app.getColor(android.R.color.system_accent1_500) & 0xFFFFFF : 0xFFFFFFFFL;
-    return (speed == 0 ? 1L << 32 : 0) | (night == Configuration.UI_MODE_NIGHT_YES ? 1L << 33 : 0) | colour;
+    boolean contrast = Build.VERSION.SDK_INT >= 34 && app.getSystemService(UiModeManager.class).getContrast() > 0;
+    return (speed == 0 ? 1L << 32 : 0) | (contrast ? 1L << 34 : 0) | (night == Configuration.UI_MODE_NIGHT_YES ? 1L << 33 : 0) | colour;
   }
 
   // How many times larger than usual the user wants text. (From Android 14 on it is the factor for running text alone: larger text
