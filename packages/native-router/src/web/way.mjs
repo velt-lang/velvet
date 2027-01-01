@@ -23,7 +23,7 @@ export default function way(_, page, start) {
     way_address: () => address,
     way_at: () => at,
     way_put(where, now, instead) {
-      [address, at] = [where, now];
+      [at, address] = [now, where];
       page.tell("put", where, now, !!instead);
     },
     way_go: (by) => page.tell("go", by),
