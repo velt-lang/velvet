@@ -1,0 +1,215 @@
+// castle-light: a tree of boxes over the stones, as plain numbers that the graphics card makes anew for each picture, and a ray's way through it.
+//
+// Each box has eight below it, and where a box stands says which: those of box `i` are `i * 8` to `i * 8 + 7` one level down. So there are no links to
+// follow or to keep, a level is made from the one below it in one go, and a ray needs no stack. What may get worse while the stones move is only which
+// of them lie together: that is the order they were given at the beginning (`orderOf`), and they can be ordered anew at any time.
+
+import { gpu, GpuCode, gpuCode, Vec3f, vec3f, vec4i } from "velt/gpu";
+import { meets, turnedBack } from "./segment";
+
+/** So many boxes, or stones, are in a box. */
+export const WIDE: u32 = 8;
+/** Numbers of a stone as it is drawn: its middle, a flag, and the quaternion that turns it. */
+export const POSE: u32 = 8;
+/** Numbers of a stone as a ray meets it: its middle and half of its height, the quaternion, and half of its length and depth. */
+export const STONE: u32 = 10;
+/** Numbers of a box: its least and its greatest corner. */
+export const BOX: u32 = 6;
+/**
+ * So much (metres) a box is larger than what is in it. The sums of a box and those of a stone are rounded in different places, and a ray that only just
+ * meets a stone must not miss the box around it.
+ */
+const ROOM: f32 = 0.001;
+
+/** The stones in the tree's order: `order[i]` is the number of the one at place `i`. `halves`: three for each, half of its sides. */
+@gpu
+export function place(
+  stones: f32[],
+  poses: readonly f32[],
+  halves: readonly f32[],
+  order: readonly u32[],
+): void {
+  for (let i: u32 = 0; i < order.length; i++) {
+    const p = order[i] * POSE;
+    const h = order[i] * 3;
+    stones[i * STONE] = poses[p];
+    stones[i * STONE + 1] = poses[p + 1];
+    stones[i * STONE + 2] = poses[p + 2];
+    stones[i * STONE + 3] = halves[h + 1];
+    stones[i * STONE + 4] = poses[p + 4];
+    stones[i * STONE + 5] = poses[p + 5];
+    stones[i * STONE + 6] = poses[p + 6];
+    stones[i * STONE + 7] = poses[p + 7];
+    stones[i * STONE + 8] = halves[h];
+    stones[i * STONE + 9] = halves[h + 2];
+  }
+}
+
+/** How far a stone at `k` reaches from its middle along each of the world's axes. */
+function reach(stones: readonly f32[], k: u32): Vec3f {
+  const [x, y, z, w] = [stones[k + 4], stones[k + 5], stones[k + 6], stones[k + 7]];
+  const [hx, hy, hz] = [stones[k + 8], stones[k + 3], stones[k + 9]];
+  return vec3f(
+    Math.abs(1.0 - 2.0 * (y * y + z * z)) * hx +
+      Math.abs(2.0 * (x * y - w * z)) * hy +
+      Math.abs(2.0 * (x * z + w * y)) * hz,
+    Math.abs(2.0 * (x * y + w * z)) * hx +
+      Math.abs(1.0 - 2.0 * (x * x + z * z)) * hy +
+      Math.abs(2.0 * (y * z - w * x)) * hz,
+    Math.abs(2.0 * (x * z - w * y)) * hx +
+      Math.abs(2.0 * (y * z + w * x)) * hy +
+      Math.abs(1.0 - 2.0 * (x * x + y * y)) * hz,
+  );
+}
+
+/** The lowest boxes, each around eight stones. `runs`: how many there are. */
+@gpu
+export function around(boxes: f32[], stones: readonly f32[], runs: u32): void {
+  for (let i: u32 = 0; i < runs; i++) {
+    let low = vec3f(1e30, 1e30, 1e30);
+    let high = vec3f(-1e30, -1e30, -1e30);
+    for (let j: u32 = i * WIDE; j < i * WIDE + WIDE && j * STONE < stones.length; j++) {
+      const k = j * STONE;
+      const middle = vec3f(stones[k], stones[k + 1], stones[k + 2]);
+      const far = reach(stones, k) + ROOM;
+      low = low.min(middle - far);
+      high = high.max(middle + far);
+    }
+    boxes[i * BOX] = low.x;
+    boxes[i * BOX + 1] = low.y;
+    boxes[i * BOX + 2] = low.z;
+    boxes[i * BOX + 3] = high.x;
+    boxes[i * BOX + 4] = high.y;
+    boxes[i * BOX + 5] = high.z;
+  }
+}
+
+/** The boxes of the next level, each around eight of `below`. */
+@gpu
+export function above(boxes: f32[], below: readonly f32[], runs: u32): void {
+  for (let i: u32 = 0; i < runs; i++) {
+    let low = vec3f(1e30, 1e30, 1e30);
+    let high = vec3f(-1e30, -1e30, -1e30);
+    for (let j: u32 = i * WIDE; j < i * WIDE + WIDE && j * BOX < below.length; j++) {
+      const k = j * BOX;
+      low = low.min(vec3f(below[k], below[k + 1], below[k + 2]));
+      high = high.max(vec3f(below[k + 3], below[k + 4], below[k + 5]));
+    }
+    boxes[i * BOX] = low.x;
+    boxes[i * BOX + 1] = low.y;
+    boxes[i * BOX + 2] = low.z;
+    boxes[i * BOX + 3] = high.x;
+    boxes[i * BOX + 4] = high.y;
+    boxes[i * BOX + 5] = high.z;
+  }
+}
+
+/** Whether the piece with the middle `m` and the half `e` meets the stone at place `i`. */
+export function meetsStone(stones: readonly f32[], i: u32, m: Vec3f, e: Vec3f): bool {
+  const k = i * STONE;
+  const [x, y, z, w] = [stones[k + 4], stones[k + 5], stones[k + 6], stones[k + 7]];
+  const a = turnedBack(x, y, z, w, m.x - stones[k], m.y - stones[k + 1], m.z - stones[k + 2]);
+  const b = turnedBack(x, y, z, w, e.x, e.y, e.z);
+  return meets(a.x, a.y, a.z, b.x, b.y, b.z, stones[k + 8], stones[k + 3], stones[k + 9]);
+}
+
+function meetsBox(boxes: readonly f32[], i: u32, m: Vec3f, e: Vec3f): bool {
+  const k = i * BOX;
+  const [lx, ly, lz] = [boxes[k], boxes[k + 1], boxes[k + 2]];
+  const [hx, hy, hz] = [boxes[k + 3], boxes[k + 4], boxes[k + 5]];
+  return meets(
+    m.x - (lx + hx) * 0.5,
+    m.y - (ly + hy) * 0.5,
+    m.z - (lz + hz) * 0.5,
+    e.x,
+    e.y,
+    e.z,
+    (hx - lx) * 0.5,
+    (hy - ly) * 0.5,
+    (hz - lz) * 0.5,
+  );
+}
+
+/** What `looked` adds to its count when something stands between. */
+export const BLOCKED: u32 = 0x80000000;
+
+/**
+ * Whether a stone stands between `from` and `to`, as `BLOCKED`, and how many boxes and stones were looked at for that. It ends at the first stone that it
+ * meets: for a shadow any will do. What begins or ends inside a stone is blocked. `low`, `middle`, `high`: the three levels of boxes, `high` the fewest.
+ */
+export function looked(
+  stones: readonly f32[],
+  low: readonly f32[],
+  middle: readonly f32[],
+  high: readonly f32[],
+  from: Vec3f,
+  to: Vec3f,
+): u32 {
+  const m = (from + to) * 0.5;
+  const e = (to - from) * 0.5;
+  // (Taken down, and not `length` divided at each step: they don't change on the way.)
+  const ends = vec4i(
+    ((stones.length as u32) / STONE) as i32,
+    ((low.length as u32) / BOX) as i32,
+    ((middle.length as u32) / BOX) as i32,
+    ((high.length as u32) / BOX) as i32,
+  );
+  let count: u32 = 0;
+  /** 3: in `high`, and down to 0, the stones. */
+  let level: i32 = 3;
+  let i: u32 = 0;
+  while (true) {
+    const end =
+      (level === 3 ? ends.w : level === 2 ? ends.z : level === 1 ? ends.y : ends.x) as u32;
+    if (i >= end) {
+      // (Only the last box of a level has fewer than eight below it: behind that there is nothing more on any level.)
+      return count;
+    }
+    count += 1;
+    let met = false;
+    if (level === 0) {
+      if (meetsStone(stones, i, m, e)) {
+        return count + BLOCKED;
+      }
+    } else if (level === 1) {
+      met = meetsBox(low, i, m, e);
+    } else if (level === 2) {
+      met = meetsBox(middle, i, m, e);
+    } else {
+      met = meetsBox(high, i, m, e);
+    }
+    if (met) {
+      i *= WIDE;
+      level -= 1;
+      continue;
+    }
+    i += 1;
+    while (level < 3 && i % WIDE === 0) {
+      i /= WIDE;
+      level += 1;
+    }
+  }
+}
+
+/** For each ray, six numbers of `rays` from one end to the other, what `looked` says. */
+@gpu
+export function trace(
+  found: u32[],
+  rays: readonly f32[],
+  stones: readonly f32[],
+  low: readonly f32[],
+  middle: readonly f32[],
+  high: readonly f32[],
+): void {
+  for (let i: u32 = 0; i < found.length; i++) {
+    const k = i * 6;
+    const from = vec3f(rays[k], rays[k + 1], rays[k + 2]);
+    const to = vec3f(rays[k + 3], rays[k + 4], rays[k + 5]);
+    found[i] = looked(stones, low, middle, high, from, to);
+  }
+}
+
+export const PLACE: GpuCode<typeof place> = gpuCode(place);
+export const AROUND: GpuCode<typeof around> = gpuCode(around);
+export const ABOVE: GpuCode<typeof above> = gpuCode(above);
+export const TRACE: GpuCode<typeof trace> = gpuCode(trace);
