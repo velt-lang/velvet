@@ -73,7 +73,7 @@ for n in $steps; do
   port=$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
   sed -i.bak "s/3000/$port/g" src/server.velt
   step "$n-build" build src/server.velt -o "$top/step$n.program"
-  if COMMON_NODE="$root/target/common/node" "$root/scripts/limit.pl" "${LIMIT:-900}" node "$root/scripts/outside/start-page.mjs" "$top/step$n" "$VELT_HOME/cache" "$top/step$n.program" "http://127.0.0.1:$port" "$([ "$n" = 7 ] && echo 4 || echo "$n")" > "$top/said/$n-page.txt" 2>&1; then
+  if COMMON_NODE="$root/target/common/node" "$root/scripts/limit.pl" "${LIMIT:-900}" node "$root/scripts/outside/start-page.mjs" "$top/step$n" "$VELT_HOME/cache" "$top/step$n.program" "http://127.0.0.1:$port" "$n" > "$top/said/$n-page.txt" 2>&1; then
     echo "ok   start: $n-page.txt"; grep '^start: ' "$top/said/$n-page.txt"
   else
     echo "FAIL start: $top/said/$n-page.txt" >&2; grep -v '^    at ' "$top/said/$n-page.txt" | tail -n 20 | cut -c1-3000 >&2; bad=1
