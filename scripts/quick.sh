@@ -73,7 +73,7 @@ for p in "$@"; do
       step "web: the page's own tests" page_tests
       step "web: the apps' script" script &&
         step "web: the server's program" program server server/main.velt server &&
-        step "web: the common apps" apps "fresh takeover early answered" "$work/server.program" ;;
+        step "web: the common apps" apps "fresh takeover early answered plain" "$work/server.program" ;;
     web-ssr)
       step "web-ssr: before the page's script is there" node packages/web-ssr/tests/early.test.mjs
       step "web-ssr: its program" program server server/main.velt server && step "web-ssr: the common apps" written "$work/server.program"
