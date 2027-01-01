@@ -56,7 +56,10 @@ says the look (solid, soft, ghost); a drawer has no look of that kind, so here i
 - **`"side"`** and **`"sheet"`** hold at every width: a sheet on a computer too, a panel at the side on a phone too. On a phone the panel is
   never wider than the window less 56 points, so that a strip of the page stays to be seen and pressed, and a swipe towards its own edge
   closes it.
-- An app says it once for all its drawers in `ThemeProvider`'s `adapt`, like any other default of the kit; the prop on a `Drawer` wins.
+- An app says it once for all its drawers in `ThemeProvider`'s `adapt`: each of its parts may carry `drawer: "side" | "sheet"`, so
+  `adapt={{ narrow: { drawer: "side" } }}` reads "in a narrow window this app's drawers are panels". `"auto"` asks the part that holds,
+  and goes by the room across where none says it; the prop on a `Drawer` wins. It is this one name: there is no table of defaults for
+  props in general.
 - Turning a phone, or making a window narrow, changes the form under `"auto"` alone. What is in the drawer and whether it is open stay, in
   all three.
 - The slots and the words are the same for all three. What belongs to one form (`stops` of a sheet, the `side` of a panel) is passed over
