@@ -5,14 +5,14 @@ never in a circle.
 
 | # | Layer | Packages | May use |
 |---|---|---|---|
-| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive` `core` `router` `rpc` `session` `web/html` `headless`; later `velvet` | 1 |
+| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive` `core` `use` `router` `rpc` `session` `web/html` `headless`; later `velvet` | 1 |
 | 2a | **Ground:** no window, no GPU: works something out, reads files, keeps threads busy | `math` `threads` `layout` `a11y` `files` `packs` | 1, 2a |
 | 2b | **Platforms:** where an app of ours runs: what macOS, Windows, Linux or a page of a browser gives it, in Velt's words; iOS and Android come here | `platform` `wasm` | 1 to 2b |
 | 3a | **Engine:** with code of a system: the card, letters, images and sound | `gpu` `text` `media` `sound` | 1, 2a, 3a |
 | 3b | **Engine, what a frame shows:** in two dimensions | `scene` | 1, 2a, 3a, 3b |
 | 4a | **3D, the ground:** no window, no GPU | `scene3d/fine` `scene3d/physics` `scene3d/ways` `scene3d/levels` | 1, 2a, 4a |
 | 4b | **3D, pictures:** a world and what one puts into it; knows no page and no window | `scene3d` `scene3d/materials` `scene3d/particles` `scene3d/plants` `scene3d/ragdoll` `scene3d/characters` `scene3d/sequences` `scene3d/level-view` | 1, 2a, 3a to 4b |
-| 4c | **Games** | `scene3d/game` `scene3d/crowd` `scene3d/figure` `scene3d/water` | 1 to 4c |
+| 4c | **Games** | `scene3d/game` `scene3d/game/thumbs` `scene3d/crowd` `scene3d/figure` `scene3d/water` | 1 to 4c |
 | 5a | **Renderers of text and pages:** what a tag is in a server's answer and on a web page, later in a terminal; fetches no engine and no code of a system | `web/ssr` `web` `web/router`; later `terminal` | 1, `web` also `web/ssr`, `web/router` also `web`, `web/router` also `web/ssr` |
 | 5b | **Renderers with the engine:** a tag is an element in a window of ours | `native` | 1 to 3b |
 | 6a | **On top, the ground:** what an editor knows, and no element of it | `code/json` `lsp` `textmate` | 1, 2a, 6a |
