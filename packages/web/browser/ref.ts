@@ -9,12 +9,6 @@ export class Ref<T> {
 
 /** `const box = ref<Rows>();` … `<List ref={box} />` … `box.current?.scrollTo(5)`. */
 export const ref = <T>(): Ref<T> => new Ref();
-
-declare module "./cx" {
-  interface Context {
-    readonly expose: (api: any) => void;
-  }
-}
 export const expose = ({ props, own }: Context) => (api: any): void => {
   const to: Ref<any> | undefined = props.ref;
   if (to === undefined) return;

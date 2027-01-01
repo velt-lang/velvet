@@ -3,10 +3,9 @@
 import { begun } from "./cx";
 import { onError, told } from "./scopes";
 import { owned, Owner, taking } from "./owner";
-import { Part, removeNodes, Self, type N, type R } from "./part";
+import { Part, removeNodes, Self, type N } from "./part";
 import { part } from "./place-part";
-import { Cursor } from "./renderer";
-import { page as renderer } from "./nodes";
+import { Cursor } from "./cursor";
 import { build, readerNow, Effect, Signal, unread } from "./signal";
 
 export class Begun extends Self {
@@ -39,7 +38,7 @@ export class Begun extends Self {
     }
     this.aside = document.createDocumentFragment();
     try {
-      this.inner = this.make(new Cursor(renderer, this.aside, null, false));
+      this.inner = this.make(new Cursor(this.aside, null, false));
     } catch (error) {
       this.fail(error);
     }

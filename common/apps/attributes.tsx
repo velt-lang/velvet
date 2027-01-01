@@ -1,5 +1,5 @@
 // Common app: attributes out of a spread and styles, as they come, change and go. What a spread has may be anybody's: a name whose text a browser would run is
-// left out, in capitals too.
+// left out, in capitals too. A value of a style that isn't closed is left out, though a browser would close it by itself.
 
 import { component } from "velvet";
 
@@ -12,7 +12,7 @@ export const App = component(({ signal }) => {
   const styles = (): Record<string, string | number>[] => [
     { color: "red", paddingLeft: "1px", "--gapX": "2px", "--gap-x": "3px" },
     { color: "blue !important", "--gapX": "4px", opacity: 0.5 },
-    { color: "no colour", "--gapX": "1px;} body { display:none", "--gap-x": "{a}" },
+    { color: "no colour", "--gapX": "1px;} body { display:none", "--gap-x": "{a}", width: "calc(1px", background: "url(a.png" },
   ];
   return () => (
     <main>

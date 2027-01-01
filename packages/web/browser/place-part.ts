@@ -3,8 +3,8 @@
 import { Block, BlockPart } from "./block";
 import { ChildPart } from "./component";
 import { ListPart } from "./list";
-import { Child, removeNodes, Self, TextPart, textOf, type Part, type R } from "./part";
-import { Cursor } from "./renderer";
+import { Child, removeNodes, Self, TextPart, textOf, type Part } from "./part";
+import { Cursor } from "./cursor";
 
 /** Puts `v` into the page. */
 export function part(v: unknown, at: Cursor): Part {
@@ -16,12 +16,12 @@ export function part(v: unknown, at: Cursor): Part {
 }
 
 /** `p` showing `v`, or another part in its place. */
-export function patched(p: Part, v: unknown, r: R): Part {
-  if (p.patch(v, r)) return p;
+export function patched(p: Part, v: unknown): Part {
+  if (p.patch(v)) return p;
   const { first } = p;
   // What goes ends before what comes begins.
   p.end();
-  const made = part(v, new Cursor(r, r.parent(first), first, false));
-  removeNodes(p, r);
+  const made = part(v, new Cursor(first.parentNode, first, false));
+  removeNodes(p);
   return made;
 }

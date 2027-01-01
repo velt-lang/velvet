@@ -1,8 +1,8 @@
 // web: loads: their states, who asks, what is given up, and what a server sent.
 
-import { type AsyncState, type Child, hydrate, type Signal } from "velvet/core";
+import { type AsyncState, type Child, type Context, hydrate, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
-import { html, Outside, same, settled, shown, test } from "./kit";
+import { html, Outside, press, same, settled, shown, test } from "./kit";
 
 const states = (of: AsyncState<string>): string => `${of.state} ${of.value ?? "-"} ${of.error?.message ?? "-"}`;
 
@@ -190,6 +190,34 @@ test("late content is taken over with all that is begun in it", async (root) => 
   await settled();
   through();
   same([outside.asked.length, root.querySelectorAll("b").length, root.querySelector("b") === b, root.textContent], [0, 1, true, "herebegun"]);
+  delete page.wait;
+  delete page.late;
+});
+
+for (const whole of [false, true]) test(`late content beside a load that is there, the context ${whole ? "whole" : "taken apart"}`, async (root) => {
+  const outside = new Outside();
+  let clicks = 0;
+  const body = (ask: Context<{}>["useData"]) => {
+    const late = ask("late", outside.ask, { late: true }), there = ask("there", outside.ask);
+    return () => late.match({ pending: () => <i>waits</i>, ready: (v): Child => <button onClick={() => { clicks++; }}>{v}{there.value}</button> });
+  };
+  const App = whole ? component((cx) => body((key, load, options) => cx.useData(key, load, options))) : component(({ useData }) => body(useData));
+  root.innerHTML = "<!--7--><i>waits</i><!--/7-->";
+  page.data.there = "T";
+  page.wait = { late: 1 };
+  page.late = () => {
+    root.querySelector("i")!.remove();
+    root.firstChild!.after(document.createRange().createContextualFragment("<button>LT</button>"));
+  };
+  const through = writing();
+  hydrate(App, root);
+  await settled();
+  page.data.late = "L";
+  page.late("7");
+  await settled();
+  through();
+  press(root);
+  same([clicks, root.querySelectorAll("button").length, root.textContent, outside.asked.length], [1, 1, "LT", 0]);
   delete page.wait;
   delete page.late;
 });

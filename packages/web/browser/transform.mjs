@@ -3,34 +3,19 @@
 // parser; esbuild calls it for .tsx. The library's side is block.ts.
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
-import { fileURLToPath } from "node:url";
 const ts = createRequire(process.env.COMMON_NODE + "/")("typescript");
 
 /** What a hole is: the library needs no look at the value to know how to write it. */
-export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4;
+export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, STYLE = 5, SPREAD = 6;
+/** What does the kinds above 3, by its name in jsx.ts: a template is given those that it has, so that a page has no more in its script. */
+const MORE = { [MODEL]: "_m", [STYLE]: "_st", [SPREAD]: "_sp" };
 
 export const blocks = {
   name: "blocks",
   setup(build) {
-    const own = dirname(fileURLToPath(import.meta.url));
-    build.onLoad({ filter: /\.tsx?$/ }, ({ path }) => {
-      // (The page's half itself has all of its names in hand.)
-      if (dirname(path) === own) return undefined;
-      const text = readFileSync(path, "utf8"), used = uses(text);
-      return { contents: used + (path.endsWith(".tsx") ? transform(path, text) : text), loader: "ts" };
-    });
+    build.onLoad({ filter: /\.tsx$/ }, (args) => ({ contents: transform(args.path, readFileSync(args.path, "utf8")), loader: "ts" }));
   },
 };
-
-/** The names of a context that only some pages need: the second part of jsx.ts. */
-const SOME = ["useData", "errorScope", "expose", "onSleep", "onWake", "inject", "provide", "watch"];
-
-/** The line that gives a file those of them that stand in it. */
-function uses(text) {
-  const names = SOME.filter((name) => new RegExp(`\\b${name}\\b`).test(text));
-  return names.length === 0 ? "" : `import { uses as _u, ${names.map((n) => `${n} as _${n}`).join(", ")} } from "ui/jsx"; _u({ ${names.map((n) => `${n}: _${n}`).join(", ")} });\n`;
-}
 
 export function transform(path, text) {
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TSX);
@@ -59,7 +44,8 @@ export function transform(path, text) {
     const holes = [], kinds = [];
     const spec = ts.isJsxFragment(n) ? ["", {}, [], children(n, holes, kinds)] : host(n, holes, kinds);
     const name = `_t${templates.length}`;
-    templates.push(`const ${name} = _tpl(${JSON.stringify(spec)}, ${JSON.stringify(kinds)}${kinds.includes(MODEL) ? ", _m" : ""});`);
+    const more = Object.keys(MORE).filter((k) => kinds.includes(+k)).map((k) => `${k}: ${MORE[k]}`);
+    templates.push(`const ${name} = _tpl(${JSON.stringify(spec)}, ${JSON.stringify(kinds)}${more.length > 0 ? `, { ${more.join(", ")} }` : ""});`);
     const key = keyOf(n);
     return holes.length === 0 && !key ? `${name}.still` : `_b(${name}, [${holes.join(", ")}]${key ? `, ${key}` : ""})`;
   }
@@ -76,7 +62,7 @@ export function transform(path, text) {
     for (const a of attributes(n)) {
       if (ts.isJsxSpreadAttribute(a)) {
         live.push(["...", holes.length]);
-        kinds.push(ATTR);
+        kinds.push(SPREAD);
         holes.push(source(a.expression));
         continue;
       }
@@ -86,7 +72,7 @@ export function transform(path, text) {
       else if (ts.isStringLiteral(a.initializer)) fixed[name] = decode(a.initializer.text);
       else {
         live.push([name, holes.length]);
-        kinds.push(name === "model" ? MODEL : /^on[A-Z]/.test(name) ? HANDLER : ATTR);
+        kinds.push(name === "model" ? MODEL : name === "style" ? STYLE : /^on[A-Z]/.test(name) ? HANDLER : ATTR);
         holes.push(value(a));
       }
     }
@@ -137,7 +123,7 @@ export function transform(path, text) {
   }
 
   const body = source(file);
-  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m"];
+  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp"];
   return `import { ${names.join(", ")} } from "ui/jsx";\n${templates.join("\n")}\n${body}`;
 }
 

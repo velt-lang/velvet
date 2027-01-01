@@ -1,13 +1,13 @@
 // Data that comes later, `useData` of a context: what a page asks for itself, or takes from what the server sent.
 
 import type { Context } from "./cx";
-import { Cursor } from "./renderer";
+import { Cursor } from "./cursor";
 import { awaited, gone, late, sent, wait, waitNoMore } from "./sent";
 import { Signal, unread } from "./signal";
 
 export type DataKey = string | (string | number | boolean | null)[] | null;
 export type Keyed = DataKey | (() => DataKey);
-type Load<T> = (context: { signal: AbortSignal }) => Promise<T>;
+export type Load<T> = (context: { signal: AbortSignal }) => Promise<T>;
 interface Arms<T, R> {
   idle?: () => R;
   pending?: () => R;
@@ -128,38 +128,35 @@ export class AsyncState<T> {
     return (is === "idle" && arms.idle ? arms.idle : arms.pending)?.();
   }
 }
+/** The loads of one component. */
+export class Loads {
+  private all: AsyncState<any>[] = [];
+  constructor(private cx: Context) {}
 
-declare module "./cx" {
-  interface Context {
-    readonly useData: <T>(key: Keyed, load: Load<T>, options?: { late?: boolean }) => AsyncState<T>;
-  }
-}
-export const useData = (cx: Context) => {
-  const all: AsyncState<any>[] = [], { own } = cx;
-  return <T>(key: Keyed, load: Load<T>, options: { late?: boolean } = {}): AsyncState<T> => {
-    const unseen = own.within;
+  add<T>(key: Keyed, load: Load<T>, late = false): AsyncState<T> {
+    const { cx } = this, { own } = cx, unseen = own.within;
     const data = new AsyncState<T>(key, load, () => unseen?.look());
-    if (!options.late) unseen?.load(() => data.there);
-    if (data.state !== "idle") {
-      all.push(data);
-      cx.halves = (at) => halves(at, all, own);
-    }
+    if (!late) unseen?.load(() => data.there);
+    if (data.state !== "idle") this.all.push(data);
     own.onEnd(() => data.end());
     if (typeof key === "function") cx.effect(() => data.follow());
     return data;
-  };
-};
+  }
 
-/** Around what waits for late data the server put marks. Once the data has come what stands between them is another, and is taken over as the rest was. */
-function halves(at: Cursor, all: AsyncState<any>[], own: Context["own"]): ((again: (at: Cursor) => void) => void) | null {
-  const id = at.mark;
-  if (id === null) return null;
-  const { r } = at, mark = at.skip();
-  return (again) => {
-    if (at.mark !== `/${id}`) return;
-    at.skip();
-    if (all.every((a) => a.there)) return;
-    late.set(id, () => again(new Cursor(r, r.parent(mark), r.next(mark), true)));
-    own.onEnd(() => gone(id));
-  };
+  /**
+   * Around what waits for late data the server put marks. Once the data has come what stands between them is another, and is taken over as the rest was:
+   * what this gives is called when the first is taken over, with how to take over anew.
+   */
+  halves(at: Cursor): ((again: (at: Cursor) => void) => void) | null {
+    const id = this.all.length > 0 ? at.mark : null;
+    if (id === null) return null;
+    const mark = at.skip();
+    return (again) => {
+      if (at.mark !== `/${id}`) return;
+      at.skip();
+      if (this.all.every((a) => a.there)) return;
+      late.set(id, () => again(new Cursor(mark.parentNode, mark.nextSibling, true)));
+      this.cx.own.onEnd(() => gone(id));
+    };
+  }
 }

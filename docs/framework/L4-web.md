@@ -24,12 +24,13 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 | `list.ts`, `order.ts` | rows by key, the fewest moves |
 | `errors.ts`, `scopes.ts` | error scopes |
 | `data.ts` | loads and their states |
-| `place.ts`, `handler.ts` | an element's attributes; its handlers |
+| `place.ts`, `handler.ts` | an element's attribute; its handlers |
+| `style.ts` | a style as an object, and a spread: what is no longer given goes, and what a server leaves out is left out here; in the script only where a tag has one |
 | `model.ts`, `portal.ts` | an input's two ways to a value, in the script only where a tag has a `model`; content whose place is elsewhere ([L5](L5-web-inputs.md)) |
 | `sent.ts` | what the server's page brought and still sends |
-| `stores.ts`, `watch.ts`, `sleep.ts`, `ref.ts`, and `useData`, `errorScope` in theirs | names of a context that only some pages need: a file in which one stands as a word brings it into the script (`jsx.ts` says how) |
+| `stores.ts`, `watch.ts`, `sleep.ts`, `ref.ts` | `inject` and `provide`, `watch`, `onSleep` and `onWake`, `expose` of a context |
 | `view.ts` | `numeric`, `trimmed` … |
-| `renderer.ts`, `nodes.ts` | ten functions that know nodes; the page's |
+| `nodes.ts`, `cursor.ts` | nodes made from JSX; where something goes, and the server's node that is there. The page's files work on nodes themselves, without a layer between |
 
 ## What to do
 
@@ -44,10 +45,7 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 
 **Common apps:** all, `fresh`, `takeover` and `early`.
 
-**Room:** the counter's script has only what every page needs. A new name of a context that isn't for every page is a function in a file of its own, `(cx) => …`, and a
-line in `jsx.ts` and in `transform.mjs`. Nothing is called at the top of such a file: what is called stays in the script, used or not.
-
-**Budget:** `page …` in `common/budgets.txt`; the script's size with gzip. Times are compared with `common/bench/hand.js` in the same browser, in turn.
+**Budget:** `page …` in `common/budgets.txt`; the script's size with gzip, with all names of a context in it. Times are compared with `common/bench/hand.js` in the same browser, in turn.
 
 ## Traps
 
