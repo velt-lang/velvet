@@ -40,14 +40,52 @@ export class Issues {
   }
 }
 
+// A field that a press leaves says what is wrong with it only when that press is over. The press moves the focus before it is released, and a
+// message that came at once would move the button away from under it: the press would miss. Left by the keyboard, a field speaks at once.
+let pressing = false;
+// (What waits holds its form until the press ends, and writes to it then once more, also when the form has gone meanwhile: nobody reads that.)
+let waiting: (() => void)[] = [];
+let hearing = false;
+const over = () => {
+  pressing = false;
+  const all = waiting;
+  waiting = [];
+  for (const run of all) run();
+};
+type Hears = { addEventListener(name: string, heard: (event: { button?: number }) => void, first: boolean): void };
+/** Once for all forms of a page, at the first one. Never taken away: a setup's context says nothing of a form that has gone. */
+const hear = () => {
+  const page = (globalThis as { document?: Hears }).document;
+  if (hearing || !page) return;
+  hearing = true;
+  // (The main button alone: another one's release may go to a menu, and is never heard.)
+  const begun = (event: { button?: number }) => {
+    if (event?.button) return;
+    over();
+    pressing = true;
+  };
+  // (One task later: the click that belongs to the release has been handed out by then.)
+  const ended = () => {
+    if (pressing) setTimeout(over);
+  };
+  // A finger's tap is over as a pointer before the focus moves: the mouse's events that follow it are the press then.
+  for (const name of ["pointerdown", "mousedown"]) page.addEventListener(name, begun, true);
+  for (const name of ["pointerup", "mouseup", "click"]) page.addEventListener(name, ended, true);
+  // A press whose release the page never hears (a dialog took it, another window came forward) is over with the next key, and when the window
+  // loses the focus: or a field left by the keyboard afterwards would say nothing.
+  for (const name of ["pointercancel", "keydown"]) page.addEventListener(name, over, true);
+  (globalThis as Partial<Hears>).addEventListener?.("blur", over, false);
+};
+
 const NO_FIELDS = "this form has no fields: useForm was given no `first` values";
 
-export const useForm = (options: Options, { signal }: Context, over: Over | null = null) => {
+export const useForm = ({ signal }: Context, options: Options, over: Over | null = null) => {
   // (None or one, in a list: a signal of an object is that object itself in a page, and has no `value` to put another in.)
   const values = signal<Values[]>(options.first ? [{ ...options.first }] : []);
   const told = signal<Issue[]>(over?.issues ?? []);
   const typed = signal<Typed[]>(over?.texts ?? []);
   const touched = signal<string[]>([]);
+  hear();
   const unread = (name: string, text: string | null, says: string) => {
     const others = typed.value.filter((t) => t.field !== name);
     if (text !== null) typed.value = [...others, { field: name, text, says }];
@@ -80,6 +118,9 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     return found;
   };
   const said = (name: string) => typed.value.find((t) => t.field === name && t.says)?.says ?? (rules().find((i) => i.field === name) ?? told.value.find((i) => i.field === name))?.says ?? null;
+  const wasAt = (name: string) => {
+    if (!touched.value.includes(name)) touched.value = [...touched.value, name];
+  };
   const shown = (name: string) => (tried.value || touched.value.includes(name) ? said(name) : null);
   // (That there are no fields is said where one is asked for, and not when somebody types into it.)
   const model = (name: string) => (all() && {
@@ -95,6 +136,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
     },
     peek: () => all()[name],
     unread: (text: string | null, says = "it isn't what this field takes") => unread(name, text, says),
+    wasAt: () => wasAt(name),
   });
   const send = async (input?: unknown) => {
     tried.value = true;
@@ -140,7 +182,10 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
       model: model(name),
       "aria-invalid": shown(name) !== null,
       onBlur: () => {
-        if (!touched.value.includes(name)) touched.value = [...touched.value, name];
+        const at = round;
+        // (A form that was reset meanwhile begins anew: nobody was at its fields.)
+        if (pressing) waiting.push(() => at === round && wasAt(name));
+        else wasAt(name);
       },
     }),
     issue: said,

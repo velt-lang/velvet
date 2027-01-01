@@ -44,6 +44,8 @@ perl "$here/pe.pl" dress "$built" "$made/$title.exe" "$pictures"/*.png
 for lib in $libraries; do cp "$(dirname "$built")/$lib" "$made/"; done
 assets "$made/assets"
 licences "$made/LICENCES.txt"
+# Which copy of the app this is, where its plan wrote that (an app.config.velt): the program reads it beside itself.
+[ -z "${written:-}" ] || cp "$written/velvet-variant" "$made/"
 if [ -e "$made.zip" ]; then rm "$made.zip"; fi
 (cd "$out" && "$SYSTEMROOT/System32/tar.exe" -a -c -f "$folder.zip" "$folder") # Windows' own; Git Bash has no zip
 du -sh "$made" "$made.zip"

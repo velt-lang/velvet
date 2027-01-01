@@ -7,8 +7,29 @@ is written well can be read aloud.
 
 ## What is there
 
-`src/lib.velt`: all elements of the standard, their attributes in the first draft, handlers that get the few fields of an event that a server's file may name.
-`for_tsc.py` writes `packages/web/browser/jsx-runtime.d.ts` from it: run it after every change, and never edit that part by hand.
+`src/lib.velt`: all elements of the standard, each with the type of its attributes; handlers that get the few fields of an event that a server's file may name.
+The types by concern: `global.velt` (every tag's, and the choices that several share), `content.velt`, `embedded.velt`, `forms.velt`, `svg.velt`, `element.velt` (what a `ref` has),
+`event.velt`. `for_tsc.py` writes `packages/web/browser/tags/*.d.ts` from them, a file for a file: run it after every change (`--check` says whether they are up to
+date), and never edit those by hand.
+
+**Done of step 6:** a package adds a tag with `declare module "velvet/web/jsx-runtime" { interface IntrinsicElements { "my-map": Attributes<UiElement> & { … } } }`, one text for
+both checkers (`common/types/both/own-tag.tsx`; a server writes it: `written/own-tag.velt`). `tsc` checks the tag's attributes by that type, and refuses a tag that nobody
+added. Velt takes a tag with a `-` in its name, and all its attributes, as they are: a handler there names its event itself.
+`Attributes` has no `children`: the package says what its tag holds, `children?: string` for a text, `children?: Child | Child[]` (`Child` of `velvet/core`) for
+elements; without it `tsc` refuses `<my-box><p>…</p></my-box>`. A package names its tags with a prefix of its own, as custom elements do anyway: where two packages
+add one tag with two types, `tsc` keeps the first and says so in the second package's file, which an app may never see, and Velt checks neither.
+
+**Done of step 3:** `aria.velt`: `role` is one of ARIA 1.2's roles, and 49 `aria-…` have their values: a truth (also "true" and "false"), words, a number, a text. An
+`aria-…` that isn't named is still open. **Left of it:** `tsc` checks their values; Velt checks `role` alone, since it takes every attribute with a `-` in its name as it is,
+also one that has a type (README.md, the gaps). Which `aria-…` a role may have is for step 5, what only reading finds.
+
+**Done of step 2:** `handlers.velt` has every tag's handlers, each with the event that its name says (`event.velt`: `UiMouseEvent`, `UiKeyEvent`, `UiInputEvent` …), and
+`currentTarget` is the tag's element (`element.velt`). Those that only some tags have stand with those tags. **Left of it:** what is dragged, copied or touched (`dataTransfer`,
+`clipboardData`, `touches`) has no name yet: say which when somebody needs one. A handler that is written apart for a wider event or element than the tag's is taken by
+`tsc` and refused by Velt (README.md, the gaps): give it the element as a parameter, and call it in the tag.
+
+**Done of step 1:** every tag's attributes by the standard's index, choices, numbers and truths. **Left of it:** `rel`, `sandbox` and `sizes` are texts still (a list of
+words needs both writers to join one); a form's `method` is a text until `velvet/rpc` hands it on as a choice; `srcdoc` is left out on purpose.
 
 ## What to do
 
@@ -32,4 +53,7 @@ is written well can be read aloud.
 - Velt and `tsc` have to agree: put each case into `common/types/both` and `common/types/wrong`.
 - `IntrinsicElements` has to stay an `interface`, or nobody can add to it.
 - A type made of `Omit` and `&` for each of 110 tags is slow to check: written out it is quick.
-- `class`, not `className`; `for`, not `htmlFor`.
+- `url(...)` in `fill`, `stroke`, `mask`, `clip-path`, `filter`, `marker-start`, `marker-mid`, `marker-end` and `cursor` of an SVG loads from that address: the server and
+  the page write it as it stands, so a value that somebody else chose is checked by the app before it goes there, the same as with `style`.
+- **Names are HTML's** on a page's tags, in small letters as the standard has them: `class`, `for`, `tabindex`, `readonly`, `maxlength`, `colspan`; an event's handler is
+  `onClick`. Who writes `tabIndex` gets an error that names `tabindex`. (A window's tags and the props of components aren't HTML: they stay in camelCase.)

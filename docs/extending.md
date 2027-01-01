@@ -464,6 +464,63 @@ is told; keys and presses go in by `keyDown` and `act`:
     const boat = after(() => stage.keyDown(Key.Enter, false, 0));
 ```
 
+An element of the package's own paints, which no tree of elements shows. Its test is the package's own (`tests/`, run by `velt test` in
+its folder) and looks at the pixels of such a stage: a renderer draws the stage's scene into a texture, and the texture is read.
+
+**`scripts/outside/outlines-native/tests/mark.test.velt`**
+```ts
+  at(x: i64, y: i64): string {
+    flush();
+    this.stage.frame();
+    this.#renderer.render(this.stage.scene, this.#target, WHITE);
+    const bytes = this.#target.read();
+    const i = (24 * y + x) * 4;
+    return `${bytes[i]} ${bytes[i + 1]} ${bytes[i + 2]}`;
+  }
+```
+
+```tsx
+    const l = new Looked(() => (
+      <view style={{ width: 24, height: 24, color: rgb(0xff0000) }}>
+        <Icon outline={plus} size={24} />
+      </view>
+    ));
+    // The plus: its middle is ink, its corner paper.
+    try {
+      expect([l.at(12, 12), l.at(1, 1)]).toEqual(["255 0 0", "255 255 255"]);
+    } finally {
+      l.end();
+    }
+```
+
+Such a test needs a graphics card, and a machine for checks often has none. There it is left out and says so, each time: one that is
+left out without a word looks like one that passed. (Velvet's own trial has a card, counts the tests that were left out, and fails on
+one.)
+
+```ts
+function drawn(name: string, test: () => void): void {
+  it(name, () => {
+    if (!hasGpu()) {
+      console.log(`skipped (no GPU) ${name}`);
+      return;
+    }
+    test();
+  });
+}
+```
+
+What the tests alone need (`velvet/gpu`, `velvet/scene` and `velvet/reactive`) stands under `devDependencies`. The tests themselves
+stay with the author: what is published is the manifest and `src`.
+
+**`scripts/outside/outlines-native/package.velt`**
+```ts
+  devDependencies: {
+    "velvet/gpu": "^0.1.0",
+    "velvet/reactive": "^0.1.0",
+    "velvet/scene": "^0.1.0",
+  },
+```
+
 ## Before you publish
 
 ```sh
