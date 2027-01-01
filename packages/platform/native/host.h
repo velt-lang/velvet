@@ -39,7 +39,9 @@ enum {
 vui_next vui_host_begin(void (*wake)(void *context), void *context);
 // Which copy of the app was packed: the name that the packer wrote beside the program, which on a phone only the view can read. Before
 // `vui_host_begin`, once; not at all where none was packed. The program asks for it with `vui_app_variant`. What is no name (1 to
-// 64 of a to z, 0 to 9 and "-") is let go with a line in the log.
+// 64 letters of a to z and A to Z, digits, "-" and "_"; NULL too) is a packing error, which the program is told and the log has a
+// line of; a second telling is let go. Nothing that comes from outside the packed app, as a link or what started it, is ever given
+// here.
 void vui_host_variant(const char *name);
 // The system ends the app. It seldom says so, and may end the process at any moment without: nothing relies on this call, and what
 // must be kept is kept when the app goes behind. Nothing is called after it.
