@@ -1,14 +1,15 @@
-// parked/android (not part of the product): a small app behind host.h, drawn by our own packages/gpu/native as it is: a colour that goes round
-// with time and a triangle that turns, from a storage buffer. A finger takes the triangle along, and the colour with it. A second finger,
-// or the key K, shows the keyboard, or hides it; the key Q ends the app. What is covered is drawn darker at its edge: bars, camera, keyboard. While the triangle is away from the
-// middle "back" is the app's, and takes it there. All else that the host says goes into the log, but never what is typed: lengths only.
+// parked/android (not part of the product): a small app in C in the place where Velt's library comes: it has the functions of
+// packages/platform/native/phone/velt.h, and uses vui.h and gpu.h as velvet/platform and velvet/gpu do. So all between Android and the app is what a
+// real one has. It draws a colour that goes round with time and a triangle that turns, from a storage buffer. A finger takes the triangle along, and
+// the colour with it. A second finger, or the key K, shows the keyboard, or hides it; the key Q ends the app. What is covered is darker at its edge:
+// bars, camera, keyboard. While the triangle is away from the middle "back" is the app's, and takes it there. What the app hears goes into the log, but
+// never what is typed, nor a link: lengths only.
 #include <android/log.h>
 #include <math.h>
 #include <string.h>
-#include <time.h>
 
 #include "../../../packages/gpu/native/gpu.h"
-#include "../host/host.h"
+#include "../../../packages/platform/native/phone/velt.h"
 #include "../../../packages/platform/native/vui.h"
 
 #define SAY(...) __android_log_print(ANDROID_LOG_INFO, "velvet", __VA_ARGS__)
@@ -32,22 +33,18 @@ static const char shader[] =
     "  return vec4f(0.0, 0.0, 0.0, select(0.35, 0.0, free));\n"
     "}\n";
 
-static vui_phone_surface handle;
+static vui_window *window;
 static vgpu_surface *surface;
 static vgpu_pipeline *triangle, *shade;
 static vgpu_buffer *numbers;
 static vgpu_bindings *triangle_bound, *shade_bound;
-static double width, height, scale, edges[4], keyboard; // points
+static double width, height, scale, covered[5]; // points
 static double x = 0.5, y = 0.5, began, last;
-static int front, wants, working;
-static int64_t held = -1;
+static int started, over, writes, held = -1, working; // working: 1 the card is there, -1 it isn't
 static long pictures;
-static char typed[256];
+static char typed[256]; // one byte for each UTF-16 unit, as only their number matters here
+static int64_t from, to;
 
-static vui_next next(void) { // an animation: a picture at each refresh, as long as somebody sees it
-  int back = fabs(x - 0.5) > 0.01 || fabs(y - 0.5) > 0.01;
-  return (vui_next){-1, wants | (front && handle.surface ? VUI_WANTS_PICTURE : 0) | (back ? VUI_WANTS_BACK : 0)};
-}
 static void failed(const char *what) { __android_log_print(ANDROID_LOG_ERROR, "velvet", "%s: %s", what, vgpu_error()); }
 
 static vgpu_pipeline *pipeline(vgpu_shader *s, const char *vertex, const char *fragment) {
@@ -79,19 +76,46 @@ static double share(double hue, double at) { // one of red, green, blue of a col
   double d = fabs(fmod(hue + at, 1) * 6 - 3) - 1;
   return d < 0 ? 0 : d > 1 ? 1 : d;
 }
+// The app's text as it is now, for the system's input. (The caret is where the triangle is.)
+static void tell_text(void) {
+  vui_window_set_text_input(window, writes, x * width, y * height, 1, 20, typed, 0, from, to);
+}
+static void write_or_not(void) {
+  writes = !writes;
+  tell_text();
+}
+static void replace(int64_t a, int64_t b, const char *text) {
+  int64_t has = (int64_t)strlen(typed), units = 0;
+  if (a < 0) a = from, b = to;
+  if (a > b || b > has) return;
+  for (const char *c = text; *c; c++) units += (*c & 0xC0) != 0x80 ? 1 + ((*c & 0xF8) == 0xF0) : 0;
+  if (has - (b - a) + units >= (int64_t)sizeof typed) return;
+  memmove(typed + a + units, typed + b, (size_t)(has - b) + 1);
+  memset(typed + a, '.', (size_t)units);
+  from = to = a + units;
+}
+
 static void draw(double time) {
-  if (!working || !surface) return;
+  if (!working) working = open_card() ? 1 : -1;
+  if (working < 0) return;
+  if (!surface && !(surface = vgpu_surface_new(vui_window_surface(window)))) return failed("surface");
+  static double had[3];
+  const double now[3] = {width, height, scale};
+  if (memcmp(had, now, sizeof had)) {
+    if (vgpu_surface_configure(surface, (int32_t)lround(width * scale), (int32_t)lround(height * scale), VGPU_FORMAT_RGBA8, 1, 2, 0))
+      return failed("size");
+    memcpy(had, now, sizeof had);
+  }
   if (!began) began = time;
-  if (held < 0) {
-    double part = 1 - exp(-4 * (last ? time - last : 0));
-    if (!(wants & VUI_WANTS_KEYBOARD)) part = 0; // (so that "back" has something to do)
+  if (held < 0 && !writes) { // (with the keyboard it stays, so that "back" has something to do)
+    double part = 1 - exp(-4 * fmin(last ? time - last : 0, 0.1));
     x += part * (0.5 - x);
     y += part * (0.5 - y);
   }
   last = time;
   float all[12] = {(float)(time - began), (float)x, (float)y, 0,
-                   (float)(edges[0] * scale), (float)(edges[1] * scale), (float)(fmax(edges[2], keyboard) * scale),
-                   (float)(edges[3] * scale), (float)(width * scale), (float)(height * scale)};
+                   (float)(covered[0] * scale), (float)(covered[1] * scale), (float)(fmax(covered[2], covered[4]) * scale),
+                   (float)(covered[3] * scale), (float)(width * scale), (float)(height * scale)};
   vgpu_buffer_write(numbers, 0, all, sizeof all);
   vgpu_texture *frame = vgpu_surface_acquire(surface);
   if (!frame) return;
@@ -110,114 +134,88 @@ static void draw(double time) {
   vgpu_surface_present(surface);
   if (++pictures == 1 || pictures % 300 == 0) SAY("%ld pictures, %lld faults", pictures, (long long)vgpu_error_count());
 }
-static double now(void) {
-  struct timespec t;
-  clock_gettime(CLOCK_MONOTONIC, &t);
-  return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+
+static void finger(const vui_event *e) {
+  if (e->b != VUI_TOUCH_MOVE) SAY("finger %d: %d at %.1f, %.1f", e->a, e->b, e->x, e->y);
+  if (e->b == VUI_TOUCH_BEGIN && held < 0) held = e->a;
+  else if (e->b == VUI_TOUCH_BEGIN) write_or_not();
+  if (e->a != held) return;
+  x = e->x / width;
+  y = e->y / height;
+  if (e->b == VUI_TOUCH_END || e->b == VUI_TOUCH_CANCEL) held = -1;
+}
+static void key(const vui_event *e) {
+  SAY("a key: %d, mods %d", e->b, e->c);
+  if (e->b != 1) return;
+  if (e->a == 'K') write_or_not();
+  if (e->a == 'Q') over = 1;
+}
+static void hear(const vui_event *e) {
+  switch (e->kind) {
+    case VUI_RESIZE:
+      width = e->x, height = e->y, scale = e->z;
+      SAY("size %.1f x %.1f at %.3f", width, height, scale);
+      break;
+    case VUI_COVERED:
+      covered[0] = e->x, covered[1] = e->y, covered[2] = e->z, covered[3] = e->w, covered[4] = e->at_y;
+      SAY("covered %.1f %.1f %.1f %.1f, keyboard %.1f in %.3f s", e->x, e->y, e->z, e->w, e->at_y, e->at_x);
+      break;
+    case VUI_FRAME: draw(e->x); vui_window_request_frame(window); break;
+    case VUI_TOUCH: finger(e); break;
+    case VUI_KEY: key(e); break;
+    case VUI_COMMIT:
+      replace(e->c, e->d, e->text);
+      SAY("typed %zu bytes in place of %d to %d: %zu in all", strlen(e->text), e->c, e->d, strlen(typed));
+      tell_text();
+      break;
+    case VUI_COMPOSE: SAY("composed %zu bytes, %d to %d chosen", strlen(e->text), e->a, e->b); break;
+    case VUI_EDIT: SAY("edit %d", e->a); break;
+    case VUI_BACK:
+      if (e->a != VUI_TOUCH_MOVE) SAY("back %d, %.2f, edge %d", e->a, e->x, e->b);
+      if (e->a == VUI_TOUCH_END) x = y = 0.5;
+      break;
+    case VUI_PAUSED: SAY("paused %d", e->a); last = 0; break;
+    case VUI_FOCUS: SAY("focus %d", e->a); break;
+    case VUI_MEMORY: SAY("short of memory"); break;
+    case VUI_LINK: SAY("a link of %zu bytes", strlen(e->text)); break;
+    case VUI_DARK: SAY("dark %d", e->a); break;
+    case VUI_LESS_MOTION: SAY("less motion %d", e->a); break;
+    default: break;
+  }
 }
 
-vui_next vui_host_begin(void (*wake)(void *), void *context) {
+// --- velt.h: what Velt and velvet/platform have in a library.
+
+void velt_on_fault(void (*told)(const char *message)) { (void)told; }
+int32_t velt_start(void (*wake)(void *context), void *context) {
   (void)wake; (void)context;
-  SAY("begin");
+  if (started) return 1;
+  started = 1;
 #ifdef IN_APP
   void try_fonts(void);
   try_fonts();
 #endif
-  return next();
+  return 0;
 }
-void vui_host_end(void) { SAY("end"); }
-vui_next vui_host_turn(void) { return next(); }
-vui_next vui_host_surface(int32_t window, void *native, double w, double h, double s, const double e[4]) {
-  (void)window;
-  if (native != handle.surface) {
-    if (handle.going) handle.going(handle.of); // the gpu package's: it lets go, and makes its part anew for another number
-    handle.surface = native;
-    handle.number++;
+int64_t velt_run_ready(void) {
+  if (window) return -1;
+  SAY("begin, settings in a folder: %d, dark %d, less motion %d", vui_settings_folder() != NULL, vui_dark(), vui_less_motion());
+  if (vui_begin() || !(window = vui_window_open("Picture", NAN, NAN, 400, 800, 0, 0))) {
+    SAY("no window");
+    return -1;
   }
-  SAY("surface %d: %s %.1f x %.1f at %.3f, covered %.1f %.1f %.1f %.1f", handle.number, native ? "there," : "gone", w, h, s, e[0],
-      e[1], e[2], e[3]);
-  if (!native) return next();
-  width = w, height = h, scale = s;
-  memcpy(edges, e, sizeof edges);
-  if (!working && !(working = open_card())) return next();
-  if (!surface && !(surface = vgpu_surface_new(&handle))) return failed("surface"), next();
-  if (vgpu_surface_configure(surface, (int32_t)lround(w * s), (int32_t)lround(h * s), VGPU_FORMAT_RGBA8, 1, 2, 0)) failed("size");
-  draw(now());
-  return next();
+  vui_window_set_visible(window, 1);
+  vui_window_focus(window);
+  vui_window_request_frame(window);
+  return -1;
 }
-vui_next vui_host_picture(int32_t window, double time, double interval) {
-  (void)window; (void)interval;
-  draw(time);
-  return next();
+void velt_end(void) { SAY("end"); }
+int32_t velvet_hear(void) {
+  if (!window) return 0;
+  for (vui_event e = vui_next_event(); e.kind != VUI_NONE; e = vui_next_event()) hear(&e);
+  return 1;
 }
-vui_next vui_host_fingers(int32_t window, const vui_finger *all, int32_t count, int32_t mods) {
-  (void)window; (void)mods;
-  for (int i = 0; i < count; i++) {
-    vui_finger f = all[i];
-    if (f.what != VUI_TOUCH_MOVE) SAY("finger %lld: %d at %.1f, %.1f", (long long)f.id, f.what, f.x, f.y);
-    if (f.what == VUI_TOUCH_BEGIN && held < 0) held = f.id;
-    else if (f.what == VUI_TOUCH_BEGIN) wants ^= VUI_WANTS_KEYBOARD;
-    if (f.id != held) continue;
-    x = f.x / width;
-    y = f.y / height;
-    if (f.what == VUI_TOUCH_END || f.what == VUI_TOUCH_CANCEL) held = -1;
-  }
-  return next();
-}
-vui_next vui_host_key(int32_t window, int32_t key, int32_t action, int32_t mods, int32_t code, const char *text) {
-  (void)window;
-  (void)code;
-  if (key == 'K' && action == 1) wants ^= VUI_WANTS_KEYBOARD;
-  if (key == 'Q' && action == 1) wants |= VUI_WANTS_END;
-  SAY("a key: %d, mods %d, types %zu bytes", action, mods, text ? strlen(text) : 0);
-  return next();
-}
-vui_next vui_host_text(int32_t window, int32_t what, const char *text, const vui_places *at) {
-  (void)window;
-  size_t has = strlen(typed);
-  // Only ASCII is counted right here; a real app has its own text.
-  if (what == VUI_TEXT_INSERT && at->replace_from >= 0 && (size_t)at->replace_to <= has)
-    memmove(typed + at->replace_from, typed + at->replace_to, has - (size_t)at->replace_to + 1);
-  else if (what == VUI_TEXT_INSERT && has + strlen(text) < sizeof typed) strcat(typed, text);
-  SAY("text %d: %zu bytes, selected %d to %d, in place of %d to %d; %zu in all", what, strlen(text), (int)at->from, (int)at->to,
-      (int)at->replace_from, (int)at->replace_to, strlen(typed));
-  return next();
-}
-vui_next vui_host_edit(int32_t window, int32_t edit) {
-  (void)window;
-  SAY("edit %d", edit);
-  return next();
-}
-vui_next vui_host_keyboard(int32_t window, double h, double seconds) {
-  (void)window;
-  SAY("keyboard %.1f high in %.3f s", h, seconds);
-  keyboard = h;
-  return next();
-}
-vui_next vui_host_front(int32_t window, int32_t how) {
-  (void)window;
-  SAY("front %d", how);
-  front = how;
-  last = 0;
-  if (!how && handle.going) handle.going(handle.of); // behind nothing is given to the card
-  return next();
-}
-vui_next vui_host_back(int32_t window, int32_t what, double how_far, int32_t edge) {
-  (void)window;
-  if (what != VUI_TOUCH_MOVE) SAY("back %d, %.2f, edge %d", what, how_far, edge);
-  if (what == VUI_TOUCH_END) x = y = 0.5;
-  return next();
-}
-vui_next vui_host_link(int32_t window, const char *url) {
-  (void)window;
-  SAY("a link of %zu bytes", strlen(url)); // never the address itself
-  return next();
-}
-vui_next vui_host_memory(void) {
-  SAY("short of memory");
-  return next();
-}
-vui_next vui_host_wishes(void) {
-  SAY("wishes");
-  return next();
+int32_t velvet_settle(void) {
+  vui_window_set_takes_back(window, fabs(x - 0.5) > 0.01 || fabs(y - 0.5) > 0.01);
+  return over;
 }

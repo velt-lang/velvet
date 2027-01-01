@@ -21,6 +21,7 @@ final class Host {
     if (activity != null) activity.view.letGo(); // (its own word that the surface is gone would come too late)
     activity = a;
     if (begun) return;
+    Asks.app = a.getApplicationContext();
     System.loadLibrary(library);
     begun = true;
     next(Native.begin());

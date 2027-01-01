@@ -8,12 +8,14 @@ AndroidX or Kotlin; and how it becomes an `.apk`. Lowest: Android 10, 64-bit, Vu
 |---|---|
 | `library.sh <NDK> <folder>` | wgpu-native for arm64 and x86_64, from the crate in the gpu package: the same version and patch as elsewhere |
 | `host/java/velvet/host` | the activity, the view, edges and keyboard, fingers, keys, a first `InputConnection`, "back" |
-| `host/host.c` | from Java to `host.h`, by one table (`RegisterNatives`) |
-| `host/host.h` | `packages/platform/native/host.h` as its pull request has it; the copy goes when that is in |
+| `host/host.c` | from Java to `packages/platform/native/host.h`, by one table (`RegisterNatives`) |
+| `host/system.c`, `Asks.java` | the system's part of `native/common`: the clock, the folder for settings, the user's wishes, links that go out, the clipboard |
 | `gpu/vulkan.c` | `os.h` of the gpu package for Android |
-| `picture/` | the small app in C behind the host: a triangle that turns and a finger takes along |
+| `picture/` | a small app in C in the place where Velt's library comes (`native/phone/velt.h`), over `vui.h` and `gpu.h`: a triangle that turns and a finger takes along |
 | `pack.sh <SDK> <manifest> <libraries> <file.apk>` | the packing |
-| `tries/` | small programs that ask the system about fonts and sound |
+| `tries/host.sh` | what the app hears when an emulator is turned, left, entered, typed into: some 35 steps |
+| `tries/keyboard` | a keyboard for the screen that a script types with, as test systems have none |
+| `tries/fonts.c`, `sound.c` | what the system says of its fonts and its sound |
 | `NOTES.md` | what in the gpu package is only for a desktop; text, sound and TalkBack; what `velt` needs to pack by itself |
 
 ```
@@ -24,6 +26,9 @@ adb install -r $OUT/picture.apk
 adb shell am start -n velvet.picture/velvet.host.VelvetActivity
 adb logcat -s velvet
 ```
+
+Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault, turning, the keyboard, "back", away and back again. An emulator that runs
+without the computer's help (no KVM) ends with the first device on Vulkan; `NO_CARD=1` makes the picture without a card there, and all but the pixels is tried.
 
 It takes a JDK (17 or later), rustup, zip, and of Google's tools, whose licence has to be accepted: `platforms;android-36`,
 `build-tools;36.1.0`, `platform-tools`, `ndk;29.0.14206865`; to try it `emulator` and a system image.
