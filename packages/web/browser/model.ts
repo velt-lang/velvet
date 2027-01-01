@@ -33,11 +33,15 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     }
   });
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
-  if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => owned(by, show)); });
+  if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
   else show();
-  el.addEventListener(box || one || el.localName === "select" ? "change" : "input", take);
+  const on = (name: string, run: () => void): void => {
+    el.addEventListener(name, run);
+    by.onEnd(() => el.removeEventListener(name, run));
+  };
+  on(box || one || el.localName === "select" ? "change" : "input", take);
   // What is no number is forgotten when the field is left.
-  el.addEventListener("blur", () => {
+  on("blur", () => {
     const now = unread(() => model.value);
     if (!box && !one && typeof now === "number" && el.value !== String(now)) el.value = String(now);
   });

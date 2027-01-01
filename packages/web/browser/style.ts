@@ -3,6 +3,7 @@
 
 import { isProperty, isWhole } from "velvet/web/html/style";
 import { bindModel } from "./model";
+import { owned, Owner, owner } from "./owner";
 import { LINKS, setAttr } from "./place";
 import type { Bound, Model } from "./props";
 
@@ -33,8 +34,20 @@ function safe(name: string): string {
   return !/^[^\s"'<>/=\u0000-\u001f]+$/.test(name) || small.startsWith("on") || small === "srcdoc" ? "" : LINKS.has(small) ? small : name;
 }
 
-/** The inputs whose `model` came out of a spread. */
-const bounds = new WeakMap<HTMLElement, Bound>();
+/** The inputs whose `model` came out of a spread. `type`: what the input was then. `own` ends the two ways between them. */
+const bounds = new WeakMap<HTMLElement, { bound: Bound; type: string; own: Owner }>();
+
+function setModel(el: HTMLInputElement, model: unknown, found: boolean): void {
+  const is = model !== null && (typeof model === "object" || typeof model === "function"), { type } = el, was = bounds.get(el);
+  if (was !== undefined) {
+    if (is && was.type === type) return was.bound.give(model as Model);
+    was.own.end();
+    bounds.delete(el);
+  }
+  if (!is) return;
+  const own = new Owner(owner);
+  bounds.set(el, { bound: owned(own, () => bindModel(el, model as Model, found)), type, own });
+}
 
 /** `found`: a server wrote all of it, and only a `model` is still to be bound. */
 export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = false): void {
@@ -44,8 +57,5 @@ export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = f
     if (now[key] !== old[key] && name !== "") (name === "style" ? setStyle(el, now[key], old[key]) : setAttr(el, name, now[key]));
   }
   // (After the others: what an input is, its `type` says.)
-  const { model } = now, bound = bounds.get(el);
-  if (model === old.model || model === null || (typeof model !== "object" && typeof model !== "function")) return;
-  if (bound === undefined) bounds.set(el, bindModel(el as HTMLInputElement, model as Model, found));
-  else bound.give(model as Model);
+  setModel(el as HTMLInputElement, now.model, found);
 }

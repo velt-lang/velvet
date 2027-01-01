@@ -1,7 +1,7 @@
 // web: the page isn't what the app would write: a browser's extension or a translator has been at it, or the server knew something else. It is mended, what fits
 // is kept, one line says so, and nothing is thrown.
 
-import { type Child, type Define, hydrate, type Signal } from "velvet/core";
+import { type Child, type Define, hydrate, Signal } from "velvet/core";
 import { component } from "velvet/web/page";
 import { said } from "../cursor";
 import { html, press, same, settled, shown, test } from "./kit";
@@ -181,6 +181,43 @@ test("takeover: a model out of a spread is bound, and what was typed before coun
   text.value = "b";
   await settled();
   same(input.value, "b");
+});
+
+test("a model out of a spread is let go when a later one has none, and knows what the input is by then", async (root) => {
+  let text!: Signal<string>, on!: Signal<boolean>, more!: Signal<Record<string, unknown>>;
+  const Box = component(({ signal }) => {
+    text = signal("a");
+    on = signal(true);
+    more = new Signal<Record<string, unknown>>({ model: text });
+    return () => <p><input {...(more.value as { title?: string })} /></p>;
+  });
+  await shown(Box, root);
+  const input = root.querySelector("input")!;
+  const type = async (x: string): Promise<void> => { input.value = x; input.dispatchEvent(new Event("input")); await settled(); };
+  const give = async (x: Record<string, unknown>): Promise<void> => { more.value = x; await settled(); };
+  await type("b");
+  same(text.peek(), "b");
+  for (const none of [{}, { model: null }, { model: undefined, title: "t" }]) {
+    await give(none);
+    const before = text.peek();
+    await type("nobody's");
+    same(text.peek(), before);
+    text.value = "c";
+    await settled();
+    same([text.peek(), input.value], ["c", "nobody's"]);
+    await give({ model: text });
+    same(input.value, "c");
+    await type("d");
+    same(text.peek(), "d");
+  }
+  await give({ type: "checkbox", model: on });
+  same([input.type, input.checked], ["checkbox", true]);
+  input.click();
+  await settled();
+  same([on.peek(), text.peek()], [false, "d"]);
+  on.value = true;
+  await settled();
+  same(input.checked, true);
 });
 
 test("takeover: an element that is missing in front of late content leaves that alone", async (root) => {

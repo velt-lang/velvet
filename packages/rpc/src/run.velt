@@ -1,0 +1,179 @@
+// rpc (internal): one call of a function, from whoever it comes: the middleware around it, its time, and what becomes of an error.
+
+import { randomBytes } from "velt/crypto";
+import { hexEncode } from "velt/encoding";
+import type { DataKey } from "velvet/core";
+import type { Asker } from "velvet/session";
+import { InputError, OutOfDate, ServerFnError } from "./errors";
+import { NotOfType } from "./handle";
+import type { AnswerHead, Handled, Ran } from "./handle";
+import { Went } from "./options";
+import type { Called, ServerAppOptions } from "./options";
+
+export type Call = {
+  handled: Handled;
+  asker: Asker;
+  /** The caller's address. */
+  from: string;
+  /** The caller's version, null when it says none. */
+  version: string | null;
+  response: AnswerHead;
+  /** What was sent. */
+  sent: () => Promise<string>;
+  /** Whether a page reads the answer, which needs its shape. */
+  shaped: boolean;
+};
+
+/** How it ended: with a text, or with an error that may go outside. */
+export type Ended = { text: string; anew: DataKey[]; status: number; error: ServerFnError | null };
+
+/** An answer of these has no body. */
+export const BARE: readonly number[] = [204, 205];
+
+/** What was sent to a function by another one of ours. Unless that one takes it, it is an error of the program: who called the outer one never sent it. */
+export class MistakeOfOurs extends InputError {}
+
+/** In seconds, when nothing is said. */
+const PATIENCE: f64 = 30;
+
+/**
+ * Never rejects. `stop` is aborted when the time is over: the caller has 504 then, and the function runs on until it looks at its `gone`. `after` is called when the
+ * function has really ended.
+ */
+export async function runCall(
+  options: ServerAppOptions,
+  call: Call,
+  stop: AbortController,
+  after: () => void,
+): Promise<Ended> {
+  let done: (ended: Ended) => void = (_) => {};
+  const late = new Promise<Ended>((resolve) => {
+    done = resolve;
+  });
+  const seconds: f64 = options.patience ?? PATIENCE;
+  const timer = setTimeout(
+    () => {
+      stop.abort();
+      done(failed(new ServerFnError(504, "That took too long.")));
+    },
+    seconds * 1000.0,
+  );
+  const work = around(options, call).then((ended) => {
+    after();
+    return ended;
+  });
+  const ended = await Promise.race([work, late]);
+  clearTimeout(timer);
+  return ended;
+}
+
+function failed(error: ServerFnError): Ended {
+  return { text: "", anew: [], status: error.status, error };
+}
+
+/** The way through the middleware to the function, and what its end left: a middleware sees only the status. */
+class Steps {
+  readonly #options: ServerAppOptions;
+  readonly #call: Call;
+  readonly #called: Called;
+  #begun: boolean = false;
+  ran: Ran | null = null;
+  status: number = 200;
+  error: unknown = null;
+
+  constructor(options: ServerAppOptions, call: Call) {
+    const { handled, asker, from } = call;
+    this.#options = options;
+    this.#call = call;
+    this.#called = { request: asker.request, last: asker.last, name: handled.route.name, from };
+  }
+  /** From the middleware `i` on, inwards. */
+  async from(i: i64): Promise<Went> {
+    const all = this.#options.middleware ?? [];
+    if (i < all.length) {
+      const called = this.#called;
+      return await all[i](called, () => this.from(i + 1));
+    }
+    if (this.#begun) {
+      throw new Error("a middleware let the call go on twice");
+    }
+    this.#begun = true;
+    const { handled, asker, response, sent, shaped } = this.#call;
+    try {
+      const ran = await handled.run(asker, response, sent, shaped);
+      // (Read once: something that the function has begun may set it later.)
+      const status = statusOf(response.status, ran);
+      this.ran = ran;
+      this.status = status;
+      return Went.with(status);
+    } catch (e) {
+      this.error = e;
+      return Went.with(outside(this.#options, this.#call, e, false).status);
+    }
+  }
+}
+
+async function around(options: ServerAppOptions, call: Call): Promise<Ended> {
+  const steps = new Steps(options, call);
+  try {
+    await steps.from(0);
+  } catch (e) {
+    // (A middleware's own error counts more than how the function ended.)
+    return failed(outside(options, call, e, true));
+  }
+  const { ran } = steps;
+  if (ran === null) {
+    const error = steps.error ?? new Error("a middleware gave another call's end");
+    return failed(outside(options, call, error, true));
+  }
+  return { text: ran.text, anew: ran.anew, status: steps.status, error: null };
+}
+
+/** The error as the caller has it. What wasn't meant for them stays here, under a number that they are told; `told`: say it in the log. */
+function outside(options: ServerAppOptions, call: Call, e: unknown, told: bool): ServerFnError {
+  if (e instanceof NotOfType && otherVersion(options, call.version)) {
+    return new OutOfDate();
+  }
+  // (Less than 400 would tell the caller that all went well.)
+  if (
+    e instanceof ServerFnError &&
+    e.status >= 400 &&
+    e.status <= 599 &&
+    !(e instanceof MistakeOfOurs)
+  ) {
+    return e;
+  }
+  const id = told ? hexEncode(randomBytes(4)) : "";
+  if (told) {
+    const error = e instanceof Error ? e : new Error(`${e}`);
+    const { name } = call.handled.route;
+    if (options.onError !== undefined) {
+      options.onError(error, name, id);
+    } else {
+      console.error(`${id}: the function "${name}" failed: ${error}`);
+    }
+  }
+  return new ServerFnError(500, `Something went wrong here. It is noted as ${id}.`);
+}
+
+/**
+ * What the function has set, when an answer can have it: an error is thrown and isn't set, and where else to go is said by the page. What is another now needs a body to stand
+ * in, so 204 is 200 then: the function has done its work, and the keys mustn't be lost.
+ */
+function statusOf(status: number, { text, anew }: Ran): number {
+  if (!Number.isInteger(status) || status < 200 || status > 299) {
+    throw new Error(
+      `the function set the status ${status}: say one from 200 to 299, and throw a ServerFnError for another`,
+    );
+  }
+  if (BARE.includes(status) && text !== "{}") {
+    throw new Error(`the function set the status ${status}, which has no body, and gave something`);
+  }
+  return BARE.includes(status) && anew.length > 0 ? 200 : status;
+}
+
+/** Both say one, and not the same. */
+export function otherVersion(options: ServerAppOptions, caller: string | null): bool {
+  const { version = "" } = options;
+  return version !== "" && caller !== null && caller !== "" && caller !== version;
+}
