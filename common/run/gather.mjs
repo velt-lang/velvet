@@ -16,7 +16,7 @@ const copy = (from, file) => put(file, readFileSync(from, "utf8").replace(/from 
 
 // What the program itself needs beside the framework, and the apps it can't have yet, with the reason: program.json.
 const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {};
-// What one main file alone needs or can't have stands beside it, under its name: bench/server.json.
+// What one main file alone needs of Velt's own packages, or can't have, stands beside it, under its name: server/listen.json, bench/server.json.
 const own = `${common}${main.replace(/\.velt$/, ".json")}`;
 if (existsSync(own)) {
   const mine = JSON.parse(readFileSync(own, "utf8"));
