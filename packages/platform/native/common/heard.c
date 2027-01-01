@@ -352,7 +352,7 @@ static uint32_t changes_of(const heard_node *a, const heard_node *b) {
   const uint32_t others = ~((1u << HEARD_BUSY) - 1);
   const uint32_t numbers = HEARD_PLACEHOLDER | HEARD_MIN | HEARD_MAX | HEARD_STEP | HEARD_LEVEL | HEARD_COUNT | HEARD_INDEX;
   if ((a->states & others) != (b->states & others) || a->role != b->role || a->can != b->can ||
-      any_differs(a, b, numbers | HEARD_ACTIONS | HEARD_KEYS)) c |= HEARD_NEW_STATE;
+      any_differs(a, b, numbers | HEARD_ACTIONS | HEARD_KEYS | HEARD_STATES_TEXT)) c |= HEARD_NEW_STATE;
   const uint32_t places = HEARD_SCROLL | HEARD_LETTERS | HEARD_WORDS | HEARD_LINES | HEARD_TOPS | HEARD_PLACES;
   if (a->x != b->x || a->y != b->y || a->width != b->width || a->height != b->height || any_differs(a, b, places)) c |= HEARD_NEW_PLACE;
   return c;

@@ -1,17 +1,13 @@
 // `errorScope` of a context, and its place: what is in it, or the fallback; and what the server wrote for either.
 
-import type { Context } from "./cx";
 import { owned, Owner, owner } from "./owner";
-import { Child, child, Part, removeNodes, type N } from "./part";
+import { Child, Part, type N } from "./part";
+import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
 import { put } from "./nodes";
+import type { ErrorScope } from "./scope";
 import { build } from "./signal";
-
-export interface ErrorScope {
-  fallback?: (error: Error, retry: () => void) => unknown;
-  onError?: (error: Error) => void;
-}
 
 export class ErrorPart extends Part {
   private own: Owner;
@@ -133,13 +129,3 @@ export class ErrorPart extends Part {
     this.own.end();
   }
 }
-
-const Scoped = { part: ErrorPart };
-/** What the component shows is a component by itself: it is made again alone when it fails. */
-const Shown = { setup: ({ props }: Context) => () => props.render() };
-export const errorScope = (cx: Context) => ({ fallback, onError }: ErrorScope): void => {
-  cx.around = (render) => {
-    const children = child(Shown, { render });
-    return () => child(Scoped, { fallback, onError, children });
-  };
-};

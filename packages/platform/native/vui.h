@@ -184,7 +184,10 @@ enum {
   VUI_FIELD_GO = 4, VUI_FIELD_FIND = 8, VUI_FIELD_SEND = 16, VUI_FIELD_NEXT = 32, VUI_FIELD_DONE = 64,
   // A secret that is made now, not one the user has: the system may offer one, where it does. Never without SECRET: who says FRESH
   // alone has said both.
-  VUI_FIELD_FRESH = 128
+  VUI_FIELD_FRESH = 128,
+  // What is typed into has no text of its own, as a date's parts: each letter comes as it is typed, nothing is suggested, corrected
+  // or held back as a word, and the system's side keeps no copy, as of a secret. It is shown, and may be learnt.
+  VUI_FIELD_BARE = 256
 };
 // The buttons of a title bar.
 enum { VUI_BUTTON_NONE = 0, VUI_BUTTON_MINIMISE = 1, VUI_BUTTON_MAXIMISE = 2, VUI_BUTTON_CLOSE = 3 };
@@ -226,6 +229,11 @@ void vui_end(void);
 typedef void (*vui_turn)(void *context);
 void vui_run(vui_turn turn, void *context);
 void vui_stop(void);
+// The app's own code failed, and its loop is about to be stopped for it: `message` is the error as the app worded it, which is the
+// app's to keep free of what a user typed. Where the loop is the system's and never comes back to the program, as on a phone, nobody
+// would hear of the error after: there the line goes to the system's log and the process ends as one that failed. Elsewhere this does
+// nothing, and the program says it itself.
+void vui_failed(const char *message);
 // Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape). Before the first `vui_begin` it does
 // nothing; `vui_run` begins with a turn anyway.
 void vui_wake(void *context);
@@ -259,6 +267,10 @@ const char *vui_app_variant(void);
 // 1: a name was given with the packed app and is none, so the app was packed wrongly: `vui_app_variant` is "" then, which must not be
 // taken for "none was given": the program says so, and doesn't look for the name elsewhere.
 int32_t vui_app_variant_wrong(void);
+// 1: on this system one types on the screen, by a keyboard that comes up while text input is on, as on a phone; 0: by keys, as on a
+// desktop. So what is typed into and has no text of its own (VUI_FIELD_BARE) turns text input on only where that brings its keyboard:
+// elsewhere its keys come as they are, and no input method holds them back.
+int32_t vui_types_on_screen(void);
 // Whether `name` can be a variant's: 1 to 64 of the letters a to z and A to Z, the digits, "-" and "_". The one rule, for who packs
 // and for who reads.
 int32_t vui_is_variant_name(const char *name);
@@ -472,6 +484,9 @@ void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, in
 void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase, int32_t mods);
 // Tests: a finger; `id` is the test's own for it, not the number it gets.
 void vui_test_touch(vui_window *w, int32_t id, int32_t what, double x, double y);
+// Tests: the error that `vui_failed` was given while no phone's host listened, as a host that begins now would be told it; "" when
+// there is none. It is forgotten with this.
+const char *vui_test_failed(void);
 // Tests: what a phone tells, as the events have it. `all`: top, right, bottom, left, the keyboard. `vui_test_back` gives 0 when the
 // window doesn't take it, `vui_test_text_kind` the kind, and the flags 8 bits higher.
 void vui_test_paused(vui_window *w, int32_t on);
@@ -481,6 +496,8 @@ int32_t vui_test_back(vui_window *w, int32_t what, double how_far, int32_t edge)
 void vui_test_link_in(vui_window *w, const char *url);
 // Tests: the name that a phone's view was given with the packed app, as its host tells it: once in a process, before anything asks.
 void vui_test_variant(const char *name);
+// Tests: as if one typed on the screen here (1), or by keys (0).
+void vui_test_types_on_screen(int32_t on);
 int32_t vui_test_takes_back(vui_window *w);
 int32_t vui_test_text_kind(vui_window *w);
 // Tests: the shape the pointer would have over the content, by CSS's name.

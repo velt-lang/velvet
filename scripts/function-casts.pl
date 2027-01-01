@@ -17,7 +17,8 @@ my %known = map { $_ => 1 } (
 my @folders = grep { -d } map { "$_/src" } glob('packages/{reactive,core,use,router,rpc,session,headless} packages/web*');
 my %text;
 find({ no_chdir => 1, wanted => sub {
-  return unless /\.(velt|tsx?)$/ && !/\.d\.ts$/ && -f;
+  # (A package's `src/page` is its half for a page, TypeScript that no Velt program is made of.)
+  return unless /\.(velt|tsx?)$/ && !/\.d\.ts$/ && !m{/src/page/} && -f;
   open my $in, '<:raw', $_ or die "function-casts: can't read $_: $!\n";
   local $/; my $t = <$in>;
   # Comments and texts away, their lines stay.

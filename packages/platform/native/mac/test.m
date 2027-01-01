@@ -519,6 +519,9 @@ void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, i
         case 2:
           [client unmarkText];
           break;
+        case 4:
+          [(VuiView *)client selectFrom:from to:to];
+          break;
         default: {
           // None named: what AppKit makes of the key. Of those that come here so it is Return or Escape (53).
           BOOL escape = e.type == NSEventTypeKeyDown && e.keyCode == 53;
