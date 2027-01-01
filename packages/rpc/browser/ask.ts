@@ -21,7 +21,8 @@ const OURS = "x-velvet-rpc";
 /** In milliseconds. The server gives up after as long by itself, and says so. */
 const PATIENCE = 35000;
 
-export async function ask(name: string, input: unknown, signal?: AbortSignal): Promise<unknown> {
+/** `led`: hears where a form's function leads, "n" beside the answer, whatever stands there. */
+export async function ask(name: string, input: unknown, signal?: AbortSignal, led?: (n: unknown) => void): Promise<unknown> {
   // (Before anything is sent: what can't be written is the caller's mistake and no network's.)
   const body = write(input);
   const late = AbortSignal.timeout(PATIENCE);
@@ -51,6 +52,7 @@ export async function ask(name: string, input: unknown, signal?: AbortSignal): P
       // the caller goes on.)
       const k: unknown = text.includes('"k":') && JSON.parse(text).k;
       if (Array.isArray(k)) refreshLoads(k.filter((key) => typeof key === "string"));
+      if (led && text.includes('"n":')) led(JSON.parse(text).n);
       return value;
     } catch (e) {
       if (!(e instanceof WireError)) throw e;

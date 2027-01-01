@@ -1,0 +1,174 @@
+// shelf (its server alone): the answers to the lines of ../lines.velt. Only the server's main program leads to this file. Everybody on the network can call each
+// of them with whatever they like, whatever the page shows: who may is said here, on every one.
+
+import { InputError, ServerFnError } from "velvet/rpc";
+import { handle, handleForm, handlers } from "velvet/rpc/server";
+import type { Handled } from "velvet/rpc/server";
+import { everyone } from "velvet/session";
+import { bookRules, books, people } from "../lines";
+import type { Book } from "../lines";
+import { randomBytes } from "velt/crypto";
+import { hexEncode } from "velt/encoding";
+import { callerOf } from "./brake";
+import type { Brake } from "./brake";
+import type { Gate } from "./gate";
+import { verifyPassword } from "./passwords";
+import { shelf } from "./store";
+import type { Kept, Store } from "./store";
+import { known, session, users } from "./users";
+
+/** The longest name and password that are looked at: each round of a password's key hashes all of it. */
+const LONGEST_NAME = 100;
+const LONGEST_PASSWORD = 200;
+
+/** One sentence, whether nobody has the name or the password is wrong: a stranger learns nothing of who is here. */
+const NOT_RIGHT = "The name or the password isn't right.";
+
+/** The books with `filter` in their title, as everybody may see them, for the one who asks. */
+export function listed(store: Store, filter: string, asker: number): Book[] {
+  return shown(store, store.books(filter), asker);
+}
+
+/** Kept books as everybody may see them, for the one who asks. */
+function shown(store: Store, kept: Kept[], asker: number): Book[] {
+  const ids: number[] = [];
+  for (const book of kept) {
+    ids.push(book.owner);
+    if (book.holder !== null) {
+      ids.push(book.holder);
+    }
+  }
+  const names = store.names(ids);
+  return kept.map(
+    (book): Book => ({
+      id: book.id,
+      title: book.title,
+      year: book.year,
+      owner: names.get(book.owner) ?? "",
+      holder: book.holder === null ? null : names.get(book.holder) ?? "",
+      mine: book.owner === asker,
+    }),
+  );
+}
+
+/** Whether the book is this one's. (One that isn't there is nobody's: the answer is the same, so nobody learns which numbers there are.) */
+function owns(store: Store, book: number, who: number): boolean {
+  return store.book(book)?.owner === who;
+}
+
+const BUSY = "Many are signing in just now. Try again in a moment.";
+
+/** `brake`: the one that slows whoever tries a name's password. `gate`: how many passwords are compared at one time. */
+export function shelfAnswers(brake: Brake, gate: Gate): Handled[] {
+  const peopleAnswers = handlers(people, {
+    signIn: handleForm(people.signIn, {
+      authorize: everyone,
+      check: (input, issues) => {
+        if (input.name === "" || input.name.length > LONGEST_NAME) {
+          issues.wrong("name", "A name, please.");
+        }
+        if (input.password === "" || input.password.length > LONGEST_PASSWORD) {
+          issues.wrong("password", "A password, please.");
+        }
+      },
+      handler: async ({ input, request, response, inject }) => {
+        const store = inject(shelf);
+        // What this browser has of an earlier signing in as this name that went well.
+        const before = known.read(request);
+        const device = before !== null && before.name === input.name ? before.device : null;
+        // (Before the password is looked at, and as a miss: see `Brake.enterFrom`.)
+        const entered = brake.enterName(input.name, callerOf(), device);
+        if (!gate.enter(device !== null)) {
+          brake.wasNoTry(entered);
+          throw new ServerFnError(503, BUSY, "busy");
+        }
+        let right = false;
+        // An unknown name takes as long as a wrong password: the same work is done against a kept text that fits none.
+        const kept = store.passwordOf(input.name);
+        try {
+          right = await verifyPassword(input.password, kept ?? store.nobody);
+        } finally {
+          gate.leave();
+        }
+        const person = right && kept !== null ? store.person(input.name) : null;
+        if (person === null) {
+          throw new ServerFnError(403, NOT_RIGHT);
+        }
+        brake.backName(entered);
+        known.write(response.headers, {
+          name: input.name,
+          device: device ?? hexEncode(randomBytes(16)),
+        });
+        // A new session at each signing in, and the one that the browser came with ends: what somebody else may have put there is nobody's.
+        const old = session.read(request);
+        if (old !== null) {
+          store.end(old.id);
+        }
+        session.write(response.headers, { id: store.begin(person.id) });
+      },
+      next: () => "/",
+      refill: ["name"],
+    }),
+    signOut: handleForm(people.signOut, {
+      authorize: users.signedIn,
+      handler: async ({ request, response, inject }) => {
+        const kept = session.read(request);
+        if (kept !== null) {
+          inject(shelf).end(kept.id);
+        }
+        session.end(response.headers);
+      },
+      next: () => "/",
+    }),
+  });
+  const bookAnswers = handlers(books, {
+    all: handle(books.all, {
+      authorize: users.signedIn,
+      handler: async ({ input, who, inject }) => {
+        const store = inject(shelf);
+        return listed(store, input, who.id);
+      },
+    }),
+    add: handleForm(books.add, {
+      authorize: users.signedIn,
+      check: bookRules,
+      handler: async ({ input, who, inject }) => {
+        const store = inject(shelf);
+        return shown(store, [store.addBook(input.title.trim(), input.year, who.id)], who.id)[0];
+      },
+      invalidates: () => ["books"],
+      next: () => "/",
+      refill: ["title", "year"],
+    }),
+    lend: handleForm(books.lend, {
+      authorize: users.signedIn,
+      // Only its owner lends a book.
+      allows: ({ input, who, inject }) => owns(inject(shelf), input.book, who.id),
+      handler: async ({ input, inject }) => {
+        const went = inject(shelf).lend(input.book, input.to.trim());
+        if (went === "no such person") {
+          throw new InputError([{ field: "to", says: "Nobody else here has that name." }]);
+        }
+        if (went !== "lent") {
+          throw new ServerFnError(409, "It is out already.", "out");
+        }
+      },
+      invalidates: () => ["books"],
+      next: () => "/",
+      refill: ["to"],
+    }),
+    back: handleForm(books.back, {
+      authorize: users.signedIn,
+      // Somebody may take back only what they lent.
+      allows: ({ input, who, inject }) => owns(inject(shelf), input.book, who.id),
+      handler: async ({ input, inject }) => {
+        if (!inject(shelf).back(input.book)) {
+          throw new ServerFnError(409, "It isn't out.", "in");
+        }
+      },
+      invalidates: () => ["books"],
+      next: () => "/",
+    }),
+  });
+  return [...peopleAnswers, ...bookAnswers];
+}
