@@ -76,11 +76,15 @@ static void the_switch(void) {
   NSString *before = s.accessibilityValue;
   on_the_screen(s, @"the switch");
   check([before isEqualToString:@"0"], @"the switch is off, said as the system's own says it");
+  NSArray *list = heard();
   check([s accessibilityActivate], @"the switch takes the reader's press");
   when(@"the switch is on after it", ^BOOL { return [called(@"Bluetooth", UIAccessibilityTraitToggleButton).accessibilityValue isEqualToString:@"1"]; }, ^{
-    check(called(@"Bluetooth", UIAccessibilityTraitToggleButton) == s, @"it is the same element as before the press, so a reader stays on it");
-    say(@"after the press");
-    end();
+    // (The app tells of the change a moment later; only then the view reads its list anew, and that is when an element could be lost.)
+    when(@"the view read its list anew for the change", ^BOOL { return heard() != list; }, ^{
+      check(called(@"Bluetooth", UIAccessibilityTraitToggleButton) == s, @"it is the same element as before the press, so a reader stays on it");
+      say(@"after the press");
+      end();
+    });
   });
 }
 static void the_page(void) {
