@@ -3,7 +3,7 @@
 import { type Child, component, type Define } from "velvet/core";
 import { layout, type LayoutProps, MemoryHistory, page, type PageProps, pages, route, Router, router, RouterView, number } from "velvet/router";
 import { createRouter } from "../routing";
-import { html, Outside, press, same, settled, shown, test } from "./kit";
+import { html, Outside, press, same, settled, shown, test, unheard } from "./kit";
 
 const home = route("/"), book = route("/books/:id", { query: { page: number(1) } }), bad = route("/bad"), late = route("/late"), shelf = route("/shelves/:shelf"), on = route("/shelves/:shelf/:id");
 let said: string[] = [], outside = new Outside(), last: Router;
@@ -83,6 +83,14 @@ test("the next page is begun while the old one stands, and takes its place in th
   same([html(root), told()], ["<main><div><nav>/ .</nav><button>1</button><i>home</i></div></main>", ["home setup", "book 1 out", "home in"]]);
   end();
   same([html(root), told()], ["", ["home out", "shell out"]]);
+  // And the router with it: nobody moves it any more, and it hears of nothing.
+  const { history } = last.moves, was = last.place.href;
+  last.push(late.to());
+  last.back();
+  history.push("/late");
+  history.go(-1);
+  await settled();
+  same([last.place.href === was, last.pending, told()], [true, false, []]);
 });
 
 test("a page that is given up before it was shown ends without ever having been in its place", async (root) => {
@@ -105,9 +113,11 @@ test("a page that is given up before it was shown ends without ever having been 
 });
 
 test("a page that fails has its own fallback, in its layout; one goes on from there, and a load that fails is shown there too", async (root) => {
-  const end = await begin(root, "/");
+  const seen: string[] = [];
+  const end = await begin(root, "/", (r) => r.afterEach(({ to }) => seen.push(to.href)));
   last.push(bad.to());
   await settled();
+  same(seen, ["/", "/bad"]);
   same(root.querySelector("div")!.lastElementChild!.outerHTML, "<b>no such thing<button>again</button></b>");
   last.push(late.to());
   await settled();
@@ -122,6 +132,28 @@ test("an address that nobody has, and a guard that waits before the first page",
   let_in(null);
   await settled();
   same([html(root), last.pending], ["<main><h1>nowhere</h1></main>", false]);
+  end();
+});
+
+test("a way back that isn't finished leaves the address with the page that is shown", async (root) => {
+  const end = await begin(root, "/");
+  last.push(late.to());
+  await settled();
+  const h = last.moves.history;
+  const throws = last.beforeEach(({ way }) => { if (way === "back") throw new Error("no"); return null; });
+  last.back();
+  await settled();
+  same([last.place.href, h.address, h.canGoBack, last.pending, unheard.splice(0)], ["/late", "/late", true, false, ["no"]]);
+  throws();
+  last.moves.fault.value = null;
+  const waits = last.beforeEach(({ way }) => (way === "back" ? new Promise<null>(() => {}) : null));
+  last.back();
+  await settled();
+  same([last.place.href, h.address, last.pending], ["/late", "/", true]);
+  last.push(late.to());
+  await settled();
+  same([last.place.href, h.address, h.canGoBack, last.pending], ["/late", "/late", true, false]);
+  waits();
   end();
 });
 

@@ -56,6 +56,7 @@ export class Moves {
   before: Guard<Move>[] = [];
   leaving: Leaving[] = [];
   after: ((move: Move) => void)[] = [];
+  #ended: boolean = false;
   /** Whether the first page has been let in. */
   #open: boolean = false;
   #turn: number = 0;
@@ -100,6 +101,9 @@ export class Moves {
   }
 
   go(address: string, way: Way): void {
+    if (this.#ended) {
+      return;
+    }
     if (this.#telling) {
       this.#next = { address, way, by: 0 };
     } else {
@@ -109,6 +113,9 @@ export class Moves {
 
   /** By so many steps of the history, as its own buttons go. */
   step(by: number): void {
+    if (this.#ended) {
+      return;
+    }
     if (this.#telling) {
       this.#next = { address: "", way: "back", by };
     } else {
@@ -178,7 +185,9 @@ export class Moves {
     this.#rest();
   }
 
+  /** The app has ended: it listens to nobody any more, and goes nowhere. */
   end(): void {
+    this.#ended = true;
     this.giveUp();
     this.#unheard?.();
     this.#unheard = null;

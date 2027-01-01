@@ -15,7 +15,7 @@ Which import for what: `velvet/router` for routes, tables and `inject(router)`; 
 `velvet/web/ssr/router` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. Pieces 1 to 3 are done. 1 and 2: `path.ts` (a route's path taken apart, an address read), `field.ts` (the query), `route.ts`, `entry.ts` and `table.ts` (which line has an address), `resolve.ts` (its `Place`), `history.ts`. 3: `spot.ts` (what an address comes to, level by level), `moves.ts` (how one gets to the next: who is asked, what is begun, when it is shown), `seat.ts` (a place for a level, and the level in it).
 **A `.ts` file in `src` is one source for both halves:** Velt compiles it, and `tsc` and the page's bundler read the same file. So it says `number` and `boolean`, has no `i64`, no `Out`, and nothing of Velt's own. `browser/tests.mjs` runs the package's tests on the page's half.
 Written twice are `pages.velt` (`browser/pages.ts`), as a page's types have no `Out`, and the components, `view.velt` (`browser/view.ts`), as a page's render gives what Velt's writes. Keep these two small: what can be decided without a target belongs in `moves.ts`.
-**Tests:** `tests/moves.test.velt` with a screen of a few lines, on both halves; `tests/view.test.velt` in a target that shows once; `packages/web/browser/tests/router.test.tsx` in a browser, with `packages/web/browser/routing.ts`, which makes a page's router; `tests/blocks.velt`, that requests leave nothing.
+**Tests:** `tests/moves.test.velt` with a screen of a few lines, and `tests/chance.test.velt`, changes by chance in the middle of each other, both on both halves; `tests/view.test.velt` in a target that shows once; `packages/web/browser/tests/router.test.tsx` in a browser, with `packages/web/browser/routing.ts`, which makes a page's router; `tests/blocks.velt`, that requests leave nothing.
 
 ## What to do
 
@@ -61,7 +61,10 @@ A level is a small component of the router's own, without tags. `RouterView` sho
   stay; its `onMounted` never runs. A step for each in `pages.steps`, and one for a load that fails.
 - With the router, `pages.steps` changes in a few lines (`books gone` after `book 7`). That is agreed; it is every target's file, so change it when the router is in it on all of them.
 - Nothing may hold what holds it: a server's request has no end that would take a ring apart. `Moves` has the seats only where they stay, and a `Seat` and `Moves.end()` let go.
-- `beforeLeave` is asked when a level ends; not for another query or `#id`, where nobody leaves. It is asked where one was: after a browser's back `Moves` goes forward again first, and its history says by how many steps (`listen`).
+- `beforeLeave` is asked when a level ends; not for another query or `#id`, where nobody leaves. It is asked where one was: after a browser's back `Moves` goes forward again first, and its history says by how many steps (`listen`), and whether it will be heard at all (`go`).
+- The history may be ahead of the page: the browser went, and the change that comes of it still asks or loads. `Moves` counts by how many steps (`#off`). Whatever ends a change without showing it brings the history back, and nothing is written into it while it is away or on its way: a browser goes a moment after it was told.
+- What an `afterEach` asks for begins when all have been told, and is overtaken by what was asked for since.
+- **Touched the order of a change? Run `tests/chance.test.velt` with a hundred times as many:** it found what two careful readers didn't.
 - `route`, `page` and `pages` run when a module is loaded, and all requests share what they give: nothing in it may change, be counted or be a signal.
 - `decodeURIComponent` throws. An address comes from anybody.
 - A `:rest*` that begins with "/" would make `//host` of the route `/:path*`: `Place.of` throws.

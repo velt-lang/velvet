@@ -28,7 +28,7 @@ const files = {
     b.onResolve({ filter: /^velvet\/core$/ }, () => ({ path: core }));
     b.onResolve({ filter: /^\.\.\/src\/lib$/ }, () => ({ path: `${here}index.ts` }));
     // (What a guard finds stores with is a page's own; nothing in these tests asks for one.)
-    b.onResolve({ filter: /^\.\/stores$/ }, () => ({ path: "stores", namespace: "page" }));
+    b.onResolve({ filter: /^\.\/finds$/ }, () => ({ path: "finds", namespace: "page" }));
     b.onLoad({ filter: /.*/, namespace: "page" }, () => ({ contents: "export const storesOf = () => null;" }));
   },
 };

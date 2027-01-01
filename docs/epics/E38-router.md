@@ -63,7 +63,7 @@ export const all = pages([
 | at the first page | the browser leaves | | a phone's system has it, and leaves the app |
 
 A change: `beforeLeave`, `beforeEach`, `beforeEnter`; the setups and loads of the new levels; the address and the page at once; `afterEach`, title, focus, scrolling. So the setup of what comes runs before the end of what goes, in each target; one that is given up before it was shown ends with its cleanups and `onUnmounted`, without an `onMounted`. A second change
-while the first is under way takes its place. To where one is: nothing. Guards that send on and on: after ten an error with the last two places.
+while the first is under way takes its place. To where one is: nothing. A change that comes to nothing (a guard throws, or another one overtakes it) leaves no trace in the history: a browser that went back already is sent forward again. Guards that send on and on: after ten an error with the last two places.
 
 **Nothing leads out of the app.** A `Place` comes only from a route, by `to` or by `resolve`, which gives null for another origin or scheme, `//host`, `/\host` and control characters. So
 "back to where one was before signing in" may read its address from the query.
@@ -72,7 +72,7 @@ while the first is under way takes its place. To where one is: nothing. Guards t
 scrolled to its top or to the `#id`. When only the query changed: none of these. A menu's current link has `aria-current="page"`.
 
 **Not saved yet:** `r.beforeLeave(() => form.changed, () => ask("Leave without saving?"))` in the setup; it ends with the component. Two functions, because a tab that closes can only be asked at once;
-an own question is for a change within the app. A browser's back can't be stopped, so it is undone and asked about.
+an own question is for a change within the app. Nobody is asked for another query or `#id` of the same page: nobody leaves it. A browser's back can't be stopped, so it is undone and asked about.
 
 ## How others do it
 
