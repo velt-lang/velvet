@@ -65,6 +65,12 @@ leaving play.
 
 ## What a throw costs
 
+For six stills run
+`velt run --release --backend cranelift tools/course.velt <folder> quick`
+from this folder. It shows each tee, both ways to the next mat and the final
+card. For this check each release is a short putt from 70 cm away. The scores
+in the pictures show those putts alone.
+
 From this folder run
 `velt run --release --backend cranelift bench/hole.velt 5 1440 900 quick`.
 The four arguments select rounds, width, height and looks. The program
