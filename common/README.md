@@ -18,6 +18,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `beforehand` | fields in late places that are filled in before a page's script is there: a select, a password, a late place in a late one |
 | `faults` | errors in a setup, a render, a computed value, an effect and a handler |
 | `form` | every kind of input, and what is wrong with it |
+| `kinds` | the inputs that are neither a text nor a tick: a day, a time, a colour, a range, several of a list whose options come later |
 | `begun` | a page begun before it is shown, given up, failed |
 | `samekey` | a key that is worked out again and is the same: its load goes on |
 | `anew` | what a change concerns is asked for anew, by its keys |
@@ -68,7 +69,7 @@ press #same
 | `press #a`, `enter #a` | a press; the key Enter in a field |
 | `type #a "x"` | the field's whole text is replaced |
 | `leave #a` | the focus leaves the field |
-| `pick #a "x"` | the option with this value |
+| `pick #a "x"` | the option with this value; where a select takes several, that one more or, when it was chosen, one fewer; a day, a time, a colour or a place on a range by its value |
 | `answer key "x"`, `refuse key "why"` | the outside answers the oldest open question |
 | `mark #a`, `kept #b` | `#b` is the very element that was marked |
 | `quickly press #a, type #b "x"` | all of it before anything is shown |

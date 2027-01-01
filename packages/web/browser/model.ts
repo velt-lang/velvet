@@ -5,33 +5,48 @@ import { Bound, type Model } from "./props";
 import { unread } from "./signal";
 import { decimal } from "./view";
 
+declare const __DEV__: boolean;
+
 /** Two ways between an input and `model`, a signal or what reads one. `found`: the server wrote it, and it may have been used before the script was there. What it gives takes the one of the next render. */
 export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Bound {
+  if (__DEV__ && el.type === "file") throw new Error("model: a file's input has none, a browser lets nobody set it: read its files in onChange");
   const model = new Bound(of);
-  // A checkbox holds true or false, or is one text of a list; a radio button is one text of several.
-  const box = el.type === "checkbox", one = el.type === "radio", by = owner;
+  // A checkbox holds true or false, or is one text of a list; a radio button is one text of several; a select of several is a list.
+  const box = el.type === "checkbox", one = el.type === "radio", select = el.localName === "select", many = select && el.multiple, by = owner;
+  const options = <T>(f: (o: HTMLOptionElement) => T): T[] => [...(el as unknown as HTMLSelectElement).options].map(f);
+  // (Of several: which of the options, one after the other. The list's own order is the program's.)
   const shown = (): unknown => {
     const now = model.value;
-    return one ? now === el.value : box ? (Array.isArray(now) ? now.includes(el.value) : now === true) : String(now);
+    return one ? now === el.value : box ? (Array.isArray(now) ? now.includes(el.value) : now === true) : many ? `${options((o) => now.includes(o.value))}` : String(now);
   };
-  const is = (): unknown => (box || one ? el.checked : el.value);
+  const is = (): unknown => (box || one ? el.checked : many ? `${options((o) => o.selected)}` : el.value);
   const take = (): void => {
     const now = unread(() => model.value);
     if (one) {
       if (el.checked) model.value = el.value;
     } else if (box) model.value = !Array.isArray(now) ? el.checked : el.checked ? [...now, el.value] : now.filter((v: string) => v !== el.value);
+    else if (many) model.value = options((o) => o).filter((o) => o.selected).map((o) => o.value);
     else if (typeof now !== "number") model.value = el.value;
     else model.value = decimal(el.value) ?? now;
   };
-  const show = (): void => effect(() => {
-    const now = shown();
+  const put = (): void => {
+    const now = shown(), list = unread(() => model.value);
     // While somebody types "1." into a number, the number is 1: what they typed stays.
-    if (typeof unread(() => model.value) === "number" && Number(el.value) === Number(now) && el.value !== "") return;
+    if (typeof list === "number" && Number(el.value) === Number(now) && el.value !== "") return;
     if (now !== is()) {
       if (box || one) el.checked = now as boolean;
+      else if (many) options((o) => (o.selected = list.includes(o.value)));
       else el.value = now as string;
     }
-  });
+  };
+  const show = (): void => {
+    effect(put);
+    if (!select) return;
+    // A select's options may come later than its value, in the same render or in a later one.
+    const late = new MutationObserver(put);
+    late.observe(el, { childList: true, subtree: true });
+    by.onEnd(() => late.disconnect());
+  };
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
   if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
   else show();
@@ -40,7 +55,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     el.addEventListener(name, run, true);
     by.onEnd(() => el.removeEventListener(name, run, true));
   };
-  on(box || one || el.localName === "select" ? "change" : "input", take);
+  on(box || one || select ? "change" : "input", take);
   // What is no number is forgotten when the field is left.
   on("blur", () => {
     const now = unread(() => model.value);
