@@ -1,6 +1,7 @@
 // native (internal): `useData`, a value that is waited for.
 
 import { addLive } from "velvet/core/refresh";
+import { Questions, Running } from "velvet/core/question";
 import { Loads, LOADS } from "velvet/core/stays/begun";
 import {
   effect,
@@ -13,6 +14,7 @@ import {
   untrack,
 } from "velvet/reactive";
 import { Element } from "./jsx-runtime";
+import { out } from "./out";
 
 export type AsyncStateName = "idle" | "pending" | "ready" | "refreshing" | "errored";
 
@@ -35,68 +37,6 @@ export type FetchContext = {
 
 type Load<T> = (context: FetchContext) => Promise<T>;
 
-/** A load under way, for all who want its key. */
-class Shared {
-  readonly key: string;
-  readonly serial: i64;
-  readonly abort: AbortController = new AbortController();
-  users: i64 = 0;
-  work: Promise<any> | null = null;
-
-  constructor(key: string, serial: i64) {
-    this.key = key;
-    this.serial = serial;
-  }
-}
-
-/** The newest load of each key, until it is answered: nothing is kept after that. */
-const loads = new Map<string, Shared>();
-let serial: i64 = 0;
-
-/** It names its entry by number: the entry holds it, so it must not hold the entry. */
-async function answer<T>(
-  key: string,
-  serial: i64,
-  signal: AbortSignal,
-  load: Load<T>,
-): Promise<any> {
-  try {
-    return await untrack(() => load({ signal }));
-  } finally {
-    forget(key, serial);
-  }
-}
-
-function forget(key: string, serial: i64): void {
-  if (loads.get(key)?.serial === serial) {
-    loads.delete(key);
-  }
-}
-
-/** The load of `key` under way, or a new one. */
-function join<T>(key: string, load: Load<T>): Shared {
-  const had = loads.get(key);
-  if (had !== undefined) {
-    had.users += 1;
-    return had;
-  }
-  serial += 1;
-  const made = new Shared(key, serial);
-  made.users = 1;
-  loads.set(key, made);
-  made.work = answer<T>(key, made.serial, made.abort.signal, load);
-  return made;
-}
-
-/** One who wanted it doesn't any more: with the last of them it is aborted. */
-function leave(shared: Shared): void {
-  shared.users -= 1;
-  if (shared.users === 0) {
-    forget(shared.key, shared.serial);
-    shared.abort.abort();
-  }
-}
-
 /** What `useData` gives. Read it in the render: that follows it. */
 export class AsyncState<T> {
   /** One for all of it: each step changes the state. */
@@ -107,10 +47,14 @@ export class AsyncState<T> {
   #stale: T | null = null;
   #load: Load<T> | null = null;
   #key: string = "";
-  #shared: Shared | null = null;
+  /** What it waits for, with whoever else wants it, and its part in that. */
+  #asks: Running<T> | null = null;
+  #work: Promise<void> | null = null;
+  /** Where that one stands among those under way. */
+  #among: Questions = out.last.loads;
   /** What is begun and not shown yet, and waits for this. */
   #unseen: Loads | null = null;
-  /** The load whose answer counts. */
+  /** Of who waited last: that answer counts. */
   #turn: i64 = 0;
 
   get state(): AsyncStateName {
@@ -165,7 +109,7 @@ export class AsyncState<T> {
   }
 
   /**
-   * Loads again, whoever loads it already, and shows the old value till then. Never rejects: a failure
+   * Loads again, for all who wait for the same, and shows the old value till then. Never rejects: a failure
    * is in `error`.
    */
   async refresh(): Promise<void> {
@@ -173,42 +117,73 @@ export class AsyncState<T> {
       // Nobody waits for it here, but others may for their own.
       return;
     }
-    loads.delete(this.#key);
+    this.spoil();
+    await this.#asked();
+  }
+  /** What is under way for its key counts no more: who runs next asks anew, for all. */
+  spoil(): void {
+    out.last.loads.spoil(this.#key);
+  }
+  /** Loads again, with whoever does that now. */
+  ask(): void {
+    if (this.#load !== null) {
+      const work = this.#asked();
+    }
+  }
+  #asked(): Promise<void> {
     const work = this.#run();
     const unseen = this.#unseen;
     unseen?.wait(this, work);
-    await work;
+    return work;
   }
 
-  async #run(): Promise<void> {
+  #run(): Promise<void> {
     const load = this.#load;
     if (load === null) {
-      return;
+      return Promise.resolve();
+    }
+    const among = out.last.loads;
+    const key = this.#key;
+    const found = among.find<T>(key);
+    const asks = found ?? new Running<T>();
+    if (found === null) {
+      among.add(key, asks);
+    }
+    if (found === null || found.stale) {
+      asks.put((context) => untrack(() => load(context)), null, () => among.forget(key, asks));
+    }
+    const waits = this.#work;
+    if (waits !== null && this.#asks === asks) {
+      return waits;
     }
     this.#leave();
-    const shared = join<T>(this.#key, load);
-    this.#shared = shared;
-    const work = shared.work;
-    if (work === null) {
-      return;
-    }
-    this.#turn += 1;
     const turn = this.#turn;
+    asks.join();
+    this.#asks = asks;
+    this.#among = among;
     this.#step(this.#value === null ? "pending" : "refreshing", this.#value, null);
-    try {
-      const value = (await work) as T;
-      if (turn === this.#turn) {
-        // Answered: there is nothing left to abort.
-        this.#shared = null;
-        this.#stale = value;
-        this.#step("ready", value, null);
-      }
-    } catch (e) {
-      if (turn === this.#turn) {
-        this.#shared = null;
-        this.#step("errored", null, e);
-      }
-    }
+    const work = asks.answer.then(
+      (value) => {
+        if (turn === this.#turn) {
+          this.#through();
+          this.#stale = value;
+          this.#step("ready", value, null);
+        }
+      },
+      (e: unknown) => {
+        if (turn === this.#turn) {
+          this.#through();
+          this.#step("errored", null, e instanceof Error ? e : new Error(`${e}`));
+        }
+      },
+    );
+    this.#work = work;
+    return work;
+  }
+  /** Answered: there is nothing left to abort. */
+  #through(): void {
+    this.#asks = null;
+    this.#work = null;
   }
 
   /** `load` is for another key: nothing of the old one stays. Null: there is none. */
@@ -228,7 +203,6 @@ export class AsyncState<T> {
 
   /** No answer counts any more. */
   end(): void {
-    this.#turn += 1;
     this.#load = null;
     this.#leave();
     const loads = this.#unseen;
@@ -237,10 +211,11 @@ export class AsyncState<T> {
   }
 
   #leave(): void {
-    const shared = this.#shared;
-    if (shared !== null) {
-      this.#shared = null;
-      leave(shared);
+    const asks = this.#asks;
+    this.#turn += 1;
+    this.#through();
+    if (asks !== null && asks.leave()) {
+      this.#among.forget(this.#key, asks);
     }
   }
 
@@ -294,19 +269,16 @@ function isOf(key: any, parts: any[]): bool {
   return parts.length > 0;
 }
 
-/** Its name among all loads: no two keys that differ have the same, a text beside parts neither. */
-function nameOf(parts: any[]): string {
-  if (parts.length === 1) {
-    return `text ${parts[0]}`;
-  }
-  return parts
-    .map((part) => typeof part === "string" ? `${part.length}:${part}` : `${part}`)
-    .join(" ");
-}
-
-/** As the core writes a key, for `refreshLoads`. */
+/**
+ * As the core writes a key: a component of the core that wants the same has the same answer, and `refreshLoads` finds it. No two keys that differ have
+ * the same. (JSON has no word for `undefined` and NaN: they stand as they are written here.)
+ */
 function textOf(parts: any[]): string {
-  return parts.length === 0 ? "" : parts.length === 1 ? `${parts[0]}` : JSON.stringify(parts);
+  if (parts.length < 2) {
+    return parts.length === 0 ? "" : `${parts[0]}`;
+  }
+  const all = parts.map((part) => typeof part === "string" ? JSON.stringify(part) : `${part}`);
+  return `[${all.join()}]`;
 }
 
 /**
@@ -342,12 +314,7 @@ export function useData<T>(key: DataKey, fetch: Fetch<T, string>): AsyncState<T>
 export function useData<T>(key: any, fetch: Fetch<T, any>): AsyncState<T> {
   const cell = new AsyncState<T>();
   let last: any[] = [];
-  const gone = addLive(
-    () => textOf(last),
-    () => {
-      const work = cell.refresh();
-    },
-  );
+  const gone = addLive(() => textOf(last), () => cell.spoil(), () => cell.ask());
   onCleanup(() => {
     gone();
     cell.end();
@@ -358,7 +325,7 @@ export function useData<T>(key: any, fetch: Fetch<T, any>): AsyncState<T> {
       return;
     }
     last = partsOf(now);
-    const name = nameOf(last);
+    const name = textOf(last);
     untrack(() => {
       cell.point(name, last.length === 0 ? null : (context) => fetch(now, context));
     });
