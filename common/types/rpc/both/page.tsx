@@ -3,10 +3,11 @@ import { component } from "velvet/web";
 import { InputError, useForm } from "velvet/rpc";
 import { bookRules, books } from "../../../../target/common/rpc/books";
 
-export const Page = component<{ id: number }>(({ props, signal, inject, useData }) => {
+export const Page = component<{ id: number }>((c) => {
+  const { props, signal, useData } = c;
   const all = useData(() => ["books"], () => books.all());
   const one = useData(() => ["book", props.id], ({ signal }) => books.one(props.id, { signal }));
-  const adding = useForm(books.add, { signal, inject }, { first: { title: "", year: 2027 }, rules: bookRules });
+  const adding = useForm(c, books.add, { first: { title: "", year: 2027 }, rules: bookRules });
   const said = signal("");
   // @ts-expect-error: `year` is missing
   const less = () => books.add({ title: "Kindred" });
@@ -17,7 +18,7 @@ export const Page = component<{ id: number }>(({ props, signal, inject, useData 
   // @ts-expect-error: a number's field has no text
   const mixed = () => { adding.model("year").value = "soon"; };
   // @ts-expect-error: not for a form
-  const removing = () => useForm(books.remove, { signal, inject });
+  const removing = () => useForm(c, books.remove);
   const press = async () => {
     try {
       said.value = String(await books.remove(props.id));

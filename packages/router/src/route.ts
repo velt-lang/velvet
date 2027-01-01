@@ -77,15 +77,17 @@ export abstract class AnyRoute {
 
 /** `A`: its params, `Q`: the fields of its query. What `route` gives has `to` beside it. */
 export abstract class Route<A, Q> extends AnyRoute {
-  /** It says the type of its params, and is never read. */
-  protected readonly kind: A | null = null;
   readonly query: Q;
 
   constructor(path: string, query: Q) {
     super(path);
     this.query = query;
   }
-  said(params: Record<string, string>, search: string): any {
+  /**
+   * (Its type is what says a route's params to the checkers: nothing else of a route names `A`, and no field may, as a route is a constant of a
+   * module that every request of a server reads, which a field typed by a parameter keeps from being read without a lock.)
+   */
+  said(params: Record<string, string>, search: string): At<A, Q> {
     return atOf<A, Q>(this, params, search);
   }
   place(params: Record<string, string>, search: string): Place {

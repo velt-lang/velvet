@@ -1,5 +1,8 @@
 // shelf (its server alone): what is kept, in a file of SQLite. The tables are made when the file is new (schema.velt says them); every value goes into
 // a statement by `?` alone, and no statement is put together from a text that somebody sent.
+//
+// Requests are answered on several threads over this one connection, and each statement is done whole before another's begins; a transaction of several
+// isn't: what another thread writes meanwhile would be in it, and gone if it is undone. So whatever has to happen in one step is one statement here.
 
 import { randomBytes } from "velt/crypto";
 import { open } from "velt/db/sqlite";
@@ -13,6 +16,10 @@ import type { Kept, Lent, Person, Store } from "./store";
 type Id = { id: number };
 type Count = { n: number };
 type Named = { id: number; name: string };
+
+/** The next number: people and books count on together, as on the shelf in memory. (Inside the statement that uses it.) */
+const NEXT =
+  "(SELECT max((SELECT coalesce(max(id), 0) FROM people), (SELECT coalesce(max(id), 0) FROM books)) + 1)";
 
 export class SqlStore implements Store {
   readonly #db: Database;
@@ -28,29 +35,17 @@ export class SqlStore implements Store {
     db.exec(SCHEMA);
     return new SqlStore(db, await hashPassword(hexEncode(randomBytes(16)), rounds));
   }
-  /** The next number: people and books count on together, as on the shelf in memory. (Asked inside the transaction that uses it.) */
-  #next(): number {
-    const most: Count | null = this.#db
-      .prepare(
-        "SELECT max((SELECT coalesce(max(id), 0) FROM people), (SELECT coalesce(max(id), 0) FROM books)) AS n",
-      )
-      .get();
-    return (most?.n ?? 0) + 1;
+  /** Ends with the file: a test opens it again. (The server keeps it open as long as it runs.) */
+  close(): void {
+    this.#db.close();
   }
   addPerson(name: string, password: string): Person | null {
-    const db = this.#db;
-    const id = db.transaction((): number => {
-      const taken: Id | null = db.prepare("SELECT id FROM people WHERE name = ?").getWith([name]);
-      if (taken !== null) {
-        return 0;
-      }
-      const made = this.#next();
-      db
-        .prepare("INSERT INTO people (id, name, password) VALUES (?, ?, ?)")
-        .runWith([made, name, password]);
-      return made;
-    });
-    return id === 0 ? null : { id, name };
+    const made: Id | null = this.#db
+      .prepare(
+        `INSERT INTO people (id, name, password) VALUES (${NEXT}, ?, ?) ON CONFLICT (name) DO NOTHING RETURNING id`,
+      )
+      .getWith([name, password]);
+    return made === null ? null : { id: made.id, name };
   }
   passwordOf(name: string): string | null {
     const row: { password: string } | null = this.#db
@@ -66,18 +61,16 @@ export class SqlStore implements Store {
     const now = at ?? Date.now();
     const id = hexEncode(randomBytes(16));
     const db = this.#db;
-    db.transaction((): void => {
-      db.prepare("DELETE FROM sessions WHERE begun + ? <= ?").runWith([SESSION_LASTS, now]);
-      // This person's oldest, past what one may have with the new one. (`max(0, …)`: a limit below nothing would be no limit.)
-      db
-        .prepare(
-          "DELETE FROM sessions WHERE id IN (SELECT id FROM sessions WHERE person = ? ORDER BY rowid LIMIT max(0, (SELECT count(*) FROM sessions WHERE person = ?) - ?))",
-        )
-        .runWith([person, person, SESSIONS_FOR_ONE - 1]);
-      db
-        .prepare("INSERT INTO sessions (id, person, begun) VALUES (?, ?, ?)")
-        .runWith([id, person, now]);
-    });
+    db.prepare("DELETE FROM sessions WHERE begun + ? <= ?").runWith([SESSION_LASTS, now]);
+    db
+      .prepare("INSERT INTO sessions (id, person, begun) VALUES (?, ?, ?)")
+      .runWith([id, person, now]);
+    // Then this person's oldest, past what one may have: whoever else signs in as them at the same moment does the same after their own.
+    db
+      .prepare(
+        "DELETE FROM sessions WHERE person = ? AND id NOT IN (SELECT id FROM sessions WHERE person = ? ORDER BY rowid DESC LIMIT ?)",
+      )
+      .runWith([person, person, SESSIONS_FOR_ONE]);
     return id;
   }
   signed(session: string, at?: number): Person | null {
@@ -97,16 +90,13 @@ export class SqlStore implements Store {
     this.#db.prepare("DELETE FROM sessions WHERE id = ?").runWith([session]);
   }
   addBook(title: string, year: number, owner: number): Kept {
-    const db = this.#db;
-    const id = db.transaction((): number => {
-      const made = this.#next();
-      // (`folded`: the title in small letters, as the program writes them: SQLite's own `lower` knows the letters of ASCII alone.)
-      db
-        .prepare("INSERT INTO books (id, title, folded, year, owner) VALUES (?, ?, ?, ?, ?)")
-        .runWith([made, title, title.toLowerCase(), year, owner]);
-      return made;
-    });
-    return { id, title, year, owner, holder: null };
+    // (`folded`: the title in small letters, as the program writes them: SQLite's own `lower` knows the letters of ASCII alone.)
+    const made: Id | null = this.#db
+      .prepare(
+        `INSERT INTO books (id, title, folded, year, owner) VALUES (${NEXT}, ?, ?, ?, ?) RETURNING id`,
+      )
+      .getWith([title, title.toLowerCase(), year, owner]);
+    return { id: made!.id, title, year, owner, holder: null };
   }
   books(filter: string): Kept[] {
     const wanted = filter.trim().toLowerCase();
@@ -137,24 +127,22 @@ export class SqlStore implements Store {
   }
   lend(book: number, to: string): Lent {
     const db = this.#db;
-    return db.transaction((): Lent => {
-      const kept: { owner: number; holder: number | null } | null = db
-        .prepare("SELECT owner, holder FROM books WHERE id = ?")
-        .getWith([book]);
-      if (kept === null) {
-        return "no such book";
-      }
-      const person: Id | null = db.prepare("SELECT id FROM people WHERE name = ?").getWith([to]);
-      // (Nobody lends to themselves.)
-      if (person === null || person.id === kept.owner) {
-        return "no such person";
-      }
-      if (kept.holder !== null) {
-        return "out already";
-      }
-      db.prepare("UPDATE books SET holder = ? WHERE id = ?").runWith([person.id, book]);
+    // (Nobody lends to themselves.)
+    const lent: Id | null = db
+      .prepare(
+        "UPDATE books SET holder = (SELECT id FROM people WHERE name = ?) WHERE id = ? AND holder IS NULL AND EXISTS (SELECT 1 FROM people WHERE name = ? AND id <> books.owner) RETURNING id",
+      )
+      .getWith([to, book, to]);
+    if (lent !== null) {
       return "lent";
-    });
+    }
+    // It wasn't: what is asked now only says why. (Given back in this very moment, it still was out when it was asked for.)
+    const kept = this.book(book);
+    if (kept === null) {
+      return "no such book";
+    }
+    const person = this.person(to);
+    return person === null || person.id === kept.owner ? "no such person" : "out already";
   }
   back(book: number): boolean {
     const done = this.#db

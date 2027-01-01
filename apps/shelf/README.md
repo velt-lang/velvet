@@ -8,21 +8,24 @@ same page again and what was wrong (422).
 
 ```
 velt install
-velt test                                   # 40 tests, none needs a network
+velt test                                   # 49 tests, none needs a network
 SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 ```
 
 then `http://localhost:3000`. What the program reads from its surroundings stands at the top of `src/server/main.velt`.
 
 `SHELF_PEOPLE` is for trying alone: a password on a command line stays in the shell's history and in the list of what runs on the machine. People
-with passwords of their own come with the database, and with a page to join.
+with passwords of their own come with a page to join.
+
+`SHELF_DB=shelf.db` keeps people, books and who is signed in in that file, which is made with its tables at the first start; set `SHELF_KEYS` with it, or the
+cookies of the run before are nobody's. Without it all is in memory and begins anew with each start. The file holds the kept passwords: let nobody read it but the
+server's own user, and never lay it in the folder that is handed out.
 
 **`package.velt` is the one file written for this repository.** `"workspace"` as a version means "the package of that name beside me"; in a folder
 of your own each of those lines names the framework's version, `"velvet/web": "0.7.0"`, and so does `version`. Velt's server is named by a commit
 because it is in no registry before Velt 0.7.0; after that it is a version too.
 
-**What it doesn't have yet:** the shelf is kept in memory and begins anew with each start (`src/server/store.velt` is the one file that changes when
-it goes into a database); there is no page's script and no window beside it. There is no router either: two pages are told apart
+**What it doesn't have yet:** there is no window beside it. There is no router either: two pages are told apart
 by hand in `src/server/site.velt`, which shows how little is needed; a third page is the moment for `velvet/web/router`.
 
 ## How it looks
@@ -31,17 +34,29 @@ by hand in `src/server/site.velt`, which shows how little is needed; a third pag
 out at `/shelf.css` (`SHELF_FILES` names another folder than `public`); after a change to it the server is started again. What is wrong with a
 field has its place beside the field also while it says nothing, so that no button moves under the mouse that presses it.
 
+## With the page's script
+
+Every step works without a script, and is pleasanter with one: what is wrong is said while one types, a form is sent without the page being
+loaded anew, and the list is asked for again by itself. The same components do both: `src/lines.ts` and `src/pages.tsx` are one source for the
+server and for the script, which begins in `page/start.ts` and makes alive what the server wrote.
+
+The server hands out `shelf.js` when the folder of files has one, and writes its tag into the pages then. The tag names the script with a sum
+of its content, so a browser keeps it for good and never runs an old one over a newer server's page. Making that file is the one thing this
+folder can't do by itself yet: the compiler that this repository is pinned to builds no script for a browser, so the repository has a stand-in
+(`scripts/web/shelf-script.mjs` fills a folder with the stylesheet and the script; `SHELF_FILES` names it).
+
 ## The order in which it was written
 
-1. **The lines** (`src/lines.velt`): every function of the server as one line with the type of what goes in and what comes out, and the rules a type
+1. **The lines** (`src/lines.ts`): every function of the server as one line with the type of what goes in and what comes out, and the rules a type
    can't say (`bookRules`). The page and the server both import this file, and it imports nothing of the server.
-2. **The store** (`src/server/store.velt`) with its tests: people, books, who has which. No request, no session: plain calls. A filter is a text and
-   nothing else; `%` and `_` in it find themselves.
+2. **The store** (`src/server/store.velt` says what it is asked) with its tests: people, books, who has which. No request, no session: plain calls. A filter
+   is a text and nothing else; `%` and `_` in it find themselves. Two keep it, and every test runs against both: `memory.velt`, and `sql.velt` in a file of SQLite,
+   whose every step is one statement, as requests are answered on several threads over one connection.
 3. **Passwords** (`src/server/passwords.velt`), two functions and a file of their own, tested against published vectors.
 4. **Who it is** (`src/server/users.velt`): the session and what `users.signedIn` means.
 5. **The answers** (`src/server/answers.velt`): for each line who may call it (`authorize`), what a caller may do to this very thing (`allows`), the
    rules again (`check`), and what is done. Tested by hand-made requests before any page existed.
-6. **The pages** (`src/pages.velt`): components with `useForm` for each form and `useData` for the list. They ask the server's functions as if those
+6. **The pages** (`src/pages.tsx`): components with `useForm` for each form and `useData` for the list. They ask the server's functions as if those
    stood there.
 7. **The site** (`src/server/site.velt`): which address is which page, who is led where, and the headers of every page.
 8. **The stylesheet** (`public/shelf.css`), when every step worked without it.
@@ -64,7 +79,11 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
 - **Guessing.** A try is counted before the password is looked at, three ways: by where it comes from (an address of IPv6 by its first 64 bits), by
   the name from that place, and, far later, by the name alone. Three misses are free, then each doubles a wait, five minutes at most. Who signs in
   rightly takes back that one try, never what the place missed before: that only ages. Who misses in somebody's name from many places can still make
-  that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it. That is
+  that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it, nor by what others at its address miss: it is
+  counted by itself alone, three free misses and then the same waits, and ten browsers for each name are remembered; an eleventh waits
+  while all ten have misses. Who has a copy of the cookie can keep that one browser waiting, and no other. For another name than its own
+  the cookie is worth nothing, so collecting them gives nobody more tries; with a new password the old ones are worth nothing either. When a table of the brake holds nothing but places that wait, those of one network (an IPv4 /24, an IPv6 /48) become
+  one line: a flood from one block of addresses is braked as one caller. That is
   as far as it goes: the cookie opens nothing, and a person in a new browser waits with the strangers until they stop.
 - **Work.** A password costs a core for a moment. Four are compared at one time and no more; who comes then is told to come again, and the rest of
   the shelf goes on answering. One of the four is kept for browsers that signed in before.
@@ -75,7 +94,7 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
   variable the key lasts for one run and everybody is signed out at the next start: set it, with at least 32 bytes of chance each, the first signs.
   The cookie holds an id of a list that the server keeps: signing out ends it at once, also for a copy of the cookie; it ends by itself after two
   weeks, on the server too; and a person has ten at a time, the oldest goes with the eleventh.
-- **How much.** Nothing bounds how many books one person adds: an example keeps them in memory, and whoever may sign in can fill it. Give each
+- **How much.** Nothing bounds how many books one person adds: whoever may sign in can fill the memory or the disk. Give each
   person a number of them, or the shelf a size, before strangers get accounts.
 - **What somebody typed** goes back into a page as a text, never as markup, and a password goes back nowhere: only the fields a function names in
   `refill` are filled in again.

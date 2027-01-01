@@ -1,6 +1,11 @@
 // shelf: what is kept, question by question.
 
+import { randomBytes } from "velt/crypto";
+import { hexEncode } from "velt/encoding";
+import { existsSync, mkdirSync, rmSync } from "velt/fs";
+import { tmpdir } from "velt/os";
 import { describe, expect, it } from "velt/test";
+import { SqlStore } from "../src/server/sql";
 import { SESSION_LASTS, SESSIONS_FOR_ONE } from "../src/server/store";
 import type { Store } from "../src/server/store";
 import { KINDS, opened } from "./stores";
@@ -17,7 +22,53 @@ async function filled(kind: string): Promise<Store> {
   return store;
 }
 
+/** What one thread of several does to one shelf, `times` over: signs ann in, adds a book of its own, tries a name that all want, and lends one book and takes it back. */
+async function busy(store: Store, me: number, book: number, times: number): Promise<string[]> {
+  const ann = store.person("ann")!.id;
+  const said: string[] = [];
+  for (let i = 0; i < times; i++) {
+    store.begin(ann);
+    said.push(`book ${store.addBook(`Made by ${me}, ${i}`, 2000, ann).id}`);
+    if (store.addPerson(`guest ${i}`, `kept ${me}`) !== null) {
+      said.push(`guest ${i}`);
+    }
+    if (store.lend(book, "ben") === "lent") {
+      said.push("lent");
+      if (!store.back(book)) {
+        said.push("lost");
+      }
+    }
+  }
+  return said;
+}
+
 for (const kind of KINDS) {
+  describe(`what several threads do at once (${kind})`, () => {
+    it("is all done, each thing once", async () => {
+      const store = await filled(kind);
+      const [book] = store.books("kindred");
+      const [threads, times] = [4, 100];
+      const all: string[] = [];
+      const working: Promise<string[]>[] = [];
+      for (let me = 0; me < threads; me++) {
+        working.push(spawn(busy(store, me, book.id, times)));
+      }
+      for (const said of await Promise.all(working)) {
+        all.push(...said);
+      }
+      const count = (word: string): number => all.filter((it) => it.startsWith(word)).length;
+      // Every book has a number of its own and is there; every name went to one of those who wanted it.
+      expect(new Set<string>(all.filter((it) => it.startsWith("book"))).size).toBe(threads * times);
+      expect(store.books("made by").length).toBe(threads * times);
+      expect(count("guest")).toBe(times);
+      // Who lent it had it to take back, and it stands on the shelf again.
+      expect(count("lent") > 0).toBe(true);
+      expect(count("lost")).toBe(0);
+      expect(store.book(book.id)?.holder).toBeNull();
+      expect(store.sessions).toBe(SESSIONS_FOR_ONE);
+    });
+  });
+
   describe(`people (${kind})`, () => {
     it("have a name once, as it is written, and their kept password is nobody else's", async () => {
       const store = await filled(kind);
@@ -130,3 +181,32 @@ for (const kind of KINDS) {
     });
   });
 }
+
+describe("a shelf in a file", () => {
+  it("is made with its tables at the first start, and is all there at the next", async () => {
+    const folder = `${tmpdir()}/shelf-${hexEncode(randomBytes(8))}`;
+    mkdirSync(folder);
+    const file = `${folder}/shelf.db`;
+    try {
+      const first = await SqlStore.open(file, 1);
+      expect(existsSync(file)).toBe(true);
+      const [ann, ben] = [first.addPerson("ann", "kept-a")!, first.addPerson("ben", "kept-b")!];
+      const book = first.addBook("Ærlig Öl", 1979, ann.id);
+      const session = first.begin(ann.id);
+      expect(first.lend(book.id, "ben")).toBe("lent");
+      first.close();
+      const next = await SqlStore.open(file, 1);
+      expect(next.addPerson("ann", "another")).toBeNull();
+      expect(next.passwordOf("ann")).toBe("kept-a");
+      expect(next.signed(session)?.name).toBe("ann");
+      expect(
+        next.books("æRLIG ö").map((it) => `${it.title} ${it.year} ${it.holder === ben.id}`),
+      ).toEqual(["Ærlig Öl 1979 true"]);
+      // Numbers go on where they were.
+      expect(next.addBook("Emma", 1815, ann.id).id > book.id).toBe(true);
+      next.close();
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
+  });
+});
