@@ -108,6 +108,7 @@ static WGPURenderPassEncoder pass;
 static WGPUComputePassEncoder compute;
 static _Thread_local char error[4096]; // of this thread's last failure
 static char adapter_name[256], driver_name[256];
+static int32_t adapter_kind; // `vgpu_adapter_kind`
 static _Atomic int64_t errors;
 static _Atomic int lost;
 static int32_t generation;
@@ -227,6 +228,8 @@ static int32_t device_new(void) {
   WGPUAdapterInfo info = {0};
   if (w.AdapterGetInfo(adapter, &info) == WGPUStatus_Success) {
     snprintf(adapter_name, sizeof adapter_name, "%.*s", (int)info.device.length, info.device.data);
+    adapter_kind = info.adapterType == WGPUAdapterType_IntegratedGPU ? 1 : info.adapterType == WGPUAdapterType_DiscreteGPU ? 2
+                   : info.adapterType == WGPUAdapterType_CPU ? 3 : 0;
     snprintf(driver_name, sizeof driver_name, "%.*s", (int)info.vendor.length, info.vendor.data);
     w.AdapterInfoFreeMembers(info);
   }
@@ -376,6 +379,7 @@ int32_t vgpu_reopen(void) {
   return device_new(); // without one the old is lost still, and the next try may work
 }
 const char *vgpu_adapter_name(void) { return adapter_name; }
+int32_t vgpu_adapter_kind(void) { return adapter_kind; }
 int64_t vgpu_memory(void) {
   look_back();
   if (!w.DeviceGetNativeMetalDevice) return vgpu_none_memory();
