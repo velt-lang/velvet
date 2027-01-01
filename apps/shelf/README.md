@@ -8,7 +8,7 @@ same page again and what was wrong (422).
 
 ```
 velt install
-velt test                                   # 40 tests, none needs a network
+velt test                                   # 41 tests, none needs a network
 SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 ```
 
@@ -37,7 +37,8 @@ Every step works without a script, and is pleasanter with one: what is wrong is 
 loaded anew, and the list is asked for again by itself. The same components do both: `src/lines.ts` and `src/pages.tsx` are one source for the
 server and for the script, which begins in `page/start.ts` and makes alive what the server wrote.
 
-The server hands out `shelf.js` when the folder of files has one, and writes its tag into the pages then. Making that file is the one thing this
+The server hands out `shelf.js` when the folder of files has one, and writes its tag into the pages then. The tag names the script with a sum
+of its content, so a browser keeps it for good and never runs an old one over a newer server's page. Making that file is the one thing this
 folder can't do by itself yet: the compiler that this repository is pinned to builds no script for a browser, so the repository has a stand-in
 (`scripts/web/shelf-script.mjs` fills a folder with the stylesheet and the script; `SHELF_FILES` names it).
 
