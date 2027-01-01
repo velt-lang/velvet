@@ -81,13 +81,15 @@ for name in reactive core headless web-html web-ssr web a11y layout threads wasm
 done
 
 for name in caption root-label icons icons-web icons-native outlines outlines-web outlines-native picker app; do
-  copy_inputs "$root/scripts/outside/$name" "$top/$name" package.velt src wrong
+  copy_inputs "$root/scripts/outside/$name" "$top/$name" package.velt src wrong tests
   (
     cd "$top/$name"
     if grep -Eq 'registry:|path: |"workspace"' package.velt; then
       echo "outside: $name must use the directory registry alone"; exit 2
     fi
     step "install-$name" install
+    # A package's own tests run where it is written, before it is published: as its author would run them.
+    if [ -d tests ]; then step "test-$name" test; fi
     if [ "$name" != app ]; then step "publish-$name" publish; fi
   )
 done

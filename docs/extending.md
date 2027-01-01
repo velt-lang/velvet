@@ -464,6 +464,38 @@ is told; keys and presses go in by `keyDown` and `act`:
     const boat = after(() => stage.keyDown(Key.Enter, false, 0));
 ```
 
+An element of the package's own paints, which no tree of elements shows. Its test is the package's own (`tests/`, run by `velt test` in
+its folder) and looks at the pixels of such a stage: a renderer draws the stage's scene into a texture, and the texture is read.
+
+**`scripts/outside/outlines-native/tests/mark.test.velt`**
+```ts
+  at(x: i64, y: i64): string {
+    flush();
+    this.stage.frame();
+    this.#renderer.render(this.stage.scene, this.#target, WHITE);
+    const bytes = this.#target.read();
+    const i = (24 * y + x) * 4;
+    return `${bytes[i]} ${bytes[i + 1]} ${bytes[i + 2]}`;
+  }
+```
+
+```tsx
+    const l = new Looked(() => (
+      <view style={{ width: 24, height: 24, color: rgb(0xff0000) }}>
+        <Icon outline={plus} size={24} />
+      </view>
+    ));
+    // The plus: its middle is ink, its corner paper.
+    expect([l.at(12, 12), l.at(1, 1)]).toEqual(["255 0 0", "255 255 255"]);
+```
+
+What the test alone needs (`velvet/gpu`, `velvet/scene`) stands under `devDependencies`: who installs the package gets none of it.
+
+**`scripts/outside/outlines-native/package.velt`**
+```ts
+  devDependencies: { "velvet/gpu": "^0.1.0", "velvet/reactive": "^0.1.0", "velvet/scene": "^0.1.0" },
+```
+
 ## Before you publish
 
 ```sh
