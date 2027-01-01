@@ -20,6 +20,8 @@ export type Said = {
   readonly beforeEnter?: (to: any, stores: StoreContext) => Answer | Promise<Answer>;
   readonly failed?: (error: Error, retry: () => void) => Child;
   readonly missing?: () => Child;
+  /** `Comes`, of a page. */
+  readonly comes?: "beside" | "over" | "at once";
 };
 /** What the table says for all of them. */
 export type Usual = {

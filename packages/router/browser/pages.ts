@@ -10,8 +10,10 @@ import { Table } from "../src/table";
 
 export type Shows<P> = (props: P) => Part;
 export type Failed = (error: Error, retry: () => void) => Child;
+export type Comes = "beside" | "over" | "at once";
 export type PageOptions<A, Q> = {
   title?: string | ((at: At<A, Q>) => string);
+  comes?: Comes;
   beforeEnter?: Guard<At<A, Q>>;
   failed?: Failed;
 };
