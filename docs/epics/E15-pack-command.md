@@ -488,9 +488,10 @@ part, and says first what it will make in the account.
 1. The plan is whole, and Xcode has the system's kit.
 2. The profile is read before anything is built. It is for this id, it
    hasn't ended, it is for devices or for the store as asked, and it
-   allows each right that the plan asks for. The keychain has exactly one
-   certificate that it names, and that one signs, whatever others have
-   the same name. No team, device or person is in any sentence.
+   allows each right that the plan asks for. `--identity` names exactly
+   one of the certificates that are in it, by its sum or by words of its
+   name, and that one signs. The keychain is never listed: `codesign`
+   alone looks into it. No team, device or person is in any sentence.
 3. The icon becomes a full square of 1024 pixels. One that can be seen
    through is laid on `launch.background`; without that it is refused, as
    a phone shows black there. `actool` makes its pictures of it, and of
