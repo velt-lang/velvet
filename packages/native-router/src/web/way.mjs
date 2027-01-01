@@ -125,10 +125,13 @@ way.page = (page, program) => {
   };
   /** Steps that the program asked for and that haven't come, and the wait for them. */
   let [asked, late] = [0, 0];
+  /** The wait for the step forward that puts a step back right (below). */
+  let righting = 0;
   addEventListener("popstate", () => {
     // (A step of the browser's comes first: what was owed is no longer where the person is.)
     const was = owed;
     forget();
+    clearTimeout(righting);
     asked = Math.max(asked - 1, 0);
     if (asked === 0) clearTimeout(late);
     const known = history.state?.velvet;
@@ -136,6 +139,8 @@ way.page = (page, program) => {
     // place to the browser's, so the browser goes forward again, and the program hears of that place when it is there.
     if (was?.push && known === at - 1) {
       at = known;
+      // (That step can be dropped as well: then the app goes where the browser is, or the two would differ for good.)
+      righting = setTimeout(() => program.tell("came", at, place(), 0, had), AGAIN);
       return void history.go(1);
     }
     // (The user wrote another address behind the "#", or a link of the page has one: that is a new place.)
@@ -146,6 +151,7 @@ way.page = (page, program) => {
   program.told = {
     put(to, believed, instead, count) {
       had = count;
+      clearTimeout(righting); // (The app is at this place now, wherever that step ends.)
       // (While one is owed the browser isn't asked again for each letter: the last address is what counts.)
       if (owed !== null) return void (owed = { to, push: owed.push || !instead });
       if (!write(to, !instead)) {
@@ -175,7 +181,7 @@ way.page = (page, program) => {
     // The app has ended and the page stays: nothing is owed or waited for any more, or the address of an app that is gone would be written.
     end() {
       forget();
-      clearTimeout(late);
+      for (const wait of [late, righting]) clearTimeout(wait);
       asked = 0;
     },
     under(to) {
