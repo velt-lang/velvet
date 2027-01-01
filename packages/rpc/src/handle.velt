@@ -5,6 +5,7 @@ import type { InjectFn } from "velvet/core/target";
 import { read, WireError, write, writeShaped } from "velvet/core/wire";
 import type { Access, Asker } from "velvet/session";
 import { InputError, ServerFnError } from "./errors";
+import { fieldNames, fieldsOf, fieldsText } from "./fields";
 import type { Issue } from "./errors";
 import type { CallOptions, Route, ServerFn, ServerForm } from "./line";
 import { travels } from "./travels";
@@ -84,7 +85,20 @@ export type FormOptions<I, O, W> = {
 export class NotOfType extends InputError {}
 
 /** What a function gave, written. (This package only.) */
-export type Ran = { text: string; anew: DataKey[] };
+export type Ran = {
+  text: string;
+  anew: DataKey[];
+  /** Where a browser that sent a form by itself goes now; null: nothing says so. Asked only then. */
+  leads: () => string | null;
+};
+
+/** What only a form's answer has, for a browser that sends it by itself. (This package only.) */
+export type FormWay<O> = {
+  /** What a browser sent, as the JSON that a call would have sent. */
+  fields: (body: string) => string;
+  to: (result: O) => string | null;
+  refill: readonly string[];
+};
 
 /** A line with its answer, for `createServerApp`. */
 export abstract class Handled {
@@ -92,10 +106,16 @@ export abstract class Handled {
   /** In bytes. */
   readonly largest: number;
 
-  constructor(route: Route, largest: number) {
+  /** The fields that a page written anew after a mistake has again; none for a line that is no form. */
+  readonly refill: readonly string[];
+
+  constructor(route: Route, largest: number, refill: readonly string[]) {
     this.route = route;
     this.largest = largest;
+    this.refill = refill;
   }
+  /** What a browser sent as a form, as the JSON that a call would have sent: only the answer knows the type. (This package only.) */
+  abstract fields(body: string): string;
   /**
    * Who asks, whether what was sent is of the type, `check`, `allows`, the handler, in this order. `sent` is asked for what was sent, once it is known that this one may
    * call at all. It reads what was sent itself, as only it knows the type. (This package only.)
@@ -126,15 +146,24 @@ function refusal(status: number): ServerFnError {
 
 class Answers<I, O, W> extends HandledOf<I, O> {
   private readonly options: FnOptions<I, O, W>;
+  private readonly form: FormWay<O> | null;
 
-  constructor(route: Route, options: FnOptions<I, O, W>) {
+  constructor(route: Route, options: FnOptions<I, O, W>, form: FormWay<O> | null) {
     const { largest = LARGEST } = options;
     // (`NaN` would be a limit that nothing is over.)
     if (!Number.isFinite(largest) || largest <= 0) {
       throw new Error(`"${route.name}" can't take ${largest} KB at most: say a number above 0`);
     }
-    super(route, largest * 1024);
+    super(route, largest * 1024, form?.refill ?? []);
     this.options = options;
+    this.form = form;
+  }
+  fields(body: string): string {
+    const { form } = this;
+    if (form === null) {
+      throw new ServerFnError(415, "What is sent here is JSON.");
+    }
+    return form.fields(body);
   }
   async run(
     asker: Asker,
@@ -162,6 +191,7 @@ class Answers<I, O, W> extends HandledOf<I, O> {
     return {
       text: shaped ? writeShaped<O>(result) : write<O>(result),
       anew: options.invalidates?.(input, result) ?? [],
+      leads: () => this.form?.to(result) ?? null,
     };
   }
   private input(text: string): I {
@@ -203,7 +233,8 @@ export type AnswerTo<L> = L extends ((input: infer I, options?: CallOptions) => 
  * is refused when the server starts.
  */
 export function handlers<L>(lines: L, answers: { [K in keyof L]: AnswerTo<L[K]> }): Handled[] {
-  const [all, asked]: [any, any] = [answers, lines];
+  const all = answers as Record<string, Handled>;
+  const asked = lines as Record<string, { route: Route }>;
   return Object.keys(all).map((name) => {
     const answer = all[name] as Handled;
     const line = asked[name].route as Route;
@@ -229,25 +260,40 @@ export function handle<I, O, W>(
 ): HandledOf<I, O> {
   travels<I>();
   travels<O>();
-  return new Answers<I, O, W>(line.route, options);
+  return new Answers<I, O, W>(line.route, options, null);
 }
 
-/** The same for a form's line. (A word of its own, so that the compiler shows the place of a mistake in the options and not the whole of them.) */
+/**
+ * The same for a form's line. (A word of its own, so that the compiler shows the place of a mistake in the options and not the whole of them.)
+ *
+ * A browser can send it by itself. Two things to know then: a tick that is sent is true whatever its text, also `0` and the empty one, as HTML means it (only the
+ * text `false` is false, and one that isn't sent); and a page of the app that says `Referrer-Policy: no-referrer` has its own forms refused with 403, as a browser
+ * then sends `Origin: null` with them, which is what another site's form looks like.
+ */
 export function handleForm<I, O, W>(
   line: ServerForm<I, O>,
   options: FormOptions<I, O, W>,
 ): HandledOf<I, O> {
   travels<I>();
   travels<O>();
-  // (`next` and `refill` are for a form that comes without a script: lane forms.)
-  const { authorize, check, allows, handler, invalidates, largest } = options;
-  return new Answers<I, O, W>(line.route, {
-    authorize,
-    // (Written here, and not handed on as it came: a property of this name is taken for a method otherwise.)
-    check: (input, issues) => check?.(input, issues),
-    allows,
-    handler,
-    invalidates,
-    largest,
-  });
+  const { authorize, check, allows, handler, invalidates, largest, next, refill = [] } = options;
+  // (When the server starts, and not when somebody has made a mistake: a name that no field has would be refilled never.)
+  const names = fieldNames<I>();
+  for (const name of refill) {
+    if (!names.includes(name)) {
+      throw new Error(
+        `handleForm: "${line.route.name}" refills \`${name}\`, and its fields are ${names.join(", ")}`,
+      );
+    }
+  }
+  return new Answers<I, O, W>(
+    line.route,
+    { authorize, check, allows, handler, invalidates, largest },
+    // (Each function is written here, in the object: one that is handed in by its name can't be a property whose name some method of the program has.)
+    {
+      fields: (body) => fieldsText<I>(fieldsOf(body)),
+      to: (result: O): string | null => (next === undefined ? null : next(result)),
+      refill,
+    },
+  );
 }

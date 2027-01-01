@@ -11,8 +11,10 @@ import { isAttr, setAttr } from "./place";
 /** An element of a template: tag ("" for a fragment), fixed attributes, holes in attributes, children. */
 type Spec = [tag: string, fixed: Record<string, string>, live: [name: string, hole: number][], children: (string | number | Spec)[]];
 
-const TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, SPREAD = 6;
-/** What does the holes of one kind: to an element, the value of now and that of the last render. A `model` is told instead whether the element was there. */
+const TEXT = 1, ATTR = 2, HANDLER = 3, SPREAD = 6;
+/** The kinds that are bound to their element once, and given each later value: a `model` is 4, a `ref` 8, and no other kind is a multiple of it. */
+const BOUND = 4;
+/** What does the holes of one kind: to an element, the value of now and that of the last render. A bound one is told instead whether the element was there. */
 type Does = (el: any, now: any, was: any, found?: boolean) => any;
 
 class Template {
@@ -185,11 +187,11 @@ export class BlockPart extends Part {
   private attr(i: number, el: N, found: boolean): void {
     const v = this.values[i], kind = this.t.kinds[i];
     if (kind === HANDLER) el.addEventListener(this.t.names[i].slice(2).toLowerCase(), (this.holes[i] = new Handler(v as any)));
-    else if (kind === MODEL) this.holes[i] = this.t.more[kind](el, v, found);
+    else if (kind % BOUND === 0) this.holes[i] = this.t.more[kind](el, v, found);
     else {
       this.holes[i] = el;
       if (found && kind === SPREAD) this.t.more[kind](el, v, undefined, true);
-      else if (found ? kind === ATTR && wrong(el, this.t.names[i], v) : v != null && v !== false) this.set(i, v, undefined);
+      else if (found ? kind === ATTR && wrong(el, this.t.names[i], v) : v != null && (v !== false || kind === ATTR)) this.set(i, v, undefined);
     }
   }
 
@@ -210,7 +212,7 @@ export class BlockPart extends Part {
       const kind = kinds[i];
       if (kind <= TEXT) this.holes[i] = patched(this.holes[i], v);
       else if (kind === HANDLER) this.holes[i].f = v;
-      else if (kind === MODEL) this.holes[i].give(v);
+      else if (kind % BOUND === 0) this.holes[i].give(v);
       else this.set(i, v, old[i]);
     }
     return true;
@@ -218,6 +220,7 @@ export class BlockPart extends Part {
 
   end(): void {
     const { kinds } = this.t;
-    for (let i = 0; i < kinds.length; i++) if (kinds[i] === 0) this.holes[i].end();
+    // (What JSX shows, and what is bound to an element: 0, 4 and 8.)
+    for (let i = 0; i < kinds.length; i++) if (kinds[i] % BOUND === 0) this.holes[i].end();
   }
 }
