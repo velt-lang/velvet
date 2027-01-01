@@ -1,7 +1,7 @@
 // text: fonts from bytes, by a name that the program gives them: a package's way to bring its own.
 
 import { addFont, addFontBytes, font, fontsAdded, rasterize, shape } from "../src/lib";
-import { alone, membersOf } from "../src/sfnt";
+import { alone, membersOf, timesAlone } from "../src/sfnt";
 import { readFileBytesSync } from "velt/fs";
 import { describe, expect, it } from "velt/test";
 import { box, collection, Letter, Made, madeFont } from "./made-font";
@@ -219,29 +219,95 @@ describe("a family of several fonts from bytes", () => {
   });
 });
 
-it("looks at each number of a font's bytes before it goes by it", () => {
+/** A collection whose `count` fonts are one: each of its places leads to the same tables. */
+function shared(font: u8[], count: i64): u8[] {
+  const fonts: u8[][] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    fonts.push(font);
+  }
+  const all = collection(fonts).slice(0, 12 + count * 4 + font.length);
+  for (let i: i64 = 4; i < count * 4; i++) {
+    all[12 + i] = all[12 + i % 4];
+  }
+  return all;
+}
+
+describe("bytes that may be anybody's", () => {
+  /** What the file says of its fonts is a weight, and each can be cut out. */
+  const held = (bytes: u8[]): bool => membersOf(bytes).every(
+    (m) =>
+      m.weight >= 1 &&
+      m.most <= 1000 &&
+      m.least <= m.most &&
+      membersOf(alone(bytes, m)).length === 1,
+  );
   const whole = collection([of(340), of(740, { weight: 700, italic: true })]);
-  // Cut anywhere, and with any one byte of its lists of tables turned: none of it may read outside, and what it says is a weight.
-  for (let n: i64 = 0; n < whole.length; n += 7) {
-    expect(membersOf(whole.slice(0, n)).length).toBe(0);
-  }
-  // A list whose tables lie over each other, so that a small file would be a large one when its fonts are cut out.
-  const over = of(340);
-  const size = over.length;
-  for (let i: i64 = 0; i < (over[5] as i64); i++) {
-    const row = 12 + i * 16;
-    [over[row + 8], over[row + 9], over[row + 10], over[row + 11]] = [0, 0, 0, 0];
-    [over[row + 12], over[row + 13]] = [0, 0];
-    [over[row + 14], over[row + 15]] = [(size >> 8) as u8, (size & 255) as u8];
-  }
-  expect(membersOf(over).length).toBe(0);
-  for (let n: i64 = 0; n < 400; n++) {
-    for (const to of [0 as u8, 127 as u8, 255 as u8]) {
-      const turned = [...whole];
-      turned[n] = to;
-      expect(
-        membersOf(turned).every((m) => m.weight >= 1 && m.most <= 1000 && m.least <= m.most),
-      ).toBe(true);
+
+  it("are none when they end too early, wherever that is", () => {
+    for (let n: i64 = 0; n < whole.length - 4; n++) {
+      expect(membersOf(whole.slice(0, n)).length).toBe(0);
     }
-  }
+  });
+
+  it("never lead outside, whatever number in them is another", async () => {
+    for (let n: i64 = 0; n < 400; n++) {
+      for (const to of [0 as u8, 127 as u8, 255 as u8]) {
+        const turned = [...whole];
+        turned[n] = to;
+        expect(held(turned)).toBe(true);
+      }
+    }
+    // Some hundred files with a few numbers changed, the same ones each time, and the system's reader has each of them too.
+    let seed: i64 = 7;
+    const next = (below: i64): i64 => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % below;
+    };
+    for (let n: i64 = 0; n < 300; n++) {
+      const broken = [...whole];
+      for (let k: i64 = 0; k < 1 + n % 5; k++) {
+        broken[next(k % 2 === 0 ? 400 : broken.length)] = next(256) as u8;
+      }
+      expect(held(broken)).toBe(true);
+      const why = await refused(() => addFontBytes(broken, `acme/broken ${n}`));
+      expect(why === "" || why.includes("already")).toBe(true);
+      // (And lays a text out with it, as well as it can.)
+      expect(wide(`acme/broken ${n}`) >= 0.0).toBe(true);
+    }
+  });
+
+  it("are no font to cut out where a table is there twice, or they lie over each other", () => {
+    // The last table is called as `head` is, and is empty.
+    const second = [...whole];
+    const row = 12 + 2 * 4 + 12 + ((of(340)[5] as i64) - 1) * 16;
+    [second[row], second[row + 1], second[row + 2], second[row + 3]] = [104, 101, 97, 100];
+    for (let k: i64 = 12; k < 16; k++) {
+      second[row + k] = 0;
+    }
+    expect(membersOf(second).length).toBe(0);
+    // Each table is the whole file: a small one would become a large one.
+    const over = [...whole];
+    const size = over.length;
+    for (let i: i64 = 0; i < (of(340)[5] as i64); i++) {
+      const at = 12 + 2 * 4 + 12 + i * 16;
+      for (let k: i64 = 8; k < 14; k++) {
+        over[at + k] = 0;
+      }
+      [over[at + 14], over[at + 15]] = [(size >> 8) as u8, (size & 255) as u8];
+    }
+    expect(membersOf(over).length).toBe(0);
+  });
+
+  it(
+    "may be fonts that share their letters, but not so many that a small file is a large one",
+    async () => {
+      expect(await addFontBytes(shared(of(360), 1), "acme/shares")).toBe(true);
+      expect(timesAlone(shared(of(360), 10), membersOf(shared(of(360), 10))) > 9.0).toBe(true);
+      expect(await refused(() => addFontBytes(shared(of(360), 10), "acme/ten"))).toBe("");
+      expect(await refused(() => addFontBytes(shared(of(360), 200), "acme/many"))).toContain(
+        'the 200 fonts for "acme/many" share their letters',
+      );
+      expect(wide("acme/ten")).toBe(360.0);
+    },
+  );
 });
