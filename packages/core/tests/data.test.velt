@@ -1,0 +1,454 @@
+// velvet/core: the steps of a load, as a target sees them. (What of it follows a key that changes is in common/apps/late.)
+
+import { describe, expect, it } from "velt/test";
+import { AsyncState, component, Last } from "../src/lib";
+import { Questions, Running } from "../src/question";
+import { keyText } from "../src/data";
+import { Lines } from "./lines";
+
+/** Nothing of a class can be sent. */
+class Shelf {
+  books = 3;
+}
+
+/** An answer that comes when the test says so. */
+class Later {
+  good: (value: string) => void = (value) => {};
+  bad: (error: Error) => void = (error) => {};
+  asked = 0;
+
+  ask(): Promise<string> {
+    this.asked += 1;
+    return new Promise<string>((good, bad) => {
+      this.good = good;
+      this.bad = bad;
+    });
+  }
+}
+
+const said = (s: AsyncState<string>): string =>
+  s.match<string>({
+    idle: () => "idle",
+    pending: () => "pending",
+    error: (e, retry) => `failed: ${e.message}`,
+    ready: (v) => `ready: ${v}`,
+  }) ??
+  "nothing";
+
+const never = (): AbortSignal => new AbortController().signal;
+
+describe("a key", () => {
+  it(
+    "is a text, parts, or a function that gives one; parts that differ are never the same text",
+    () => {
+      expect(keyText("a")).toBe("a");
+      expect(keyText(() => ["book", 1])).toBe(keyText(["book", 1]));
+      expect(keyText(["a", "b"]) === keyText(["a,b"])).toBe(false);
+      expect(keyText(["1"]) === keyText([1])).toBe(false);
+      expect(keyText(null)).toBe("");
+    },
+  );
+});
+
+describe("a load", () => {
+  it(
+    "is idle, pending, then ready; its answer goes to the page as an expression in its script",
+    async () => {
+      const later = new Later();
+      const s = new AsyncState<string>("a", () => later.ask(), false, false);
+      expect(said(s)).toBe("idle");
+      const work = s.run(never());
+      expect(said(s)).toBe("pending");
+      later.good("</script>");
+      await work;
+      expect(said(s)).toBe("ready: </script>");
+      expect(s.sent()).toBe("\"</script>\"");
+      expect(later.asked).toBe(1);
+    },
+  );
+
+  it("gives the page what JSON has no word for", async () => {
+    type Seen = { at: Date; by?: Set<string> };
+    const asks = (): Promise<Seen> => Promise.resolve({ at: new Date(5) });
+    const s = new AsyncState<Seen>("a", asks, false, false);
+    await s.run(never());
+    expect(s.sent()).toBe("{\"at\":new Date(\"1970-01-01T00:00:00.005Z\")}");
+  });
+
+  it(
+    "whose answer can't be written is there for a window, and has failed once a server has to send it",
+    async () => {
+      const s = new AsyncState<{ shelf: Shelf }>(
+        "a",
+        () => Promise.resolve({ shelf: new Shelf() }),
+        false,
+        false,
+      );
+      await s.run(never());
+      expect(s.value?.shelf.books).toBe(3);
+      expect(s.sent()).toBe(null);
+      expect(s.state).toBe("errored");
+      expect(s.value === undefined).toBe(true);
+      expect((s.error?.message ?? "").startsWith("`shelf`: `Shelf` is a class")).toBe(true);
+    },
+  );
+
+  it("that fails never rejects, says why, and has nothing for the page", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("a", () => later.ask(), false, false);
+    const work = s.run(never());
+    later.bad(new Error("no connection"));
+    await work;
+    expect(said(s)).toBe("failed: no connection");
+    expect(s.state).toBe("errored");
+    expect(s.sent()).toBe(null);
+  });
+
+  it("without an arm for it a failure is thrown, for the error scope", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("a", () => later.ask(), false, false);
+    const work = s.run(never());
+    later.bad(new Error("no connection"));
+    await work;
+    expect(() => s.match<string>({ ready: (v) => v })).toThrow("no connection");
+  });
+
+  it("asked again keeps its value until the new one is there; another key has none", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("a", () => later.ask(), false, false);
+    const first = s.run(never());
+    later.good("one");
+    await first;
+    const second = s.run(never());
+    expect(s.state).toBe("refreshing");
+    expect(said(s)).toBe("ready: one");
+    later.good("two");
+    await second;
+    expect(said(s)).toBe("ready: two");
+    s.rekey("b");
+    expect(s.key).toBe("b");
+    expect(said(s)).toBe("pending");
+    expect(s.value).toBe(undefined);
+  });
+
+  it("an error stays while it is asked again, and is gone with an answer", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("a", () => later.ask(), false, false);
+    const first = s.run(never());
+    later.bad(new Error("no"));
+    await first;
+    const second = s.run(never());
+    expect(`${s.state} ${s.error?.message}`).toBe("pending no");
+    later.good("yes");
+    await second;
+    expect(s.error).toBe(null);
+    expect(s.told).toBe(null);
+  });
+
+  it("without a key, or after the end of who asked, a refresh asks nothing", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("", () => later.ask(), false, true);
+    s.refresh();
+    expect(later.asked).toBe(0);
+    expect(s.state).toBe("idle");
+    const end = new AbortController();
+    s.rekey("a");
+    void s.run(end.signal);
+    expect(later.asked).toBe(1);
+    end.abort();
+    s.refresh();
+    expect(later.asked).toBe(1);
+  });
+
+  it(
+    "a newer question, another key and the end abort the one that is under way, and no other load",
+    () => {
+      const signals: AbortSignal[] = [];
+      const ask = (context: { signal: AbortSignal }): Promise<string> => {
+        signals.push(context.signal);
+        return new Promise<string>((good) => {});
+      };
+      const gone = (): string => signals.map((s) => s.aborted ? "gone" : "there").join();
+      const [one, two] = [new AbortController(), new AbortController()];
+      const s = new AsyncState<string>("a", ask, false, true);
+      const other = new AsyncState<string>("a", ask, false, true);
+      void s.run(one.signal);
+      void other.run(two.signal);
+      s.refresh();
+      expect(gone()).toBe("gone,there,there");
+      s.rekey("b");
+      expect(gone()).toBe("gone,there,gone");
+      void s.run(one.signal);
+      s.leave();
+      expect(gone()).toBe("gone,there,gone,gone");
+    },
+  );
+
+  it("nobody asks anew once its component has gone, also when it had its answer", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("a", () => later.ask(), false, true);
+    const work = s.run(never());
+    later.good("x");
+    await work;
+    s.leave();
+    s.refresh();
+    expect(later.asked).toBe(1);
+  });
+
+  it("one that throws at once has failed", async () => {
+    const s = new AsyncState<string>(
+      "a",
+      (): Promise<string> => {
+        throw new Error("at once");
+      },
+      false,
+      false,
+    );
+    await s.run(never());
+    expect(said(s)).toBe("failed: at once");
+  });
+
+  it("a question that has its answer isn't aborted by the next", async () => {
+    const signals: AbortSignal[] = [];
+    const s = new AsyncState<string>(
+      "a",
+      async ({ signal }) => {
+        signals.push(signal);
+        return "x";
+      },
+      false,
+      true,
+    );
+    await s.run(never());
+    s.refresh();
+    expect(signals.map((x) => x.aborted ? "gone" : "there").join()).toBe("there,there");
+  });
+
+  it("an answer to an older question is nobody's", async () => {
+    const [old, now] = [new Later(), new Later()];
+    let turn = 0;
+    const s = new AsyncState<string>(
+      "a",
+      () => {
+        turn += 1;
+        return turn === 1 ? old.ask() : now.ask();
+      },
+      false,
+      false,
+    );
+    const first = s.run(never());
+    s.rekey("b");
+    const second = s.run(never());
+    now.good("new");
+    await second;
+    old.good("old");
+    await first;
+    expect(said(s)).toBe("ready: new");
+  });
+});
+
+describe("loads of one key", () => {
+  /** Questions in their order; each is answered when the test says so. */
+  class Asked {
+    readonly who: string[] = [];
+    readonly signals: AbortSignal[] = [];
+    readonly answers: ((value: string) => void)[] = [];
+
+    from(who: string): (context: { signal: AbortSignal }) => Promise<string> {
+      return ({ signal }) => {
+        this.who.push(who);
+        this.signals.push(signal);
+        return new Promise<string>((good) => {
+          this.answers.push(good);
+        });
+      };
+    }
+    get aborted(): string {
+      return this.signals.map((s) => s.aborted ? "gone" : "there").join();
+    }
+  }
+  const ask = (s: AsyncState<string>): Promise<void> => s.run(never());
+
+  it("wait for one question, the first one's; the next asks anew, as nothing is kept", async () => {
+    for (const followed of [false, true]) {
+      const asked = new Asked();
+      const all = new Questions();
+      const one = new AsyncState<string>("a", asked.from("one"), false, followed, all);
+      const two = new AsyncState<string>("a", asked.from("two"), true, followed, all);
+      const other = new AsyncState<string>("b", asked.from("other"), false, followed, all);
+      const work = [ask(one), ask(two), ask(other)];
+      expect(asked.who.join()).toBe("one,other");
+      asked.answers[0]("here");
+      asked.answers[1]("there");
+      for (const done of work) {
+        await done;
+      }
+      expect([one, two, other].map(said).join()).toBe("ready: here,ready: here,ready: there");
+      const late = new AsyncState<string>("a", asked.from("late"), false, followed, all);
+      void ask(late);
+      expect(asked.who.join()).toBe("one,other,late");
+    }
+  });
+
+  it("fail together", async () => {
+    const all = new Questions();
+    const fails = (): Promise<string> => Promise.reject(new Error("no"));
+    const one = new AsyncState<string>("a", fails, false, true, all);
+    const two = new AsyncState<string>("a", fails, false, true, all);
+    const [first, second] = [ask(one), ask(two)];
+    await first;
+    await second;
+    expect([one, two].map(said).join()).toBe("failed: no,failed: no");
+  });
+
+  it("of two types ask each for itself", async () => {
+    const all = new Questions();
+    const text = new AsyncState<string>("a", async () => "x", false, true, all);
+    const number = new AsyncState<number>("a", async () => 7, false, true, all);
+    const [first, second] = [text.run(never()), number.run(never())];
+    await first;
+    await second;
+    expect(text.value).toBe("x");
+    expect(number.value).toBe(7);
+  });
+
+  it(
+    "of two types, several of each: one question for a type, and a refresh is for its own",
+    async () => {
+      const asked: string[] = [];
+      const answers: (() => void)[] = [];
+      const ask = <T>(who: string, value: T): () => Promise<T> => () => {
+        asked.push(who);
+        return new Promise<T>((good) => {
+          answers.push(() => good(value));
+        });
+      };
+      const all = new Questions();
+      const texts = ["x1", "x2"].map(
+        (v) => new AsyncState<string>("a", ask<string>(v, v), false, true, all),
+      );
+      const numbers = [1, 2].map(
+        (v) => new AsyncState<number>("a", ask<number>(`${v}`, v), false, true, all),
+      );
+      const work = [
+        texts[0].run(never()),
+        numbers[0].run(never()),
+        texts[1].run(never()),
+        numbers[1].run(never()),
+      ];
+      expect(asked.join()).toBe("x1,1");
+      texts[1].refresh();
+      expect(asked.join()).toBe("x1,1,x2");
+      // The refresh of the texts left the numbers alone: one that comes now waits with them.
+      const late = new AsyncState<number>("a", ask<number>("3", 3), false, true, all);
+      work.push(late.run(never()));
+      expect(asked.join()).toBe("x1,1,x2");
+      for (const answer of answers) {
+        answer();
+      }
+      for (const done of work) {
+        await done;
+      }
+      expect(texts.map((t) => t.value ?? "-").join()).toBe("x2,x2");
+      expect([...numbers, late].map((n) => n.value ?? 0).join()).toBe("1,1,1");
+      // All are forgotten, whichever stood first.
+      void numbers[0].run(never());
+      void texts[0].run(never());
+      expect(asked.join()).toBe("x1,1,x2,1,x1");
+    },
+  );
+
+  it("of several types are forgotten each by itself, wherever it stands", () => {
+    const there = (all: Questions): string => [
+      all.find<string>("a") !== null,
+      all.find<number>("a") !== null,
+      all.find<boolean>("a") !== null,
+    ].join();
+    for (const [gone, left] of [
+      [0, "false,true,true"],
+      [1, "true,false,true"],
+      [2, "true,true,false"],
+    ] as [number, string][]) {
+      const all = new Questions();
+      const [text, number, truth] = [
+        new Running<string>(),
+        new Running<number>(),
+        new Running<boolean>(),
+      ];
+      all.add("a", text);
+      all.add("a", number);
+      all.add("a", truth);
+      expect(there(all)).toBe("true,true,true");
+      all.forget("a", gone === 0 ? text : gone === 1 ? number : truth);
+      expect(there(all)).toBe(left);
+      // One that isn't there any more takes no other away.
+      all.forget("a", gone === 0 ? text : gone === 1 ? number : truth);
+      expect(there(all)).toBe(left);
+    }
+  });
+
+  it("the last that leaves aborts it, no other", async () => {
+    const asked = new Asked();
+    const all = new Questions();
+    const one = new AsyncState<string>("a", asked.from("one"), false, true, all);
+    const two = new AsyncState<string>("a", asked.from("two"), false, true, all);
+    void ask(one);
+    const work = ask(two);
+    one.leave();
+    expect(asked.aborted).toBe("there");
+    asked.answers[0]("here");
+    await work;
+    expect([one, two].map(said).join()).toBe("pending,ready: here");
+    two.refresh();
+    void ask(one);
+    expect(asked.who.join()).toBe("one,two");
+    two.rekey("b");
+    one.leave();
+    expect(asked.aborted).toBe("there,gone");
+    // What was aborted is for nobody new.
+    void ask(one);
+    expect(asked.who.join()).toBe("one,two,one");
+  });
+
+  it("a refresh of one is one for all who wait, and not for who has an answer", async () => {
+    const asked = new Asked();
+    const all = new Questions();
+    const has = new AsyncState<string>("a", asked.from("has"), false, true, all);
+    const done = ask(has);
+    asked.answers[0]("first");
+    await done;
+    const one = new AsyncState<string>("a", asked.from("one"), false, true, all);
+    const two = new AsyncState<string>("a", asked.from("two"), false, true, all);
+    const work = ask(one);
+    void ask(two);
+    two.refresh();
+    expect(`${asked.who.join()} ${asked.aborted}`).toBe("has,one,two there,gone,there");
+    // One that comes now waits for the new one, and begins nothing.
+    void ask(new AsyncState<string>("a", asked.from("more"), false, true, all));
+    expect(asked.who.join()).toBe("has,one,two");
+    asked.answers[1]("old");
+    asked.answers[2]("new");
+    await work;
+    expect([has, one, two].map(said).join()).toBe("ready: first,ready: new,ready: new");
+  });
+});
+
+describe("useData", () => {
+  it("gives the target one load for each use, and none without a key", () => {
+    const later = new Later();
+    const Uses = component<{ id: number | null }>(({ props, useData }) => {
+      const book = useData(
+        () => (props.id === null ? null : ["book", props.id]),
+        () => later.ask(),
+        { late: true },
+      );
+      return (
+        out,
+      ) => out.text(book.match<string>({ idle: () => "idle", ready: (v) => v }) ?? "nothing");
+    });
+    const out = new Lines(new Last(null));
+    Uses({ id: 3 }, out);
+    Uses({ id: null }, out);
+    expect(out.loads.map((l) => `${l.key} ${l.late}`).join()).toBe("[\"book\",3] true");
+  });
+});

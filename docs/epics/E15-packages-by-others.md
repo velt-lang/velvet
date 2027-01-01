@@ -1,0 +1,384 @@
+# E15 · Packages that extend Velvet
+
+**Can someone publish an icon package?** Yes. A window already lets a package paint its own element.
+Make the icon our proof of that contract. Keep its path reader and drawing code in the outside package.
+On the web the same shape goes into an inline SVG.
+
+## Four packages an author can write
+
+Use the [framework's imports](../framework/README.md#which-import-for-what). The manifests illustrate
+the 0.7 line. Apps also name dependencies by version and set `jsx.importSource` for their target.
+
+### A · On every target
+
+A shared caption asks the caller for its mark during render. The core has no tags of its own.
+A `<span>` or `<text>` in this package is a type error.
+
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "caption", version: "1.0.0",
+  jsx: { importSource: "velvet/core" },
+  dependencies: { "velvet/core": "^0.7.0" },
+};
+```
+
+```tsx
+// caption/src/lib.velt
+import { component, type Child } from "velvet/core";
+
+type Props = { title: string; mark: () => Child };
+export const Caption = component<Props>(({ props }) => () => (
+  <>{props.mark()} {props.title}</>
+));
+```
+
+```tsx
+// In a window. The same Caption stands on a page and on a server.
+import { component } from "velvet/native";
+import { Caption } from "caption";
+
+export const Saved = component<{}>(() => () => (
+  <Caption title="Saved" mark={() => <text>+</text>} />
+));
+```
+
+### B · On one target
+
+Only a live page supplies `root`. For HTML also shown by a server, use `velvet/web` instead.
+
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "root-label", version: "1.0.0",
+  jsx: { importSource: "velvet/web" },
+  dependencies: { "velvet/web": "^0.7.0" },
+};
+```
+
+```tsx
+// root-label/src/lib.velt
+import { component } from "velvet/web/page";
+
+export const RootLabel = component<{}>(({ root }) => () => (
+  <span>{root.tagName}</span>
+));
+```
+
+```tsx
+/** @jsxImportSource velvet/web/page */
+// In the page's entry
+import { component } from "velvet/web/page";
+import { RootLabel } from "root-label";
+
+export const Details = component<{}>(() => () => <RootLabel />);
+```
+
+The package can keep `velvet/web` as its JSX source because it only writes a `<span>`.
+The app's entry uses `velvet/web/page` because it writes the page-only tag `<RootLabel />`.
+Using that tag directly in shared HTML, on a server or in a window must fail at check time.
+Likewise for a native component on the web. A slot can carry a value already widened to `Child`.
+If misplaced, display stops before writing it and names the element and both targets.
+
+**Require a fallback.** In A the page can pass `() => <RootLabel />`, the server `() => "Document"`
+and a window `() => <text>Window</text>`. Opt out explicitly with `() => null`. For takeover, show
+the same fallback on server and page until the page mounts.
+
+### C · One contract, two implementations
+
+Publish three packages. Installation checks native permissions across the dependency graph,
+even for modules the app never imports. A web app takes only `icons` and `icons/web` for its marks.
+A window takes `icons` and `icons/native`. Both use the same shapes and props.
+
+```ts
+// icons/package.velt
+import type { Package } from "velt/package";
+export const pkg: Package = { name: "icons", version: "1.0.0" };
+```
+
+```ts
+// icons-web/package.velt
+import type { Package } from "velt/package";
+export const pkg: Package = {
+  name: "icons/web", version: "1.0.0",
+  jsx: { importSource: "velvet/web" },
+  dependencies: { "icons": "^1.0.0", "velvet/web": "^0.7.0" },
+};
+```
+
+```ts
+// icons-native/package.velt
+import type { Package } from "velt/package";
+export const pkg: Package = {
+  name: "icons/native", version: "1.0.0",
+  allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"],
+  dependencies: { "icons": "^1.0.0", "velvet/native": "^0.7.0" },
+};
+```
+
+```ts
+// icons/src/lib.velt
+export type Shape = { readonly d: string };
+export type IconProps = { shape: Shape; size: number };
+```
+
+```ts
+// icons/src/kite.velt
+import type { Shape } from "./lib";
+export const kite: Shape = { d: "M12 1 L21 9 L12 23 L3 9 Z" };
+```
+
+```tsx
+// icons-web/src/lib.velt
+import { component } from "velvet/web";
+import type { IconProps } from "icons";
+
+export const Icon = component<IconProps>(({ props }) => () => (
+  <svg width={props.size} height={props.size} viewBox="0 0 24 24" aria-hidden="true">
+    <path d={props.shape.d} fill="currentColor" />
+  </svg>
+));
+```
+
+```ts
+// icons-native/src/lib.velt
+import { component, customElement, Tag, type Place, type Style } from "velvet/native";
+import type { IconProps } from "icons";
+import { Mark } from "./mark";
+
+const tag = new Tag("icons-mark", (p: Place) => new Mark(p));
+export const Icon = component<IconProps>(({ props }) => () => {
+  const box: Style = { width: props.size, height: props.size };
+  return customElement(tag, ["style", "d", "silent"], [box, props.shape.d, true], [], null);
+});
+```
+
+```tsx
+// Web app, including its server. For a window change the first
+// two imports to velvet/native and icons/native.
+import { component } from "velvet/web";
+import { Icon } from "icons/web";
+import { kite } from "icons/kite";
+import { Caption } from "caption";
+
+export const Trip = component<{}>(() => () => (
+  <Caption title="Fly" mark={() => <Icon shape={kite} size={20} />} />
+));
+```
+
+The caption supplies the text. An icon-only button needs its own label. The decorative mark stays
+silent. Keep each shape a separate import, with no table of names that would pull in the lot.
+
+**Choose at the entry.** `icons/web` serves page and server, `icons/native` the window. The
+`browser` condition separates a page's script from `default`, which covers both server and window.
+An automatic choice at import needs a coming Velt with a target carried through dependencies,
+understood by editor, checker, builder and packer. It must reject missing halves and compare props.
+Explicit entries give the checker the right type today.
+
+**Pass the mark in.** Use a required typed prop for one mark, a `Define.Slot` for optional decoration
+or repeated rows. A lookup by name would require registration per app and server request and a rule
+for missing names. A small record of typed functions serves a family of controls without a registry.
+
+### D · A capability
+
+A camera package owns a header and a `declare c("capture")` binding. The app allows `camera`
+in `allowNative` and calls it only on a press.
+
+```ts
+import { take } from "camera/native";
+export async function photograph() {
+  return await take();
+}
+```
+
+```ts
+// Within camera/package.velt, for a first implementation on Windows
+native: {
+  c: { capture: { headers: ["native/capture.h"], sources: ["native/win/capture.c"] } },
+  targets: ["x86_64-pc-windows-msvc"],
+}
+```
+
+```ts
+// Proposed camera/needs.velt
+export const needs = { permissions: { camera: "optional" } };
+```
+
+The app supplies the permission sentence in `app.config.velt` or disables the optional camera.
+Later, the same C interface calls Java through JNI on Android and Objective-C on iOS. Ask for access on use. Report denial,
+cancellation and absent hardware separately. Never open a camera at import.
+
+Check the selected entry and its declared targets before linking. For example, report
+`camera/native has no implementation for Linux (required by notes → scanner → camera)`.
+A page importing a missing `camera/web` fails at the import. Checking native coverage against
+the selected build during type checking may need a coming Velt. An app supporting that target
+can supply a file picker instead and omit the camera dependency there.
+
+## What an outside package can draw today
+
+Use the [custom element contract](../contracts/README.md#elements-of-other-packages).
+[`velvet/native`](../../packages/native/src/lib.velt) exports `Tag`, `Custom`, `customElement`
+and `Painting`. Wrap a package-qualified tag in a typed component as in C. No change to the app's
+JSX runtime. An author wanting literal tags can supply a runtime with `jsxWithTags` and its own
+`IntrinsicElements`. A file has one runtime.
+
+| What the package owns | Where the window draws the line |
+|---|---|
+| Drawing | [`Custom.paint`](../../packages/native/src/custom.velt) gets a scene, box in points, scale and corners. [The stage](../../packages/native/src/stage.velt) paints it between background and children with scrolling, clips and opacity in place. Draw boxes, text, glyphs and images, handle hits and expose accessible parts. |
+| A surface inside its box | Render to a sampled target texture, then call [`Scene.layer`](../../packages/scene/src/scene.velt) with premultiplied alpha. [Canvas3D](../../packages/canvas3d/src/canvas.velt) updates that texture in `redraw()`. A [`Surface`](../../packages/gpu/src/surface.velt) needs a platform window handle. An element gets no child OS window or right to present the host's frame. |
+| A shader | Use [`velvet/gpu`](../../packages/gpu/src/lib.velt) pipelines and passes on the UI thread to draw WGSL into that texture. The element cannot insert its own shader into the scene's batch. Recreate resources on device loss and release them in `end()`. |
+| Native code | A component can call its package's own allowed C as in D. No automatic facility embeds an OS control in the scene. |
+
+### Build the icon outside Velvet
+
+There is no general SVG path painter. The package can already rasterise a path into an RGBA
+[`Image`](../../packages/scene/src/image.velt). `Scene.image` uses its alpha when tinted.
+The package supplies `imageFor`, its rasteriser and cache.
+
+```ts
+// icons-native/src/mark.velt
+import { Custom, elements, type Painting, type Place } from "velvet/native";
+import { imageFor } from "./raster";
+
+export class Mark extends Custom {
+  d: string = "";
+  constructor(place: Place) { super(place); }
+  override set(name: string, value: any): bool {
+    if (name !== "d") return false;
+    this.d = value as string;
+    return true;
+  }
+  override paint(on: Painting): void {
+    const ink = elements.color(this.place.id);
+    const image = imageFor(this.d, on.width * on.scale);
+    on.scene.image(image, on.x, on.y, on.width, on.height, { tint: ink });
+  }
+}
+```
+
+**One small addition.** [The inherited colour](../../packages/native/src/element.velt) is reachable
+through the element table today. Expose that lookup as `Custom.textColor()` so authors need no
+element IDs and only callers pay. Test repaint on an ancestor colour change. Keep the table private
+to the implementation thereafter. No built-in icon tag.
+
+Normalise a filled path to 24 units at publication. Accept absolute `M L Q C Z`, multiple contours
+and non-zero winding for holes. Reject unbounded or invalid input with its offset. Leave strokes
+to the author to expand. No XML, CSS, filters or animation. Parse once and rasterise antialiased
+coverage at each requested physical size. Cache by geometry and pixel size, independent of tint.
+Images up to 256 pixels per side share the scene's image atlas today. Larger ones can have their
+own texture. Bound the cache, dispose unused images once no element holds them and replace lost ones.
+
+## Package files
+
+Keep [`assets()`](E15-packaging.md#how-it-finds-its-files) for the app. Use its reserved package
+names. Here is the proposed call in a package that depends on `velvet/files`.
+
+```ts
+import { packageAssets } from "velvet/files";
+export async function tap(): Promise<u8[]> {
+  return await packageAssets("chimes").read("sounds/tap.wav");
+}
+```
+
+Put bytes in `src/assets/`. List them in `needs.velt` as data, e.g. `files: ["sounds/tap.wav"]`.
+Verify the published archive includes both. Supplying omitted files needs a coming Velt.
+Resolve direct and indirect dependencies for the target. Copy only declared files. `velt pack --plan` lists origins, destinations, sizes and digests.
+Inline paths need no files.
+
+Key by **package name alone**. Reserve one encoded directory per name, including names with slashes.
+Share repeated resolutions of the same copy. Refuse two versions of a package with files and print
+both versions and dependency paths. Also reject conflicting contents, app folders taking reserved
+names, case or normalisation collisions and paths escaping the root. The caller never has to keep a version in step.
+
+| Where | How the same `Files` view reads |
+|---|---|
+| Checkout and `velt dev` | Index resolved roots, watch bytes and declarations, refresh on change regardless of working directory. |
+| Windows, Linux, macOS | Under `assets`, `../share/assets`, `../Resources/assets` respectively, relative to the program. |
+| iOS and Android | Host reads bytes from bundle resources or Android assets, including compressed entries. No disk path required. |
+| Browser and server | Fetch on demand from the page's base and `assets.json`. Server reads its own index locally and emits only public page URLs. |
+
+Add `addFontBytes(bytes)` beside `addFont(path)`. Keep bytes alive with the face and qualify the
+face by package. Use distinct web font aliases. A supplied font costs its full size unless subset
+by its author. Images and sounds can consume bytes too.
+
+## The promise to authors
+
+Support documented components, props, slots, state and data in `velvet/core`, the target entries,
+the custom element contract and documented drawing and file APIs for the compatible release line.
+Reserve `velvet/core/target` for implementers working in step with the core. Internal tables,
+`core/stays`, the HTML writer, generated runtimes and private imports may change.
+
+Name each direct dependency with the lowest compatible version. Test at that floor and the latest
+compatible release. Here `^0.7.0` means the 0.7 line. Require one compatible core per app and report
+both dependency paths when ranges cannot meet.
+
+## How others do it
+
+* .NET MAUI selects [files and folders per target](https://learn.microsoft.com/en-us/dotnet/maui/platform-integration/configure-multi-targeting?view=net-maui-10.0).
+  Its [handlers](https://learn.microsoft.com/en-us/dotnet/maui/user-interface/handlers/?view=net-maui-10.0)
+  map shared controls to native views. [Fonts](https://learn.microsoft.com/en-us/dotnet/maui/user-interface/fonts?view=net-maui-10.0)
+  and [images](https://learn.microsoft.com/en-us/dotnet/maui/user-interface/images/images?view=net-maui-10.0)
+  are build items. Take the explicit file inventory. For one mark two
+  small components suffice without a handler registry.
+* React Native resolves [platform file endings](https://reactnative.dev/docs/platform-specific-code)
+  and [links native libraries automatically](https://reactnative.dev/docs/linking-libraries-ios).
+  [Vector icons in Expo](https://docs.expo.dev/guides/icons/) can come
+  from an icon font. Keep the easy install and support fonts, but choose
+  the renderer explicitly since both web and window can run on one OS.
+* Flutter [separates plugin interfaces and implementations](https://docs.flutter.dev/packages-and-plugins/developing-packages#federated-plugins)
+  and [qualifies fonts by package](https://docs.flutter.dev/cookbook/design/package-fonts).
+  Release builds can [drop unused icon glyphs](https://api.flutter.dev/flutter/widgets/IconData-class.html)
+  from statically known references. Keep the shared contract and
+  package identity. Separate path exports give us a smaller first step.
+* Kotlin's [expect and actual](https://kotlinlang.org/docs/multiplatform/multiplatform-expect-actual.html)
+  match declarations at compile time. Compose generates
+  [resource accessors](https://kotlinlang.org/docs/multiplatform/compose-multiplatform-resources-usage.html).
+  Check one set of props against each target. Start with a file index
+  so a package needs no source generator.
+* On the web, [individual inline SVG imports](https://lucide.dev/guide/react/getting-started)
+  inherit colour and allow tree shaking. A [dynamic catalogue](https://lucide.dev/guide/react/advanced/dynamic-icon-component)
+  can involve every module at build time. Take the individual imports.
+
+## Proof from outside
+
+Publish A, B and C to a local registry with Velvet. Start in an empty folder with a fresh cache,
+versioned dependencies and one app with three entries. No workspace paths. Use our own shapes.
+For the first proof use precomputed coverage at one size in `imageFor`. Repeat with the path reader.
+
+1. Check all entries and reject core tags, a missing mark, wrong props and each misplaced component.
+   Pass a foreign `Child` through a slot and check the diagnostic and empty output.
+2. Install the web app without native permissions. Check its lock excludes the window packages.
+   Break the native package's trial C dependency. The window must fail while page and server still
+   build without a window SDK. Inspect compile and link records.
+   When D follows, also check an unsupported target and an app missing its permission sentence.
+3. Compare window contours, colour and label with escaped server SVG, browser creation and takeover.
+   Check node identity, namespace and live updates. At two scales count uploads and draws for thousands
+   of repeated marks. Recolour without another upload, force eviction and simulate device loss.
+4. Publish 51 shapes. Compare identical release builds with zero, one and fifty imports. Report
+   executable, HTML, raw and compressed script and asset bytes separately. Check linked modules
+   and unique shape data. Mark 51 must never ship. Import the whole catalogue and see the check fail.
+5. After packing, move the app and disconnect the registry. Read the same files as in development,
+   including a transitive file and a page under a URL prefix. Test a file change, a duplicate version,
+   name clashes, two fonts of the same family and a phone reader without a path.
+
+## Order
+
+Each row is at most a day. Start with a failing case and keep the proof outside the checkout.
+
+| Order | Piece | Needed |
+|---|---|---|
+| 1 | Publish A and B locally and check the consumers and refusals | 0.7.0 |
+| 2 | Publish C as three packages. Prove native isolation and show a fixed-size mark | 0.7.0 |
+| 3 | Check SVG server markup, page creation and takeover | 0.7.0 |
+| 4 | Measure the one and fifty icon builds and prove unused shapes absent | 0.7.0 |
+| 5 | Expose inherited colour on `Custom` and test repaint | 0.7.0 |
+| 6 | Read bounded paths in the outside package and test winding | 0.7.0 |
+| 7 | Rasterise and cache there. Repeat the size and drawing proof | 0.7.0 |
+| 8 | Check archive contents, the file plan and conflicts | 0.7.0, after the packer |
+| 9 | Bind the file reader in development and a moved desktop app | 0.7.0, after the packer |
+| 10 | Serve indexed public files and check server reads | 0.7.0, after the packer |
+| 11 | Register fonts from bytes and test distinct faces | 0.7.0, after the packer |
+| 12 | Prove D on desktop with the settings file and permission checks | 0.7.0, after the packer |
+| 13 | Bind resource reads, then camera access, one piece per phone host for each | Later |

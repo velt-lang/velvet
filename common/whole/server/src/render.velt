@@ -1,0 +1,123 @@
+// Turns a page into HTML: at once, or as a stream when some of its data is late.
+
+import type { Element } from "./element";
+import { Catch, Cx, Hole } from "./cx";
+import { settle } from "./settle";
+
+export { Cx } from "./cx";
+
+// Puts late content in its place, and hands a loaded value to the browser's half (which may
+// have the page already).
+const LATE =
+  "<script>__ui={data:{},wait:{},late(i){let t=document.getElementById('ui'+i),w=document.createTreeWalker(document,128),a;" +
+  "while((a=w.nextNode())&&a.data!=i);if(!a)return t&&t.remove();for(let n;(n=a.nextSibling).data!='/'+i;)n.remove();" +
+  "a.after(t.content);t.remove()}}</script>";
+const START = "<script>__ui={data:{}}</script>";
+
+function takeData(cx: Cx): string {
+  const failed = cx.failed
+    .map(
+      (
+        [key, why],
+      ) => `(__ui.failed??={})[${JSON.stringify(key).replaceAll("<", "\\u003c")}]=${JSON.stringify(why).replaceAll("<", "\\u003c")};`,
+    )
+    .join("");
+  cx.failed = [];
+  if (cx.data.length === 0) {
+    return failed;
+  }
+  const json = cx.data.join(",").replaceAll("<", "\\u003c");
+  cx.data = [];
+  return `${failed}Object.assign(__ui.data,{${json}});`;
+}
+
+function scriptOf(code: string): string {
+  return code === "" ? "" : `<script>${code}</script>`;
+}
+
+// Tells the browser which values are still coming, so it doesn't ask for them itself.
+function waits(late: Hole[]): string {
+  return late
+    .flatMap((hole) => hole.keys)
+    .map((key) => `__ui.wait[${JSON.stringify(key).replaceAll("<", "\\u003c")}]=1;`)
+    .join("");
+}
+
+/** The page in parts: first what can be shown now, then each late part as its data comes. */
+export async function* pageParts(
+  el: Element,
+  cx: Cx,
+  open: string,
+  close: string,
+): AsyncGenerator<string> {
+  try {
+    for await (const part of partsOf(el, cx, open, close)) {
+      yield part;
+    }
+  } finally {
+    cx.end();
+  }
+}
+
+async function* partsOf(el: Element, cx: Cx, open: string, close: string): AsyncGenerator<string> {
+  const late: Hole[] = [];
+  await settle(el, cx, late);
+  const start = late.length > 0 ? LATE : START;
+  yield `${open}${cx.out.take()}${close}${start}${scriptOf(takeData(cx) + waits(late))}`;
+  // In page order; every load has started already.
+  while (late.length > 0) {
+    const hole = late.shift()!;
+    let id = `${hole.id}`;
+    try {
+      const content = await hole.ready();
+      if (hole.catches?.gone ?? false) {
+        id = "";
+      } else {
+        cx.scope = hole.scope;
+        cx.catches = hole.catches;
+        await settle(content, cx, late);
+      }
+    } catch (e) {
+      const by = shownFor(hole.catches, e, cx);
+      if (by === null) {
+        console.error(`the content of "${hole.keys.join(", ")}" failed: ${e}`);
+      }
+      id = by?.id ?? "";
+    }
+    if (id !== "") {
+      yield `<template id="ui${id}">${cx.out.take()}</template>${scriptOf(`${takeData(cx)}__ui.late("${id}")`)}`;
+      continue;
+    }
+    // Its place is gone; what was loaded is still told, for who asks for it again.
+    yield scriptOf(`${takeData(cx)}__ui.late("")`);
+  }
+}
+
+/** Writes the fallback of the nearest scope that has one that works; null: nobody took the error. */
+function shownFor(catches: Catch | null, e: unknown, cx: Cx): Catch | null {
+  let why = e;
+  for (let c = catches; c !== null; c = c.outer) {
+    cx.aside();
+    try {
+      c.write(why, cx);
+      return c;
+    } catch (again) {
+      why = again;
+    }
+  }
+  cx.aside();
+  return null;
+}
+
+/** The whole page as one text, with all its data waited for. */
+export async function pageText(el: Element): Promise<string> {
+  const cx = new Cx();
+  cx.stream = false;
+  const late: Hole[] = [];
+  try {
+    await settle(el, cx, late);
+    return cx.out.take();
+  } finally {
+    cx.end();
+  }
+}

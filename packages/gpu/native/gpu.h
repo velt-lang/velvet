@@ -29,7 +29,8 @@ enum { VGPU_FORMAT_NONE = 0, VGPU_FORMAT_BGRA8 = 1, VGPU_FORMAT_RGBA8 = 2, VGPU_
        VGPU_FORMAT_RGBA32F = 12, VGPU_FORMAT_DEPTH24_STENCIL8 = 13 };
 // How a shader sees a texture: texture_2d, texture_2d_array, texture_cube (texture_cube_array with 12 layers or more).
 enum { VGPU_SHAPE_FLAT = 0, VGPU_SHAPE_ARRAY = 1, VGPU_SHAPE_CUBE = 2 };
-enum { VGPU_BLEND_NONE = 0, VGPU_BLEND_PREMULTIPLIED = 1, VGPU_BLEND_ADD = 2, VGPU_BLEND_MULTIPLY = 3 };
+enum { VGPU_BLEND_NONE = 0, VGPU_BLEND_PREMULTIPLIED = 1, VGPU_BLEND_ADD = 2,
+       VGPU_BLEND_MULTIPLY = 3, VGPU_BLEND_OVER_MAX = 4, VGPU_BLEND_ADD_MAX = 5 };
 enum { VGPU_COMPARE_ALWAYS = 0, VGPU_COMPARE_LESS = 1, VGPU_COMPARE_LESS_EQUAL = 2, VGPU_COMPARE_GREATER = 3,
        VGPU_COMPARE_GREATER_EQUAL = 4, VGPU_COMPARE_EQUAL = 5, VGPU_COMPARE_NOT_EQUAL = 6, VGPU_COMPARE_NEVER = 7 };
 enum { VGPU_STENCIL_KEEP = 0, VGPU_STENCIL_ZERO = 1, VGPU_STENCIL_REPLACE = 2, VGPU_STENCIL_INVERT = 3,
@@ -211,12 +212,18 @@ void vgpu_bindings_free(vgpu_bindings *b);
 // premultiplied); an error where this window can't. A ghost takes both. (On X11 a window that has an
 // alpha shows it without `clear` too.)
 vgpu_surface *vgpu_surface_new(void *handle);
+// The format to give `vgpu_surface_configure`, and to make pipelines with that draw into a window: BGRA8 on the desktops and on
+// iOS, RGBA8 on Android, which has no other of the two. Also before `vgpu_open`.
+int32_t vgpu_window_format(void);
 int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, int32_t format, int32_t vsync,
                                int32_t latency, int32_t clear);
 // The frame's texture, never by `vgpu_texture_free` but by `vgpu_surface_present`; NULL: skip this frame (configure again).
 // Again before it was presented: the same one.
 vgpu_texture *vgpu_surface_acquire(vgpu_surface *s);
 void vgpu_surface_present(vgpu_surface *s);
+// How many of its frames are over. Another number than when a frame was acquired: that one is none any more, also where nobody here gave
+// it back, as a phone takes the surface away in the middle of a picture.
+int32_t vgpu_surface_over(const vgpu_surface *s);
 void vgpu_surface_free(vgpu_surface *s);
 
 // Recording: one encoder at a time, begun by the first pass or copy after a submit.
@@ -267,8 +274,12 @@ int32_t vgpu_test_opaque(void *layer); // whether it hides what is behind it (-1
 int32_t vgpu_test_remove(void); // the system takes the device away; 0: that can't be asked of it here
 // Test support: called before opening (or `vgpu_reopen`), the next device gives no more than WebGPU promises on every card.
 void vgpu_test_least(int32_t on);
+// Test support: `vgpu_window_format` gives this one from now on, as on another system; 0: the system's own again.
+void vgpu_test_window_format(int32_t format);
 // Test support: a ghost's handle, or with one that number of it; and what was drawn into its surface last (NULL: nothing).
 void *vgpu_test_ghost(void *handle, int32_t shown);
 vgpu_read *vgpu_test_ghost_read(vgpu_surface *s);
+// Test support: what a phone does to every surface there is as it takes them away.
+void vgpu_test_going(void);
 
 #endif

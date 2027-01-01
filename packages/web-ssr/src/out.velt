@@ -1,0 +1,443 @@
+// web/ssr: where a request's page is written.
+
+import { Last, Made, Part } from "velvet/core";
+import { Html, TrustedHtml } from "velvet/web/html";
+import type { Child, ErrorScopeOptions, Hook, Key, Load, Moment } from "velvet/core";
+import { misplaced, shows } from "velvet/core/target";
+import type { Asker } from "velvet/core/target";
+import { utf8ByteAt, utf8Length, utf8Substring } from "velt/encoding";
+import { escapeHtml, StringBuilder } from "velt/text";
+import {
+  dropsLine,
+  escaped,
+  leads,
+  runs,
+  severalIn,
+  spoken,
+  withChosen,
+  withLines,
+  withModel,
+} from "./attributes";
+import { ResponseHead } from "./head";
+import { Asked, Catch, Hole, Loaded, Pieces, Places } from "./late";
+import type { Render } from "./late";
+import { kindOf, MARKS, PLAIN, standsAt } from "./plain";
+import { withHtml } from "./raw";
+import { special } from "./special";
+import { leftOut, tagAtEnd, unsaid } from "./said";
+import { cssOf } from "./style";
+import type { Drops } from "./style";
+
+/** This target's name, in an error. */
+export const HERE = "velvet/web/ssr";
+
+// What `ServerOut.open` says: which tag's `model` waits, until its end or until `</select>`; or that a tag's `html` waits for the tag's two ends.
+const NOTHING = 0;
+const FIELD = 1;
+const CHOICE = 2;
+const RAW = 3;
+
+/** One request's page: a new one for each, on whatever thread. Nothing in it is shared with another. */
+export class ServerOut extends Html implements Asker, Drops {
+  /** What is written now; what stands before it is in `sealed`. */
+  html: StringBuilder = new StringBuilder(16384);
+  readonly request: Request;
+
+  // (All of what follows is the package's own.)
+  /** The caller's: aborted when the browser has gone. */
+  private readonly caller: AbortSignal;
+  /** Aborted at the end of the request; made for the first who asks, since most pages ask for nothing. */
+  private own: AbortController | null = null;
+  private both: AbortSignal | null = null;
+  /** Nobody waits any more; a signal that is asked for now is aborted from the start. */
+  private over: boolean = false;
+  // Most pages ask for nothing but signals, so each of these is made for the first who needs it.
+  private head: ResponseHead | null = null;
+  private sealed: string[] | null = null;
+  /** What the setup that ran last asked for besides signals; null: nothing. */
+  asked: Asked | null = null;
+  loaded: Loaded | null = null;
+  /** What the page's script was told of loads' answers in this request. */
+  private told: string[] | null = null;
+  /** The places that wait in what is written now, and the scope around. */
+  places: Places | null = null;
+  catches: Catch | null = null;
+  nextHole = 0;
+  /** Whether late data may follow the page. */
+  streams = true;
+  /** A tag whose `model` waits for the tag's end (FIELD), or for `</select>` (CHOICE); or whose `html` waits (RAW), with its text in `model`. */
+  private open = NOTHING;
+  private model: any = null;
+
+  constructor(request: Request, gone: AbortSignal) {
+    super(new Last(null));
+    this.request = request;
+    this.caller = gone;
+  }
+
+  get response(): ResponseHead {
+    const head = this.head ?? new ResponseHead();
+    this.head = head;
+    return head;
+  }
+  /** Aborted when the browser has gone, or the page is sent. */
+  get gone(): AbortSignal {
+    if (this.both !== null) {
+      return this.both;
+    }
+    const own = new AbortController();
+    const both = AbortSignal.any([this.caller, own.signal]);
+    this.own = own;
+    if (this.over) {
+      own.abort();
+    }
+    this.both = both;
+    return both;
+  }
+  /** Whether nobody reads the page any more. */
+  get left(): boolean {
+    return this.over || this.caller.aborted;
+  }
+  /** The reader has gone: what is under way for the page is aborted, and `arrives` waits no longer. */
+  leave(): void {
+    this.over = true;
+    this.own?.abort();
+  }
+  /** Waits for a load, but not for a reader that has gone: throws then, also when the load takes no notice of its signal. */
+  async arrives(work: Promise<void>): Promise<void> {
+    await Promise.race([work, this.gone.whenAborted()]);
+    this.gone.throwIfAborted();
+  }
+  get follows(): null {
+    return null;
+  }
+  text(s: string): void {
+    // (Appended from where it is: a text of data that several cores read isn't counted.)
+    const kind = kindOf(s);
+    if (kind === PLAIN) {
+      this.html.append(s);
+    } else {
+      this.marked(s, kind);
+    }
+  }
+  /** A text that isn't plain. (Apart, as `text` is small enough to stand where it is called.) */
+  private marked(s: string, kind: i32): void {
+    if (kind === MARKS) {
+      this.html.append(escapeHtml(s));
+      return;
+    }
+    this.piece(withLines(s));
+  }
+  /** HTML that was written by itself, as what an error scope has in it, or what stood after a place that waited. */
+  piece(html: string): void {
+    // (So none of them begins with a line feed that is doubled already.)
+    if (html.startsWith("\n") && dropsLine(this.html.toString())) {
+      this.html.append("\n");
+    }
+    this.html.append(html);
+  }
+  child(c: Child): void {
+    if (typeof c === "string") {
+      this.text(c);
+    } else if (typeof c === "number") {
+      const n = Number(c);
+      if (Number.isSafeInteger(n) || !Number.isInteger(n)) {
+        this.html.appendNumber(n);
+      } else {
+        // (An `i64` has digits that an `f64` hasn't.)
+        this.html.append(`${c}`);
+      }
+    } else if (c instanceof Part) {
+      if (!shows(HERE, c)) {
+        throw misplaced(c, HERE);
+      }
+      c.write(this);
+    } else if (Array.isArray(c)) {
+      for (const one of c) {
+        this.child(one);
+      }
+    } else if (typeof c === "object" && c !== null) {
+      throw misplaced(c, HERE);
+    }
+  }
+  /** Markup that is finished. (JSX appends it to `html` itself, so nothing else may happen here.) */
+  markup(s: string): void {
+    this.html.append(s);
+  }
+  /** `name` stands in the source; one out of a spread is looked at first (jsx-runtime.velt). */
+  attribute(name: string, value: any): void {
+    if (typeof value === "string") {
+      if (leads(name) && this.refused(name, value)) {
+        return;
+      }
+      this.html.append(" ");
+      this.html.append(name);
+      this.html.append("=\"");
+      this.text(value);
+      this.html.append("\"");
+    } else if (typeof value === "number") {
+      this.html.append(` ${name}="${value}"`);
+    } else if (value === true) {
+      this.html.append(" ");
+      this.html.append(name);
+      if (spoken(name)) {
+        this.html.append("=\"true\"");
+      }
+    } else if (value === false && spoken(name)) {
+      this.html.append(" ");
+      this.html.append(name);
+      this.html.append("=\"false\"");
+    } else if (value === false || value === null || value === undefined) {
+      // (A `model` out of a spread may be none.)
+      return;
+    } else if (name === "model" || name === "html") {
+      this.finish();
+      if (this.open !== NOTHING) {
+        throw new Error("html: a tag with a `model` can't have it, nor the other way round");
+      }
+      if (name === "html") {
+        // Only what `trustedHtml(…)` made: an object of the same fields, as JSON may bring one, is none.
+        if (!(value instanceof TrustedHtml)) {
+          throw new Error(
+            "html: only what trustedHtml(…) made is written as HTML, and this is another object",
+          );
+        }
+        this.model = value.text;
+        this.unseal();
+        this.open = RAW;
+        return;
+      }
+      this.model = typeof value === "function" ? value() : value.value;
+      this.unseal();
+      this.open = this.html.toString().startsWith("<select") ? CHOICE : FIELD;
+    } else if (name === "style" && typeof value === "object" && value !== null) {
+      const css = cssOf(value as Record<string, string | number>, this);
+      if (css !== "") {
+        this.html.append(` style="${escaped(css)}"`);
+      }
+    }
+  }
+  /** A server has no use for it. */
+  key(key: Key): void {}
+  component(c: Made): void {
+    const { offers } = this;
+    this.run(c.start(this));
+    this.offers = offers;
+  }
+  /** Writes what a setup gave, after what that setup asked for. */
+  run(render: Render): void {
+    const { asked } = this;
+    if (asked !== null) {
+      this.asked = null;
+      special(render, asked, this);
+    } else {
+      render(this);
+    }
+  }
+  hook(moment: Moment, run: Hook): void {
+    if (moment === "created") {
+      this.asks().created.push(run);
+    }
+  }
+  errorScope(options: ErrorScopeOptions): void {
+    this.asks().scope = options;
+  }
+  load(load: Load): void {
+    // All start at once, wherever they stand.
+    this.asks().loads.push({ load, work: load.run(this.gone) });
+  }
+  private asks(): Asked {
+    const asked = this.asked ?? new Asked();
+    this.asked = asked;
+    return asked;
+  }
+  /** A load is done: its value is for the page's script, or it failed. */
+  arrived(load: Load): void {
+    const loaded = this.loaded ?? new Loaded();
+    this.loaded = loaded;
+    const value = load.sent();
+    if (value === null) {
+      // (All who asked for its key are kept: which of them has a message to tell is known when their renders have run.)
+      loaded.failed.push(load);
+      return;
+    }
+    // Several may have asked for one key, and share its answer: the script is told once, in whichever piece comes first.
+    const line = `__ui.data[${JSON.stringify(load.key)}]=${value};`;
+    const told = this.told ?? [];
+    this.told = told;
+    if (!told.includes(line)) {
+      told.push(line);
+      loaded.data.push(line);
+    }
+  }
+  /** `hole` is here. `holds`: the page waits for it, so what is written next is another piece. */
+  waits(hole: Hole, holds: boolean): void {
+    const places = this.places ?? new Places();
+    this.places = places;
+    places.holes.push(hole);
+    if (this.open === CHOICE) {
+      // (In a select with a `model`: what comes for this place later has its options chosen too. `html` begins with that select.)
+      hole.choice = { model: this.model, several: severalIn(this.html.toString()) };
+    }
+    if (holds) {
+      places.parts.push(this.take());
+    }
+  }
+  expose(api: any): void {}
+  writes(read: () => any): null {
+    return null;
+  }
+
+  /** All that was written since the last time. */
+  take(): string {
+    this.finish();
+    const { sealed } = this;
+    const now = this.html.take();
+    if (sealed === null) {
+      return now;
+    }
+    this.sealed = null;
+    // (Appended, not joined: a join reads each of its texts, and these are most of a page; an append copies.)
+    for (const piece of sealed) {
+      this.html.append(piece);
+    }
+    this.html.append(now);
+    return this.html.take();
+  }
+  /** Written, and not looked at again. */
+  private seal(html: string): void {
+    const sealed = this.sealed ?? [];
+    this.sealed = sealed;
+    sealed.push(html);
+  }
+  /** Leaves in `html` only the tag that is written now. */
+  private unseal(): void {
+    const all = this.html.take();
+    // (By bytes, from the end: the tag is short. Its place in signs, as `lastIndexOf` says it, is counted through all that is written where that isn't ASCII, and
+    // once more for each cut. A `<` is one byte, and no part of another sign.)
+    let from = utf8Length(all);
+    while (from > 0 && utf8ByteAt(all, from - 1) !== 60) {
+      from -= 1;
+    }
+    from = from > 0 ? from - 1 : 0;
+    this.seal(utf8Substring(all, 0, from));
+    this.html.append(utf8Substring(all, from, utf8Length(all)));
+  }
+  /** An address that isn't written; the log is told why. */
+  private refused(name: string, address: string): boolean {
+    const is = runs(address);
+    if (is !== "data") {
+      if (is === "yes") {
+        this.tell(name, "an address that would run a script", null);
+      }
+      return is === "yes";
+    }
+    this.finish();
+    if (this.open === NOTHING) {
+      this.unseal();
+    }
+    const html = this.html.toString();
+    const bad = !html.startsWith("<img", html.lastIndexOf("<"));
+    if (bad) {
+      leftOut(name, `${tagAtEnd(html)} ${name}`, "a data: address, which only an img may have");
+    }
+    return bad;
+  }
+  /** A style's property that isn't written. */
+  dropped(property: string): void {
+    this.tell("style", "a value or a name that would end the style", property);
+  }
+  /** Tells the log of an attribute that was left out. The tag is looked for only when a line will be said: it takes a copy of what is written. */
+  private tell(name: string, reason: string, example: string | null): void {
+    if (unsaid(name, reason)) {
+      leftOut(name, `${tagAtEnd(this.html.toString())} ${name}`, reason, example);
+    }
+  }
+  /** Works a `model` into its tag, if that is written to its end by now. Asked where it matters: at the next `model`, and where `html` is taken away. */
+  private finish(): void {
+    if (this.open === NOTHING) {
+      return;
+    }
+    // (`html` begins with the tag since its `model` was met.)
+    const all = this.html.toString();
+    if (this.open === RAW) {
+      const raw = withHtml(all, this.model as string);
+      if (raw !== null) {
+        const _ = this.html.take();
+        this.seal(raw.tag);
+        this.open = NOTHING;
+        this.model = null;
+        this.html.append(raw.rest);
+      }
+      return;
+    }
+    const mark = this.open === FIELD ? ">" : "</select>";
+    const end = byteOf(mark, all);
+    if (end < 0) {
+      return;
+    }
+    const tag = utf8Substring(all, 0, end as usize);
+    const _ = this.html.take();
+    this.seal(
+      this.open === FIELD ? withModel(tag, this.model) : withChosen(tag, this.model) + mark,
+    );
+    this.open = NOTHING;
+    this.model = null;
+    this.html.append(utf8Substring(all, end as usize + utf8Length(mark), utf8Length(all)));
+  }
+
+  /** Takes away what is written so far; what is written then stands by itself until `back`. */
+  aside(): Pieces {
+    const was = this.pieces();
+    // (A setup that threw may have asked for something.)
+    this.asked = null;
+    return was;
+  }
+  /** Goes on after `before`; gives what was written since `aside`. */
+  back(before: Pieces): Pieces {
+    const now = this.pieces();
+    this.places = before.places;
+    this.open = before.open;
+    this.model = before.model;
+    if (before.tag !== "") {
+      this.seal(before.end);
+      this.html.append(before.tag);
+    } else {
+      this.html.append(before.end);
+    }
+    return now;
+  }
+
+  private pieces(): Pieces {
+    this.finish();
+    const tag = this.open === NOTHING ? "" : this.html.take();
+    const { places, open, model } = this;
+    this.places = null;
+    this.open = NOTHING;
+    this.model = null;
+    return new Pieces(places, this.take(), tag, open, model);
+  }
+
+  /** The request is over, however it ended. */
+  end(): void {
+    this.last.end();
+    // (Loads that nobody waited for, as a scope around them had failed.)
+    this.leave();
+    this.offers = null;
+    this.asked = null;
+    this.told = null;
+    this.places = null;
+    this.catches = null;
+  }
+}
+
+/** Where `mark` begins in `all`, in bytes; -1: nowhere. (It stands near the beginning, and behind it is all that was written since. To say its place in signs, as `indexOf`
+ * does, all of that would be counted where it isn't ASCII.) */
+function byteOf(mark: string, all: string): i64 {
+  for (let i: usize = 0; i < utf8Length(all); i++) {
+    if (standsAt(mark, all, i)) {
+      return i as i64;
+    }
+  }
+  return -1;
+}

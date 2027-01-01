@@ -1,0 +1,184 @@
+// platform: what only a phone tells, and what a desktop answers. The windows are ghosts, and what the phone tells is made up.
+import { App, coveredOf, Event, PhoneForTest, setTakesBack, setTextKind, Window } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { arrived } from "./arrived";
+
+function show(e: Event): string {
+  switch (e.kind) {
+    case "paused":
+      return e.on ? "paused" : "resumed";
+    case "covered":
+      return `covered ${e.top},${e.right},${e.bottom},${e.left} ${e.keyboard} in ${e.seconds}`;
+    case "back":
+      return `back ${e.phase} ${e.far} ${e.from ?? "button"}`;
+    case "link":
+      return `link ${e.url}`;
+    case "touch":
+      return `finger ${e.phase}`;
+  }
+  return e.kind;
+}
+
+async function waiting(win: Window): Promise<string> {
+  const all = await arrived(win);
+  return all.map(show).join("; ");
+}
+
+/** `body` with a ghost that has told all it had to. */
+async function one(
+  body: (win: Window, phone: PhoneForTest, app: App) => Promise<void>,
+): Promise<void> {
+  await App.run(async (app) => {
+    app.ghostsForTest();
+    const win = app.openWindow({ width: 200.0, height: 100.0 });
+    await arrived(win);
+    await body(win, new PhoneForTest(win), app);
+  });
+}
+
+const NOTHING = { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keyboard: 0.0 };
+const EDGES = { top: 50.0, right: 1.0, bottom: 30.0, left: 2.0, keyboard: 0.0 };
+
+describe("a desktop", () => {
+  it("covers nothing, and never goes back", async () => {
+    await one(async (win, phone) => {
+      expect(coveredOf(win)).toEqual(NOTHING);
+      expect(phone.takesBack).toBe(false);
+      expect(phone.back()).toBe(false);
+      expect(await waiting(win)).toBe("");
+    });
+  });
+});
+
+describe("a window that is paused", () => {
+  it("isn't seen and gets no frame, and has one as soon as it is back", async () => {
+    await one(async (win, phone) => {
+      win.requestFrame();
+      phone.pause(true);
+      phone.pause(true);
+      expect(win.visible).toBe(false);
+      // (Longer than a frame that nobody shows lets one wait.)
+      await sleep(400);
+      win.requestFrame();
+      expect(await waiting(win)).toBe("paused");
+      phone.pause(false);
+      expect(win.visible).toBe(true);
+      // (Not by `waiting`: a second frame, the one asked for, takes the place of one that nobody read, and may come after its mark.)
+      const seen: string[] = [];
+      for (let e = await win.next(); e !== null; e = await win.next()) {
+        seen.push(show(e));
+        if (e.kind === "frame") {
+          break;
+        }
+      }
+      expect(seen.join("; ")).toBe("resumed; frame");
+    });
+  });
+
+  it("has no finger on it any more", async () => {
+    await one(async (win, phone) => {
+      win.sendTouchForTest(1, "begin", 5.0, 5.0);
+      phone.pause(true);
+      win.sendTouchForTest(1, "end", 5.0, 5.0);
+      expect(await waiting(win)).toBe("finger begin; finger cancel; paused");
+    });
+  });
+
+  it("leaves the others alone", async () => {
+    await one(async (win, phone, app) => {
+      const other = app.openWindow({ width: 200.0, height: 100.0 });
+      await arrived(other);
+      phone.pause(true);
+      expect(other.visible).toBe(true);
+      other.requestFrame();
+      let e = await other.next();
+      while (e !== null && e.kind !== "frame") {
+        e = await other.next();
+      }
+      expect(e?.kind).toBe("frame");
+    });
+  });
+});
+
+describe("what covers a window", () => {
+  it("is told once for each change, the newest alone while nobody reads", async () => {
+    await one(async (win, phone) => {
+      phone.cover(NOTHING);
+      phone.cover(EDGES);
+      phone.cover(EDGES);
+      expect(coveredOf(win)).toEqual(EDGES);
+      expect(await waiting(win)).toBe("covered 50,1,30,2 0 in 0");
+      phone.cover(EDGES);
+      expect(await waiting(win)).toBe("");
+      phone.cover({ ...EDGES, keyboard: 300.0 }, 0.25);
+      phone.cover({ ...EDGES, keyboard: 320.0 }, 0.5);
+      expect(await waiting(win)).toBe("covered 50,1,30,2 320 in 0.5");
+      expect(coveredOf(win).keyboard).toBe(320.0);
+    });
+  });
+});
+
+describe("back", () => {
+  it("comes to a window that takes it, whole or step by step", async () => {
+    await one(async (win, phone) => {
+      setTakesBack(win, true);
+      expect(phone.takesBack).toBe(true);
+      expect(phone.back()).toBe(true);
+      phone.back("begin", 0.0, "left");
+      phone.back("move", 0.25, "left");
+      phone.back("move", 0.5, "left");
+      phone.back("cancel", 0.0, "right");
+      expect(await waiting(win)).toBe(
+        "back end 0 button; back begin 0 left; back move 0.5 left; back cancel 0 right",
+      );
+    });
+  });
+
+  it("is the window's to its end once it began, and no piece of one is told", async () => {
+    await one(async (win, phone) => {
+      setTakesBack(win, true);
+      phone.back("begin");
+      setTakesBack(win, false);
+      expect(phone.back("move", 0.5)).toBe(true);
+      expect(phone.back("end", 1.0)).toBe(true);
+      expect(phone.back("begin")).toBe(false);
+      setTakesBack(win, true);
+      expect(phone.back("move", 0.5)).toBe(false);
+      expect(phone.back("cancel")).toBe(false);
+      expect(await waiting(win)).toBe(
+        "back begin 0 button; back move 0.5 button; back end 1 button",
+      );
+    });
+  });
+});
+
+it("tells each link, and that memory is short", async () => {
+  await one(async (win, phone) => {
+    phone.link("velvet://a/ü?x=1");
+    phone.link("velvet://b");
+    phone.link("");
+    phone.shortOfMemory();
+    phone.shortOfMemory();
+    expect(await waiting(win)).toBe("link velvet://a/ü?x=1; link velvet://b; memory");
+  });
+});
+
+it("notes what is typed into a field", async () => {
+  await one(async (win, phone) => {
+    expect(phone.textKind).toBe("text");
+    setTextKind(win, { use: "mail", returns: "next" });
+    expect(phone.textKind).toBe("mail next");
+    setTextKind(win, { secret: true, lines: true, returns: "done" });
+    expect(phone.textKind).toBe("text secret lines done");
+    setTextKind(win, { use: "decimal" });
+    expect(phone.textKind).toBe("decimal");
+    setTextKind(win, { use: "code", returns: "go" });
+    expect(phone.textKind).toBe("code go");
+    setTextKind(win, { secret: true, fresh: true });
+    expect(phone.textKind).toBe("text secret fresh");
+    setTextKind(win, { fresh: true });
+    expect(phone.textKind).toBe("text secret fresh");
+    setTextKind(win, {});
+    expect(phone.textKind).toBe("text");
+  });
+});

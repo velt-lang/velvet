@@ -22,8 +22,9 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E13 | Windows | `native/win` folders | E3, a Windows machine | 4 |
 | E14 | Linux | `native/linux` folders, `parked/linux` | E3, a Linux machine | 4 |
 | E15 | Packaging | `scripts/package`, `apps/*/app.txt` | E12 | 4 |
+| E15 | [Packages that extend Velvet](E15-packages-by-others.md) (a plan) | `packages/core`, `packages/native`, `packages/web`, `packages/files` | E15, E16, the framework | later |
 | E20 | Tools to look into a running scene | `packages/devtools` | E8, E17, E19's `Part` | 4 |
-| E24 | iPhone, iPad, then Android (a plan) | `native/ios` folders | Velt's targets for them | later |
+| E24 | iPhone, iPad and Android, side by side (a plan) | `native/ios` and `native/android` folders | steps 0 and 1: E1; then Velt's targets for them | later |
 | E25 | Code editor | `packages/code`, `packages/textmate`, `packages/lsp`, `apps/code` | E7, E9 | 4 |
 | E26 | Levels as data files (a plan) | `packages/levels` | E17, E19 | later |
 | E27 | Fine models: millions of triangles at the cost of the picture's pixels | `packages/fine`, `packages/scene3d` | E8 | 4 |
@@ -31,6 +32,11 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | E33 | Browser platform (a plan) | `packages/gpu`, `packages/platform`, `apps/*` | E2, E3, E7 | later |
 | E34 | Looks: what keeps the valley from looking like a modern game, and five steps (a plan) | `packages/plants`, `packages/scene3d`, `packages/water`, `apps/valley` | E28, E29 | later |
 | [E35](E35-disc-golf.md) | Disc golf in the valley (a plan) | `apps/golf`, `apps/valley` | E17, E26, E28 | later |
+| [E38](E38-router.md) | Pages by their address: routes, layouts, links (types and a plan) | `packages/router` | E7 | 4 |
+| [E39](E39-server-functions.md) | Functions of a server, called with their types from a page, a window or a phone; who is signed in | `packages/rpc`, `packages/session` | the framework's core | later |
+| [E40](E40-one-signal.md) | One class Signal, and one Computed, for a window, a page and a server (a plan) | `packages/reactive` | the framework's core | 4 |
+| [E41](E41-one-form.md) | One form of velvet/reactive: the old names as thin functions over the framework's (a plan) | `packages/reactive` | E40 | 4 |
+| [E42](E42-screens.md) | Screens: how one page follows another, the swipe that leads back, a bar, tabs, a list beside its detail (a plan) | `packages/native-router`, `packages/native`, `packages/kit` | E38, E9 | 4 |
 
 The goal (2026-12-22): the best GUI framework for Velt, for UIs and 3D games, with best-class
 performance; waves follow each other without a stop until there are powerful demos of both.

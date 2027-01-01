@@ -7,7 +7,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 bad=0
 step() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name"; bad=1; fi; }
-format() { velt fmt packages apps --check; }
+format() { velt fmt packages apps common --check; }
 # Apple's headers and frameworks belong in native/mac folders and package manifests only.
 # (The grammars of the editor's languages, which a script makes, name their own parts so: "#import-declaration".)
 apple() { ! grep -rnE '#import|<(Cocoa|Metal|CoreText|QuartzCore)/|objc_msgSend' packages apps \
@@ -32,10 +32,19 @@ step "Linux code in its place" linux
 step "breaks match the code" scripts/breaks.pl
 step "file sizes" scripts/file-sizes.pl
 step "file sizes are checked" scripts/file-sizes-test.sh
+step "scripts that an old bash reads" scripts/old-bash.sh
+step "a new word is told of" scripts/old-bash-test.sh
 step "one wgpu-native for C and Rust" scripts/same-headers.sh
 step "other headers are told of" scripts/same-headers-test.sh
 step "packages in their layers" scripts/layers.pl
 step "layers are checked" scripts/layers-test.sh
+step "no cast to a function type in the framework" scripts/function-casts.pl
+step "such casts are found" scripts/function-casts-test.sh
+step "no new any in the packages" scripts/any.pl
+step "a new one is found" scripts/any-test.sh
+step "a server takes in no proxy" scripts/server-needs.pl
+step "one it takes in is found" scripts/server-needs-test.sh
+step "velvet/native's small modules are small" scripts/small-doors.pl
 step "a page has what is asked of it" scripts/web/host-modules.pl
 step "what it lacks is told of" scripts/web/host-modules-test.sh
 step "a page's mixer is made of our C" scripts/sound-web.sh --check

@@ -1,0 +1,188 @@
+// native: an app in a window that hears what a phone tells: it is paused, and what `persist` keeps is in its file by the end of that turn;
+// "back" is the window's as soon as it has somewhere to go.
+import { component, persist, run, signal, useWindow } from "../src/lib";
+import { ImeCallForTest, Key, PhoneForTest, Window } from "velvet/platform";
+import { scope } from "velvet/reactive";
+import { existsSync, readFileSync, removeSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { expect, it } from "velt/test";
+import { pace } from "../src/keeper";
+import { press } from "./help";
+
+/** Waits for `done`, at most 5 seconds; false when it never came. */
+async function until(done: () => bool): Promise<bool> {
+  for (let i = 0; i < 500; i++) {
+    if (done()) {
+      return true;
+    }
+    await sleep(10);
+  }
+  return done();
+}
+
+it("a paused app has written its settings, and draws nothing until it is back", async () => {
+  const root = `${tmpdir()}/velvet-paused-${pid()}`;
+  const life = scope();
+  const kept = life.run(() => persist("app", { volume: 0.5, page: "" }, { folder: root }));
+  const file = `${root}/app/settings.json`;
+  // By and by never comes: what is in the file was written because of the pause.
+  const after = pace.after;
+  pace.after = (_ms, _fn) => () => {};
+  const seen: string[] = [];
+  const turns = signal<i64>(0);
+  const App = component(() => {
+    const win = useWindow();
+    return () => {
+      if (win.paused) {
+        // (What is set because of it is kept too.)
+        kept.page = "left";
+      }
+      return <text>{`${turns.value}`}</text>;
+    };
+  });
+  try {
+    await run(
+      {
+        ghost: true,
+        onReady: async (win: Window, stage) => {
+          const phone = new PhoneForTest(win);
+          seen.push(`${await until(() => stage.paintings > 0)}`);
+          kept.volume = 0.25;
+          phone.pause(true);
+          seen.push(`${await until(() => existsSync(file))}`);
+          seen.push(existsSync(file) ? JSON.parseValue(readFileSync(file)).stringify() : "nothing");
+          const drawn = stage.paintings;
+          turns.value = 1;
+          // Longer than a window waits for a frame that doesn't come.
+          await sleep(600);
+          seen.push(`${stage.paintings - drawn}`);
+          phone.pause(false);
+          seen.push(`${await until(() => stage.paintings > drawn)} ${stage.dump()}`);
+          win.sendCloseForTest();
+        },
+      },
+      () => <App />,
+    );
+  } finally {
+    pace.after = after;
+    life.dispose();
+    removeSync(root, { recursive: true });
+  }
+  expect(seen).toEqual(["true", "true", `{"volume":0.25,"page":"left"}`, "0", "true text(1)"]);
+});
+
+it("the system hears whether back has somewhere to go, and its back goes there", async () => {
+  const seen: string[] = [];
+  const deep = signal(false);
+  const Page = component(() => {
+    const win = useWindow();
+    let off: (() => void) | null = null;
+    return () => {
+      off?.();
+      off =
+        deep.value
+          ? win.onBack(() => {
+            deep.value = false;
+          })
+          : null;
+      return <text>{deep.value ? "second" : "first"}</text>;
+    };
+  });
+  await run(
+    {
+      ghost: true,
+      onReady: async (win: Window, stage) => {
+        const phone = new PhoneForTest(win);
+        seen.push(`${phone.takesBack} ${phone.back()}`);
+        deep.value = true;
+        seen.push(`${await until(() => phone.takesBack)}`);
+        seen.push(`${phone.back()} ${await until(() => !deep.value)}`);
+        seen.push(`${await until(() => !phone.takesBack)} ${stage.dump()}`);
+        win.sendCloseForTest();
+      },
+    },
+    () => <Page />,
+  );
+  expect(seen).toEqual(["false false", "true", "true true", "true text(first)"]);
+});
+
+it("the system hears what kind of field it is that one types into", async () => {
+  const seen: string[] = [];
+  const shown = signal(false);
+  await run(
+    {
+      ghost: true,
+      onReady: async (win: Window, stage) => {
+        const phone = new PhoneForTest(win);
+        const _ = await until(() => stage.paintings > 0);
+        for (const label of ["name", "word", "notes", "name"]) {
+          press(stage, label);
+          // (The next event tells: a key that nobody uses.)
+          win.sendKeyForTest(Key.F12, "", true);
+          const kind = label === "word" ? "text secret" : label === "notes" ? "text lines" : "text";
+          const _k = await until(() => phone.textKind === kind);
+          seen.push(phone.textKind);
+        }
+        press(stage, "word");
+        shown.value = true;
+        win.sendKeyForTest(Key.F12, "", true);
+        const _s = await until(() => phone.textKind === "text");
+        seen.push(phone.textKind);
+        win.sendCloseForTest();
+      },
+    },
+    () => (
+      <view>
+        <input label="name" />
+        <input label="word" type={shown.value ? "text" : "password"} />
+        <textarea label="notes" />
+      </view>
+    ),
+  );
+  expect(seen).toEqual(["text", "text secret", "text lines", "text", "text"]);
+});
+
+it("the system's input puts the caret, and what is typed next stands there", async () => {
+  const seen: string[] = [];
+  const name = signal("hello");
+  const word = signal("secret");
+  await run(
+    {
+      ghost: true,
+      onReady: async (win: Window, stage) => {
+        const _ = await until(() => stage.paintings > 0);
+        const typed = async (calls: ImeCallForTest[], into: () => string, wanted: string) => {
+          win.sendImeForTest(calls);
+          const _t = await until(() => into() === wanted);
+          seen.push(into());
+        };
+        press(stage, "name");
+        win.sendKeyForTest(Key.F12, "", true);
+        const _n = await until(() => win.imeStateForTest(0, 5).includes("hello"));
+        const to = (from: i64, caret: i64): ImeCallForTest => ({
+          call: "select",
+          selected: { start: from, end: caret },
+        });
+        await typed([to(1, 1), { call: "insert", text: "X" }], () => name.value, "hXello");
+        // What is selected gives way to what is typed.
+        await typed([to(2, 6), { call: "insert", text: "Y" }], () => name.value, "hXY");
+        // A place beyond the text is its end.
+        await typed([to(40, 40), { call: "insert", text: "Z" }], () => name.value, "hXYZ");
+        // Of a password the system knows no places: its caret stays where the user has it.
+        press(stage, "word");
+        win.sendKeyForTest(Key.F12, "", true);
+        const _w = await until(() => new PhoneForTest(win).textKind === "text secret");
+        await typed([to(0, 0), { call: "insert", text: "!" }], () => word.value, "secret!");
+        win.sendCloseForTest();
+      },
+    },
+    () => (
+      <view>
+        <input label="name" model={() => name.value} />
+        <input label="word" type="password" model={() => word.value} />
+      </view>
+    ),
+  );
+  expect(seen).toEqual(["hXello", "hXY", "hXYZ", "secret!"]);
+});

@@ -1,0 +1,715 @@
+// velvet/rpc/server: what happens to a call, line by line as in docs/epics/E39-server-functions.md. Each is sent by hand: what a page shows proves nothing.
+
+import { Last } from "velvet/core";
+import { everyone } from "velvet/session";
+import type { Asker } from "velvet/session";
+import { BodyStream } from "velt/net/http";
+import { describe, expect, it } from "velt/test";
+import { InputError, ServerFnError } from "../src/lib";
+import type { Middleware } from "../src/server";
+import { misnamed } from "../src/from";
+import { handle, Went } from "../src/server";
+import { appOf, error, HOME, lines, post, says, seen } from "./asked";
+import type { Book } from "./asked";
+
+const app = appOf();
+const ANN = { cookie: "ann" };
+const NO_SUCH = `404 ${error("There is no such function.")}`;
+const NOT_HERE = `403 ${error("This site may not call here.")}`;
+
+describe("1. the address and the method", () => {
+  it("a listed function answers, and its answer says what a page can't know", async () => {
+    expect(await says(app, post("books/all"))).toBe(
+      '200 {"v":[{"id":1,"title":"Kindred","at":"1970-01-01T00:00:00.000Z"}],"s":[["a",["o","at","d"]]]}',
+    );
+  });
+
+  it("what isn't listed is there for nobody", async () => {
+    for (const name of [
+      "books/none",
+      "",
+      "books",
+      "books/all/",
+      "Books/all",
+      "books%2Fall",
+      "//all",
+    ]) {
+      expect(await says(app, post(name))).toBe(NO_SUCH);
+    }
+  });
+
+  it("another address is somebody else's", async () => {
+    for (const path of ["/", "/books", "/rpc", "/rpcs/me", "/a/rpc/me"]) {
+      expect(await app.answer(new Request(`${HOME}${path}`, { method: "POST" }))).toBe(null);
+    }
+  });
+
+  it("nothing is done for a link, nor for any other method", async () => {
+    const headers = { origin: HOME, cookie: "ann" };
+    for (const method of ["GET", "HEAD", "PUT", "DELETE", "PATCH"]) {
+      const answer = await app.answer(new Request(`${HOME}/rpc/me`, { method, headers }));
+      expect(answer?.status ?? 0).toBe(404);
+    }
+  });
+
+  it("what isn't JSON isn't read: a form of another site can send text, and no more", async () => {
+    const why = `415 ${error("What is sent here is JSON.")}`;
+    for (const type of [
+      "text/plain",
+      "application/x-www-form-urlencoded",
+      "application/jsonp",
+      "",
+    ]) {
+      expect(await says(app, post("me", "{}", { ...ANN, "content-type": type }))).toBe(why);
+    }
+    const good = { ...ANN, "content-type": "application/json; charset=utf-8" };
+    expect(await says(app, post("me", "{}", good))).toBe('200 {"v":"ann"}');
+  });
+});
+
+describe("2. from where", () => {
+  const sent = async (site: string, origin: string, ours: string = ""): Promise<i64> => {
+    const more = { cookie: "ann", "sec-fetch-site": site, origin, "x-velvet-rpc": ours };
+    return (await app.answer(post("me", "{}", more)))?.status ?? 0;
+  };
+
+  it("another site's page can't press our buttons", async () => {
+    expect(await sent("same-origin", HOME)).toBe(200);
+    expect(await sent("", HOME)).toBe(200);
+    expect(await sent("same-origin", "")).toBe(200);
+    for (const site of ["cross-site", "same-site", "none", "Same-Origin"]) {
+      expect(await sent(site, HOME)).toBe(403);
+      expect(await sent(site, "", "1")).toBe(403);
+    }
+    for (const origin of [
+      "null",
+      "https://evil.example",
+      `${HOME}.evil.example`,
+      "http://books.example",
+      `${HOME}:8443`,
+      `${HOME}/`,
+      "https://evil.example https://books.example",
+    ]) {
+      expect(await sent("", origin)).toBe(403);
+      expect(await sent("same-origin", origin)).toBe(403);
+      expect(await sent("", origin, "1")).toBe(403);
+    }
+    expect(await says(app, post("me", "{}", { ...ANN, origin: "null" }))).toBe(NOT_HERE);
+  });
+
+  it(
+    "with neither header only our own counts, which no other site's page can send unasked",
+    async () => {
+      expect(await sent("", "")).toBe(403);
+      expect(await sent("", "", "3")).toBe(200);
+    },
+  );
+
+  it(
+    "the address by which a server is known outside counts in place of the one that it sees",
+    async () => {
+      const behind = appOf((o) => {
+        o.known = "https://shop.example";
+      });
+      expect(await says(behind, post("me", "{}", ANN))).toBe(NOT_HERE);
+      expect(await says(behind, post("me", "{}", { ...ANN, origin: "https://shop.example" }))).toBe(
+        '200 {"v":"ann"}',
+      );
+    },
+  );
+
+  it(
+    "another site that may call does so without our cookies, and may read the answer",
+    async () => {
+      const open = appOf((o) => {
+        o.origins = ["https://admin.example"];
+      });
+      const theirs = { ...ANN, origin: "https://admin.example", "sec-fetch-site": "cross-site" };
+      const answer = await open.answer(post("from", "{}", theirs));
+      expect(`${answer?.status} ${await answer?.text()}`).toBe('200 {"v":"no cookie"}');
+      expect(answer?.headers.get("access-control-allow-origin")).toBe("https://admin.example");
+      expect(answer?.headers.get("access-control-allow-credentials")).toBe(null);
+      expect(answer?.headers.get("vary")).toBe("Origin");
+      expect(answer?.headers.get("access-control-expose-headers")).toBe("x-velvet-rpc");
+      expect((await open.answer(post("me", "{}", theirs)))?.status).toBe(401);
+      // One that wasn't named is refused as before, and its browser isn't told that it may ask.
+      const other = { ...theirs, origin: "https://admin.example.evil.example" };
+      const refused = await open.answer(post("from", "{}", other));
+      expect(refused?.status).toBe(403);
+      expect(refused?.headers.get("access-control-allow-origin")).toBe(null);
+    },
+  );
+
+  it("its browser asks before it sends, and is told that cookies stay at home", async () => {
+    const open = appOf((o) => {
+      o.origins = ["https://admin.example"];
+    });
+    const asks = (origin: string): Request => new Request(`${HOME}/rpc/me`, {
+      method: "OPTIONS",
+      headers: { origin },
+    });
+    const yes = await open.answer(asks("https://admin.example"));
+    expect(yes?.status).toBe(204);
+    expect(yes?.headers.get("access-control-allow-methods")).toBe("POST");
+    expect(yes?.headers.get("access-control-allow-headers")).toBe("content-type, x-velvet-rpc");
+    expect(yes?.headers.get("access-control-allow-credentials")).toBe(null);
+    const no = await open.answer(asks("https://evil.example"));
+    expect(no?.status).toBe(403);
+    expect(no?.headers.get("access-control-allow-origin")).toBe(null);
+  });
+});
+
+describe("a server behind one that does https", () => {
+  it("is told how it is known outside, in the log; another site's page isn't spoken of", () => {
+    const says = (origin: string): string =>
+      misnamed(new Headers({ origin }), "http://books.example") ?? "";
+    expect(says("https://books.example")).toContain('known: "https://books.example"');
+    expect(says("http://books.example:8080")).toContain('known: "http://books.example:8080"');
+    for (const origin of [
+      "http://books.example",
+      "https://evil.example",
+      "https://books.example.evil.example",
+      "https://a@books.example",
+      "https://books.example/x",
+      "null",
+    ]) {
+      expect(says(origin)).toBe("");
+    }
+  });
+});
+
+describe("3. the length", () => {
+  const long = `{"v":[${"1,".repeat(600)}1]}`;
+  const why = `413 ${error("That is more than the 1 KB that may be sent.")}`;
+
+  it("that is said to be too much is refused before anything is read", async () => {
+    const request = post("counts", "{}", { "content-length": "5000" });
+    expect(await says(app, request)).toBe(why);
+    expect(request.bodyUsed).toBe(false);
+    for (const odd of ["abc", "1e9", "-", "99999999999999999999"]) {
+      expect(await says(app, post("counts", "{}", { "content-length": odd }))).toBe(why);
+    }
+  });
+
+  it("is counted as well: nobody has to say it, or to say the truth", async () => {
+    expect(await says(app, post("counts", long))).toBe(why);
+    expect(await says(app, post("counts", long, { "content-length": "10" }))).toBe(why);
+    expect(await says(app, post("counts", '{"v":[1,2]}'))).toBe('200 {"v":2}');
+  });
+});
+
+describe("the status that a function sets", () => {
+  const of = async (name: string, status: number): Promise<string> => (await says(
+    app,
+    post(name, `{"v":${status}}`),
+  )).replace(/as [0-9a-f]{8}/, "as 1");
+  const noted = `500 ${error("Something went wrong here. It is noted as 1.")}`;
+
+  it("may be one without a body when there is nothing to say", async () => {
+    expect(await of("status", 202)).toBe("202 {}");
+    expect(await of("status", 204)).toBe("204 ");
+    expect(await of("status", 205)).toBe("205 ");
+    expect(await of("status/with", 201)).toBe('201 {"v":"a"}');
+  });
+
+  it(
+    "is an error like any other when no answer can have it, and ends nothing but this call",
+    async () => {
+      for (const status of [0, 99, 100, 101, 199, 300, 304, 404, 500, 600, 1000, 200.5]) {
+        expect(await of("status", status)).toBe(noted);
+      }
+      expect(await of("status/with", 204)).toBe(noted);
+    },
+  );
+});
+
+/** Sends one sign after the other, as many as it is told, then none; and never comes to an end by itself. */
+class Slow implements AsyncIterable<u8[]>, AsyncIterator<u8[]> {
+  readonly stopped: Promise<void>;
+  #stop: () => void = () => {};
+  #left: number;
+
+  constructor(pieces: number) {
+    this.#left = pieces;
+    this.stopped = new Promise<void>((done) => {
+      this.#stop = done;
+    });
+  }
+  [Symbol.asyncIterator](): AsyncIterator<u8[]> {
+    return this;
+  }
+  async next(): Promise<IteratorResult<u8[]>> {
+    this.#left -= 1;
+    await new Promise<void>((done) => {
+      if (this.#left >= 0) {
+        setTimeout(done, 2);
+      }
+    });
+    return { done: false, value: [32] };
+  }
+  async return(): Promise<IteratorResult<u8[]>> {
+    this.#stop();
+    return { done: true, value: undefined };
+  }
+}
+
+describe("what comes after the function's end", () => {
+  it("changes nothing in the answer", async () => {
+    const waits = appOf((o) => {
+      o.middleware = [
+        async (call, go) => {
+          const went = await go();
+          await call.last.inject(seen).changed;
+          return went;
+        },
+      ];
+    });
+    expect(await says(waits, post("late"))).toBe('200 {"v":"a"}');
+  });
+
+  it("isn't lost: a status without a body has one when something is another now", async () => {
+    expect(await says(app, post("bare"))).toBe('200 {"k":["books"]}');
+  });
+});
+
+/** A line that breaks while something is sent. */
+class Broken implements AsyncIterable<u8[]>, AsyncIterator<u8[]> {
+  [Symbol.asyncIterator](): AsyncIterator<u8[]> {
+    return this;
+  }
+  async next(): Promise<IteratorResult<u8[]>> {
+    throw new Error("connection reset");
+  }
+  async return(): Promise<IteratorResult<u8[]>> {
+    return { done: true, value: undefined };
+  }
+}
+
+describe("a sender whose line breaks", () => {
+  it("is nobody's fault here, and nothing for the log: anybody could fill it", async () => {
+    const said: string[] = [];
+    const logs = appOf((o) => {
+      o.onError = (e, _, _id) => {
+        said.push(e.message);
+      };
+    });
+    const request = new Request(`${HOME}/rpc/counts`, {
+      method: "POST",
+      headers: { origin: HOME, "content-type": "application/json" },
+      body: BodyStream.from(new Broken()),
+    });
+    expect(await says(logs, request)).toBe(`400 ${error("What was sent broke off.")}`);
+    expect(said.length).toBe(0);
+  });
+});
+
+describe("a sender who never ends", () => {
+  /** `ended` is told when the function's call is really over, which the 504 doesn't say. */
+  const sends = async (sender: Slow): Promise<number> => {
+    const ended: ((status: number) => void)[] = [];
+    const end = new Promise<number>((done) => {
+      ended.push(done);
+    });
+    const quick = appOf((o) => {
+      o.patience = 0.03;
+      o.middleware = [
+        async (_, go) => {
+          const went = await go();
+          ended[0](went.status);
+          return went;
+        },
+      ];
+    });
+    const request = new Request(`${HOME}/rpc/counts`, {
+      method: "POST",
+      headers: { origin: HOME, "content-type": "application/json" },
+      body: BodyStream.from(sender),
+    });
+    expect(await says(quick, request)).toBe(`504 ${error("That took too long.")}`);
+    return await end;
+  };
+
+  it("is heard no longer than the function's time, and told so", async () => {
+    const sender = new Slow(1000);
+    expect(await sends(sender)).toBe(408);
+    await sender.stopped;
+  });
+
+  it("who says nothing any more doesn't keep the call either", async () => {
+    expect(await sends(new Slow(3))).toBe(408);
+  });
+});
+
+describe("a function that calls another one", () => {
+  it(
+    "has made the mistake itself: the caller isn't told of a field that they never sent",
+    async () => {
+      const answer = await says(app, post("outer", "{}", ANN));
+      expect(answer).toContain("500 ");
+      expect(answer).not.toContain("title");
+    },
+  );
+});
+
+describe("limits that are none", () => {
+  it("are refused when the server starts", () => {
+    const line = lines.counts;
+    for (const largest of [NaN, Infinity, 0, -1]) {
+      expect(() => handle(line, { authorize: everyone, handler: async () => 1, largest })).toThrow(
+        '"counts" can\'t take',
+      );
+    }
+    for (const patience of [NaN, Infinity, 0, -1]) {
+      expect(
+        () => appOf((o) => {
+          o.patience = patience;
+        }),
+      ).toThrow("patience");
+    }
+    for (const proxies of [NaN, -1, 1.5]) {
+      expect(
+        () => appOf((o) => {
+          o.proxies = proxies;
+        }),
+      ).toThrow("proxies");
+    }
+  });
+});
+
+describe("4. the middleware", () => {
+  it("knows who calls what before anybody else does, and how it ended", async () => {
+    const said: string[] = [];
+    const log = (name: string): Middleware => async (call, go) => {
+      said.push(`${name} ${call.name} ${call.from}`);
+      const went = await go();
+      said.push(`${name} ${went.status}`);
+      return went;
+    };
+    const two = appOf((o) => {
+      o.middleware = [log("a"), log("b")];
+    });
+    const answer = await two.answer(post("books/add", '{"v":{"title":"Emma"}}', ANN), {
+      from: "203.0.113.7",
+    });
+    expect(answer?.status).toBe(201);
+    expect(said.join("; ")).toBe("a books/add 203.0.113.7; b books/add 203.0.113.7; b 201; a 201");
+    said.length = 0;
+    await two.answer(post("me"));
+    await two.answer(post("fails", '{"v":"x"}'));
+    expect(said.filter((s) => s.startsWith("a ")).join("; ")).toBe("a me ; a 401; a fails ; a 500");
+  });
+
+  it("refuses by throwing, before who asks is looked for and before anything is read", async () => {
+    const shut = appOf((o) => {
+      o.middleware = [
+        async (_, _go) => {
+          throw new ServerFnError(429, "Wait a minute.", "slow");
+        },
+      ];
+    });
+    const request = post("me", "{}", ANN);
+    expect(await says(shut, request)).toBe(`429 ${error("Wait a minute.", "", "slow")}`);
+    expect(request.bodyUsed).toBe(false);
+  });
+
+  it("that throws after the call, or lets it go on twice, is an error and no answer", async () => {
+    const after = appOf((o) => {
+      o.middleware = [
+        async (_, go): Promise<Went> => {
+          await go();
+          throw new ServerFnError(503, "No.");
+        },
+      ];
+    });
+    expect(await says(after, post("me", "{}", ANN))).toBe(`503 ${error("No.")}`);
+    const twice = appOf((o) => {
+      o.middleware = [
+        async (_, go) => {
+          await go();
+          return await go();
+        },
+      ];
+    });
+    expect((await twice.answer(post("me", "{}", ANN)))?.status).toBe(500);
+  });
+
+  it("counts by an address that the caller can't make up", async () => {
+    const of = async (proxies: number, forwarded: string): Promise<string> => {
+      const froms: string[] = [];
+      const counts = appOf((o) => {
+        o.proxies = proxies;
+        o.middleware = [
+          async (call, go) => {
+            froms.push(call.from);
+            return await go();
+          },
+        ];
+      });
+      await counts.answer(post("me", "{}", { "x-forwarded-for": forwarded }), { from: "10.0.0.1" });
+      return froms.join();
+    };
+    expect(await of(0, "1.1.1.1")).toBe("10.0.0.1");
+    expect(await of(1, "1.1.1.1, 2.2.2.2")).toBe("2.2.2.2");
+    expect(await of(2, "9.9.9.9, 1.1.1.1, 2.2.2.2")).toBe("1.1.1.1");
+    // Fewer names than servers of ours: nobody came that way.
+    expect(await of(2, "1.1.1.1")).toBe("10.0.0.1");
+    expect(await of(1, "")).toBe("10.0.0.1");
+    expect(await of(1, ", 1.2.3.4")).toBe("1.2.3.4");
+    expect(await of(2, "1.2.3.4, , 2.2.2.2")).toBe("10.0.0.1");
+  });
+
+  it("tells a function the same address as a middleware", async () => {
+    const told = async (proxies: number, forwarded: string): Promise<string> => {
+      const counts = appOf((o) => {
+        o.proxies = proxies;
+      });
+      const answer = await counts.answer(post("caller", "{}", { "x-forwarded-for": forwarded }), {
+        from: "10.0.0.1",
+      });
+      return await answer?.text() ?? "";
+    };
+    expect(await told(0, "1.1.1.1")).toBe("{\"v\":\"from 10.0.0.1\"}");
+    expect(await told(1, "1.1.1.1, 2.2.2.2")).toBe("{\"v\":\"from 2.2.2.2\"}");
+    expect(await told(2, "1.1.1.1")).toBe("{\"v\":\"from 10.0.0.1\"}");
+  });
+});
+
+describe("5. who may", () => {
+  it("is looked at before what was sent: a stranger's bytes are read by nobody", async () => {
+    const request = post("books/add", "this is no JSON");
+    expect(await says(app, request)).toBe(`401 ${error("Nobody is signed in.")}`);
+    expect(request.bodyUsed).toBe(false);
+    const ann = post("secret", "nor is this", ANN);
+    expect(await says(app, ann)).toBe(
+      `403 ${error("This isn't allowed for whoever is signed in.")}`,
+    );
+    expect(ann.bodyUsed).toBe(false);
+    expect(await says(app, post("secret", '{"v":"a"}', { cookie: "ada" }))).toBe('200 {"v":"a!"}');
+  });
+
+  it("is never another one who asks at the same time", async () => {
+    const names = ["ann", "bo", "cy", "di"];
+    const all = await Promise.all(
+      names.map((cookie) => says(app, post("twice", "{}", { cookie }))),
+    );
+    expect(all.join()).toBe(names.map((name) => `200 {"v":"${name} ${name}"}`).join());
+  });
+});
+
+describe("6. the type, and what it can't say", () => {
+  const add = (body: string, more: Record<string, string> = ANN): Promise<string> => says(
+    app,
+    post("books/add", body, more),
+  );
+  const wrong = (
+    field: string,
+    what: string,
+  ): string => `400 ${error("Something in it isn't right.", "input", "", `[{"field":"${field}","says":"${what}"}]`)}`;
+
+  it("refuses what isn't of the type, or has more than it", async () => {
+    expect(await add('{"v":{"title":7}}')).toBe(wrong("title", "it should be a text"));
+    expect(await add('{"v":{"title":"a","owner":"ada"}}')).toBe(
+      wrong("owner", "the type has no such field"),
+    );
+    expect(await add("")).toContain("400 ");
+    expect(await add("<html>")).toContain("400 ");
+  });
+
+  it("says what `check` found, all of it, and the function isn't called", async () => {
+    expect(await add('{"v":{"title":""}}')).toBe(wrong("title", "A book has a title."));
+    expect(await add(`{"v":{"title":"${"a".repeat(21)}"}}`)).toBe(wrong("", "This is too much."));
+  });
+
+  it("a caller of another version is out of date, and hasn't made a mistake", async () => {
+    const three = appOf((o) => {
+      o.version = "3";
+    });
+    const of = async (name: string, body: string, version: string): Promise<string> => await says(
+      three,
+      post(name, body, { ...ANN, "x-velvet-rpc": version }),
+    );
+    const old = `409 ${error("This version is too old for the server.", "old")}`;
+    expect(await of("books/add", '{"v":{"name":"Emma"}}', "2")).toBe(old);
+    expect(await of("books/gone", "{}", "2")).toBe(old);
+    // One that fits is served, however old; and what `check` finds is the caller's mistake.
+    expect(await of("me", "{}", "2")).toBe('200 {"v":"ann"}');
+    expect(await of("books/add", '{"v":{"title":""}}', "2")).toContain("400 ");
+    expect(await of("books/add", '{"v":{"name":"Emma"}}', "3")).toContain("400 ");
+    expect(await of("books/gone", "{}", "3")).toBe(NO_SUCH);
+  });
+});
+
+describe("7. and 8. the function", () => {
+  it("may not do everything to everything", async () => {
+    const mine = '{"v":{"title":"Mine"}}';
+    expect((await says(app, post("books/add", mine, ANN))).slice(0, 3)).toBe("403");
+    expect((await says(app, post("books/add", mine, { cookie: "ada" }))).slice(0, 3)).toBe("201");
+  });
+
+  it("has a say in the answer's head, and says what is another now", async () => {
+    const answer = await app.answer(post("books/add", '{"v":{"title":"Emma"}}', ANN));
+    expect(`${answer?.status} ${answer?.headers.get("x-made")}`).toBe("201 yes");
+    expect(await answer?.text()).toBe(
+      '{"v":{"id":2,"title":"Emma","at":"1970-01-01T00:00:00.000Z"},"s":[["o","at","d"]],"k":["books","[\\"book\\",2]"]}',
+    );
+  });
+
+  it("its answer is kept by nobody on the way", async () => {
+    for (const request of [post("me", "{}", ANN), post("me"), post("none")]) {
+      const headers = (await app.answer(request))?.headers;
+      expect(headers?.get("cache-control")).toBe("no-store");
+      expect(headers?.get("x-content-type-options")).toBe("nosniff");
+      // (By which a caller knows it from what something else answers.)
+      expect(headers?.get("x-velvet-rpc")).toBe("1");
+      expect(headers?.get("content-type")).toBe("application/json; charset=utf-8");
+    }
+  });
+
+  it(
+    "an error that is meant for the caller arrives, without the head that the function had begun",
+    async () => {
+      const answer = await app.answer(post("books/add", '{"v":{"title":"Kindred"}}', ANN));
+      expect(answer?.status).toBe(409);
+      expect(answer?.headers.get("x-made")).toBe(null);
+      expect(await answer?.text()).toBe(error("We have this one already.", "", "taken"));
+    },
+  );
+
+  it("any other error stays here, under a number that the caller is told", async () => {
+    const said: string[] = [];
+    const logs = appOf((o) => {
+      o.onError = (e, name, id) => {
+        said.push(`${name} ${id} ${e.message}`);
+      };
+    });
+    const answer = await logs.answer(post("fails", '{"v":"k3y"}'));
+    const text = await answer?.text() ?? "";
+    expect(said.length).toBe(1);
+    const id = said[0].split(" ")[1];
+    expect(id.length).toBe(8);
+    expect(said[0]).toBe(`fails ${id} no connection to /var/db with key k3y`);
+    expect(`${answer?.status} ${text}`).toBe(
+      `500 ${error(`Something went wrong here. It is noted as ${id}.`)}`,
+    );
+    let all = text;
+    for (const [name, value] of answer?.headers ?? new Headers()) {
+      all += `${name}: ${value}`;
+    }
+    expect(all.includes("k3y") || all.includes("/var")).toBe(false);
+  });
+
+  it(
+    "an answer that can't be written, or a status that is none of an error, is such an error",
+    async () => {
+      const said: string[] = [];
+      const logs = appOf((o) => {
+        o.onError = (e, _, _id) => {
+          said.push(e.message);
+        };
+      });
+      expect((await logs.answer(post("odd")))?.status).toBe(500);
+      expect((await logs.answer(post("fails", '{"v":"status"}')))?.status).toBe(500);
+      expect(said.join("; ")).toBe("NaN can't be written; say null, or leave it out; all is well");
+    },
+  );
+
+  it(
+    "that takes too long is told so by its `gone`, and the caller has an answer meanwhile",
+    async () => {
+      const ended: ((status: number) => void)[] = [];
+      const end = new Promise<number>((done) => {
+        ended.push(done);
+      });
+      const quick = appOf((o) => {
+        o.patience = 0.02;
+        o.middleware = [
+          async (_, go) => {
+            const went = await go();
+            ended[0](went.status);
+            return went;
+          },
+        ];
+      });
+      expect(await says(quick, post("waits"))).toBe(`504 ${error("That took too long.")}`);
+      // (It waits for nothing but `gone`.)
+      expect(await end).toBe(200);
+    },
+  );
+
+  it("is told when the caller has gone", async () => {
+    const stop = new AbortController();
+    const headers = { origin: HOME, "content-type": "application/json" };
+    const request = new Request(`${HOME}/rpc/waits`, {
+      method: "POST",
+      headers,
+      body: "{}",
+      signal: stop.signal,
+    });
+    const answer = says(app, request);
+    stop.abort();
+    expect(await answer).toBe('200 {"v":"late"}');
+  });
+});
+
+describe("a page that is being written", () => {
+  const asker = (cookie: string): Asker => ({
+    request: new Request(`${HOME}/`, { headers: { cookie } }),
+    last: new Last(null),
+    gone: new AbortController().signal,
+  });
+
+  it("calls functions right here, as the one who asked for it", async () => {
+    const [ann, bo] = await Promise.all([
+      app.within(asker("ann"), () => lines.twice()),
+      app.within(asker("bo"), () => lines.twice()),
+    ]);
+    expect(`${ann}, ${bo}`).toBe("ann ann, bo bo");
+    const made = await app.within(asker("ann"), () => lines.add({ title: "Emma" }));
+    // (No address of the page's reader goes to a function that the page calls: it is nobody's business there.)
+    expect(await app.within(asker("ann"), () => lines.caller())).toBe("from ");
+    expect(made.at).toEqual(new Date(0));
+  });
+
+  it("has to pass all that a stranger has to, and sees the same errors", async () => {
+    const page = asker("ann");
+    const caught = async (run: () => Promise<Book>): Promise<unknown> => {
+      try {
+        await app.within(page, run);
+        return null;
+      } catch (e) {
+        return e;
+      }
+    };
+    const empty = await caught(() => lines.add({ title: "" }));
+    expect(empty instanceof InputError ? empty.issues[0].says : "").toBe("A book has a title.");
+    const taken = await caught(() => lines.add({ title: "Kindred" }));
+    expect(taken instanceof ServerFnError ? taken.code : "").toBe("taken");
+    await expect(app.within(page, () => lines.secret("a"))).rejects.toThrow("isn't allowed");
+    await expect(app.within(page, () => lines.fails("k3y"))).rejects.toThrow("It is noted as");
+  });
+
+  it("may send no more than from outside", async () => {
+    const many = new Array<number>(600).fill(1);
+    await expect(app.within(asker(""), () => lines.counts(many))).rejects.toThrow(
+      "more than the 1 KB",
+    );
+  });
+
+  it("gets things of its own: what it changes in them changes nothing for the next", async () => {
+    const page = asker("ann");
+    const first = await app.within(page, () => lines.all());
+    first[0].title = "changed";
+    first.pop();
+    const second = await app.within(page, () => lines.all());
+    expect(second.map((b) => b.title).join()).toBe("Kindred");
+  });
+
+  it("is told by name of a function that isn't in the list", async () => {
+    const few = appOf((o) => {
+      o.functions = o.functions.slice(1);
+    });
+    await expect(few.within(asker("ann"), () => lines.all())).rejects.toThrow(
+      '"books/all" isn\'t among the functions',
+    );
+  });
+});

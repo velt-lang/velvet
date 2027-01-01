@@ -1,0 +1,153 @@
+// core: the half for targets that keep what they show, with a target of a few lines that shows text. Nothing of `velvet/native` is in this program.
+
+import { describe, expect, it } from "velt/test";
+import { effect, flush, liveNodes, signal } from "velvet/reactive";
+import { component, Define } from "../src/stays/component";
+import { setHost } from "../src/stays/host";
+import { defineInjectable, defineProvide } from "../src/stays/inject";
+import { Element, Fragment, jsxComponent } from "../src/stays/jsx";
+import { GROUP, Nodes, nodes } from "../src/stays/node";
+import { ref } from "../src/stays/ref";
+import { sameChild } from "../src/stays/same-child";
+import { Texts, texts } from "./texts";
+
+describe("components in a target that shows text", () => {
+  it("are set up once, render again for what they read, and end from the inside out", () => {
+    const [before, live] = [liveNodes(), nodes.live];
+    const said: string[] = [];
+    const n = signal<i64>(1);
+    const Inner = component<{ n: i64 }>(({ props, onUnmounted, onCreated, onUpdated }) => {
+      said.push("inner setup");
+      onCreated(() => said.push("inner created"));
+      onUpdated(() => said.push("inner updated"));
+      onUnmounted(() => said.push("inner ends"));
+      return () => `n ${props.n}`;
+    });
+    const Outer = component(({ onUnmounted, onUpdated }) => {
+      effect(() => {
+        said.push(`effect ${n.value}`);
+      });
+      onUpdated(() => said.push("outer updated"));
+      onUnmounted(() => said.push("outer ends"));
+      return () => Fragment(["outer", Inner({ n: n.value })], null);
+    });
+    const at = texts.show(() => Outer({}));
+    expect(texts.text(at)).toBe("(outer (n 1))");
+    expect(said).toEqual(["effect 1", "inner setup", "inner created"]);
+    said.length = 0;
+    n.value = 2;
+    flush();
+    expect(texts.text(at)).toBe("(outer (n 2))");
+    expect(said).toEqual(["effect 2", "outer updated", "inner updated"]);
+    said.length = 0;
+    texts.end(at);
+    expect(said).toEqual(["inner ends", "outer ends"]);
+    expect([liveNodes() - before, nodes.live - live]).toEqual([0, 0]);
+  });
+
+  it(
+    "take slots, which are the newest, and children; the same children are no reason to render",
+    () => {
+      let renders = 0;
+      const [n, other] = [signal<i64>(1), signal<i64>(0)];
+      const List = component<{ upTo: i64 } & Define.Slot<"row", i64>>(
+        ({ props, slots }) => () => {
+          renders += 1;
+          return Fragment(
+            [
+              Array.from({ length: props.upTo }, (_, i) => slots.row?.(i as i64) as Element),
+              slots.default?.(),
+            ],
+            null,
+          );
+        },
+      );
+      const Still = component(
+        ({ slots }) => () => {
+          renders += 1;
+          return slots.default?.();
+        },
+      );
+      const at = texts.show(() => {
+        const now = n.value;
+        return List({ upTo: 2, slots: { row: (i) => `row ${i} of ${now}` }, children: "end" });
+      });
+      expect(texts.text(at)).toBe("(row 0 of 1 row 1 of 1 end)");
+      n.value = 5;
+      flush();
+      expect(texts.text(at)).toBe("(row 0 of 5 row 1 of 5 end)");
+      texts.end(at);
+      renders = 0;
+      const second = texts.show(() => {
+        const _ = other.value;
+        return Still({ children: Fragment(["a", "b"], null) });
+      });
+      other.value = 1;
+      flush();
+      expect([texts.text(second), `${renders}`]).toEqual(["(a b)", "1"]);
+      texts.end(second);
+    },
+  );
+
+  it("find what is provided around them, and give what they expose to a ref", () => {
+    const useDepth = defineInjectable<i64>(() => 0);
+    const Inner = component(() => {
+      const depth = useDepth();
+      return () => `depth ${depth}`;
+    });
+    const Outer = component<Define.Expose<i64>>(({ expose, slots }) => {
+      defineProvide(useDepth, () => 7);
+      expose(3);
+      return () => slots.default?.();
+    });
+    const box = ref<i64>();
+    const at = texts.show(() => [Outer({ ref: box, children: Inner({}) }), Inner({})]);
+    expect(texts.text(at)).toBe("((depth 7)) (depth 0)");
+    expect(box.current).toBe(3);
+    texts.end(at);
+    expect(box.current).toBe(null);
+  });
+
+  it("keep a key that JSX gives", () => {
+    const One = component(() => () => "one");
+    let key: string | null = null;
+    const at = texts.show(() => {
+      const e = jsxComponent(One, {}, "k", "One");
+      key = typeof e === "object" && e !== null ? nodes.key[e.id] : null;
+      return e;
+    });
+    expect(key).toBe("k");
+    texts.end(at);
+  });
+
+  it("are shown by one target: another is refused, the same may say so again", () => {
+    setHost(texts);
+    expect(() => setHost(new Texts())).toThrow(
+      "a target shows the components of this program already",
+    );
+    const at = texts.show(() => "still here");
+    expect(texts.text(at)).toBe("still here");
+    texts.end(at);
+  });
+
+  it("aren't taken for what lay in their row before", () => {
+    const now = Fragment(["a"], null);
+    if (typeof now !== "object" || now === null) {
+      throw new Error("no node");
+    }
+    const before: Element = { id: now.id, turn: now.turn - 1, held: null };
+    expect(sameChild(before, now, false)).toBe(false);
+    expect(sameChild(now, now, false)).toBe(true);
+  });
+
+  it("are refused when there are too many at once, and those that there are count on", () => {
+    const few = new Nodes(1);
+    const one = few.element(GROUP, [], null, ["a"], null);
+    expect(() => {
+      const _ = few.element(GROUP, [], null, ["b"], null);
+    }).toThrow("too many elements at once");
+    expect(few.live).toBe(1);
+    few.release(one.id);
+    expect(few.live).toBe(0);
+  });
+});

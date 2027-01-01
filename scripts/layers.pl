@@ -30,9 +30,11 @@ for (split /\n/, text($page)) {
   for ($names =~ /$called/g) { push @wrong, "$page: $_ stands in two rows" if exists $row{$_}; $row{$_} = $at }
 }
 die "layers: no table in $page, or no row in it for `apps/`\n" if !defined $apps;
-# "1 to 3, 4a, not `platform`" as what may be used; "all" is everything.
+# "1 to 3, 4a, not `platform`" as what may be used; "all" is everything. "`a` also `b`": that one of the row may use that one of any row.
+my %also;
 for my $at (@rows) {
   my ($says, %is) = ($may{$at});
+  $also{$1}{$2} = 1 while $says =~ s/,? *$called also $called//;
   $is{"not $_"} = 1 for $says =~ /not $called/g;
   $says =~ s/,? *not `.*//;
   for my $part (split /,\s*/, $says) {
@@ -67,13 +69,17 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
     if (-d && m{/(?:target|node_modules|velt_modules)$}) { $File::Find::prune = 1; return }
     return if !-f;
     $has_c{$name} = 1 if /\.(?:c|m|h)$/;
-    return if !/\.velt$/ || m{/package\.velt$};
+    # (A .ts in src is one source for Velt and for a page's script; another .ts is the page's alone.)
+    return if !(/\.velt$/ || m{^\Q$folder\E/src/.*\.ts$}) || m{/package\.velt$};
     my $ships = m{^\Q$folder\E/src/} && !/\.test\.velt$/;
     my $all = text($_);
     my $code = bare($all);
     my $into = $ships ? \%src : \%else;
     # (What stands in a template is a text that is shown, or a program that a test writes: no import of this file.)
     (my $plain = $code) =~ s/$template/``/gs;
+    # (Nor what stands between ' and ': a sentence that names a package, 'import "velvet/x" where …', is a text. An import's own name is
+    # between " and ", which is gone past first, so that an apostrophe inside one begins nothing.)
+    $plain =~ s/($quoted)|'(?:[^'\\\n]|\\.)*'/defined $1 ? $1 : "''"/ge;
     $into->{$folder}{$_} = 1 for $plain =~ /\b(?:from|import)\s*\(?\s*"([a-z][^"]*)"/g, $all =~ /\@jsxImportSource\s+([a-z][\w\/-]*)/g;
     # (A tag's end: only who has tags uses the package that they are from.)
     $shows ||= $ships && $plain =~ m{</[\w>]|/>};
@@ -89,6 +95,11 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
       $leaves{$folder}{substr $_, 1 + length $folder} //= $said if $1 eq 'apps' || $folder =~ m{^apps/};
     }
     return if !$ships;
+    # (velvet/core/wire lies below the core, for velvet/rpc too, though it has no package of its own.)
+    if (m{^packages/core/src/wire(/|\.velt$)}) {
+      my $own = $1 eq '/' ? qr{^\./} : qr{^\./wire/};
+      $_ !~ $own and fault("packages/core/src/wire", "names $_, which isn't its own") for keys %import;
+    }
     while ($code =~ /($quoted|$template)/gs) {
       my $said = substr $1, 1, -1;
       $paths{$folder}{substr $_, 1 + length $folder} //= $said
@@ -99,17 +110,23 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
 }
 die "layers: no packages in $root\n" if !%of;
 # An import names a package and then a module of it: the package is the longest name that it begins with, as for velt.
-for my $into (values %src, values %else) {
-  for my $said (keys %$into) {
-    my $name = $said;
-    $name =~ s{/[^/]*$}{} while !exists $of{$name} && $name =~ m{/};
-    delete $into->{$said};
-    $into->{$name} = 1;
+# (One that isn't ours is the longest that the folder's package.velt names.)
+for my $by (\%src, \%else) {
+  for my $folder (keys %$by) {
+    my $into = $by->{$folder};
+    my %theirs = map { $_ => 1 } grep { !exists $of{$_} } keys %{ $named{$folder} // {} }, keys %{ $later{$folder} // {} };
+    for my $said (keys %$into) {
+      my $name = $said;
+      $name =~ s{/[^/]*$}{} while !exists $of{$name} && !$theirs{$name} && $name =~ m{/};
+      delete $into->{$said};
+      $into->{$name} = 1;
+    }
   }
 }
 # Without comments, texts stay.
 sub bare { my ($t) = @_; $t =~ s{($quoted|$template)|//[^\n]*|/\*.*?\*/}{$1 // ''}gse; $t }
-sub names { my ($t, $field) = @_; my ($in) = $t =~ /\b$field:\s*\{([^}]*)\}/ or return; $in =~ m{(?:^|[,\s])"?([\w/-]+)"?\s*:}g }
+# (A package of somebody else may be named by an object, `{ git: …, rev: …, path: … }`: what stands in it is no name.)
+sub names { my ($t, $field) = @_; my ($in) = $t =~ /\b$field:\s*\{((?:[^{}]|\{[^{}]*\})*)\}/ or return; $in =~ s/\{[^{}]*\}/0/g; $in =~ m{(?:^|[,\s])"?([\w/-]+)"?\s*:}g }
 # Where `way` leads from folder `at`, from the root on; nothing when that is outside of it.
 sub under {
   my ($at, $way) = @_;
@@ -130,7 +147,7 @@ for my $name (sort keys %of) {
   for my $n (sort grep { exists $of{$_} && $_ ne $name } keys %{ { %$src, %$else } }) {
     my ($to, $s) = (row($n), short($n));
     next if !defined $to;
-    my $ok = $may{$at}{$to} && !$may{$at}{"not $s"};
+    my $ok = $also{short($name)}{$s} || ($may{$at}{$to} && !$may{$at}{"not $s"});
     if ($page{$n}) {
       fault("page $folder $n", "$folder imports $n, which is a page for velt build --host");
     } elsif ($folder =~ m{^packages/} && $of{$n} =~ m{^apps/}) {

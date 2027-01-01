@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../phone.h"
 #include "../touch.h"
 #include "common.h"
 
@@ -137,7 +138,9 @@ double vui_window_y(vui_window *w) { return w->y; }
 double vui_window_width(vui_window *w) { return w->width; }
 double vui_window_height(vui_window *w) { return w->height; }
 double vui_window_scale(vui_window *w) { return w->scale; }
-int32_t vui_window_visible(vui_window *w) { return w->visible && !w->minimised; }
+int32_t vui_window_visible(vui_window *w) { return w->visible && !w->minimised && !vui_is_paused(w); }
+// (A ghost's surface asks whether it is seen; a real window's never is paused but by the phone that it plays.)
+void vui_os_paused(vui_window *w) { if (w->on == &vui_ghosts) w->on->show(w, w->visible); }
 int32_t vui_window_resizing(vui_window *w) { return w->resizing; }
 void *vui_window_surface(vui_window *w) { return w->on->surface(w); }
 void vui_window_set_position(vui_window *w, double x, double y) { w->on->place(w, x, y); }
@@ -257,7 +260,7 @@ void vui_window_request_frame(vui_window *w) {
   w->frame_asked = 1;
   w->asked_at = vui_now();
   w->on->frame(w);
-  if (w->watched) return;
+  if (w->watched || w->on->paced) return;
   w->watched = 1;
   vui_after(LATE, w, late, 0);
 }

@@ -1,0 +1,202 @@
+// Everything one render needs, in one object of its request: the output, what is provided, the
+// loaded data. No module variables, so requests render on every core without a lock.
+
+import { escapeHtml, StringBuilder } from "velt/text";
+import type { Element } from "./element";
+import { plain } from "./plain";
+
+/** One provided value; `outer` are those of the components above. */
+export class Scope {
+  readonly make: any;
+  readonly value: any;
+  readonly outer: Scope | null;
+
+  constructor(make: any, value: any, outer: Scope | null) {
+    this.make = make;
+    this.value = value;
+    this.outer = outer;
+  }
+}
+
+function find(from: Scope | null, make: any): Scope | null {
+  for (let s = from; s !== null; s = s.outer) {
+    if (s.make === make) {
+      return s;
+    }
+  }
+  return null;
+}
+
+/** One load a setup started. */
+export class Ask {
+  readonly key: string;
+  readonly late: boolean;
+  /** Waits for it; false when it failed. */
+  readonly arrive: (cx: Cx) => Promise<boolean>;
+
+  constructor(key: string, late: boolean, arrive: (cx: Cx) => Promise<boolean>) {
+    this.key = key;
+    this.late = late;
+    this.arrive = arrive;
+  }
+}
+
+/** A place in the page whose data is still on its way. */
+export class Hole {
+  readonly id: number;
+  /** Of its data. */
+  readonly keys: string[];
+  /** Shown while the data loads; null: the page waits for the data. */
+  readonly late: boolean;
+  /** Waits for the data and gives the content. */
+  readonly ready: () => Promise<Element>;
+  readonly scope: Scope | null;
+  readonly catches: Catch | null;
+
+  constructor(
+    id: number,
+    keys: string[],
+    late: boolean,
+    ready: () => Promise<Element>,
+    scope: Scope | null,
+    catches: Catch | null,
+  ) {
+    this.id = id;
+    this.keys = keys;
+    this.late = late;
+    this.ready = ready;
+    this.scope = scope;
+    this.catches = catches;
+  }
+
+  /** The same, but the page doesn't wait for it. */
+  later(): Hole {
+    return this.late
+      ? this
+      : new Hole(this.id, this.keys, true, this.ready, this.scope, this.catches);
+  }
+}
+
+/** Output with the places in it that wait. */
+export class Written {
+  readonly out: StringBuilder;
+  readonly parts: StringBuilder[];
+  readonly holes: Hole[];
+
+  constructor(out: StringBuilder, parts: StringBuilder[], holes: Hole[]) {
+    this.out = out;
+    this.parts = parts;
+    this.holes = holes;
+  }
+}
+
+/** The error scope around what is written: who shows something else when it fails, now or after its data has come. */
+export class Catch {
+  readonly id: string;
+  readonly fallback: (error: Error, retry: () => void, cx: Cx) => void;
+  readonly scope: Scope | null;
+  readonly outer: Catch | null;
+  failed = false;
+
+  constructor(id: string, fallback: (error: Error, retry: () => void, cx: Cx) => void, cx: Cx) {
+    this.id = id;
+    this.fallback = fallback;
+    this.scope = cx.scope;
+    this.outer = cx.catches;
+  }
+
+  /** Has it, or one around it, shown something else already? */
+  get gone(): boolean {
+    return this.failed || (this.outer !== null && this.outer.gone);
+  }
+
+  /** Writes the fallback, marked: the browser is told that it failed here, so that it takes it over. */
+  write(e: unknown, cx: Cx): void {
+    this.failed = true;
+    cx.scope = this.scope;
+    cx.catches = this.outer;
+    cx.out.append("<!--!-->");
+    this.fallback(e instanceof Error ? e : new Error(`${e}`), () => {}, cx);
+    cx.out.append("<!--/!-->");
+  }
+}
+
+export class Cx {
+  scope: Scope | null = null;
+  out: StringBuilder = new StringBuilder(16384);
+  /** The page's own defaults, made on first use. */
+  private made: Scope | null = null;
+  /** The value of the `<select>` that is written now. */
+  chosen: string | null = null;
+  /** Whether late data may follow the page. */
+  stream = true;
+  holes: Hole[] = [];
+  catches: Catch | null = null;
+  /** What was written before each waiting hole. */
+  parts: StringBuilder[] = [];
+  nextHole = 0;
+  /** What the setup that runs now asked for. */
+  asked: Ask[] = [];
+  /** `"key":json` of each value that has come and isn't sent yet. */
+  data: string[] = [];
+  /** Keys of the loads that failed and aren't told yet. */
+  failed: [string, string][] = [];
+
+  /** The nearest value a component above provided for `what`, else the page's own, which `make` makes on first use. `own`: a store asks, which sees the page's own alone. */
+  use(what: any, make: () => any, own: boolean): any {
+    const found = (own ? null : find(this.scope, what)) ?? find(this.made, what);
+    if (found !== null) {
+      return found.value;
+    }
+    const value = make();
+    this.made = new Scope(what, value, this.made);
+    return value;
+  }
+
+  provide(what: any, value: any): void {
+    this.scope = new Scope(what, value, this.scope);
+  }
+
+  /** The request is over, however it ended: a store may keep what it was made with, which names this. */
+  end(): void {
+    this.made = null;
+    this.scope = null;
+    this.asked = [];
+    this.holes = [];
+    this.catches = null;
+  }
+
+  /** For components that don't know they are in HTML; the others write to `out` directly. */
+  text(s: string): void {
+    // Appended from where it is: a text of data that several cores read is not counted.
+    if (plain(s)) {
+      this.out.append(s);
+    } else {
+      this.out.append(escapeHtml(s));
+    }
+  }
+
+  /** Takes away what is written so far; what is written then stands by itself until `back`. */
+  aside(): Written {
+    const { out, parts, holes } = this;
+    this.out = new StringBuilder(1024);
+    this.parts = [];
+    this.holes = [];
+    return new Written(out, parts, holes);
+  }
+
+  /** Goes on after `before`; gives what was written since `aside`. */
+  back(before: Written): Written {
+    const { out, parts, holes } = this;
+    this.out = before.out;
+    this.parts = before.parts;
+    this.holes = before.holes;
+    return new Written(out, parts, holes);
+  }
+
+  /** What went wrong is for the server's log; the browser only learns that it did. */
+  fail(key: string, why: string): boolean {
+    this.failed.push([key, why]);
+    return false;
+  }
+}

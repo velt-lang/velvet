@@ -1,0 +1,382 @@
+// wire (internal): the generator of `take<T>(from, reading)`, which makes a `T` out of JSON, and of `misfits<T>(from)`, by which one of several objects is chosen.
+// It takes nothing that the type doesn't say. An object of a class is never made. `reading` counts what is made, as the
+// objects of a type with many fields take far more room than their text. Its `strict`: more fields than the type has are an error, as they are for a server;
+// who gets an answer overlooks them, as the server may be newer.
+
+import { checkApart } from "./apart";
+import { InstanceRequest, Model, Output, Type } from "velt/generate";
+import {
+  givenNames,
+  hidden,
+  Kind,
+  kindOf,
+  leftOut,
+  mayBeAbsent,
+  mayBeNull,
+  member,
+  range,
+  whyNot,
+} from "./kinds";
+
+export function take(request: InstanceRequest, out: Output): void {
+  const { model, args, params } = request;
+  const [from, reading] = params;
+  const t = model.type(args[0]);
+  const hand: Hand = { model, out, from, reading };
+  switch (kindOf(t)) {
+    case "literal":
+      out.line(`if (${looks(hand, t.id, from)}) { return ${t.literal}; }`);
+      out.line(`throw wrong(${out.literal(t.literal)});`);
+      break;
+    case "enum":
+      for (let i = 0; i < t.members.length; i++) {
+        out.line(
+          `if (${equals(t.members[i].value, from)}) { return __member<${t.spelling}>(${i}); }`,
+        );
+      }
+      out.line(`throw wrong(${out.literal(expected(model, t))});`);
+      break;
+    case "option":
+      out.line(
+        `return from.isNull() ? ${mayBeNull(t) ? "null" : "undefined"} : ${one(hand, t.args[0], from)};`,
+      );
+      break;
+    case "union":
+      checkApart(model, t, out);
+      union(hand, t);
+      break;
+    case "set":
+    case "map":
+    case "list":
+      list(hand, t);
+      break;
+    case "tuple":
+      tuple(hand, t);
+      break;
+    case "record":
+      record(hand, t);
+      break;
+    case "object":
+      object(hand, t);
+      break;
+    default:
+      out.line(`return ${one(hand, t.id, from)};`);
+  }
+}
+
+/** `takeWhole<T>(outer, reading)`: out of `{"v": …}`. `undefined` has no "v". */
+export function takeWhole(request: InstanceRequest, out: Output): void {
+  const { model, args, params } = request;
+  const [outer, reading] = params;
+  const t = model.type(args[0]);
+  const absent = mayBeAbsent(t);
+  const id = absent && !mayBeNull(t) ? t.args[0] : t.id;
+  const hand: Hand = { model, out, from: outer, reading };
+  const none =
+    t.kind === "void" ? "return;" : absent ? "return undefined;" : `throw missing().within("v");`;
+  out.line(`if (!${outer}.has("v")) { ${none} }`);
+  out.line(`return ${one(hand, id, `${outer}.get("v")!`)};`);
+}
+
+type Hand = { model: Model; out: Output; from: string; reading: string };
+
+/** Source of the value that `from` holds, of type `id`. */
+function one(hand: Hand, id: i64, from: string): string {
+  const t = hand.model.type(id);
+  switch (kindOf(t)) {
+    case "nothing":
+      return `takeNothing(${from})`;
+    case "bool":
+      return `takeBool(${from})`;
+    case "number":
+      return t.repr === "f32" ? `takeF32(${from})` : `takeNumber(${from})`;
+    case "whole":
+      return `(takeInteger(${from}, ${range(t.repr)}) as ${t.repr})`;
+    case "i64":
+      return t.repr === "i64" ? `takeI64(${from})` : `(takeI64(${from}) as ${t.repr})`;
+    case "u64":
+      return t.repr === "u64" ? `takeU64(${from})` : `(takeU64(${from}) as ${t.repr})`;
+    case "text":
+      return `takeText(${from})`;
+    case "date":
+      return `takeDate(${from})`;
+    case "big":
+      return `takeBig(${from})`;
+    case "bytes":
+      return `takeBytes(${from})`;
+    case "none":
+      return `takeNone<${t.spelling}>(${hand.out.literal(whyNot(t))})`;
+    default:
+  }
+  return `${hand.out.instance("take", [id])}(${from}, ${hand.reading})`;
+}
+
+/** Does the JSON value `from` equal this source of a text, a number, true or false? */
+function equals(source: string, from: string): string {
+  if (source.startsWith("\"")) {
+    return `${from}.asString() === ${source}`;
+  }
+  return source === "true" || source === "false"
+    ? `${from}.asBool() === ${source}`
+    : `${from}.asNumber() === ((${source}) as f64)`;
+}
+
+/** Is `from` of the word of JSON that the type is written with? Of a literal: is it that one? */
+function looks(hand: Hand, id: i64, from: string): string {
+  const { model } = hand;
+  const t = model.type(id);
+  switch (kindOf(t)) {
+    case "nothing":
+      return `${from}.isNull()`;
+    case "bool":
+      return `${from}.isBool()`;
+    case "number":
+    case "whole":
+      return `${from}.isNumber()`;
+    case "literal":
+      return equals(t.literal, from);
+    case "enum":
+      return `(${t.members.map((m) => equals(m.value, from)).join(" || ")})`;
+    case "list":
+    case "set":
+    case "map":
+    case "tuple":
+      return `${from}.isArray()`;
+    case "record":
+    case "object":
+      return `${from}.isObject()`;
+    case "option":
+      return `(${from}.isNull() || ${looks(hand, t.args[0], from)})`;
+    case "union":
+      return `(${t.arms.map((a) => looks(hand, a, from)).join(" || ")})`;
+    case "none":
+      // (`never`: of a field that is null and nothing else.)
+      return t.kind === "never" ? "false" : "true";
+    default:
+  }
+  return `${from}.isString()`;
+}
+
+/** What an error says that it should have been. */
+function expected(model: Model, t: Type): string {
+  const parts = new Set<string>();
+  const add = (part: string): void => {
+    parts.add(part);
+  };
+  if (t.kind === "enum") {
+    for (const m of t.members) {
+      add(m.value);
+    }
+  }
+  for (const a of t.arms) {
+    const arm = model.type(a);
+    add(
+      arm.kind === "literal"
+        ? arm.literal
+        : arm.kind === "enum" ? expected(model, arm) : wordOf(kindOf(arm)),
+    );
+  }
+  return [...parts].join(" or ");
+}
+
+/** What a thing of this kind is called in an error. */
+function wordOf(kind: Kind): string {
+  switch (kind) {
+    case "bool":
+      return "true or false";
+    case "number":
+      return "a number";
+    case "whole":
+      return "a whole number";
+    case "text":
+      return "a text";
+    case "date":
+      return "a date";
+    case "bytes":
+      return "bytes";
+    case "i64":
+    case "u64":
+    case "big":
+      return "digits";
+    case "record":
+    case "object":
+      return "an object";
+    case "list":
+    case "set":
+    case "map":
+    case "tuple":
+      return "a list";
+    default:
+      return "nothing";
+  }
+}
+
+function union(hand: Hand, t: Type): void {
+  const { model, out, from } = hand;
+  const said = `wrong(${out.literal(expected(model, t))})`;
+  const isObject = (a: i64): bool => kindOf(model.type(a)) === "object";
+  const { arms } = t;
+  const objects = arms.filter(isObject);
+  for (const a of arms) {
+    if (objects.length < 2 || !isObject(a)) {
+      out.line(`if (${looks(hand, a, from)}) { return ${one(hand, a, from)}; }`);
+    }
+  }
+  if (objects.length > 1) {
+    // Of several objects the one that leaves the fewest names over, among those that it can be at all.
+    out.line(`objectOf(${from}, ${out.literal(expected(model, t))});`);
+    out.line(`let least = -1; let best: i64 = -1; let over: i64 = -1;`);
+    for (let i = 0; i < objects.length; i++) {
+      out.line(`over = ${out.instance("misfits", [objects[i]])}(${from});`);
+      out.line(`if (over >= 0 && (best < 0 || over < best)) { best = over; least = ${i}; }`);
+    }
+    for (let i = 0; i < objects.length; i++) {
+      out.line(`if (least === ${i}) { return ${one(hand, objects[i], from)}; }`);
+    }
+    out.line(`throw new WireError("it is none of the objects that may stand here");`);
+    return;
+  }
+  out.line(`throw ${said};`);
+}
+
+/** `misfits<T>(from)`: how many names of the object the type doesn't have; -1 if it can't be one. */
+export function misfits(request: InstanceRequest, out: Output): void {
+  const { model, args, params } = request;
+  const hand: Hand = { model, out, from: params[0], reading: "" };
+  out.line(`let known: i64 = 0;`);
+  for (const f of model.type(args[0]).fields) {
+    const absent = leftOut(model, f);
+    const name = out.literal(f.name);
+    out.line(`if (${hand.from}.has(${name})) { known += 1; const x = ${hand.from}.get(${name})!;`);
+    out.line(`if (!(${looks(hand, f.type, "x")})) { return -1; } }`);
+    if (!absent) {
+      out.line(`else { return -1; }`);
+    }
+  }
+  out.line(`return ${hand.from}.len() - known;`);
+}
+
+/** The end of a `try` that says where it was: `where` is the source of a text. */
+function ended(out: Output, where: string): void {
+  out.line(`} catch (e) { throw inside(e, ${where}); }`);
+}
+
+function list(hand: Hand, t: Type): void {
+  const { model, out, from, reading } = hand;
+  const kind = kindOf(t);
+  const element = (i: i64): string => out.typeName(t.args[i]);
+  out.line(`const n = listOf(${from}, -1); ${reading}.spend(n); let i: i64 = 0;`);
+  out.line(
+    kind === "list"
+      ? `const all: ${element(0)}[] = [];`
+      : kind === "set"
+        ? `const all = new Set<${element(0)}>();`
+        : `const all = new Map<${element(0)}, ${element(1)}>();`,
+  );
+  out.line(`try {`);
+  out.line(`for (; i < n; i++) { const x = ${from}.at(i)!;`);
+  if (kind === "map") {
+    out.line(`listOf(x, 2);`);
+    out.line(
+      `all.set(${one(hand, t.args[0], "x.at(0)!")}, ${one(hand, t.args[1], "x.at(1)!")}); }`,
+    );
+  } else {
+    out.line(`all.${kind === "list" ? "push" : "add"}(${one(hand, t.args[0], "x")}); }`);
+  }
+  ended(out, "`${i}`");
+  out.line(`return all;`);
+}
+
+function tuple(hand: Hand, t: Type): void {
+  const { out, from, reading } = hand;
+  out.line(`listOf(${from}, ${t.args.length}); ${reading}.spend(${t.args.length}); let i = 0;`);
+  out.line(`try {`);
+  for (let i = 0; i < t.args.length; i++) {
+    out.line(`i = ${i}; const x${i} = ${one(hand, t.args[i], `${from}.at(${i})!`)};`);
+  }
+  out.line(`return [${t.args.map((a, i) => `x${i}`).join(", ")}];`);
+  ended(out, "`${i}`");
+}
+
+function record(hand: Hand, t: Type): void {
+  const { model, out, from, reading } = hand;
+  const given = givenNames(model, t);
+  if (given.length > 0) {
+    recordOf(hand, t, given);
+    return;
+  }
+  out.line(
+    `objectOf(${from}, "an object"); ${reading}.spend(${from}.len()); const all: ${t.spelling} = everyName<${model.type(t.args[1]).spelling}>(); let at = "";`,
+  );
+  out.line(`try {`);
+  out.line(`const names = ${from}.keys();`);
+  out.line(`for (let i = 0; i < names.length; i++) { at = names[i];`);
+  out.line(`all[at] = ${one(hand, t.args[1], `${from}.at(i as i64)!`)}; }`);
+  ended(out, "at");
+  out.line(`return all;`);
+}
+
+/** One with given names: they are all there, and no other. */
+function recordOf(hand: Hand, t: Type, given: string[]): void {
+  const { out, from, reading } = hand;
+  out.line(`objectOf(${from}, "an object"); ${reading}.spend(${given.length}); let at = "";`);
+  out.line(`try {`);
+  for (let i = 0; i < given.length; i++) {
+    const name = given[i];
+    out.line(`at = ${name}; if (!${from}.has(at)) { throw missing(); }`);
+    out.line(`const f${i} = ${one(hand, t.args[1], `${from}.get(at)!`)};`);
+  }
+  out.line(
+    `if (${reading}.strict && ${from}.len() > ${given.length}) { at = stranger(${from}, [${given.join(", ")}]); throw unknown(); }`,
+  );
+  out.line(`return { ${given.map((name, i) => `${name}: f${i}`).join(", ")} };`);
+  ended(out, "at");
+}
+
+function object(hand: Hand, t: Type): void {
+  const { model, out, from, reading } = hand;
+  const names = t.fields.map((f) => out.literal(f.name));
+  out.line(
+    `objectOf(${from}, "an object"); ${reading}.spend(${t.fields.length + 1}); let at = "";`,
+  );
+  const [now, later]: [string[], string[]] = [[], []];
+  out.line(`try {`);
+  // (Counted first: names are looked at one by one only when there are too many.)
+  out.line(`let known: i64 = 0;`);
+  for (let i = 0; i < t.fields.length; i++) {
+    const f = t.fields[i];
+    if (hidden(f) || f.name === "__proto__") {
+      out.line(`throw formless("it is private, or has a name that no object can have");`);
+      continue;
+    }
+    const type = model.type(f.type);
+    const absent = leftOut(model, f);
+    // A field that may be left out isn't there or has a value: null says something else.
+    const id = mayBeAbsent(type) && !mayBeNull(type) ? type.args[0] : f.type;
+    const read = one(hand, id, `${from}.get(${names[i]})!`);
+    out.line(`at = ${names[i]};`);
+    if (absent) {
+      out.line(
+        `let f${i}: ${type.spelling} | undefined = undefined; if (${from}.has(${names[i]})) { known += 1; f${i} = ${read}; }`,
+      );
+      const target = `o${member(f.name, names[i])}`;
+      later.push(`if (f${i} !== undefined) { ${target} = f${i}; }`);
+    } else {
+      out.line(`if (!${from}.has(${names[i]})) { throw missing(); }`);
+      out.line(`known += 1; const f${i} = ${read};`);
+      now.push(`${names[i]}: f${i}`);
+    }
+  }
+  out.line(
+    `if (${reading}.strict && ${from}.len() > known) { at = stranger(${from}, [${names.join(", ")}]); throw unknown(); }`,
+  );
+  const made = `{ ${now.join(", ")} }`;
+  out.line(
+    `const o: ${t.spelling} = ${t.kind === "struct" ? `__construct<${t.spelling}>(${made})` : made};`,
+  );
+  for (const l of later) {
+    out.line(l);
+  }
+  out.line(`return o;`);
+  ended(out, "at");
+}

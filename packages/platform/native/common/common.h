@@ -54,6 +54,7 @@ typedef struct vui_system {
   // while it is open.
   int (*choose)(vui_window *w, int32_t flags, const char *title, const char *from);
   void (*choose_front)(vui_window *w);
+  int paced; // it draws only when it asks for a picture itself: none comes late without it
 } vui_system;
 
 enum { VUI_KEYS = 768, VUI_BUTTONS = 32 };
@@ -170,6 +171,9 @@ void vui_told_keyboard(vui_window *w, int has);
 // `text`: what it types by itself, in UTF-8, or NULL. It is left out with Control, Alt or Super in `mods`, as a shortcut's:
 // where AltGr comes as Control and Alt, the OS side takes those two out of `mods` first.
 void vui_told_key(vui_window *w, int32_t code, int32_t action, int32_t mods, const char *text);
+// The key alone, for a system whose input method says by itself what it types and what it means to an editor. Gives the modifiers that
+// its event has, or -1: it was told up already, and nobody hears of it.
+int32_t vui_told_key_only(vui_window *w, int32_t code, int32_t action, int32_t mods);
 // Before it, for a press: `x` and `y` of its VUI_KEY, until the next press of that key. 0 and 0 as long as nobody says it.
 void vui_key_prints(int32_t code, uint32_t alone, uint32_t shifted);
 void vui_told_text(vui_window *w, const char *text); // that no key of ours typed: an emoji panel's
@@ -198,6 +202,13 @@ int vui_ime_composes(vui_window *w);
 void vui_told_mark(vui_window *w, const char *text, vui_span selected, vui_span clause, vui_span replace);
 void vui_told_insert(vui_window *w, const char *text, vui_span replace); // typed, in place of what is composed
 void vui_told_unmark(vui_window *w);                                     // what is composed counts as typed
+// The caret goes to `to`, and `from` to `to` is selected: places of the input method's text. Nothing where the program told nothing
+// of its text. What is composed counts as typed first.
+void vui_told_select(vui_window *w, vui_span r);
+// So much goes before and after what is selected: UTF-16 units, or with `points` whole code points. For who has no text to count
+// in: the places are found here, in what the program told of its text, and half a letter is never left. What is composed counts as
+// typed first. Where the program told nothing of its text, a VUI_EDIT_DELETE_BACK or _FORWARD for each, 64 at most.
+void vui_told_delete(vui_window *w, int64_t before, int64_t after, int points);
 // The program's text around the caret, from malloc, in at most so many bytes of UTF-8, and where in it the selection
 // is, in bytes. Without what is composed. NULL: the program told nothing of it, or too much is selected.
 char *vui_ime_around(vui_window *w, int64_t room, vui_span *selected);
@@ -212,6 +223,8 @@ vui_span vui_ime_selected(vui_window *w);
 // is told of the key only if it is not the input method's, before the text it types. Gives 1 then.
 int vui_key_through(vui_window *w, int32_t code, int32_t action, int32_t mods, int (*ask)(vui_window *w));
 void vui_ime_closed(vui_window *w);
+// Whether the program said another text, caret or field since the last call than what the input method knows by what it typed itself.
+int vui_ime_wrote(vui_window *w);
 
 // --- edit.c, clipboard.c
 

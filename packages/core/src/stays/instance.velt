@@ -1,0 +1,196 @@
+// core (internal): one use of a component: its scope, its render function, its props.
+
+import { appRan, Kept, keeping, Scope, scope, steady, View } from "velvet/reactive";
+import { Definition, Render } from "./component";
+import { callHook, Hook } from "./hook";
+import { host } from "./host";
+import { Child, Children } from "./jsx";
+import { asking } from "./life";
+import { nodes } from "./node";
+import { Props } from "./props";
+import { sameChild } from "./same-child";
+import { Inside } from "./slots";
+
+const NONE: i32 = -1;
+
+/** The place of the component whose setup runs. */
+let settingUp: i32 = NONE;
+
+/** That place, or -1: no setup runs. */
+export function setupAt(): i32 {
+  return settingUp;
+}
+
+/** One use of a component. */
+export class Instance {
+  readonly element: i32;
+  readonly scope: Scope;
+  readonly #definition: Definition;
+  readonly #props: Props;
+  readonly #inside: Inside;
+  /** What its setup was given, and may use in the render without reading it there. */
+  readonly #kept: Kept = new Kept();
+  #render: Render | null = null;
+  #view: View | null = null;
+  #made: i32 = NONE;
+  /** Asked for with `onUpdated`. */
+  #updated: Hook[] | null = null;
+  #exposed: any = null;
+  /** What goes wrong at its end isn't for the component it is in, but for who is around that. */
+  outwards: bool = false;
+  #drawn: bool = false;
+  /** Its tag has a `ref` or `slots`. */
+  #more: bool;
+
+  constructor(element: i32, definition: Definition, props: any, children: Children, more: bool) {
+    this.element = element;
+    this.scope = scope();
+    this.#definition = definition;
+    this.#props = new Props(props, this.scope, definition);
+    this.#more = more;
+    this.#inside = new Inside(children, more ? props.slots : null);
+  }
+
+  get view(): View | null {
+    return this.#view;
+  }
+
+  /** Runs the setup and the first render, in the view around it. */
+  start(): void {
+    const own = this.scope;
+    own.run(() => {
+      const life = asking(this.#definition.name, () => {
+        const outer = settingUp;
+        settingUp = this.element;
+        try {
+          keeping(this.#kept, () => {
+            this.#render = this.#definition.setup(this.#props, this.#inside);
+          });
+        } finally {
+          settingUp = outer;
+        }
+      });
+      const render = this.#render;
+      if (life.around !== null && render !== null) {
+        this.#render = life.around(render);
+      }
+      // What it did to state is no render's doing, nor is what the onUnmounted of the one that was here did, or a
+      // `ref` that is a function.
+      appRan();
+      this.#updated = life.updated;
+      this.#exposed = life.exposed;
+      this.outwards = life.outwards;
+      const created = life.created;
+      if (created !== null) {
+        keeping(this.#kept, () => {
+          for (const fn of created) {
+            callHook(fn);
+          }
+        });
+      }
+      if (!own.active) {
+        // It ended the stage it is in: there is nothing any more to show it in.
+        this.#render = null;
+        return;
+      }
+      const id = this.element;
+      const view = new View(() => {
+        host().draw(id);
+      });
+      this.#view = view;
+      this.#props.view = view;
+      view.start();
+      if (this.#more) {
+        this.#refer(this.#props.given, this.#exposed);
+      }
+    });
+  }
+
+  /** Tells the ref in `props` that it has `api` now, or null: that it hasn't this component any more. */
+  #refer(props: any, api: any): void {
+    if (props.ref === undefined) {
+      return;
+    }
+    try {
+      this.#definition.refer(props, api, this.#exposed);
+    } catch (e) {
+      host().fail(e);
+    }
+  }
+
+  draw(): void {
+    const [render, view] = [this.#render, this.#view];
+    if (render === null || view === null) {
+      return;
+    }
+    let out: Child = null;
+    const made = nodes.make(view, () => {
+      steady(this.#definition.name, this.#kept, () => {
+        out = render();
+      });
+    });
+    if (!view.active) {
+      // It ended itself: `forget` has been here.
+      nodes.free(made);
+      return;
+    }
+    const old = this.#made;
+    this.#made = made;
+    try {
+      host().bring(view, this.element, out);
+    } finally {
+      nodes.free(old);
+    }
+    const updated = this.#updated;
+    if (updated !== null) {
+      if (this.#drawn) {
+        view.within(() => {
+          for (const fn of updated) {
+            callHook(fn);
+          }
+        });
+      }
+      this.#drawn = true;
+    }
+  }
+
+  /** The parent rendered again. */
+  update(props: any, children: Children, more: bool): void {
+    const inside = this.#inside;
+    let differs = false;
+    if (more || this.#more) {
+      this.#more = more;
+      const [old, named] = [this.#props.given, props.slots];
+      if (inside.named !== named) {
+        // Functions made anew: what they show may differ.
+        inside.named = named;
+        differs = true;
+      }
+      if (old.ref !== props.ref) {
+        this.#refer(old, null);
+        this.#refer(props, this.#exposed);
+      }
+    }
+    differs = this.#props.take(props) || differs;
+    if (!sameChild(inside.children, children, host().held)) {
+      inside.children = children;
+      differs = true;
+    }
+    if (differs) {
+      this.#view?.invalidate();
+    }
+  }
+
+  /** It is over: its scope has ended. */
+  forget(): void {
+    if (this.#more && this.#render !== null) {
+      this.#refer(this.#props.given, null);
+    }
+    this.#inside.children = undefined;
+    nodes.free(this.#made);
+    this.#made = NONE;
+    this.#render = null;
+    this.#updated = null;
+    this.#exposed = null;
+  }
+}

@@ -1,0 +1,462 @@
+// velvet/native/phone-mode: an app's window plays a phone: its size, covered edges, a keyboard that comes up, fingers, turning, "back",
+// stopped and woken. It is for whoever writes an app, and no part of one that is given away: nothing imports it but a second entry beside
+// the app's own, and tests.
+//
+//   // src/phone.velt, started with VELVET_PHONE=tall velt run src/phone.velt
+//   import { playPhone } from "velvet/native/phone-mode";
+//   import { start } from "./start";
+//
+//   async function main() {
+//     playPhone();
+//     await start();
+//   }
+
+import { Covered, Event, Key, PhoneForTest, Window } from "velvet/platform";
+import { rgb } from "velvet/scene";
+import { Render } from "./component";
+import { hang } from "./hung";
+import { Layer } from "./layer";
+import { component } from "./component";
+import { Stage } from "./stage";
+import { Style } from "./style";
+import { handle } from "./turn";
+import { AppWindow, useWindow } from "./app-window";
+
+/** One way round: its size in points, what is covered, and how high the keyboard stands. */
+type Held = {
+  readonly width: f64;
+  readonly height: f64;
+  readonly top: f64;
+  readonly right: f64;
+  readonly bottom: f64;
+  readonly left: f64;
+  readonly keyboard: f64;
+};
+
+/** A phone, upright and turned on its side. */
+export type PlayedPhone = { readonly upright: Held; readonly turned: Held };
+
+const SMALL: PlayedPhone = {
+  upright: {
+    width: 360.0,
+    height: 640.0,
+    top: 24.0,
+    right: 0.0,
+    bottom: 0.0,
+    left: 0.0,
+    keyboard: 260.0,
+  },
+  turned: {
+    width: 640.0,
+    height: 360.0,
+    top: 24.0,
+    right: 0.0,
+    bottom: 0.0,
+    left: 0.0,
+    keyboard: 200.0,
+  },
+};
+const TALL: PlayedPhone = {
+  upright: {
+    width: 393.0,
+    height: 852.0,
+    top: 59.0,
+    right: 0.0,
+    bottom: 34.0,
+    left: 0.0,
+    keyboard: 336.0,
+  },
+  turned: {
+    width: 852.0,
+    height: 393.0,
+    top: 0.0,
+    right: 59.0,
+    bottom: 21.0,
+    left: 59.0,
+    keyboard: 210.0,
+  },
+};
+const TABLET: PlayedPhone = {
+  upright: {
+    width: 820.0,
+    height: 1180.0,
+    top: 24.0,
+    right: 0.0,
+    bottom: 20.0,
+    left: 0.0,
+    keyboard: 400.0,
+  },
+  turned: {
+    width: 1180.0,
+    height: 820.0,
+    top: 24.0,
+    right: 0.0,
+    bottom: 20.0,
+    left: 0.0,
+    keyboard: 440.0,
+  },
+};
+
+/** Their names: an old one with straight edges, one of today with a camera in its screen, and a tablet. */
+export const PHONES: readonly string[] = ["small", "tall", "tablet"];
+
+/** Null: there is none of that name. */
+export function phoneNamed(name: string): PlayedPhone | null {
+  return name === "small" ? SMALL : name === "tall" ? TALL : name === "tablet" ? TABLET : null;
+}
+
+/** So long the keyboard takes, in seconds. */
+const RISES: f64 = 0.25;
+const MOUSE: i32 = 1;
+
+/**
+ * The phone itself, as its system would be for the app: what the user does to it by the keys and the mouse, and what the app hears. Without a
+ * window it is `PhoneStage`.
+ */
+class Played {
+  readonly phone: PlayedPhone;
+  onSide: bool = false;
+  paused: bool = false;
+  /** The keyboard is up. */
+  up: bool = false;
+  /** The user sent it away from this field. */
+  #away: i64 = 0;
+  /** The mouse's button is down: a finger. */
+  #down: bool = false;
+
+  constructor(phone: PlayedPhone) {
+    this.phone = phone;
+  }
+
+  get held(): Held {
+    return this.onSide ? this.phone.turned : this.phone.upright;
+  }
+
+  get covered(): Covered {
+    const { top, right, bottom, left, keyboard } = this.held;
+    return { top, right, bottom, left, keyboard: this.up ? keyboard : 0.0 };
+  }
+
+  /** The keyboard follows the field that has the focus. True: it goes up or down now. */
+  follows(stage: Stage): bool {
+    const field = stage.textInput === null ? 0 : stage.editing;
+    if (field !== this.#away) {
+      this.#away = 0;
+    }
+    const up = field !== 0 && this.#away === 0;
+    const other = up !== this.up;
+    this.up = up;
+    return other;
+  }
+
+  /** The user sends it away, or wants it back. */
+  toggles(stage: Stage): void {
+    this.#away = this.up ? stage.editing : 0;
+  }
+
+  /** The mouse is a finger: which step of it, or null: nothing that a phone would hear of. */
+  finger(e: Event): "begin" | "move" | "end" | null {
+    if (e.kind === "mouseMove") {
+      return this.#down ? "move" : null;
+    }
+    if (e.kind !== "mouseButton" || e.button !== 0) {
+      return null;
+    }
+    this.#down = e.pressed;
+    return e.pressed ? "begin" : "end";
+  }
+}
+
+/** (The console says them as the app starts.) */
+const KEYS =
+  "F5 turns the phone, F6 is its keyboard, F7 back, F8 another app in front and back again";
+
+/**
+ * The windows that `run` opens from now on play a phone: that one of `PHONES`, or the one that $VELVET_PHONE names. Without either nothing is
+ * another. Throws when there is no such phone.
+ */
+export function playPhone(name: string = process.env.VELVET_PHONE ?? ""): void {
+  if (name === "") {
+    hang(null);
+    return;
+  }
+  const phone = phoneNamed(name);
+  if (phone === null) {
+    throw new Error(`VELVET_PHONE: there is no "${name}", only ${PHONES.join(", ")}`);
+  }
+  const played = new Played(phone);
+  let begun = false;
+  hang({
+    width: played.held.width,
+    height: played.held.height,
+    around,
+    takes: (e, win, stage) => takes(played, e, win, stage),
+    turned: (win, stage) => {
+      if (!begun) {
+        begun = true;
+        console.log(`a phone, "${name}": ${KEYS}`);
+        new PhoneForTest(win).cover(played.covered);
+      } else if (!played.paused && played.follows(stage)) {
+        new PhoneForTest(win).cover(played.covered, RISES);
+      }
+    },
+  });
+}
+
+function takes(p: Played, e: Event, win: Window, stage: Stage): bool {
+  const phone = new PhoneForTest(win);
+  if (e.kind === "key" && isOurs(e.key)) {
+    if (e.pressed && !e.repeat) {
+      pressed(p, e.key, phone, win, stage);
+    }
+    return true;
+  }
+  const finger = p.finger(e);
+  if (finger !== null && !p.paused && (e.kind === "mouseMove" || e.kind === "mouseButton")) {
+    win.sendTouchForTest(MOUSE, finger, e.x, e.y);
+  }
+  // What a phone has none of, and what it wouldn't hear while another app is in front of it.
+  return e.kind === "mouseMove" ||
+    e.kind === "mouseButton" ||
+    e.kind === "mouseLeave" ||
+    e.kind === "scroll" ||
+    e.kind === "pinch" ||
+    (p.paused && isInput(e));
+}
+
+function isOurs(key: i32): bool {
+  return key === Key.F5 || key === Key.F6 || key === Key.F7 || key === Key.F8;
+}
+
+function isInput(e: Event): bool {
+  return e.kind === "key" ||
+    e.kind === "text" ||
+    e.kind === "edit" ||
+    e.kind === "compose" ||
+    e.kind === "focus";
+}
+
+function pressed(p: Played, key: i32, phone: PhoneForTest, win: Window, stage: Stage): void {
+  if (key === Key.F8) {
+    p.paused = !p.paused;
+    // (The system takes the input first, and gives it back last.)
+    if (p.paused) {
+      const _ = handle({ kind: "focus", focused: false }, stage);
+    }
+    phone.pause(p.paused);
+    if (!p.paused) {
+      const _ = handle({ kind: "focus", focused: true }, stage);
+    }
+  } else if (p.paused) {
+    return;
+  } else if (key === Key.F5) {
+    p.onSide = !p.onSide;
+    phone.cover(p.covered);
+    win.setSize(p.held.width, p.held.height);
+  } else if (key === Key.F6 || p.up) {
+    // ("Back" sends the keyboard away first, and the app hears nothing of that.)
+    p.toggles(stage);
+  } else if (!phone.back()) {
+    console.log("back: the app has nowhere to go, and the system would leave it");
+  }
+}
+
+// --- What is seen of the phone itself.
+
+const GLASS = rgb(0x000000);
+const BAR = rgb(0x8e8e93);
+const BOARD = rgb(0xd1d3d9);
+const KEYCAP = rgb(0xffffff);
+const ROWS: readonly i64[] = [10, 9, 7];
+
+/** The camera and the bar for the thumb, which take no finger: what is under them is the app's. */
+const Edges = component(() => {
+  const win = useWindow();
+  return () => {
+    const { top, bottom, left } = win.covered;
+    // (On its side the camera is at the left.)
+    const camera: Style =
+      left > 30.0
+        ? {
+          position: "absolute",
+          left: 11.0,
+          top: "35%",
+          width: 37.0,
+          height: "30%",
+          radius: 19.0,
+          background: GLASS,
+        }
+        : {
+          position: "absolute",
+          top: 11.0,
+          left: "34%",
+          width: "32%",
+          height: 37.0,
+          radius: 19.0,
+          background: GLASS,
+        };
+    const thumb: Style = {
+      position: "absolute",
+      bottom: 8.0,
+      left: "32%",
+      width: "36%",
+      height: 5.0,
+      radius: 3.0,
+      background: BAR,
+    };
+    return (
+      <>
+        {(top > 30.0 || left > 30.0) && <view style={camera} />}
+        {bottom > 0.0 && <view style={thumb} />}
+      </>
+    );
+  };
+});
+
+/** Over everything, as the system's is. It types nothing: the computer's keyboard does. */
+const Keyboard = component(() => {
+  const win = useWindow();
+  const layer = new Layer();
+  layer.focus = "none";
+  layer.above = true;
+  layer.whole = true;
+  return () => {
+    const { keyboard } = win.covered;
+    if (keyboard <= 0.0) {
+      return null;
+    }
+    const board: Style = {
+      position: "absolute",
+      left: 0.0,
+      right: 0.0,
+      bottom: 0.0,
+      height: keyboard,
+      background: BOARD,
+      padding: 6.0,
+      gap: 8.0,
+    };
+    return (
+      <view layer={layer} label="the phone's keyboard" style={board}>
+        {ROWS.map((n) => (
+          <view
+            key={n}
+            style={{ direction: "row", grow: 1.0, gap: 6.0, paddingX: (10.0 - (n as f64)) * 16.0 }}
+          >
+            {many(n).map((i) => (
+              <view key={i} style={{ grow: 1.0, radius: 5.0, background: KEYCAP }} />
+            ))}
+          </view>
+        ))}
+        <view style={{ grow: 1.0, paddingX: 80.0 }}>
+          <view style={{ grow: 1.0, radius: 5.0, background: KEYCAP }} />
+        </view>
+        <view style={{ height: win.covered.bottom }} />
+      </view>
+    );
+  };
+});
+
+function many(n: i64): i64[] {
+  const all: i64[] = [];
+  for (let i: i64 = 0; i < n; i++) {
+    all.push(i);
+  }
+  return all;
+}
+
+function around(app: Render): Render {
+  return () => (
+    <>
+      {app()}
+      <Edges />
+      <Keyboard />
+    </>
+  );
+}
+
+// --- Without a window, for tests and pictures.
+
+/** A stage that plays a phone: `new PhoneStage("tall", () => <App />)`. Draw `stage`, and do to it what a user does. */
+export class PhoneStage {
+  readonly stage: Stage;
+  readonly #played: Played;
+
+  constructor(name: string, app: Render, scale: f64 = 1.0) {
+    const phone = phoneNamed(name);
+    if (phone === null) {
+      throw new Error(`PhoneStage: there is no "${name}", only ${PHONES.join(", ")}`);
+    }
+    this.#played = new Played(phone);
+    const { width, height } = phone.upright;
+    const at = { width, height, maximized: false, at: null };
+    this.stage = new Stage(width, height, scale, around(app), new AppWindow(null, { place: at }));
+    this.#tell();
+  }
+
+  get width(): f64 {
+    return this.#played.held.width;
+  }
+
+  get height(): f64 {
+    return this.#played.held.height;
+  }
+
+  /** What covers it changed: it is laid out anew. */
+  #tell(): void {
+    this.give({ kind: "covered", ...this.#played.covered, seconds: 0.0 });
+  }
+
+  /** An event, and a frame after it. Then the keyboard is where the field with the focus wants it. */
+  give(e: Event): void {
+    const { stage } = this;
+    const _ = handle(e, stage);
+    const _u = stage.update();
+    stage.frame();
+    if (e.kind !== "covered" && this.#played.follows(stage)) {
+      this.#tell();
+    }
+  }
+
+  /** A finger's tap. */
+  tap(x: f64, y: f64): void {
+    const time = this.stage.clock();
+    for (const phase of ["begin", "end"] as ("begin" | "end")[]) {
+      this.give({ kind: "touch", finger: 0, phase, x, y, width: 0.0, mods: 0, time });
+    }
+  }
+
+  /** On its side, or upright again. */
+  turn(scale: f64 = 1.0): void {
+    this.#played.onSide = !this.#played.onSide;
+    const { width, height } = this;
+    this.stage.window.setPlace({ width, height, maximized: false, at: null });
+    this.give({ kind: "resize", width: this.width, height: this.height, scale, own: true });
+    this.#tell();
+  }
+
+  /** The user goes back; the keyboard goes first. */
+  back(): void {
+    if (this.#played.up) {
+      this.#played.toggles(this.stage);
+      const _ = this.#played.follows(this.stage);
+      this.#tell();
+    } else {
+      this.give({ kind: "back", phase: "end", far: 0.0, from: null });
+    }
+  }
+
+  /** Another app is in front, or no longer. */
+  pause(on: bool): void {
+    if (on) {
+      this.give({ kind: "focus", focused: false });
+    }
+    this.give({ kind: "paused", on });
+    if (!on) {
+      this.give({ kind: "focus", focused: true });
+    }
+  }
+
+  dispose(): void {
+    this.stage.dispose();
+  }
+}

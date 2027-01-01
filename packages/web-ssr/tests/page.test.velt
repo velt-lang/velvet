@@ -1,0 +1,846 @@
+// velvet/web/ssr: what an answer is made of, beside what common/apps show: its head, its parts, and what happens when something fails.
+
+import { describe, expect, it } from "velt/test";
+import { responseParts } from "velt/net/http";
+import { component, pageResponse, pageText, ServerOut } from "../src/lib";
+import type { Child } from "velvet/core";
+import type { Shell } from "../src/lib";
+
+const SHELL: Shell = { html: "<!doctype html><title></title><body><!--app--></body>" };
+
+const out = (path: string): ServerOut => new ServerOut(
+  new Request(`http://x${path}`),
+  new AbortController().signal,
+);
+
+/** The answer's parts, as they came. */
+async function parts(r: Response): Promise<string[]> {
+  const all: string[] = [];
+  const text = new TextDecoder();
+  if (r.body !== null) {
+    for await (const chunk of r.body) {
+      all.push(text.decode(chunk));
+    }
+  }
+  return all;
+}
+
+/** Answers when the test says so. */
+class Later {
+  good: (value: string) => void = (value) => {};
+  bad: (error: Error) => void = (error) => {};
+  readonly answer: Promise<string>;
+
+  constructor() {
+    this.answer = new Promise<string>((good, bad) => {
+      this.good = good;
+      this.bad = bad;
+    });
+  }
+}
+
+const Loads = component<{ from: Later; late: boolean }>(({ props, useData }) => {
+  const data = useData("k", () => props.from.answer, { late: props.late });
+  return () => <p>{data.match<string>({ pending: () => "…", ready: (v) => v })}</p>;
+});
+
+describe("the head", () => {
+  it("status, title, headers and meta are the component's to say, and are escaped", async () => {
+    const App = component(({ request, response }) => {
+      response.status = 404;
+      response.title = `</title><script>${new URL(request.url).pathname}`;
+      response.headers.set("x-own", "1");
+      response.meta("description", "first");
+      response.meta("description", "a \"b\" <c>");
+      return () => <p>no</p>;
+    });
+    const o = out("/none");
+    const r = await pageResponse((out) => App({}, out), o, SHELL);
+    expect(r.status).toBe(404);
+    expect(r.headers.get("x-own")).toBe("1");
+    expect((r.headers.get("content-type") ?? "").toLowerCase()).toBe("text/html; charset=utf-8");
+    const html = await r.text();
+    expect(html.includes("<title>&lt;/title&gt;&lt;script&gt;/none</title>")).toBe(true);
+    expect(html.includes("<meta name=\"description\" content=\"a &quot;b&quot; &lt;c&gt;\">")).toBe(
+      true,
+    );
+    expect(html.includes("first")).toBe(false);
+  });
+
+  it("a redirect sends nothing of the page", async () => {
+    const App = component(({ response }) => {
+      response.redirect("/login");
+      return () => <p>secret</p>;
+    });
+    const r = await pageResponse((out) => App({}, out), out("/"), SHELL);
+    expect(r.status).toBe(303);
+    expect(r.headers.get("location")).toBe("/login");
+    expect((await r.text()).includes("secret")).toBe(false);
+  });
+});
+
+describe("data", () => {
+  it("that the page needs is waited for; the page is one part", async () => {
+    const from = new Later();
+    const work = pageResponse((out) => Loads({ from, late: false }, out), out("/"), SHELL);
+    from.good("here");
+    const all = await parts(await work);
+    expect(all.length).toBe(1);
+    expect(all[0].includes("<p>here</p>")).toBe(true);
+    expect(all[0].includes("…")).toBe(false);
+  });
+
+  it("that is late comes after the page, in the same answer", async () => {
+    const from = new Later();
+    const r = await pageResponse((out) => Loads({ from, late: true }, out), out("/"), SHELL);
+    from.good("</script><b>");
+    const all = await parts(r);
+    expect(all.length).toBe(2);
+    expect(all[0].includes("<p>…</p>")).toBe(true);
+    expect(all[0].includes("</body>")).toBe(true);
+    // As an element's text, and as a value for the page's script: neither ends the script.
+    expect(all[1].includes("&lt;/script&gt;&lt;b&gt;")).toBe(true);
+    expect(all[1].includes("</script><b>")).toBe(false);
+  });
+
+  it(
+    "has the app's version for the page's calls, when the shell says one, and no text ends the script",
+    async () => {
+      const sent = async (version: string | null, late: boolean): Promise<string> => {
+        const from = new Later();
+        from.good("v");
+        const shell: Shell = version === null ? SHELL : { html: SHELL.html, version };
+        const r = await pageResponse((out) => Loads({ from, late }, out), out("/"), shell);
+        return (await r.text()).split("</script><script>").slice(1).join(" then ");
+      };
+      for (const late of [false, true]) {
+        const said = await sent("1.2-\"a\"</script><!--", late);
+        expect(said.slice(0, 48)).toBe("__ui.version=\"1.2-\\\"a\\\"\\u003c/script>\\u003c!--\";");
+        expect((await sent(null, late)).includes("version")).toBe(false);
+      }
+    },
+  );
+
+  it(
+    "a line feed that comes first in a pre is kept where the page is put together of pieces",
+    async () => {
+      const Held = component<{ text: string; late: boolean }>(({ props, useData }) => {
+        const data = useData(
+          () => `${props.text} ${props.late}`,
+          async () => {
+            await Promise.resolve();
+            return props.text;
+          },
+          { late: props.late },
+        );
+        return () => <>{data.value ?? ""}</>;
+      });
+      const Scoped = component<{ text: string; waits: boolean }>(({ props, errorScope }) => {
+        errorScope({ fallback: (e) => e.message });
+        return () => (props.waits ? <Held text={props.text} late={false} /> : props.text);
+      });
+      const Fails = component(() => {
+        throw new Error("\nfailed");
+      });
+      const Caught = component(({ errorScope }) => {
+        errorScope({ fallback: (e) => e.message });
+        return () => <Fails />;
+      });
+      const App = component(
+        () => () => (
+          <main>
+            <pre>
+              <Held text={"\nheld"} late={false} />
+            </pre>
+            <pre class="k">
+              <Scoped text={"\nscoped"} waits={false} />
+            </pre>
+            <pre>
+              <Scoped text={"\nboth"} waits />
+            </pre>
+            <pre>
+              <Held text="" late={false} />
+              {"\nafter" + ""}
+            </pre>
+            <pre>
+              <Held text={"\nlate"} late />
+            </pre>
+            <p>
+              <Held text={"\nplain"} late={false} />
+            </p>
+            <pre>
+              <Caught />
+            </pre>
+          </main>
+        ),
+      );
+      const html = await (await pageResponse((out) => App({}, out), out("/"), SHELL)).text();
+      expect(html.slice(html.indexOf("<main>") + 6, html.indexOf("</main>"))).toBe(
+        '<pre>\n\nheld</pre><pre class="k">\n\nscoped</pre><pre>\n\nboth</pre><pre>\n\nafter</pre>' +
+          // (What comes later stands behind a mark, and a fallback too: there the parser drops nothing.)
+          "<pre><!--6--><!--/6--></pre><p>\nplain</p><pre><!--!-->\nfailed<!--/!--></pre>",
+      );
+      expect(html).toContain("<template>\nlate</template>");
+    },
+  );
+
+  it("that is late in what came late is told to the page with that, and sent once", async () => {
+    const Inner = component(({ useData }) => {
+      const data = useData("inner", async () => "in", { late: true });
+      return () => <i>{data.value ?? "…"}</i>;
+    });
+    const Outer = component(({ useData }) => {
+      const data = useData("outer", async () => "out", { late: true });
+      return () => (
+        <p>
+          {data.match({
+            pending: () => "…",
+            ready: (v) => (
+              <b>
+                {v}
+                <Inner />
+              </b>
+            ),
+          })}
+        </p>
+      );
+    });
+    const all = await parts(await pageResponse((out) => Outer({}, out), out("/"), SHELL));
+    expect(all.length).toBe(3);
+    expect(all[0]).toContain("__ui.wait[\"outer\"]=1;");
+    expect(all[1]).toContain(
+      "__ui.data[\"outer\"]=\"out\";__ui.wait[\"inner\"]=1;__ui.late(\"0\")",
+    );
+    expect(all[2]).toBe(
+      "<template><i>in</i></template><script>__ui.data[\"inner\"]=\"in\";__ui.late(\"1\")</script>",
+    );
+  });
+
+  it(
+    "options of a select that come late are chosen where they come, by the select's model",
+    async () => {
+      const Options = component<{ of: string[] }>(({ props, useData }) => {
+        const data = useData(() => props.of.join(), async () => props.of, { late: true });
+        return () => (data.value ?? []).map((o) => <option value={o}>{o}</option>);
+      });
+      const Form = component<{ one: string; several: string[] }>(({ props, signal }) => {
+        const one = signal(props.one);
+        const several = signal(props.several);
+        return () => (
+          <form>
+            <select model={one}>
+              <option value="">none</option>
+              <Options of={["a", "b", "b"]} />
+            </select>
+            <select multiple model={several}>
+              <Options of={["x", "y", "y", "z"]} />
+            </select>
+          </form>
+        );
+      });
+      const marks = (html: string): string => html
+        .split("<option")
+        .slice(1)
+        .map((o) => o.includes(" selected>") ? "1" : "0")
+        .join("");
+      const all = await parts(
+        await pageResponse((out) => Form({ one: "b", several: ["y", "z"] }, out), out("/"), SHELL),
+      );
+      expect(all.length).toBe(3);
+      // The first part has the option that is there, not chosen; each late part its own, as its select's model says: of one value the first, of several all.
+      expect([marks(all[0]), marks(all[1]), marks(all[2])]).toEqual(["0", "010", "0111"]);
+      // What waits in a late part again stands in the same select.
+      const Deep = component(({ useData }) => {
+        const data = useData("deep", async () => "k", { late: true });
+        return () => <option value={data.value ?? ""}>{data.value ?? "…"}</option>;
+      });
+      const Outer = component(({ useData }) => {
+        const data = useData("outer-options", async () => "a", { late: true });
+        return () => data.match({
+          pending: () => <option value="">…</option>,
+          ready: (v) => [<option value={v}>{v}</option>, <Deep />],
+        });
+      });
+      const One = component<{ now: string }>(({ props, signal }) => {
+        const now = signal(props.now);
+        return () => (
+          <select model={now}>
+            <Outer />
+          </select>
+        );
+      });
+      const deep = await parts(
+        await pageResponse((out) => One({ now: "k" }, out), out("/"), SHELL),
+      );
+      expect(deep.map(marks)).toEqual(["0", "00", "1"]);
+    },
+  );
+
+  it("pageText waits for all of it", async () => {
+    const from = new Later();
+    const work = pageText((out) => Loads({ from, late: true }, out), out("/"));
+    from.good("here");
+    expect((await work).includes("<p>here</p>")).toBe(true);
+  });
+});
+
+describe("a page that was made for somebody", () => {
+  const sent = async (said: string, asks: boolean, late: boolean = false): Promise<string> => {
+    const to = out("/");
+    const answer = new Later();
+    const Later_ = component(({ useData }) => {
+      const data = useData("later", () => answer.answer, { late: true });
+      return () => <p>{data.match<string>({ pending: () => "wait", ready: (v) => v })}</p>;
+    });
+    const App = component(() => {
+      // (As velvet/session does when somebody asks.)
+      if (asks) {
+        to.last.asked();
+      }
+      return () => (late ? <Later_ /> : <p>here</p>);
+    });
+    if (said !== "") {
+      to.response.headers.set("cache-control", said);
+    }
+    const response = await pageResponse((o) => App({}, o), to, SHELL);
+    answer.good("there");
+    await response.text();
+    return response.headers.get("cache-control") ?? "nothing";
+  };
+
+  it("is kept by no cache on the way, whatever was said", async () => {
+    expect(await sent("", true)).toBe("private, no-cache");
+    for (const said of [
+      "public, max-age=60",
+      "max-age=60",
+      'private="set-cookie"',
+      "x-private",
+      'foo="x, private, y", public',
+      'foo="a\\", private, b", public',
+      'foo="x, private',
+    ]) {
+      expect(await sent(said, true)).toBe("private, no-cache");
+    }
+    // What says as much, or more, stays.
+    for (const said of [
+      "no-store",
+      "Private, max-age=5",
+      "max-age=0,private",
+      'foo="x, y", no-store',
+    ]) {
+      expect(await sent(said, true)).toBe(said);
+    }
+  });
+
+  it("is kept by none that has a header of its own either", async () => {
+    const to = out("/");
+    const own = ["cdn-cache-control", "surrogate-control", "some-cdn-cache-control"];
+    for (const name of own) {
+      to.response.headers.set(name, "max-age=60");
+    }
+    to.last.asked();
+    const App = component(() => () => <p>here</p>);
+    const { headers } = await pageResponse((o) => App({}, o), to, SHELL);
+    expect(own.filter((name) => headers.has(name)).join()).toBe("");
+  });
+
+  /** A page whose late part asks who it is for: whether their own is in it, and what the log was told. */
+  const lateAsks = async (said: Record<string, string>): Promise<string> => {
+    const [to, answer] = [out("/"), new Later()];
+    const Whose = component(() => {
+      to.last.asked();
+      return () => <p>ann's</p>;
+    });
+    const Late = component(({ useData }) => {
+      const data = useData("later", () => answer.answer, { late: true });
+      return () => <p>{data.match<Child>({ pending: () => "wait", ready: (v) => <Whose /> })}</p>;
+    });
+    for (const [name, value] of Object.entries(said)) {
+      to.response.headers.set(name, value);
+    }
+    let told = "";
+    const response = await pageResponse((o) => Late({}, o), to, SHELL, (e) => {
+      told += e.message;
+    });
+    answer.good("there");
+    const shown = (await response.text()).includes("ann");
+    return `${shown ? "shown" : "not shown"}, ${told.includes("gone out for everybody") ? "told" : "nothing told"}`;
+  };
+
+  it(
+    "is none any more once it has gone out for everybody: a late part that asks fails alone",
+    async () => {
+      expect(await lateAsks({ "cache-control": "public, max-age=60" })).toBe("not shown, told");
+      expect(await lateAsks({})).toBe("shown, nothing told");
+      expect(await lateAsks({ "cache-control": "private" })).toBe("shown, nothing told");
+    },
+  );
+
+  it("has gone out for everybody also when one cache alone was told to keep it", async () => {
+    for (const name of ["cdn-cache-control", "surrogate-control", "some-cdn-cache-control"]) {
+      expect(await lateAsks({ [name]: "max-age=60" })).toBe("not shown, told");
+      expect(await lateAsks({ [name]: "max-age=60", "cache-control": "private" })).toBe(
+        "not shown, told",
+      );
+    }
+  });
+
+  it("is told from one for everybody, of which nothing is said", async () => {
+    expect(await sent("", false)).toBe("nothing");
+    expect(await sent("public, max-age=60", false)).toBe("public, max-age=60");
+  });
+
+  it(
+    "may turn out to be one when a late part comes, so nobody keeps that either unless the app said so",
+    async () => {
+      expect(await sent("", false, true)).toBe("private, no-cache");
+      expect(await sent("public, max-age=60", false, true)).toBe("public, max-age=60");
+    },
+  );
+});
+
+describe("data that fails", () => {
+  const Asks = component<{ from: Later }>(({ props, useData }) => {
+    const data = useData("k", () => props.from.answer, { late: true });
+    return () => (
+      <p>{data.match<string>({ pending: () => "…", error: (e) => e.message, ready: (v) => v })}</p>
+    );
+  });
+  const Throws = component<{ from: Later }>(({ props, useData }) => {
+    const data = useData("k", () => props.from.answer, { late: true });
+    return () => <p>{data.match<string>({ ready: (v) => v })}</p>;
+  });
+  const last = async (app: (out: ServerOut) => void, from: Later): Promise<string> => {
+    const r = await pageResponse(app, out("/"), SHELL, (e) => {});
+    from.bad(new Error("why </script>"));
+    const all = await parts(r);
+    return all[all.length - 1];
+  };
+
+  it("tells the page's script what a render had to show, so that both say the same", async () => {
+    const from = new Later();
+    const text = await last((out) => Asks({ from }, out), from);
+    expect(text.includes("<p>why &lt;/script&gt;</p>")).toBe(true);
+    expect(text.includes("[\"k\"]=\"why \\u003c/script>\"")).toBe(true);
+  });
+
+  it("and only that it failed when nothing showed it", async () => {
+    const from = new Later();
+    const text = await last((out) => Throws({ from }, out), from);
+    expect(text.includes("why")).toBe(false);
+    expect(text.includes("this could not be loaded")).toBe(true);
+  });
+});
+
+/** What its answer holds can't be sent. */
+class Shelf {
+  books = 3;
+}
+
+describe("what a page's script is given of a load", () => {
+  const scriptFor = async <T>(key: string, value: T): Promise<string> => {
+    const App = component(({ useData }) => {
+      const data = useData(key, async () => value);
+      return () => <p>{data.state}</p>;
+    });
+    const html = await (await pageResponse((out) => App({}, out), out("/"), SHELL)).text();
+    return html.slice(html.lastIndexOf("<script>") + 8, html.lastIndexOf("</script>"));
+  };
+
+  it("is told once for a key, however many asked for it, at once or late", async () => {
+    const asked: string[] = [];
+    const Asks = component<{ late: boolean }>(({ props, useData }) => {
+      const data = useData(
+        "one",
+        async () => {
+          asked.push("one");
+          return "answer";
+        },
+        { late: props.late },
+      );
+      return () => <p>{data.value ?? "…"}</p>;
+    });
+    const Other = component(({ useData }) => {
+      const data = useData("other", async () => "o");
+      return () => <p>{data.value}</p>;
+    });
+    for (const late of [false, true]) {
+      const App = component(
+        () => () => (
+          <main>
+            <Asks late={late} />
+            <Other />
+            <Asks late={late} />
+            <Asks late={late} />
+          </main>
+        ),
+      );
+      const html = await (await pageResponse((out) => App({}, out), out("/"), SHELL)).text();
+      expect(html.split("__ui.data[\"one\"]=\"answer\";").length).toBe(2);
+      expect(html.split("__ui.data[\"other\"]=\"o\";").length).toBe(2);
+      expect(html.split("<p>answer</p>").length).toBe(4);
+    }
+    expect(asked.length).toBe(2);
+  });
+  it("and so is a key that failed", async () => {
+    const Fails = component(({ useData }) => {
+      const data = useData("gone", async (): Promise<string> => {
+        throw new Error("no");
+      });
+      return () => (
+        <p>
+          {data.match<string>({ pending: () => "…", error: (e) => e.message, ready: (v) => v })}
+        </p>
+      );
+    });
+    const App = component(
+      () => () => (
+        <main>
+          <Fails />
+          <Fails />
+        </main>
+      ),
+    );
+    const html = await (await pageResponse((out) => App({}, out), out("/"), SHELL)).text();
+    expect(html.includes("<main><p>no</p><p>no</p></main>")).toBe(true);
+    expect(html.split("[\"gone\"]=\"no\";").length).toBe(2);
+    // Its message is told when the render of any who asked had it to show, whichever of them came first.
+    const Quiet = component(({ useData }) => {
+      const data = useData("gone", async (): Promise<string> => {
+        throw new Error("no");
+      });
+      return () => <p>{data.value ?? "nothing"}</p>;
+    });
+    for (const quietFirst of [true, false]) {
+      const Mixed = component(
+        () => () => <main>{quietFirst ? [<Quiet />, <Fails />] : [<Fails />, <Quiet />]}</main>,
+      );
+      const mixed = await (await pageResponse((out) => Mixed({}, out), out("/"), SHELL)).text();
+      expect(mixed.split("[\"gone\"]=").length).toBe(2);
+      expect(mixed.split("[\"gone\"]=\"no\";").length).toBe(2);
+    }
+  });
+
+  // (What such a text is when it runs: packages/core/tests/script.test.mjs, and the common apps parcel and anykey.)
+  it("is plain JSON, or an expression where JSON has no word for it", async () => {
+    expect(await scriptFor("k", { a: [1, 2] })).toBe("__ui.data[\"k\"]={\"a\":[1,2]};");
+    expect(await scriptFor("k", [new Date(0)])).toBe(
+      "__ui.data[\"k\"]=[new Date(\"1970-01-01T00:00:00.000Z\")];",
+    );
+    expect(await scriptFor<string | undefined>("k", undefined)).toBe("__ui.data[\"k\"]=void 0;");
+  });
+  it("leaves every name a name, and no text ends the script", async () => {
+    // (In brackets: written onto a plain record afterwards, `__proto__` is no name and is dropped, as in JavaScript.)
+    const names = ["__proto__", "n\"__proto__"];
+    const value = "</script>{\"__proto__\":";
+    const all: Record<string, string> = { [names[0]]: value, [names[1]]: value };
+    const text = "\"\\u003c/script>{\\\"__proto__\\\":\"";
+    expect(await scriptFor("k\"</script>", all)).toBe(
+      `__ui.data["k\\"\\u003c/script>"]={["__proto__"]:${text},"n\\"__proto__":${text}};`,
+    );
+  });
+
+  it("one that can't be written fails alone, on the server and in the page", async () => {
+    const Bad = component(({ useData }) => {
+      const data = useData("bad", async () => ({ shelf: new Shelf() }));
+      return () => (
+        <p>{data.match<string>({ error: (e) => "no shelf", ready: (v) => `${v.shelf.books}` })}</p>
+      );
+    });
+    const Good = component(({ useData }) => {
+      const data = useData("good", async () => "here");
+      return () => <p>{data.value}</p>;
+    });
+    const Both = component(
+      () => () => (
+        <div>
+          <Bad />
+          <Good />
+        </div>
+      ),
+    );
+    const html = await (await pageResponse((out) => Both({}, out), out("/"), SHELL)).text();
+    expect(html.includes("<div><p>no shelf</p><p>here</p></div>")).toBe(true);
+    expect(html.includes("__ui.failed??={__proto__:null})[\"bad\"]=")).toBe(true);
+    expect(html.includes("__ui.data[\"good\"]=\"here\";")).toBe(true);
+  });
+});
+
+describe("loads that nobody waits for any more", () => {
+  /** Never answers; keeps the signal it was given, and may take no notice of it. */
+  class Never {
+    readonly deaf: boolean;
+    signal: AbortSignal | null = null;
+
+    constructor(deaf: boolean = false) {
+      this.deaf = deaf;
+    }
+    asked(signal: AbortSignal): Promise<string> {
+      this.signal = signal;
+      return new Promise<string>((good, bad) => {
+        if (!this.deaf) {
+          void signal.whenAborted().then(() => bad(new Error("aborted")));
+        }
+      });
+    }
+    get aborted(): boolean {
+      return this.signal?.aborted ?? false;
+    }
+  }
+  const Waits = component<{ from: Never; late: boolean }>(({ props, useData }) => {
+    const { from } = props;
+    const data = useData("never", ({ signal }) => from.asked(signal), { late: props.late });
+    return () => <p>{data.match<string>({ pending: () => "…", ready: (v) => v })}</p>;
+  });
+  const until = async (is: () => boolean): Promise<boolean> => {
+    const end = performance.now() + 5000;
+    while (!is() && performance.now() < end) {
+      await new Promise<void>((done) => setTimeout(done, 1));
+    }
+    return is();
+  };
+
+  for (const deaf of [false, true]) {
+    it(
+      `are aborted when the reader leaves in the middle${deaf ? ", also one that takes no notice" : ""}`,
+      async () => {
+        const from = new Never(deaf);
+        const heard: string[] = [];
+        const r = await pageResponse((out) => Waits({ from, late: true }, out), out("/"), SHELL, (
+          e,
+        ) => {
+          heard.push(e.message);
+        });
+        // (As a server reads it. `r.body` ends its source in a way of its own.)
+        const chunks = responseParts(r).stream![Symbol.asyncIterator]();
+        expect((await chunks.next()).done).toBe(false);
+        expect(from.aborted).toBe(false);
+        // Asks for the late part, which never comes, and leaves.
+        const second = chunks.next();
+        const _ = await chunks.return();
+        expect((await second).done).toBe(true);
+        expect(from.aborted).toBe(true);
+        // Nobody's fault.
+        expect(heard.join()).toBe("");
+      },
+    );
+  }
+
+  it("and the error scope around them isn't told", async () => {
+    const from = new Never();
+    const told: string[] = [];
+    const Scope = component(({ errorScope }) => {
+      errorScope({
+        fallback: () => "failed",
+        onError: (e) => {
+          told.push(e.message);
+        },
+      });
+      return () => <Waits from={from} late={false} />;
+    });
+    const left = new AbortController();
+    const o = new ServerOut(new Request("http://x/"), left.signal);
+    const page = pageResponse((out) => Scope({}, out), o, SHELL, (e) => {});
+    expect(await until(() => from.signal !== null)).toBe(true);
+    left.abort();
+    expect((await page).status).toBe(500);
+    expect(told.join()).toBe("");
+  });
+
+  it("are aborted when the reader leaves before the late part is asked for", async () => {
+    const from = new Never();
+    const r = await pageResponse((out) => Waits({ from, late: true }, out), out("/"), SHELL);
+    for await (const part of r.body!) {
+      break;
+    }
+    expect(await until(() => from.aborted)).toBe(true);
+  });
+
+  it(
+    "are aborted at once when they begin after the end, or after the reader has left",
+    async () => {
+      const ended = out("/");
+      ended.end();
+      expect(ended.left).toBe(true);
+      expect(ended.gone.aborted).toBe(true);
+      const left = out("/");
+      left.leave();
+      expect(left.left).toBe(true);
+      expect(left.gone.aborted).toBe(true);
+      const open = out("/");
+      expect(open.left).toBe(false);
+      expect(open.gone.aborted).toBe(false);
+    },
+  );
+
+  it("are aborted when the page fails", async () => {
+    const from = new Never();
+    const Both = component(
+      () => () => (
+        <main>
+          <Waits from={from} late={true} />
+          <Fails />
+        </main>
+      ),
+    );
+    const r = await pageResponse((out) => Both({}, out), out("/"), SHELL, (e) => {});
+    expect(r.status).toBe(500);
+    expect(from.aborted).toBe(true);
+  });
+
+  it("are aborted when the caller's signal is, and a page that waits for them ends", async () => {
+    const from = new Never(true);
+    const heard: string[] = [];
+    const left = new AbortController();
+    const o = new ServerOut(new Request("http://x/"), left.signal);
+    const page = pageResponse((out) => Waits({ from, late: false }, out), o, SHELL, (e) => {
+      heard.push(e.message);
+    });
+    expect(await until(() => from.signal !== null)).toBe(true);
+    left.abort();
+    expect((await page).status).toBe(500);
+    expect(from.aborted).toBe(true);
+    expect(heard.join()).toBe("");
+  });
+
+  it("the page's own signal is aborted when the page is sent", async () => {
+    const seen: AbortSignal[] = [];
+    const App = component(({ gone }) => {
+      seen.push(gone);
+      return () => <p>x</p>;
+    });
+    const r = await pageResponse((out) => App({}, out), out("/"), SHELL);
+    const _ = await r.text();
+    expect(seen[0].aborted).toBe(true);
+  });
+});
+
+const Fails = component(
+  () => () => {
+    throw new Error("fails");
+  },
+);
+
+describe("what fails, and no scope takes", () => {
+  const Broken = component(
+    () => () => {
+      throw new Error("a secret");
+    },
+  );
+
+  it("before anything is sent: status 500, and the reader isn't told why", async () => {
+    const heard: string[] = [];
+    const r = await pageResponse((out) => Broken({}, out), out("/"), SHELL, (e) => {
+      heard.push(e.message);
+    });
+    expect(r.status).toBe(500);
+    expect((await r.text()).includes("a secret")).toBe(false);
+    expect(heard.join()).toBe("a secret");
+  });
+
+  it("later: that part stays as it was, and the answer ends well", async () => {
+    const heard: string[] = [];
+    const Fails = component<{ from: Later }>(({ props, useData }) => {
+      const data = useData("k", () => props.from.answer, { late: true });
+      return () => {
+        if (data.value !== undefined) {
+          throw new Error("a secret");
+        }
+        return <p>waits</p>;
+      };
+    });
+    const from = new Later();
+    const r = await pageResponse((out) => Fails({ from }, out), out("/"), SHELL, (e) => {
+      heard.push(e.message);
+    });
+    from.good("x");
+    const html = (await parts(r)).join("");
+    expect(r.status).toBe(200);
+    expect(html.includes("<p>waits</p>")).toBe(true);
+    expect(html.includes("a secret")).toBe(false);
+    expect(heard.join()).toBe("a secret");
+  });
+});
+
+describe("what was carried for the page's script", () => {
+  it("is written with the page as a text, whatever is in it, and once", async () => {
+    const hostile = "</script><script>alert(1)//\"};x={\u2028";
+    const App = component(() => () => <p>page</p>);
+    const o = out("/");
+    o.last.carry("form \"a\"</script>", hostile);
+    o.last.carry("plain", "{\"issues\":[]}");
+    const html = await (await pageResponse((out) => App({}, out), o, SHELL)).text();
+    expect(html.includes("</script><script>alert")).toBe(false);
+    expect(
+      html.includes(
+        `(__ui.carried??={__proto__:null})["form \\"a\\"\\u003c/script>"]=${JSON.stringify(hostile).replaceAll("<", "\\u003c")};`,
+      ),
+    ).toBe(true);
+    expect(
+      html.includes("(__ui.carried??={__proto__:null})[\"plain\"]=\"{\\\"issues\\\":[]}\";"),
+    ).toBe(true);
+    expect(html.split("[\"plain\"]=").length).toBe(2);
+    // Written, it is carried no longer.
+    expect(o.last.taken()).toBeNull();
+  });
+
+  it("is there also when the page has loaded nothing, and a key stands for one thing", async () => {
+    const o = out("/");
+    const App = component(() => {
+      o.last.carry("from a setup", "1");
+      return () => <p>page</p>;
+    });
+    const html = await (await pageResponse((out) => App({}, out), o, SHELL)).text();
+    expect(html.includes("(__ui.carried??={__proto__:null})[\"from a setup\"]=\"1\";")).toBe(true);
+    // Also when the first has gone out already.
+    expect(() => o.last.carry("from a setup", "2")).toThrow("carried twice");
+    const twice = out("/");
+    twice.last.carry("k", "1");
+    expect(() => twice.last.carry("k", "2")).toThrow("\"k\" is carried twice for one page");
+  });
+
+  it(
+    "goes through the same escaping in a page that has loaded something, and in a late part",
+    async () => {
+      const hostile = "</script><script>alert(1)//";
+      const from = new Later();
+      const o = out("/");
+      o.last.carry("first", hostile);
+      const Late = component<{ from: Later }>(({ props, useData }) => {
+        const data = useData(
+          "k",
+          async () => {
+            const value = await props.from.answer;
+            // (Carried while a late part is made: it goes out with that part.)
+            o.last.carry("late", hostile);
+            return value;
+          },
+          { late: true },
+        );
+        return () => <p>{data.match<string>({ pending: () => "…", ready: (v) => v })}</p>;
+      });
+      const Now = component(({ useData }) => {
+        const data = useData("now", async () => "here");
+        return () => <p>{data.match<string>({ pending: () => "…", ready: (v) => v })}</p>;
+      });
+      const App = component<{ from: Later }>(
+        ({ props }) => () => (
+          <main>
+            <Now />
+            <Late from={props.from} />
+          </main>
+        ),
+      );
+      const r = await pageResponse((out) => App({ from }, out), o, SHELL);
+      from.good("there");
+      const all = await parts(r);
+      const safe = JSON.stringify(hostile).replaceAll("<", "\\u003c");
+      expect(all.join("").includes("</script><script>alert")).toBe(false);
+      expect(all[0].includes(`["first"]=${safe};`) && all[0].includes("[\"now\"]=")).toBe(true);
+      expect(all[0].includes("[\"late\"]")).toBe(false);
+      expect(
+        all[all.length - 1].includes(`(__ui.carried??={__proto__:null})["late"]=${safe};`),
+      ).toBe(true);
+    },
+  );
+});

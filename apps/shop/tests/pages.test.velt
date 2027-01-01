@@ -1,0 +1,441 @@
+// shop: what its server answers to an address, asked as a listener would ask: a request in, an answer out.
+
+import { describe, expect, it } from "velt/test";
+import { Shop } from "../src/server";
+import { kept, wanted } from "shop/core/basket";
+import type { Book, Catalogue, Review } from "shop/core/catalogue";
+import { Shelf } from "shop/core/shelf";
+
+const shop = new Shop("http://shop.example");
+
+/** The shop's shelf, which counts what it is asked, fails where a test says so, and keeps what readers said until it is told. */
+class Watched implements Catalogue {
+  readonly #shelf: Shelf = new Shelf(1);
+  readonly asked: string[] = [];
+  /** An id, or words, for which it can't be reached. */
+  broken: string = "";
+  /** Ends the wait for what readers said; null: there is none. */
+  release: (() => void) | null = null;
+
+  #ask(what: string, of: string): void {
+    this.asked.push(what);
+    if (of === this.broken) {
+      throw new Error("no connection to the books");
+    }
+  }
+  async list(words: string): Promise<Book[]> {
+    this.#ask("list", words);
+    return await this.#shelf.list(words);
+  }
+  async one(id: string): Promise<Book | null> {
+    this.#ask("one", id);
+    return await this.#shelf.one(id);
+  }
+  async some(ids: string[]): Promise<Book[]> {
+    this.#ask("some", ids.join());
+    return await this.#shelf.some(ids);
+  }
+  async reviews(id: string): Promise<Review[]> {
+    this.#ask("reviews", id);
+    if (this.release !== null) {
+      await new Promise<void>((done) => {
+        this.release = () => done();
+      });
+    }
+    return await this.#shelf.reviews(id);
+  }
+}
+
+type Page = { status: number; title: string; body: string };
+
+/** The answer to `path`, with what a browser kept of a basket. */
+async function page(
+  path: string,
+  basket: string = "",
+  books: Catalogue = new Shelf(1),
+): Promise<Page> {
+  const headers = new Headers();
+  if (basket !== "") {
+    headers.set("cookie", `basket=${basket}`);
+  }
+  const r = await shop.answer(
+    new Request(`http://shop.example${path}`, { headers }),
+    new AbortController().signal,
+    books,
+  );
+  const whole = await r.text();
+  const [from, to] = [whole.indexOf("<title>") + 7, whole.indexOf("</title>")];
+  return {
+    status: r.status,
+    title: whole.slice(from, to),
+    body: whole.slice(whole.indexOf("<body>") + 6),
+  };
+}
+
+describe("the list", () => {
+  it("has every book with its link and its price, in the frame with an empty basket", async () => {
+    const p = await page("/");
+    expect(`${p.status} ${p.title}`).toBe("200 Books");
+    expect(p.body).toContain("<a href=\"/basket\" id=\"basket\">Basket (0)</a>");
+    expect(p.body.split("<li>").length - 1).toBe(5);
+    expect(p.body).toContain(
+      "<li><a href=\"/books/kindred\">Kindred</a> <span class=\"by\">Octavia E. Butler</span> <span class=\"price\">12.90</span></li>",
+    );
+    expect(p.body).toContain("Arkady &amp; Boris Strugatsky");
+  });
+
+  it(
+    "is searched by a form that a browser sends by itself, and keeps what was looked for",
+    async () => {
+      const p = await page("/?q=butler+dawn");
+      expect(`${p.status} ${p.title}`).toBe("200 Books: butler dawn");
+      expect(p.body).toContain("<form method=\"get\" action=\"/\" role=\"search\">");
+      // (Its name stays beside it, whatever stands in it.)
+      expect(p.body).toContain(
+        "<label>Title or author <input name=\"q\" type=\"search\" value=\"butler dawn\"></label>",
+      );
+      expect(p.body.split("<li>").length - 1).toBe(1);
+      expect(p.body).toContain("/books/dawn");
+    },
+  );
+
+  it("says when nothing is found, in the reader's own words, which run nothing", async () => {
+    const p = await page("/?q=%3Cscript%3Ealert(1)%3C/script%3E");
+    expect(p.status).toBe(200);
+    expect(p.body).toContain("Nothing for &quot;&lt;script&gt;alert(1)&lt;/script&gt;&quot;.");
+    expect(p.body.includes("<script>alert(1)")).toBe(false);
+    expect(p.title.includes("<script>")).toBe(false);
+  });
+});
+
+describe("one book", () => {
+  it("is there at once, and what readers said comes after it in the same answer", async () => {
+    const p = await page("/books/kindred");
+    expect(`${p.status} ${p.title}`).toBe("200 Kindred, Octavia E. Butler");
+    const [book, waits, said] = [
+      p.body.indexOf("<h1>Kindred</h1>"),
+      p.body.indexOf("class=\"waits\""),
+      p.body.indexOf("Couldn't put it down."),
+    ];
+    expect(book >= 0 && waits > book && said > waits).toBe(true);
+    expect(p.body).toContain("<b>&lt;Bo&gt;</b> ★★★★ Hard &amp; good.");
+  });
+
+  it(
+    "is sent before what readers said is there: whoever waits for the reviews has the book meanwhile",
+    async () => {
+      const from = new Watched();
+      from.release = () => {};
+      const r = await shop.answer(
+        new Request("http://shop.example/books/kindred"),
+        new AbortController().signal,
+        from,
+      );
+      const text = new TextDecoder();
+      let seen = "";
+      let released = false;
+      if (r.body !== null) {
+        for await (const chunk of r.body) {
+          seen += text.decode(chunk);
+          if (!released && seen.includes("class=\"waits\"")) {
+            // The book and the place where the reviews will stand have come, and nobody has said a word yet.
+            expect(seen).toContain("<h1>Kindred</h1>");
+            expect(seen.includes("Couldn't put it down.")).toBe(false);
+            released = true;
+            from.release();
+          }
+        }
+      }
+      expect(released).toBe(true);
+      expect(seen).toContain("Couldn't put it down.");
+    },
+  );
+
+  it(
+    "that can't be asked for is no book that isn't there: the page says that the shop can't reach its books, and not 404",
+    async () => {
+      const from = new Watched();
+      from.broken = "kindred";
+      const p = await page("/books/kindred", "", from);
+      // 2027-01-01, a gap (L3, L15): it is a 200 today, as a page that shows its `failed` is an answer like any other; wanted: the server's status
+      // for an error, which a component for a page and a server both can't set.
+      expect(p.status === 404).toBe(false);
+      expect(p.body).toContain("<h1>The shop can&#39;t reach its books</h1>");
+      expect(p.body.includes("No such page")).toBe(false);
+      expect(p.body).toContain("Basket (0)");
+      from.broken = "lem";
+      const list = await page("/?q=lem", "", from);
+      expect(`${list.status === 404} ${list.body.includes("Nothing for")}`).toBe("false false");
+      expect(list.body).toContain("<h1>The shop can&#39;t reach its books</h1>");
+    },
+  );
+
+  it("that nobody has said anything of says so", async () => {
+    expect((await page("/books/dawn")).body).toContain("Nobody has said anything yet.");
+  });
+
+  it("that isn't there is an address that nobody has, and so is any other", async () => {
+    for (const path of ["/books/none", "/nowhere", "/books/kindred/more"]) {
+      const p = await page(path);
+      expect(`${path} ${p.status}`).toBe(`${path} 404`);
+      expect(p.body).toContain("<h1>No such page</h1>");
+    }
+  });
+});
+
+describe("the basket", () => {
+  it(
+    "is what the browser kept of it, with the shop's own names and prices, in the frame too",
+    async () => {
+      const p = await page("/basket", "kindred.2_dawn.1");
+      expect(`${p.status} ${p.title}`).toBe("200 Basket");
+      expect(p.body).toContain("Basket (3)");
+      expect(p.body).toContain(
+        "2 × <a href=\"/books/kindred\">Kindred</a> <span class=\"price\">25.80</span>",
+      );
+      expect(p.body).toContain("<p id=\"total\">Total 37.70</p>");
+    },
+  );
+
+  it("takes nothing that it can't read, and no book that the shop hasn't", async () => {
+    const p = await page(
+      "/basket",
+      "none.3_kindred.0_kindred.x_solaris.1_._dawn.100_x_first_dawn.1e1",
+    );
+    expect(p.body).toContain("Basket (1)");
+    expect(p.body).toContain("<p id=\"total\">Total 9.90</p>");
+    expect((await page("/basket")).body).toContain("<p id=\"empty\">Nothing in it yet.</p>");
+  });
+
+  it("is kept as ids and counts, and read back as the same books", () => {
+    const read = (text: string): string => wanted(text).map((l) => `${l.id}:${l.count}`).join();
+    const lines = [
+      { id: "the-dispossessed", name: "x", price: 1, count: 2 },
+      { id: "b2", name: "y", price: 2, count: 99 },
+    ];
+    expect(kept(lines)).toBe("the-dispossessed.2_b2.99");
+    expect(read(kept(lines))).toBe("the-dispossessed:2,b2:99");
+    // An id with one of the signs in it is never written: read back, it would be another book.
+    const odd = [
+      { id: "first_dawn", name: "x", price: 1, count: 1 },
+      { id: "a.b", name: "y", price: 2, count: 1 },
+      { id: "", name: "z", price: 3, count: 1 },
+      { id: "Dawn", name: "z", price: 3, count: 1 },
+      { id: "dawn", name: "z", price: 3, count: 4 },
+    ];
+    expect(kept(odd)).toBe("dawn.4");
+    expect(read("a.b.1_A.1_.1_dawn.1.1_dawn.1e1_dawn.0x10_dawn.-1_dawn.01")).toBe("dawn:1");
+  });
+
+  it(
+    "reads an id that stands twice as one line with the sum, and never more than 99 of one, again and again",
+    () => {
+      const read = (text: string): string => wanted(text).map((l) => `${l.id}:${l.count}`).join();
+      expect(read("dawn.2_kindred.1_dawn.3")).toBe("dawn:5,kindred:1");
+      expect(read("dawn.99_dawn.5")).toBe("dawn:99");
+      expect(read("dawn.60_dawn.60_dawn.60")).toBe("dawn:99");
+      expect(wanted("a.1_".repeat(60)).length).toBe(1);
+      expect(wanted("a.1_".repeat(60))[0].count).toBe(50);
+      // Read, written and read: what came out once comes out again.
+      const once = wanted("dawn.99_dawn.5_kindred.1");
+      const again = wanted(once.map((l) => `${l.id}.${l.count}`).join("_"));
+      expect(again.map((l) => `${l.id}:${l.count}`).join()).toBe("dawn:99,kindred:1");
+    },
+  );
+
+  it("asks the shop once for all of its books, not once for each", async () => {
+    const from = new Watched();
+    const p = await page("/basket", "kindred.2_dawn.1_solaris.1_none.1", from);
+    expect(p.body).toContain("Basket (4)");
+    expect(from.asked.join(" ")).toBe("some");
+    const none = new Watched();
+    const _ = await page("/basket", "", none);
+    expect(none.asked.length).toBe(0);
+  });
+});
+
+type Sent = { status: number; to: string; keeps: string };
+
+/** What the shop answers when a browser sends the basket's form: where to go next, and what to keep. `size`: what it says of its length; -1: nothing. */
+async function sent(
+  body: string,
+  basket: string = "",
+  origin: string = "http://shop.example",
+  size: number = body.length,
+): Promise<Sent> {
+  const headers = new Headers({ "content-type": "application/x-www-form-urlencoded", origin });
+  if (size >= 0) {
+    headers.set("content-length", `${size}`);
+  }
+  if (basket !== "") {
+    headers.set("cookie", `basket=${basket}`);
+  }
+  const r = await shop.answer(
+    new Request("http://shop.example/basket", { method: "POST", headers, body }),
+    new AbortController().signal,
+  );
+  return {
+    status: r.status,
+    to: r.headers.get("location") ?? "nowhere",
+    keeps: r.headers.get("set-cookie") ?? "nothing",
+  };
+}
+
+describe("putting a book into the basket", () => {
+  it(
+    "is a form that a browser sends by itself, on the book's page and for each line of the basket, whose buttons say of which book",
+    async () => {
+      expect((await page("/books/kindred")).body).toContain(
+        "<form method=\"post\" action=\"/basket\"><input type=\"hidden\" name=\"id\" value=\"kindred\"><button type=\"submit\" name=\"more\" value=\"1\">Into the basket</button></form>",
+      );
+      const basket = (await page("/basket", "dawn.2")).body;
+      expect(basket).toContain(
+        "<input type=\"hidden\" name=\"id\" value=\"dawn\"><button type=\"submit\" name=\"more\" value=\"-1\" aria-label=\"Fewer of Dawn\">Fewer</button>",
+      );
+      expect(basket).toContain(
+        "<button type=\"submit\" name=\"more\" value=\"1\" aria-label=\"More of Dawn\">More</button>",
+      );
+    },
+  );
+
+  it(
+    "answers with the way to the basket, and with what the browser is to keep from now on",
+    async () => {
+      const first = await sent("id=kindred&more=1");
+      expect(`${first.status} ${first.to}`).toBe("303 /basket");
+      expect(first.keeps).toBe("basket=kindred.1; HttpOnly; SameSite=Lax; Path=/");
+      expect((await sent("id=kindred&more=1", "kindred.1_dawn.1")).keeps).toContain(
+        "basket=kindred.2_dawn.1;",
+      );
+      expect((await sent("more=1&id=solaris", "kindred.1")).keeps).toContain(
+        "basket=kindred.1_solaris.1;",
+      );
+    },
+  );
+
+  it(
+    "takes one away, and the line with its last; fewer of a line that has gone meanwhile is nothing",
+    async () => {
+      expect((await sent("id=kindred&more=-1", "kindred.2_dawn.1")).keeps).toContain(
+        "basket=kindred.1_dawn.1;",
+      );
+      expect((await sent("id=kindred&more=-1", "kindred.1_dawn.1")).keeps).toContain(
+        "basket=dawn.1;",
+      );
+      expect((await sent("id=dawn&more=-1", "dawn.1")).keeps).toContain("basket=;");
+      // (A page that stayed open while the line went elsewhere.)
+      const stale = await sent("id=kindred&more=-1", "dawn.1");
+      expect(`${stale.status} ${stale.keeps.split(";")[0]}`).toBe("303 basket=dawn.1");
+    },
+  );
+
+  it(
+    "changes nothing for what the form's two buttons don't say: another number, a word, nothing at all",
+    async () => {
+      for (const said of [
+        "id=dawn&more=50",
+        "id=dawn&more=-50",
+        "id=dawn&more=2",
+        "id=dawn&more=",
+        "id=dawn",
+        "id=dawn&more=one",
+        "id=dawn&more=1.0",
+        "more=1",
+        "",
+      ]) {
+        const r = await sent(said, "dawn.3_kindred.1");
+        expect(`${said}: ${r.status} ${r.keeps.split(";")[0]}`).toBe(
+          `${said}: 303 basket=dawn.3_kindred.1`,
+        );
+      }
+    },
+  );
+
+  it(
+    "takes no book that the shop hasn't, and no more than 99 of one, also of a basket that was written with more",
+    async () => {
+      expect((await sent("id=none&more=1", "dawn.1")).keeps).toContain("basket=dawn.1;");
+      expect((await sent("id=dawn&more=1", "dawn.99")).keeps).toContain("basket=dawn.99;");
+      // An id that stands twice, at the limit: sent, kept, read again, and it is one line of 99.
+      const kept = (await sent("id=dawn&more=1", "dawn.99_dawn.5")).keeps.split(";")[0].slice(7);
+      expect(kept).toBe("dawn.99");
+      expect((await page("/basket", kept)).body).toContain("Basket (99)");
+      expect((await sent("id=dawn&more=-1", "dawn.60_dawn.60")).keeps).toContain("basket=dawn.98;");
+    },
+  );
+
+  it("is refused from another site's page, and changes nothing", async () => {
+    const r = await sent("id=kindred&more=1", "dawn.1", "https://elsewhere.example");
+    expect(`${r.status} ${r.to} ${r.keeps}`).toBe("403 nowhere nothing");
+  });
+
+  it(
+    "takes only pages of the address it is known by for its own, whatever name the request came by",
+    async () => {
+      const by = async (name: string): Promise<number> => {
+        const headers = new Headers({
+          origin: name,
+          "content-length": "14",
+          cookie: "basket=dawn.1",
+        });
+        const r = await shop.answer(
+          new Request(`${name}/basket`, { method: "POST", headers, body: "id=dawn&more=1" }),
+          new AbortController().signal,
+        );
+        return r.status;
+      };
+      // (Somebody's own name that leads here: its pages are another site's.)
+      expect(`${await by("http://shop.example")} ${await by("http://theirs.example")}`).toBe(
+        "303 403",
+      );
+    },
+  );
+
+  it("keeps the basket for https alone where the shop is reached by https", async () => {
+    const safe = new Shop("https://books.example");
+    const headers = new Headers({ origin: "https://books.example", "content-length": "14" });
+    const r = await safe.answer(
+      new Request("https://books.example/basket", {
+        method: "POST",
+        headers,
+        body: "id=dawn&more=1",
+      }),
+      new AbortController().signal,
+    );
+    expect(r.headers.get("set-cookie") ?? "nothing").toBe(
+      "basket=dawn.1; Secure; HttpOnly; SameSite=Lax; Path=/",
+    );
+  });
+
+  it(
+    "leaves a form that it refuses unread: nothing of it is taken in before it is judged",
+    async () => {
+      const refused = async (origin: string, size: string): Promise<string> => {
+        const headers = new Headers({ origin, "content-length": size, cookie: "basket=dawn.1" });
+        const request = new Request("http://shop.example/basket", {
+          method: "POST",
+          headers,
+          body: "id=dawn&more=1",
+        });
+        const r = await shop.answer(request, new AbortController().signal);
+        return `${r.status} ${request.bodyUsed}`;
+      };
+      expect(await refused("https://elsewhere.example", "14")).toBe("403 false");
+      expect(await refused("http://shop.example", "100000")).toBe("413 false");
+      // One that is taken is read.
+      expect(await refused("http://shop.example", "14")).toBe("303 true");
+    },
+  );
+
+  it(
+    "is refused when it is longer than such a form can be, or doesn't say how long it is, before any of it is read",
+    async () => {
+      const long = await sent(`id=dawn&more=1&${"x".repeat(300)}`, "dawn.1");
+      expect(`${long.status} ${long.keeps}`).toBe("413 nothing");
+      const silent = await sent("id=dawn&more=1", "dawn.1", "http://shop.example", -1);
+      expect(`${silent.status} ${silent.keeps}`).toBe("413 nothing");
+      expect((await sent("id=dawn&more=1", "dawn.1", "http://shop.example", 256)).status).toBe(303);
+      expect((await sent("id=dawn&more=1", "dawn.1", "http://shop.example", 257)).status).toBe(413);
+    },
+  );
+});

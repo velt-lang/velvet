@@ -3,7 +3,16 @@
 
 import { elements } from "./element";
 import { inject, injectable, Signal, signal } from "velvet/reactive";
-import { Chosen, ChooseOptions, linkKind, TitleButtons, WindowPlace } from "velvet/platform";
+import {
+  Chosen,
+  ChooseOptions,
+  Covered,
+  linkKind,
+  TitleButtons,
+  WindowPlace,
+} from "velvet/platform";
+import { Free } from "./position";
+import { Style } from "./style";
 
 /** What an `AppWindow` has done for it: by `run`'s window, or by a test that wants to know. */
 export type WindowWork = {
@@ -36,6 +45,9 @@ const NOWHERE: WindowPlace = { width: 0.0, height: 0.0, maximized: false, at: nu
 
 const NO_BUTTONS: TitleButtons = { left: 0.0, right: 0.0, height: 0.0 };
 
+/** So many links wait for an app that hasn't said yet who takes them. */
+const MOST_LINKS: i64 = 16;
+
 /** So many are kept where there is no window. */
 const MOST_SAID: i64 = 100;
 
@@ -50,6 +62,15 @@ export class AppWindow {
   readonly #buttons: Signal<TitleButtons>;
   /** Who may say no when the user closes it. */
   #asked: (() => bool)[] = [];
+  /** What covers it: top, right, bottom, left, the keyboard; null: nothing ever did. `#moves` tells who reads it. */
+  #covered: f64[] | null = null;
+  /** Only once somebody asks, or the system tells. */
+  #paused: Signal<bool> | null = null;
+  /** Who would go back. (As `#asked`, which every app has; the answer means nothing.) */
+  #backs: (() => bool)[] = [];
+  /** Who takes links, and those that wait for somebody. */
+  #follows: ((url: string) => void)[] = [];
+  #links: string[] = [];
 
   /** `work` null: no window, and it only keeps what it is told. */
   constructor(work: WindowWork | null = null, state: WindowState = {}) {
@@ -223,6 +244,151 @@ export class AppWindow {
   /** (Core's own.) What has `dragsWindow` is dragged. */
   drag(): void {
     this.#work?.drag();
+  }
+
+  /** (Core's own, like the next two.) The system of a phone says so. */
+  cover(top: f64, right: f64, bottom: f64, left: f64, keyboard: f64): void {
+    this.#covered = [top, right, bottom, left, keyboard];
+    this.#moves.value++;
+    // What is over the page goes by what is left (`free`), whether the page itself follows `covered` or not.
+    elements.dirty = true;
+  }
+
+  pause(on: bool): void {
+    this.#pausing().value = on;
+  }
+
+  link(url: string): void {
+    const all = this.#follows;
+    if (all.length > 0) {
+      all[all.length - 1](url);
+    } else if (this.#links.length < MOST_LINKS) {
+      this.#links.push(url);
+    }
+  }
+
+  #pausing(): Signal<bool> {
+    const paused = this.#paused ?? signal(false);
+    this.#paused = paused;
+    return paused;
+  }
+
+  #edge(which: i64): f64 {
+    const _ = this.#moves.value;
+    return this.#covered?.[which] ?? 0.0;
+  }
+
+  /**
+   * What of the window is covered, on a phone: by a camera, round corners and bars, so many points from each edge, and by the `keyboard` on
+   * the screen, which stands so high from the bottom edge, over what is covered there. All 0 on a desktop. `inside` is made of it.
+   */
+  get covered(): Covered {
+    return {
+      top: this.#edge(0),
+      right: this.#edge(1),
+      bottom: this.#edge(2),
+      left: this.#edge(3),
+      keyboard: this.#edge(4),
+    };
+  }
+
+  /**
+   * (Core's own.) What is left of a window `wide` by `high` when the covered edges and the keyboard are taken off: where a menu, a dialog or
+   * a toast may be. It follows nothing: who changes `covered` has the stage laid out.
+   */
+  free(wide: f64, high: f64): Free {
+    const c = this.#covered;
+    if (c === null) {
+      return { left: 0.0, top: 0.0, wide, high };
+    }
+    const below = Math.max(c[2], c[4]);
+    return {
+      left: c[3],
+      top: c[0],
+      wide: Math.max(0.0, wide - c[3] - c[1]),
+      high: Math.max(0.0, high - c[0] - below),
+    };
+  }
+
+  /**
+   * The paddings that keep a page inside of what is covered, and above the keyboard while that is there. An app whose page goes to the
+   * edges spreads them into the style of what has to be seen whole:
+   *
+   * ```tsx
+   * const win = useWindow();
+   * return () => <view style={{ height: "100%", background: theme.surface, ...win.inside }}><Page /></view>;
+   * ```
+   *
+   * They are 0 on a desktop, so nobody asks where the app runs.
+   */
+  get inside(): Style {
+    return {
+      paddingTop: this.#edge(0),
+      paddingRight: this.#edge(1),
+      paddingBottom: Math.max(this.#edge(2), this.#edge(4)),
+      paddingLeft: this.#edge(3),
+    };
+  }
+
+  /**
+   * Nothing of the app is seen, as another one is in front of it on a phone. No picture is drawn, and what `persist` keeps is written. The
+   * system may end the app without another word: whatever else must not be lost is written by who follows this, at once.
+   */
+  get paused(): bool {
+    return this.#pausing().value;
+  }
+
+  /**
+   * `go` is called when the user goes back, by the phone's gesture or its button. Say it while there is somewhere to go, and take it away
+   * with what this gives once there isn't: then "back" leaves the app. Of several, the last one is called. An open dialog or menu comes
+   * first, and needs nothing of this.
+   */
+  onBack(go: () => void): () => void {
+    const one = (): bool => {
+      go();
+      return true;
+    };
+    this.#backs = [...this.#backs, one];
+    return () => {
+      this.#backs = this.#backs.filter((b) => b !== one);
+    };
+  }
+
+  /**
+   * `follow` is called with each address that opens the app or comes while it runs, also with those that came before this. Anybody can
+   * send one: trust nothing in it. What this gives takes `follow` away again.
+   */
+  onLink(follow: (url: string) => void): () => void {
+    const one = (url: string): void => follow(url);
+    this.#follows = [...this.#follows, one];
+    const end = (): void => {
+      this.#follows = this.#follows.filter((f) => f !== one);
+    };
+    // (One at a time: when `follow` throws, the rest still waits. And nobody was given what takes it away: then it isn't there.)
+    try {
+      while (this.#links.length > 0) {
+        const url = this.#links[0];
+        this.#links = this.#links.slice(1);
+        follow(url);
+      }
+    } catch (e) {
+      end();
+      throw e;
+    }
+    return end;
+  }
+
+  /** (Core's own.) Somebody would go back. */
+  get goesBack(): bool {
+    return this.#backs.length > 0;
+  }
+
+  /** (Core's own.) The user goes back, and no layer was open. */
+  goBack(): void {
+    const all = this.#backs;
+    if (all.length > 0) {
+      const _ = all[all.length - 1]();
+    }
   }
 
   /** (Core's own.) `transparent` for each picture: following a signal takes memory. */

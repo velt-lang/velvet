@@ -13,7 +13,7 @@
 // component must be the same. From the first keyed one that differs, `#rest` matches by key and moves
 // the fewest (runs.velt). Nothing is allocated for what stays. Texts side by side are one text.
 //
-// A component is an `Instance`: a scope with what its setup made, and in it a `View`, the effect that
+// A component is an `Instance` (stays/instance.velt): a scope with what its setup made, and in it a `View`, the effect that
 // calls the render function and then, untracked, brings its elements up to date. Components in it belong
 // to that view: they end with it, find its context, and never run while it waits. A flush runs effects
 // first, then views from the outside in, so a component renders once, with what effects changed.
@@ -26,220 +26,47 @@
 // Errors go to the `onError` around the component. A setup that threw leaves it empty, a render that
 // threw leaves what was shown before.
 
-import { appRan, Kept, keeping, Scope, scope, steady, View } from "velvet/reactive";
-import { callHook, Hook, settle } from "./hook";
+import { appRan, View } from "velvet/reactive";
+import { misplaced, Part, shows } from "velvet/core/element";
+import { BegunApart } from "velvet/core/stays/begun";
+import { Host, setHost } from "velvet/core/stays/host";
+import { Instance, setupAt } from "velvet/core/stays/instance";
+import { settle } from "./hook";
 import { NONE } from "velvet/layout";
 import { Definition, Render } from "./component";
 import { Custom, customsAround, Given, isCustom, plainValue, tagOf } from "./custom";
 import { elements } from "./element";
 import { Fn, UiEvent } from "./event";
-import { AttrValue, Child, Children, Element, Many } from "./jsx-runtime";
+import { AttrValue, Child, Element, Many } from "./jsx-runtime";
 import { styleOf } from "./attr";
-import { asking } from "./life";
 import { COMPONENTS, GROUP, nodes, TEXT } from "./node";
-import { Props } from "./props";
-import { sameChild, sameNames, sameValue } from "./same-child";
+import { sameMarks, sameNames, sameValue } from "./same-child";
 import { Ref, UiElement } from "./ref";
+import type { Out } from "velvet/core";
+import { out } from "./out";
 import { longestRun } from "./runs";
 import { NO_NAMES, NO_VALUES, Shown } from "./shown";
-import { Inside } from "./slots";
 import { MovedStyles } from "./moved-styles";
 import { NO_STYLE } from "./style";
+import { unseen } from "./unseen";
 import { setParts } from "./text-parts";
 
 const EMPTY: i32 = -1;
 
 const shown = new Shown();
 
-/** The element of the component whose setup runs. */
-let settingUp: i32 = NONE;
-
 /** In a setup: the custom elements the component is in, from the inside out. */
 export function customsHere(): Custom[] {
-  return settingUp === NONE ? [] : customsAround(settingUp);
+  const at = setupAt();
+  return at === NONE ? [] : customsAround(at);
 }
 
-/** One use of a component. */
-export class Instance {
-  readonly element: i32;
-  readonly scope: Scope;
-  readonly #definition: Definition;
-  readonly #props: Props;
-  readonly #inside: Inside;
-  /** What its setup was given, and may use in the render without reading it there. */
-  readonly #kept: Kept = new Kept();
-  #render: Render | null = null;
-  #view: View | null = null;
-  #made: i32 = NONE;
-  /** Asked for with `onUpdated`. */
-  #updated: Hook[] | null = null;
-  #exposed: any = null;
-  /** What goes wrong at its end isn't for the component it is in, but for who is around that. */
-  outwards: bool = false;
-  #drawn: bool = false;
-  /** Its tag has a `ref` or `slots`. */
-  #more: bool;
-
-  constructor(element: i32, definition: Definition, props: any, children: Children, more: bool) {
-    this.element = element;
-    this.scope = scope();
-    this.#definition = definition;
-    this.#props = new Props(props, this.scope, definition.used, definition.shown);
-    this.#more = more;
-    this.#inside = new Inside(children, more ? props.slots : null);
-  }
-
-  get view(): View | null {
-    return this.#view;
-  }
-
-  /** Runs the setup and the first render, in the view around it. */
-  start(): void {
-    const own = this.scope;
-    own.run(() => {
-      const life = asking(this.#definition.name, () => {
-        const outer = settingUp;
-        settingUp = this.element;
-        try {
-          keeping(this.#kept, () => {
-            this.#render = this.#definition.setup(this.#props, this.#inside);
-          });
-        } finally {
-          settingUp = outer;
-        }
-      });
-      const render = this.#render;
-      if (life.around !== null && render !== null) {
-        this.#render = life.around(render);
-      }
-      // What it did to state is no render's doing, nor is what the onUnmounted of the one that was here did, or a
-      // `ref` that is a function.
-      appRan();
-      this.#updated = life.updated;
-      this.#exposed = life.exposed;
-      this.outwards = life.outwards;
-      const created = life.created;
-      if (created !== null) {
-        keeping(this.#kept, () => {
-          for (const fn of created) {
-            callHook(fn);
-          }
-        });
-      }
-      if (!own.active) {
-        // It ended the stage it is in: there is nothing any more to show it in.
-        this.#render = null;
-        return;
-      }
-      const id = this.element;
-      const view = new View(() => {
-        shown.instance[id]?.draw();
-      });
-      this.#view = view;
-      this.#props.view = view;
-      view.start();
-      if (this.#more) {
-        this.#refer(this.#props.given, this.#exposed);
-      }
-    });
-  }
-
-  /** Tells the ref in `props` that it has `api` now, or null: that it hasn't this component any more. */
-  #refer(props: any, api: any): void {
-    if (props.ref === undefined) {
-      return;
-    }
-    try {
-      this.#definition.refer(props, api, this.#exposed);
-    } catch (e) {
-      renderer.fail(e);
-    }
-  }
-
-  draw(): void {
-    const [render, view] = [this.#render, this.#view];
-    if (render === null || view === null) {
-      return;
-    }
-    let out: Child = null;
-    const made = nodes.make(view, () => {
-      steady(this.#definition.name, this.#kept, () => {
-        out = render();
-      });
-    });
-    renderer.renders += 1;
-    if (!view.active) {
-      // It ended itself: `forget` has been here.
-      nodes.free(made);
-      return;
-    }
-    const old = this.#made;
-    this.#made = made;
-    try {
-      renderer.bring(view, this.element, out);
-      if (renderer.styles.waits) {
-        renderer.showMoved(view);
-      }
-    } finally {
-      nodes.free(old);
-    }
-    const updated = this.#updated;
-    if (updated !== null) {
-      if (this.#drawn) {
-        view.within(() => {
-          for (const fn of updated) {
-            callHook(fn);
-          }
-        });
-      }
-      this.#drawn = true;
-    }
-  }
-
-  /** The parent rendered again. */
-  update(props: any, children: Children, more: bool): void {
-    const inside = this.#inside;
-    let differs = false;
-    if (more || this.#more) {
-      this.#more = more;
-      const [old, named] = [this.#props.given, props.slots];
-      if (inside.named !== named) {
-        // Functions made anew: what they show may differ.
-        inside.named = named;
-        differs = true;
-      }
-      if (old.ref !== props.ref) {
-        this.#refer(old, null);
-        this.#refer(props, this.#exposed);
-      }
-    }
-    differs = this.#props.take(props) || differs;
-    if (!sameChild(inside.children, children, renderer.styles.kept > 0)) {
-      inside.children = children;
-      differs = true;
-    }
-    if (differs) {
-      this.#view?.invalidate();
-    }
-  }
-
-  /** It is over: its scope has ended. */
-  forget(): void {
-    if (this.#more && this.#render !== null) {
-      this.#refer(this.#props.given, null);
-    }
-    this.#inside.children = undefined;
-    nodes.free(this.#made);
-    this.#made = NONE;
-    this.#render = null;
-    this.#updated = null;
-    this.#exposed = null;
-  }
-}
+/** As a `Part` names its target. */
+const NAME = "velvet/native";
 
 type Named = { ref: Ref<UiElement>; element: UiElement };
 
-class Renderer {
+class Renderer extends Host {
   readonly #shown: Shown = shown;
   readonly styles: MovedStyles = new MovedStyles(shown);
   /**
@@ -264,11 +91,13 @@ class Renderer {
   #text: string = "";
   #node: i32 = NONE;
   #list: Many | null = null;
+  #begun: BegunApart | null = null;
   /** Where the next one starts: texts side by side are one. */
   #next: i64 = 0;
 
   /** `element`, a component's, shows `out` now. */
   bring(view: View, element: i32, out: Child): void {
+    this.renders += 1;
     const outer = this.#view;
     this.#view = view;
     this.#gone = false;
@@ -281,6 +110,25 @@ class Renderer {
       this.#view = outer;
       this.#gone = !(outer?.active ?? true);
     }
+    if (this.styles.waits) {
+      this.showMoved(view);
+    }
+  }
+
+  draw(at: i32): void {
+    this.#shown.instance[at]?.draw();
+  }
+
+  sameMarks(x: i32, y: i32, held: bool): bool {
+    return sameMarks(x, y, held);
+  }
+
+  get held(): bool {
+    return this.styles.kept > 0;
+  }
+
+  get out(): Out {
+    return out;
   }
 
   /** What was changed in place in the state is shown, whichever view draws first. */
@@ -303,6 +151,27 @@ class Renderer {
     this.#shown.instance[id] = shows;
     shows.start();
     return id;
+  }
+
+  /** As `root`, for what is shown later. */
+  begin(definition: Definition): i32 {
+    const id = this.#element(NONE, GROUP, null, NONE);
+    unseen.begins(id);
+    const shows = new Instance(id, definition, {}, undefined, false);
+    this.#shown.instance[id] = shows;
+    shows.start();
+    return id;
+  }
+
+  finish(id: i32): Error | null {
+    return this.#shown.instance[id]?.scope.end() ?? null;
+  }
+
+  free(id: i32): void {
+    const _ = unseen.ends(id);
+    this.#forget(elements.free(id));
+    elements.dirty = true;
+    this.#gone = this.#gone || !(this.#view?.active ?? true);
   }
 
   /** Ends what `root` gave. */
@@ -346,10 +215,25 @@ class Renderer {
 
   #look(list: Many, at: i64): void {
     const c: Child = list[at];
+    this.#next = at + 1;
+    if (
+      typeof c === "object" &&
+      c !== null &&
+      !Array.isArray(c) &&
+      !(c instanceof Part) &&
+      nodes.turn[c.id] === c.turn
+    ) {
+      // Most are this.
+      const { id } = c;
+      this.#type = nodes.type[id];
+      this.#key = nodes.key[id];
+      this.#node = id;
+      return;
+    }
     this.#key = null;
     this.#node = NONE;
     this.#list = null;
-    this.#next = at + 1;
+    this.#begun = null;
     if (typeof c === "string" || typeof c === "number") {
       this.#type = TEXT;
       this.#text = `${c}`;
@@ -371,13 +255,30 @@ class Renderer {
     } else if (Array.isArray(c)) {
       this.#type = GROUP;
       this.#list = c;
-    } else if (nodes.alive(c)) {
-      this.#type = nodes.type[c.id];
-      this.#key = nodes.key[c.id];
-      this.#node = c.id;
+    } else if (c instanceof BegunApart) {
+      this.#type = GROUP;
+      this.#key = c.name;
+      this.#begun = c;
+    } else if (c instanceof Part) {
+      this.#type = GROUP;
+      this.#list = this.#written(c);
     } else {
       this.#type = EMPTY;
       this.fail(new Error(STALE));
+    }
+  }
+
+  /** What a slot or a component of the core gave: written as elements where it stands, a group of its own. */
+  #written(part: Part): Many {
+    if (!shows(NAME, part)) {
+      this.fail(misplaced(part, NAME));
+      return [];
+    }
+    try {
+      return [out.element(part)];
+    } catch (e) {
+      this.fail(e);
+      return [];
     }
   }
 
@@ -402,8 +303,9 @@ class Renderer {
         at = this.#next;
         continue;
       }
+      let fits = c !== NONE && this.#fits(c, at);
       // Nothing is at their places any more.
-      while (c !== NONE && this.#shown.key[c] === null && !this.#fits(c, at)) {
+      while (c !== NONE && !fits && this.#shown.key[c] === null) {
         if (this.#shown.place[c] > at) {
           break;
         }
@@ -413,9 +315,10 @@ class Renderer {
           return;
         }
         c = next;
+        fits = c !== NONE && this.#fits(c, at);
       }
       const next = this.#next;
-      if (c !== NONE && this.#fits(c, at)) {
+      if (fits) {
         const following = elements.after(c);
         this.#show(c, at);
         c = following;
@@ -558,7 +461,7 @@ class Renderer {
     if (definition === null) {
       return;
     }
-    const props = nodes.props[node];
+    const props = nodes.values[node];
     const instance = new Instance(id, definition, props, nodes.inside[node], nodes.more[node]);
     this.#shown.instance[id] = instance;
     try {
@@ -578,6 +481,10 @@ class Renderer {
     const [node, list, type] = [this.#node, this.#list, this.#type];
     if (node === NONE) {
       this.#shown.node[id] = NONE;
+      if (this.#begun !== null) {
+        this.#take(id, this.#begun);
+        return;
+      }
       if (list !== null) {
         this.#children(id, list);
       } else {
@@ -592,11 +499,13 @@ class Renderer {
     this.#shown.node[id] = node;
     this.#shown.turn[id] = nodes.turn[node];
     if (type >= COMPONENTS) {
-      this.#shown.instance[id]?.update(nodes.props[node], nodes.inside[node], nodes.more[node]);
+      this.#shown.instance[id]?.update(nodes.values[node], nodes.inside[node], nodes.more[node]);
       return;
     }
     const children = nodes.children[node];
-    this.#attributes(id, nodes.names[node], nodes.values[node]);
+    if (type !== GROUP) {
+      this.#attributes(id, nodes.names[node], nodes.values[node] as AttrValue[]);
+    }
     if (this.#holds && this.#shown.styleAt[id] >= 0) {
       nodes.markStyle(node);
     }
@@ -618,10 +527,35 @@ class Renderer {
     }
   }
 
-  #attributes(id: i32, names: string[], values: AttrValue[]): void {
+  /** `id` shows `begun`, whose elements are there already. */
+  #take(id: i32, begun: BegunApart): void {
+    const { root } = begun;
+    const view = this.#view;
+    if ((root !== NONE && elements.tree.parent[root] === id) || view === null) {
+      return;
+    }
+    try {
+      if (!begun.show(view)) {
+        return;
+      }
+    } catch (e) {
+      this.fail(e);
+      return;
+    }
+    elements.place(id, root);
+    const wants = unseen.ends(root);
+    if (wants !== null) {
+      elements.wanted = wants;
+      elements.wantedShows = null;
+    }
+  }
+
+  #attributes(id: i32, names: readonly string[], values: AttrValue[]): void {
     const custom = elements.custom[id];
     if (custom === null) {
-      const _ = this.#attributesOf(id, names, values);
+      if (names.length > 0 || this.#shown.names[id].length > 0) {
+        const _ = this.#attributesOf(id, names, values);
+      }
       return;
     }
     try {
@@ -634,7 +568,7 @@ class Renderer {
   }
 
   /** True when one is another now. */
-  #attributesOf(id: i32, names: string[], values: AttrValue[]): bool {
+  #attributesOf(id: i32, names: readonly string[], values: AttrValue[]): bool {
     const oldNames = this.#shown.names[id];
     const old = this.#holds ? this.styles.given(id, names, values) : this.#shown.values[id];
     this.#shown.names[id] = names;
@@ -792,7 +726,7 @@ function checkKeys(list: Many): void {
   const seen = new Set<string>();
   for (let i: i64 = 0; i < list.length; i++) {
     const c: Child = list[i];
-    if (typeof c === "object" && c !== null && !Array.isArray(c)) {
+    if (typeof c === "object" && c !== null && !Array.isArray(c) && !(c instanceof Part)) {
       const key = nodes.key[c.id];
       if (key !== null) {
         if (seen.has(key)) {
@@ -810,3 +744,4 @@ const STALE =
   "JSX was shown after the component it was made in rendered again: make it in the render, or in the setup";
 
 export const renderer = new Renderer();
+setHost(renderer);

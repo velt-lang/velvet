@@ -49,7 +49,7 @@ function release(id: i32): void {
   if (g.held[id] === 0 && g.kind[id] === FREE) {
     // It ended while it was making things: they end now.
     const broken = endOwned(id);
-    forgetSources(id);
+    forgetSources(id, true);
     giveBack(id);
     if (broken !== null) {
       report(NONE, broken);
@@ -69,16 +69,65 @@ function giveBack(id: i32): void {
   }
 }
 
-export function forgetSources(id: i32): void {
+/** `follows`: what `id` read was followed by that. */
+export function forgetSources(id: i32, follows: bool): void {
   // One at a time: the end of one may end others of them.
   for (let e = g.firstSource[id]; e !== NONE; e = g.firstSource[id]) {
     const s = g.source[e];
     unlinkSource(e);
     unlinkReader(e);
     g.freeEdges.push(e);
-    if (!g.kept[s] && g.firstReader[s] === NONE) {
-      drop(s);
+    if (!g.kept[s]) {
+      if (g.firstReader[s] === NONE) {
+        drop(s);
+      }
+    } else if (follows && g.kind[s] === COMPUTED && g.owner[s] === NONE) {
+      // (Later: who runs again reads the same in a moment.)
+      g.orphans.push(s);
     }
+  }
+}
+
+/**
+ * The functions of values without an owner that nobody follows go out of the graph: each `Computed` has its own, and gives it with the next read. A
+ * reader that is such a value itself is nobody. In rounds, each value once in one: thousands may have read the same.
+ */
+function letGo(): void {
+  let at: i64 = 0;
+  while (at < g.orphans.length) {
+    const end = g.orphans.length;
+    // (A round has a number as a run has: who was looked at in it is marked as if read by it.)
+    g.runs += 1;
+    for (; at < end; at++) {
+      const id = g.orphans[at];
+      if (g.readIn[id] !== g.runs) {
+        g.readIn[id] = g.runs;
+        unfollowed(id);
+      }
+    }
+  }
+  g.orphans.length = 0;
+}
+
+function unfollowed(id: i32): void {
+  // (What it made waits for it to run first, so it has to be able to.)
+  if (
+    g.kind[id] !== COMPUTED ||
+    g.owner[id] !== NONE ||
+    g.run[id] === null ||
+    g.firstOwned[id] !== NONE
+  ) {
+    return;
+  }
+  for (let e = g.firstReader[id]; e !== NONE; e = g.nextReader[e]) {
+    const r = g.reader[e];
+    if (r !== id && g.run[r] !== null) {
+      return;
+    }
+  }
+  g.run[id] = null;
+  for (let e = g.firstSource[id]; e !== NONE; e = g.nextSource[e]) {
+    g.orphans.push(g.source[e]);
   }
 }
 
@@ -169,6 +218,9 @@ export function dispose(id: i32): Error | null {
 
 /** Not whenever the last node goes: one that runs again follows the same in a moment. */
 export function tidy(): void {
+  if (g.orphans.length > 0 && g.lent === NONE) {
+    letGo();
+  }
   if (g.contents === 0) {
     g.forget?.();
   }
@@ -183,13 +235,14 @@ function free(id: i32, ownerStays: bool): Error | null {
   }
   g.kind[id] = FREE;
   g.state[id] = CLEAN;
+  const follows = g.run[id] !== null;
   g.run[id] = null;
   if (!ownerStays && g.owner[id] !== NONE) {
     // Now, and not after its cleanups, which may end all around it: until its own number is given back it leads there.
     g.led[g.owner[id]] += 1;
   }
   const broken = endOwned(id); // (their cleanups run)
-  forgetSources(id);
+  forgetSources(id, follows);
   // Its readers keep running without it: their edges to it go.
   let e = g.firstReader[id];
   while (e !== NONE) {

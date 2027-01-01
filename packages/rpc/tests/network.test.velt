@@ -1,0 +1,258 @@
+// velvet/rpc/connect: a call from a program that is no browser. The server is the real one; only the wire between is a function.
+
+import { BodyStream } from "velt/net/http";
+import { describe, expect, it } from "velt/test";
+import { ServerFnError, Unreachable } from "../src/lib";
+import { connectTo } from "../src/connect";
+import type { CookieKeeper } from "../src/connect";
+import { jarAfter } from "../src/jar";
+import { anewIn, carry, originOf } from "../src/network";
+import type { Address, Fetch } from "../src/network";
+import { appOf, HOME, lines } from "./asked";
+
+const app = appOf((o) => {
+  o.version = "3";
+});
+const HOUSE: Address = { origin: HOME, version: "3", patience: 30, largest: 2048 };
+
+/** To the real server. */
+const wire: Fetch = async (url, init) =>
+  await app.answer(new Request(url, init)) ?? new Response("nothing", { status: 404 });
+
+async function says(
+  send: Fetch,
+  name: string,
+  sent: string = "{}",
+  more: Partial<Address> = {},
+): Promise<string> {
+  try {
+    return (await carry({ ...HOUSE, ...more }, name, sent, "ann", null, send)).text;
+  } catch (e) {
+    return e instanceof ServerFnError
+      ? `${e.status} ${e.code} ${e.message}`
+      : e instanceof Unreachable ? `unreachable: ${e.message}` : `another: ${e}`;
+  }
+}
+
+describe("a call from a program", () => {
+  it("is taken by the server, with its cookies and without a browser's headers", async () => {
+    expect(await says(wire, "me")).toBe('{"v":"ann"}');
+    expect(await says(wire, "books/add", '{"v":{"title":"Kindred"}}')).toBe(
+      "409 taken We have this one already.",
+    );
+  });
+
+  it("may be answered with nothing", async () => {
+    expect(await says(wire, "status", '{"v":204}')).toBe("{}");
+  });
+
+  it("from an older program is told so", async () => {
+    expect(await says(wire, "books/gone", "{}", { version: "2" })).toBe(
+      "409  This version is too old for the server.",
+    );
+  });
+
+  it("follows no redirect: the cookies would go along", async () => {
+    const asked: string[] = [];
+    const leads: Fetch = async (url, init) => {
+      asked.push(`${url} ${init.redirect}`);
+      return new Response(null, { status: 307, headers: { location: "https://evil.example/" } });
+    };
+    expect(await says(leads, "me")).toBe(
+      "unreachable: Something else than the app's server answered, with status 307.",
+    );
+    expect(asked.join()).toBe(`${HOME}/rpc/me manual`);
+  });
+
+  it("that reaches something else, or nothing, is unreachable, and isn't sent again", async () => {
+    let times = 0;
+    const page: Fetch = async (_, _init) => {
+      times += 1;
+      return new Response("<html>Sign in to the hotel's network</html>", { status: 200 });
+    };
+    expect(await says(page, "me")).toContain("with status 200");
+    const fails: Fetch = async (_, _init): Promise<Response> => {
+      times += 1;
+      throw new Error("connection refused");
+    };
+    expect(await says(fails, "me")).toContain(
+      "The server can't be reached: Error: connection refused",
+    );
+    expect(times).toBe(2);
+  });
+
+  it("gives up when its time is over", async () => {
+    const silent: Fetch = async (_, init) => {
+      await init.signal?.whenAborted();
+      throw new Error("aborted");
+    };
+    expect(await says(silent, "me", "{}", { patience: 0.02 })).toBe(
+      "unreachable: No answer came within 0.02 seconds.",
+    );
+  });
+
+  it("that its caller gave up ends with the caller's own word", async () => {
+    const stop = new AbortController();
+    const silent: Fetch = async (_, init) => {
+      stop.abort("another key");
+      init.signal?.throwIfAborted();
+      return new Response("{}");
+    };
+    let said: unknown = null;
+    try {
+      await carry(HOUSE, "me", "{}", "", stop.signal, silent);
+    } catch (e) {
+      said = e;
+    }
+    expect(said instanceof Unreachable).toBe(false);
+    expect(`${said}`).toContain("another key");
+  });
+});
+
+describe("the keys beside an answer", () => {
+  it("are those that the real server wrote, a list as its JSON", async () => {
+    const made = await says(wire, "books/add", '{"v":{"title":"Emma"}}');
+    expect(anewIn(made).join(" | ")).toBe('books | ["book",2]');
+    expect(anewIn('{"k":["a b","[\\"a\\",true,null,1.5]"]}').join(" | ")).toBe(
+      'a b | ["a",true,null,1.5]',
+    );
+  });
+  it("are none when there are none, or when only the value has a field of that name", () => {
+    expect(anewIn('{"v":"ann"}').length).toBe(0);
+    expect(anewIn("{}").length).toBe(0);
+    expect(anewIn('{"v":{"k":["books"]}}').length).toBe(0);
+  });
+  // (The same two answers, and the same rule, as page.test.mjs has for a page: a server of another day may still write a key as a list.)
+  it("are only texts, and only out of a list", () => {
+    expect(anewIn('{"v":1,"k":["books",["book",2],null,7]}').join(" | ")).toBe("books");
+    expect(anewIn('{"v":1,"k":"books"}').length).toBe(0);
+  });
+});
+
+describe("connectTo", () => {
+  it("takes the address of a server, and none that cookies shouldn't go to", () => {
+    const wrong = (url: string): string => {
+      try {
+        return originOf(url);
+      } catch (e) {
+        const { message } = e as Error;
+        return message.split(`"${url}" `).at(-1) ?? "";
+      }
+    };
+    expect(wrong("https://books.example")).toBe("https://books.example");
+    expect(wrong("https://books.example/")).toBe("https://books.example");
+    expect(wrong("http://localhost:3000")).toBe("http://localhost:3000");
+    expect(wrong("http://127.0.0.1:3000")).toBe("http://127.0.0.1:3000");
+    for (const url of [
+      "http://books.example",
+      "http://localhost.evil.example",
+      "http://127.0.0.1.evil.example",
+      "ftp://books.example",
+    ]) {
+      expect(wrong(url)).toContain("has to begin with https://");
+    }
+    for (const url of [
+      "https://books.example/app",
+      "https://a:b@books.example",
+      "https://books.example?x",
+    ]) {
+      expect(wrong(url)).toBe("has more in it than the server's address");
+    }
+    expect(wrong("books.example")).toContain("is no address");
+  });
+
+  it("is needed before the first call, and the error says so", async () => {
+    await expect(lines.me()).rejects.toThrow(
+      '"me" was called, and nothing says where its server is',
+    );
+    expect(() => connectTo({ url: "http://books.example" })).toThrow("https://");
+    for (const limit of [NaN, 0, -1, Infinity]) {
+      expect(() => connectTo({ url: HOME, patience: limit })).toThrow("patience can't be");
+      expect(() => connectTo({ url: HOME, largest: limit })).toThrow("largest can't be");
+    }
+    // (This program has made an app, above: it answers calls itself.)
+    const cookies: CookieKeeper = { read: () => null, write: (_) => {} };
+    expect(() => connectTo({ url: HOME, cookies })).toThrow("can't keep cookies");
+  });
+});
+
+describe("what answers in place of the app's server", () => {
+  /** Without the sign, unless `signed`. */
+  const other = (status: number, text: string | null, signed: bool = false): Fetch => async (
+    _,
+    _init,
+  ) => new Response(text, { status, headers: signed ? { "x-velvet-rpc": "1" } : {} });
+
+  it("is never taken for a function that went well, or for an error of ours", async () => {
+    for (const [status, text] of [
+      [200, '{"message":"down for maintenance"}'],
+      [200, "{}"],
+      [200, '{"v":"ann"}'],
+      [204, null],
+      [500, '{"e":{"kind":"","says":"x","code":"","issues":[]}}'],
+    ] as [number, string | null][]) {
+      expect(await says(other(status, text), "me")).toBe(
+        `unreachable: Something else than the app's server answered, with status ${status}.`,
+      );
+    }
+  });
+
+  it("has to be read to its end: one that is broken is none", async () => {
+    const error = '{"e":{"kind":"","says":"x","code":"","issues":[]}}';
+    expect(await says(other(307, error, true), "me")).toContain("with status 307");
+    for (const text of ['{"v":', '{"e":5}', '{"e":{"kind":"input"}}', ""]) {
+      const said = await says(other(400, text, true), "me");
+      expect(said.startsWith("unreachable: ")).toBe(true);
+    }
+  });
+
+  it("may go on for ever, and isn't listened to for as long", async () => {
+    let pieces = 0;
+    const endless: Fetch = async (_, _init) => {
+      const all = async function* (): AsyncGenerator<u8[]> {
+        for (;;) {
+          pieces += 1;
+          yield [32];
+        }
+      };
+      return new Response(BodyStream.from(all()), { headers: { "x-velvet-rpc": "1" } });
+    };
+    expect(await says(endless, "me")).toBe(
+      "unreachable: The server's answer is longer than the 2 KB that are taken.",
+    );
+    expect(pieces).toBe(2049);
+  });
+});
+
+describe("the jar", () => {
+  const after = (jar: string, given: string[]): string => jarAfter(jar, given)[0];
+
+  it("has what was given last, and nothing whose time is over", () => {
+    const one = after("", ["__Host-session=a.b.c; Path=/; Max-Age=60; HttpOnly", "theme=dark"]);
+    expect(one).toBe("__Host-session=a.b.c; theme=dark");
+    expect(after(one, ["__Host-session=d=e; Path=/"])).toBe("theme=dark; __Host-session=d=e");
+    expect(after(one, ["", "=x", "nothing"])).toBe(one);
+    const old = "Expires=Thu, 01 Jan 1970 00:00:00 GMT";
+    for (const over of [
+      "Max-Age=0",
+      "max-age=-5",
+      old,
+      `${old}; Path=/`,
+      `Max-Age=0; Expires=Fri, 01 Jan 2100 00:00:00 GMT`,
+    ]) {
+      expect(after(one, [`__Host-session=; ${over}`])).toBe("theme=dark");
+    }
+    expect(after("", [`a=1; ${old}; Max-Age=60`])).toBe("a=1");
+    expect(after("", ["a=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT"])).toBe("a=1");
+  });
+
+  it("is never so large that a server refuses it: what doesn't fit is left out, and named", () => {
+    const large = "x".repeat(8100);
+    const [jar, left] = jarAfter("session=a", [`ad=${large}`, `more=${large}`, "b=2"]);
+    expect(jar).toBe(`session=a; ad=${large}; b=2`);
+    expect(left.join()).toBe("more");
+    // One that was there stays as it was.
+    const [again, out] = jarAfter("session=a", [`session=${"y".repeat(9000)}`]);
+    expect(`${again} ${out.join()}`).toBe("session=a session");
+  });
+});
