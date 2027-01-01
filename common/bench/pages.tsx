@@ -1,49 +1,20 @@
-// common: three pages to be written by a server and counted: a list, a small page, a deep tree of components that only nest. hand.velt has the same.
+// common: an app with a router, for the size of its script (page.mjs): two pages in a layout, one that loads, and links.
 
 import { component } from "velvet";
-import type { Define } from "velvet";
+import { layout, number, page, pages, route } from "velvet/router";
+import type { LayoutProps, PageProps } from "velvet/router";
+import { Link, RouterProvider } from "velvet/web/router";
 
-export type Book = { id: number; title: string; author: string; likes: number };
-
-const Row = component<{ book: Book }>(({ props, signal }) => {
-  const likes = signal(props.book.likes);
-  return () => (
-    <li class="book">
-      <a href={`/books/${props.book.id}`}>{props.book.title}</a>
-      <span class="author">{props.book.author}</span>
-      <button onClick={() => { likes.value += 1; }}>{likes.value}</button>
-      {likes.value > 90 && <b>Many</b>}
-    </li>
-  );
+const home = route("/");
+const book = route("/books/:id", { query: { page: number(1) } });
+const Shell = component<LayoutProps>(({ slots }) => () => (
+  <main><Link to={home.to()}>Home</Link><Link to={book.to({ id: "7" })}>Seven</Link>{slots.default?.()}</main>
+));
+const Home = component(() => () => <h1>Home</h1>);
+const Book = component<PageProps<typeof book>>(({ props, useData }) => {
+  const found = useData(() => `book-${props.params.id}`, async () => "Kindred");
+  return () => <h1>{found.value ?? "…"} {props.query.page}</h1>;
 });
+const all = pages([layout(Shell, [page(home, Home, { title: "Home" }), page(book, Book, { title: "A book" })])]);
 
-export const List = component<{ books: Book[] }>(({ props }) => () => (
-  <main>
-    <h1>{props.books.length} books</h1>
-    <ul>{props.books.map((b) => <Row key={b.id} book={b} />)}</ul>
-  </main>
-));
-
-const Card = component<{ title: string } & Define.Slot<"default">>(({ props, slots }) => () => (
-  <section class="card">
-    <h2>{props.title}</h2>
-    <div>{slots.default?.()}</div>
-  </section>
-));
-
-export const Small = component<{ title: string; texts: string[] }>(({ props }) => () => (
-  <main>
-    <h1>{props.title}</h1>
-    {props.texts.map((t) => (
-      <Card key={t} title={props.title}>
-        <p>{t}</p>
-      </Card>
-    ))}
-  </main>
-));
-
-export const Level = component<{ depth: number }>(({ props }) => () => (
-  <div class="level">
-    {props.depth === 0 ? "leaf" : [0, 1, 2].map((i) => <Level key={i} depth={props.depth - 1} />)}
-  </div>
-));
+export const App = component(() => () => <RouterProvider pages={all} />);
