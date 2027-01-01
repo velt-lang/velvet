@@ -259,17 +259,17 @@ machine: each is one line of somebody else's tool around this archive.
 
 | What | Whose |
 |---|---|
-| `page.mjs` and the list of files look beside themselves | `velvet/wasm`, `velvet/files`: first, as the folder's shape hangs on it |
 | The variant's name on a page | `velvet/platform`'s page half |
 | One function that answers for `share/public/`: types, how long to keep, a name's sum; today the shelf and the shop each have their own, told by a variable where the folder is | `velvet/web/ssr` |
 | `velt build --js`, and where an app names the file its page begins with | Velt |
 
 ### Order
 
-1. **Begun.** `web.velt` for a window: today's folder first, compared file by
-   file with what `scripts/web/page-folder.mjs` makes of Hello: the same,
-   and `LICENCES.txt` beside it. The gallery next. Then the folder for each
-   build, with the two changes it needs.
+1. **Done.** `web.velt` for a window, compared file by file with what
+   `scripts/web/page-folder.mjs` makes of Hello and the gallery: the same,
+   but for the folder that each build has for itself. `velvet/wasm` tells
+   the modules where that is (`home` of `host`), and `velvet/files` asks
+   there.
 2. Title, language, icons, manifest, `web.scope`, the variant.
 3. Hello from outside the repository: packed twice with the
    same result, served by a plain server of
