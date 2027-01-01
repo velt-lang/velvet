@@ -44,17 +44,31 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
     all.addAccessibilityStateChangeListener(this);
   }
 
-  // Somebody listens, or nobody any more: also asked when the view has its window again.
+  // Somebody listens, or nobody any more: also asked when the view has its window again. "Nobody" is believed only after some
+  // seconds: a reader that connects, or one that follows another, makes the system say "nobody" and "somebody" in a row, and a tree
+  // that was let go meanwhile would be missing for the first thing it asks.
   void look() {
     boolean now = all.isEnabled();
-    if (now == listening || !view.current()) return;
-    listening = now;
+    view.removeCallbacks(deaf);
     if (!now) {
-      mine.clear();
-      theirs.clear();
-      looked = hovered = View.NO_ID;
+      if (listening) view.postDelayed(deaf, QUIET_MS);
+      return;
     }
-    Host.next(Native.heard(0, now));
+    if (listening || !view.current()) return;
+    listening = true;
+    Host.next(Native.heard(0, true));
+  }
+
+  private static final int QUIET_MS = 5000;
+  private final Runnable deaf = this::nobody;
+
+  private void nobody() {
+    if (!listening || all.isEnabled()) return;
+    listening = false;
+    mine.clear();
+    theirs.clear();
+    looked = hovered = View.NO_ID;
+    if (view.current()) Host.next(Native.heard(0, false));
   }
 
   @Override
@@ -92,6 +106,12 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
       view.onInitializeAccessibilityNodeInfo(host);
       ArrayList<Long> under = new ArrayList<>();
       stops(0, 0, under);
+      if (under.isEmpty()) {
+        // The app was only just told that somebody listens, and its tree comes with its next turn: that turn is taken now, so
+        // that the first question isn't answered with nothing. (If it needs a picture first, the change is told when it comes.)
+        Host.next(Native.turn());
+        stops(0, 0, under);
+      }
       for (long id : under) host.addChild(view, idOf(id));
       return host;
     }
