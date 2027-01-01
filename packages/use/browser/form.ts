@@ -98,6 +98,7 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
   });
   const send = async (input?: unknown) => {
     tried.value = true;
+    done.value = false;
     if (pending.value) return;
     if (input === undefined && typed.value.length) return;
     const at = round;
@@ -109,7 +110,6 @@ export const useForm = (options: Options, { signal }: Context, over: Over | null
       return;
     }
     pending.value = true;
-    done.value = false;
     try {
       const got = await options.send(sent);
       if (at !== round) return;

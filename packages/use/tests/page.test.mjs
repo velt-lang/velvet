@@ -92,6 +92,14 @@ test("it says when an answer is here, until it is sent anew or begun again, and 
   it.open();
   await third;
   assert.equal(adding.done, true);
+  adding.model("title").value = " ";
+  await adding.send();
+  assert.deepEqual([it.calls, adding.done, adding.shown("title")], [3, false, "A book has a title."]);
+  adding.model("title").value = "Emma";
+  const fourth = adding.send();
+  it.open();
+  await fourth;
+  assert.equal(adding.done, true);
   adding.reset();
   assert.equal(adding.done, false);
 });
