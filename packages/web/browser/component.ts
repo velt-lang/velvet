@@ -2,10 +2,8 @@
 
 import { Context } from "./cx";
 import { owned, Owner, owner } from "./owner";
-import { Child, Part, type N } from "./part";
-import { part, patched } from "./place-part";
+import { Child, Part, target, type N, type Place } from "./part";
 import { bound, fieldsOf, Props, propsClass, type PropsClass } from "./props";
-import type { Cursor } from "./cursor";
 import { guarded } from "./scopes";
 import { build, Effect, tell, unread } from "./signal";
 
@@ -17,7 +15,7 @@ export class ChildPart extends Part {
   private effect: Effect;
   private own: Owner;
 
-  constructor(v: Child, private at: Cursor) {
+  constructor(v: Child, private at: Place) {
     super();
     const c = (this.c = v.c as any);
     this.key = v.key;
@@ -48,7 +46,7 @@ export class ChildPart extends Part {
   }
 
   private show(v: unknown): void {
-    this.inner = this.inner === null ? part(v, this.at) : patched(this.inner, v);
+    this.inner = this.inner === null ? target.part(v, this.at) : target.patched(this.inner, v);
   }
 
   get first(): N {

@@ -61,6 +61,7 @@ for p in "$@"; do
     web-html) step "web-html: styles in a browser" styles ;;
     web)
       step "web: the page's types" page_types
+      step "web: the core's files take nothing of the page's" node packages/web/browser/sides.mjs
       step "web: its signals" signals
       step "web: the page's own tests" page_tests
       step "web: the apps' script" script &&

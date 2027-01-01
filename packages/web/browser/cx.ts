@@ -2,12 +2,12 @@
 
 import type { Begun } from "./begun";
 import { Loads, type AsyncState, type Keyed, type Load } from "./data";
-import { errorScope, type ErrorScope } from "./errors";
+import { target, type N } from "./part";
 import { owned, Owner } from "./owner";
 import { expose } from "./ref";
+import { errorScope, type ErrorScope } from "./scope";
 import { guarded } from "./scopes";
 import { Computed, Effect, Signal, unread } from "./signal";
-import { onSeen } from "./sleep";
 import { state } from "./state";
 import { inject, provide, type Injectable } from "./stores";
 import { watch } from "./watch";
@@ -74,10 +74,10 @@ export class Context {
     return (f) => this.own.onEnd(() => unread(f));
   }
   get onSleep(): (run: Hook) => void {
-    return (f) => onSeen(this.own, true, f);
+    return (f) => target.seen(this.own, true, f);
   }
   get onWake(): (run: Hook) => void {
-    return (f) => onSeen(this.own, false, f);
+    return (f) => target.seen(this.own, false, f);
   }
   get watch(): <T>(source: () => T, run: (now: T, before: T) => void) => void {
     return watch(this);
@@ -98,7 +98,7 @@ export class Context {
     return expose(this);
   }
   /** The element the page was started in. */
-  get root(): HTMLElement {
+  get root(): N {
     return this.own.app.root!;
   }
   /** For a package such as a router. */

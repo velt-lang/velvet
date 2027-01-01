@@ -1,7 +1,7 @@
 // Data that comes later, `useData` of a context: what a page asks for itself, or takes from what the server sent.
 
 import type { Context } from "./cx";
-import type { Cursor } from "./cursor";
+import type { Place } from "./part";
 import { awaited, leave, sent, wait, waitNoMore } from "./sent";
 import { Signal, unread } from "./signal";
 
@@ -190,7 +190,7 @@ export class Loads {
   }
 
   /** Around what waits for late data the server put marks: goes past the first, and gives what goes past the other. */
-  marks(at: Cursor): (() => void) | null {
+  marks(at: Place): (() => void) | null {
     const id = this.all.length > 0 ? at.mark : null;
     if (id === null) return null;
     at.skip();

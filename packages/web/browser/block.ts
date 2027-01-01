@@ -2,7 +2,8 @@
 // value by value, never node by node.
 
 import { Handler } from "./handler";
-import { edge, Part, textOf, TextPart, type Key, type N } from "./part";
+import { Part, type Key, type N } from "./part";
+import { edge, textOf, TextPart } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor, differs } from "./cursor";
 import { make, put, shape, type Shape } from "./nodes";
