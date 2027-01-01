@@ -19,9 +19,11 @@ gather the licences and make the archive.
 
 ## One program, in `velvet/app`
 
-`packages/app/tools/pack.velt`, with its parts under `tools/pack/`. It
-stands beside `src/` and not in it: what an app imports from `velvet/app`
-can't reach it, so nothing of the packer is linked into an app. It uses
+`packages/app/src/tools/pack.velt`, with its parts under
+`src/tools/pack/`: a published package carries what lies below `src/`.
+No module that an app imports from `velvet/app` imports anything of
+`tools/`, and a test holds that: nothing of the packer is linked into an
+app. It uses
 Velt's library and `velvet/app`'s own modules alone, no other package:
 a tool's own dependencies don't come along with a package.
 
@@ -34,7 +36,7 @@ packs has it written down.)
 | `pack.velt` | Reads the arguments, prints help, calls the rest in order, turns a refusal into one message and an exit code (2 usage, 1 refused or failed, 0 made). | new |
 | `arguments.velt` | `[system] [--variant name] [--plan]` as data; every wrong word has its sentence from the other page. | new |
 | plan and files | `planOf`, `packedFiles`: the plan, the `.desktop` file, the variant's name. | there (`src/`) |
-| `build.velt` | Starts the Velt that started us: `build --release -o <work>/<name>`, each argument by itself, no shell. | `package.sh` |
+| `build.velt` | Starts the Velt that started us: `build --release -o <work>/<name>`, each argument by itself, no shell, with Velt's own linker asked for (`VELT_LINKER=bundled`): a Velt without it says so, and the program runs from glibc 2.31 on. | `package.sh` |
 | `elf.velt` | Reads a program's dynamic part itself, as `pe.velt` will a Windows program: the newest glibc it asks for, the libraries it needs. Refuses more than glibc 2.35 and a library outside the list. No `objdump`: nobody has binutils by nature. | `linux.sh` `fits` |
 | `paths-inside.velt` | Looks through a file for the project's, the cache's and the home folder, in UTF-8 and UTF-16LE, without regard to capitals. Says which kind was found, never the path. | `common.sh` `names_no_folder` |
 | `assets.velt` | The visible files under `assets/`, one entry each; refuses a link that leads out. | `common.sh` `assets` |
@@ -63,7 +65,7 @@ out of this part: it fetches a start program, and a pack fetches nothing.
 
 `scripts/package.sh` keeps its name and its use in this repository and
 becomes a few lines: go to `apps/<app>`, run the program, which until
-Velt starts a package's commands is `velt run <velvet/app>/tools/pack.velt --`.
+Velt starts a package's commands is `velt run <velvet/app>/src/tools/pack.velt --`.
 `scripts/package/linux.sh` and the Linux half of `common.sh` go when the
 program's output equals theirs for Hello and Hearth: the same list of
 entries, each file's bytes, the same rights. `try-linux.sh` stays as it
@@ -95,23 +97,16 @@ missing stops the pack. Velvet's own two licences and Velt's come with
 
 ## What it needs of Velt
 
-Asked of Velt's coordinator through ours; nothing here is built around
-a guess.
+Asked and answered; one thing is still to come.
 
 1. **A package's commands** (`tools` in `package.velt`, run only when
-   typed, arguments and exit code passed through). Decided there. We
-   need in addition that the files of a tool travel in the published
-   package though they are outside `src/`.
-2. **What a tool is told:** the path of the Velt that runs it, and for
-   each package the lock reaches the folder its files lie in. Today
-   `project.velt` finds them for a workspace beside the lock; for a
-   package from a registry only Velt knows the place.
-3. **Release programs that name no folder:** needs a coming Velt.
-4. **Velt's own linker in the Velt people install**, on Linux: the
-   system's links for that system's glibc and newer. Without it the
-   glibc check refuses on every newer distribution.
-5. **Where a build writes:** `-o` is there; whether the cache and the
-   temporary folder can be set for one child alone is to be asked.
+   typed, arguments and exit code passed through): needs a coming Velt.
+   Until then the program is started by `velt run`.
+2. **What a tool is told:** `VELT_TOOL_INFO` names a file with the Velt
+   that runs, the project and its packages with their folders. It comes
+   with the commands. Until then `project.velt` finds a workspace's
+   packages beside the lock, which is enough inside this repository.
+3. **The linker:** the program asks for Velt's own for its build.
 
 Not needed: a way to tell `velt build` the variant. The packer writes
 the name beside the program and `appVariant()` reads it there; one
@@ -153,7 +148,7 @@ program serves every copy.
    goes.
 3. The notices from packages, once the line in `needs.velt` is agreed.
 4. An app in an empty folder outside the checkout, when Velt has what
-   points 1 to 3 above ask: both spellings of the command, a stray file
+   points 1 and 2 above ask: both spellings of the command, a stray file
    beside the program that must stay behind, a path from
    `import.meta.filename` that must be refused.
 5. Windows, then the Mac, by the same parts (`pe.velt` for `pe.pl`, a

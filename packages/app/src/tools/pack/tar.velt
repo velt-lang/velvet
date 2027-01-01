@@ -1,0 +1,232 @@
+// app (internal): the archive a packed app is handed on in: a tar file (ustar) written here, so that it is the same on every
+// system: entries in the order of their names, each folder before what is in it, nobody's name as owner, one time for all. And its
+// reader, by which the packer compares what it made with its list.
+
+import { gunzip, gzip } from "velt/compress";
+import { utf8Decode, utf8Encode } from "velt/encoding";
+
+/** One file of an archive: its path with `/` between the parts, whether it may be started, and what is in it. */
+export type Entry = { path: string; starts: bool; bytes: u8[] };
+
+/** What an archive holds at one place, as it is read back. `rights`: as 0o755; `size`: -1 for a folder. */
+export type Held = { path: string; rights: i64; size: i64; owner: i64 };
+
+const BLOCK: i64 = 512;
+const NAME_MOST: i64 = 100;
+const PREFIX_MOST: i64 = 155;
+const FILE_RIGHTS: i64 = 0o644;
+const STARTS_RIGHTS: i64 = 0o755;
+
+/** Why `path` can't stand in an archive, or "": it stays inside, has no empty part and fits a header. */
+export function unfit(path: string): string {
+  const parts = path.split("/");
+  if (path === "" || parts.some((part) => part === "" || part === "." || part === "..")) {
+    return `${path} is no path inside the archive`;
+  }
+  return split(utf8Encode(path)) < -1 ? `${path} is too long for an archive` : "";
+}
+
+/**
+ * Where a name's bytes are cut into the header's two fields: -1 when the first holds it whole, the index of the `/` that is
+ * left out between them, or -2 when no cut fits.
+ */
+function split(name: u8[]): i64 {
+  const n = name.length as i64;
+  if (n <= NAME_MOST) {
+    return -1;
+  }
+  for (let at: i64 = n - NAME_MOST - 1; at <= PREFIX_MOST && at < n; at += 1) {
+    if (at > 0 && name[at] === 47) {
+      return at;
+    }
+  }
+  return -2;
+}
+
+/** `value` in octal, `width - 1` digits and a zero byte, into `to` at `at`. */
+function octal(to: u8[], at: i64, width: i64, value: i64): void {
+  let rest = value;
+  for (let i: i64 = width - 2; i >= 0; i -= 1) {
+    to[at + i] = (48 + (rest & 7)) as u8;
+    rest = rest >> 3;
+  }
+  to[at + width - 1] = 0;
+}
+
+function put(to: u8[], at: i64, bytes: u8[], from: i64, count: i64): void {
+  for (let i: i64 = 0; i < count; i += 1) {
+    to[at + i] = bytes[from + i];
+  }
+}
+
+/** The 512 bytes before an entry. `size`: -1 for a folder, whose name ends in `/`. */
+function header(path: string, rights: i64, size: i64, time: i64): u8[] {
+  const all: u8[] = new Array<u8>(BLOCK as f64).fill(0);
+  const name = utf8Encode(size < 0 ? `${path}/` : path);
+  const cut = split(name);
+  if (cut < -1) {
+    throw new Error(`app: ${unfit(path)}`);
+  }
+  const first = cut < 0 ? 0 : cut + 1;
+  put(all, 0, name, first, (name.length as i64) - first);
+  if (cut > 0) {
+    put(all, 345, name, 0, cut);
+  }
+  octal(all, 100, 8, rights);
+  octal(all, 108, 8, 0);
+  octal(all, 116, 8, 0);
+  octal(all, 124, 12, size < 0 ? 0 : size);
+  octal(all, 136, 12, time);
+  all[156] = size < 0 ? 53 : 48;
+  put(all, 257, utf8Encode("ustar"), 0, 5);
+  all[263] = 48;
+  all[264] = 48;
+  // (The sum counts its own field as blanks; it is written as six digits, a zero and a blank.)
+  let sum: i64 = 8 * 32;
+  for (let i: i64 = 0; i < BLOCK; i += 1) {
+    sum += all[i] as i64;
+  }
+  octal(all, 148, 7, sum);
+  all[155] = 32;
+  return all;
+}
+
+/** Every folder that `paths` lie in, each once. */
+function foldersOf(paths: readonly string[]): string[] {
+  const all: string[] = [];
+  for (const path of paths) {
+    const parts = path.split("/");
+    for (let count: i64 = 1; count < parts.length; count += 1) {
+      const folder = parts.slice(0, count).join("/");
+      if (!all.includes(folder)) {
+        all.push(folder);
+      }
+    }
+  }
+  return all;
+}
+
+/**
+ * The tar file of `entries`, whatever order they come in. `time`: the seconds since 1970 that every entry gets. Throws for a
+ * path that `unfit` refuses and for one that is there twice or is a folder of another: a caller checks its list first.
+ */
+export function tarOf(entries: readonly Entry[], time: i64): u8[] {
+  const folders = foldersOf(entries.map((entry) => entry.path));
+  const names = [...folders, ...entries.map((entry) => entry.path)].sort(
+    (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+  );
+  const padded = (size: i64): i64 => size + ((BLOCK - (size % BLOCK)) % BLOCK);
+  let whole: i64 = 2 * BLOCK;
+  for (const entry of entries) {
+    whole += padded(entry.bytes.length as i64);
+  }
+  // (Made at its whole size: a program has many millions of bytes.)
+  const all: u8[] = new Array<u8>((whole + (names.length as i64) * BLOCK) as f64).fill(0);
+  let at: i64 = 0;
+  names.forEach((name, i) => {
+    if (i > 0 && names[i - 1] === name) {
+      throw new Error(`app: ${name} is in the archive twice`);
+    }
+    const entry = entries.find((one) => one.path === name);
+    const size = entry === undefined ? -1 : (entry.bytes.length as i64);
+    const rights = entry !== undefined && !entry.starts ? FILE_RIGHTS : STARTS_RIGHTS;
+    put(all, at, header(name, rights, size, time), 0, BLOCK);
+    at += BLOCK;
+    if (entry !== undefined) {
+      put(all, at, entry.bytes, 0, size);
+      at += padded(size);
+    }
+  });
+  // (Two empty blocks end an archive: they are there already.)
+  return all;
+}
+
+/** `tarOf`, packed as gzip. */
+export function tarGzOf(entries: readonly Entry[], time: i64): u8[] {
+  return gzip(tarOf(entries, time));
+}
+
+function number(from: u8[], at: i64, width: i64): i64 {
+  let value: i64 = 0;
+  for (let i: i64 = 0; i < width; i += 1) {
+    const c = from[at + i] as i64;
+    if (c >= 48 && c <= 55) {
+      value = value * 8 + (c - 48);
+    }
+  }
+  return value;
+}
+
+function text(from: u8[], at: i64, most: i64): string {
+  let count: i64 = 0;
+  while (count < most && from[at + count] !== 0) {
+    count += 1;
+  }
+  return utf8Decode(from.slice(at as f64, (at + count) as f64));
+}
+
+/** What a tar file holds, in its order. Throws for one that ends inside an entry or has a kind that `tarOf` never writes. */
+export function heldIn(tar: u8[]): Held[] {
+  const all: Held[] = [];
+  const n = tar.length as i64;
+  let at: i64 = 0;
+  while (at + BLOCK <= n && tar[at] !== 0) {
+    const kind = tar[at + 156] as i64;
+    if (kind !== 48 && kind !== 53) {
+      throw new Error("app: the archive holds something that is neither a file nor a folder");
+    }
+    const prefix = text(tar, at + 345, PREFIX_MOST);
+    const name = `${prefix === "" ? "" : `${prefix}/`}${text(tar, at, NAME_MOST)}`;
+    const size = number(tar, at + 124, 12);
+    const folder = kind === 53;
+    const held: Held = {
+      path: folder ? name.slice(0, name.length - 1) : name,
+      rights: number(tar, at + 100, 8),
+      size: folder ? -1 : size,
+      owner: number(tar, at + 108, 8) + number(tar, at + 116, 8),
+    };
+    all.push(held);
+    at += BLOCK + (folder ? 0 : size + ((BLOCK - (size % BLOCK)) % BLOCK));
+  }
+  if (at + 2 * BLOCK > n) {
+    throw new Error("app: the archive ends before its end");
+  }
+  return all;
+}
+
+/** `heldIn` of a `.tar.gz`. */
+export function heldInGz(packed: u8[]): Held[] {
+  return heldIn(gunzip(packed));
+}
+
+/**
+ * Where an archive differs from the list it was made of, a sentence each: an entry that is missing, one too many, another size,
+ * other rights, an owner. None when it holds exactly the list and its folders.
+ */
+export function unlikeList(held: readonly Held[], entries: readonly Entry[]): string[] {
+  const said: string[] = [];
+  const folders = foldersOf(entries.map((entry) => entry.path));
+  for (const entry of entries) {
+    const one = held.find((other) => other.path === entry.path && other.size >= 0);
+    const rights = entry.starts ? STARTS_RIGHTS : FILE_RIGHTS;
+    if (one === undefined) {
+      said.push(`${entry.path} is missing in the archive`);
+    } else if (one.size !== (entry.bytes.length as i64)) {
+      said.push(
+        `${entry.path} has ${one.size} bytes in the archive and ${entry.bytes.length} in the list`,
+      );
+    } else if (one.rights !== rights) {
+      said.push(`${entry.path} has other rights in the archive than in the list`);
+    }
+  }
+  for (const one of held) {
+    const known =
+      one.size < 0 ? folders.includes(one.path) : entries.some((entry) => entry.path === one.path);
+    if (!known) {
+      said.push(`${one.path} is in the archive and not in the list`);
+    } else if (one.owner !== 0) {
+      said.push(`${one.path} has an owner in the archive`);
+    }
+  }
+  return said;
+}
