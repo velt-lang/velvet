@@ -201,7 +201,10 @@ export class Effect implements Reader {
 
   stale(how: State): void {
     // What it writes itself doesn't run it again.
-    if (this.ended || this.runs) return;
+    if (this.ended || this.runs) {
+      if (__DEV__ && this.runs && this.renders && !this.ended) console.error(new Error(WROTE));
+      return;
+    }
     if (how > this.state) this.state = how;
     if (this.waits) return;
     this.waits = true;
@@ -214,6 +217,9 @@ export class Effect implements Reader {
     forget(this);
   }
 }
+
+/** What a development build says of a render that writes what it has read. (A component that is set up or rendered for the first time in it counts as the render.) */
+const WROTE = "A value was written while the component that shows it was rendering, so the page shows the one of before. Write it in a handler or an effect, or work it out with computed(…).";
 
 /** What waits, by its turn: parents before children, and in a component the effects before the render. */
 const turns: Effect[][] = [];

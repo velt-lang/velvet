@@ -10,6 +10,8 @@
 //
 //     template(["input", {}, [["...", 0], ["model", 1]], []], [6, 4], { 4: model, 6: attributes })
 //
+// What stands between a component's tags is its `children`: one thing as it is, several as `written([a, b])`, which says that they are no list of rows.
+//
 // A tag with a spread has one hole of kind 6 for all of its attributes, handlers among them, but `key` and `model`: an object in the order of the source,
 // so that what stands later wins: `<a title="x" {...others} href={to}>` gives `{ "title": "x", ...others, "href": to }`. It is the
 // first of the tag's holes, so that an input has its `type` and its `value` before its `model` is bound. A `style` is of kind 5 only when its value is an
@@ -21,6 +23,7 @@ export { elementRef } from "./ref";
 export { modalDialog } from "./dialog";
 export { rawHtml } from "./trusted";
 export { child } from "./part";
+export { written } from "./list";
 export { spread } from "./props";
 export { setAll as attributes } from "./spread";
 export { setStyle as style } from "./style";

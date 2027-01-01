@@ -165,14 +165,14 @@ export function transform(path, text) {
         else if (ts.isJsxExpression(c)) { if (c.expression) kids.push(source(c.expression)); }
         else kids.push(jsx(c));
       }
-      if (kids.length > 0) props.push(`children: ${kids.length === 1 ? kids[0] : `[${kids.join(", ")}]`}`);
+      if (kids.length > 0) props.push(`children: ${kids.length === 1 ? kids[0] : `_k([${kids.join(", ")}])`}`);
     }
     const key = keyOf(n);
     return `_c(${parts(n).tagName.getText(file)}, { ${props.join(", ")} }${key ? `, ${key}` : ""})`;
   }
 
   const body = source(file);
-  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r", "modalDialog as _d", "rawHtml as _h"];
+  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r", "modalDialog as _d", "rawHtml as _h", "written as _k"];
   return withStyle(text, withData(`import { ${names.join(", ")} } from "ui/jsx";\n${templates.join("\n")}\n${body}`));
 }
 
