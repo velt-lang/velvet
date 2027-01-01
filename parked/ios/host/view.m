@@ -1,5 +1,5 @@
 // The one view: its layer is what is drawn on, its display link asks for pictures while there is something new, and fingers and keys come to it.
-#import "host.h"
+#import "ios.h"
 
 #import <QuartzCore/QuartzCore.h>
 
@@ -12,7 +12,7 @@
   CGSize size;
   CGFloat scale;
   UIEdgeInsets edges;
-  int32_t how; // a VUI_FRONT_…, as the app was told
+  int32_t how; // a VUI_HOST_…, as the app was told
   BOOL drawable; // the app was given the surface
 }
 + (Class)layerClass {
@@ -67,15 +67,15 @@
   [timer invalidate];
   timer = nil;
   // (Behind another app nothing is due: the process stands still soon, and what is due then comes with the next turn in front.)
-  if (n.due >= 0 && how != VUI_FRONT_BEHIND) {
+  if (n.due >= 0 && how != VUI_HOST_BEHIND) {
     timer = [NSTimer timerWithTimeInterval:n.due target:self selector:@selector(turn:) userInfo:nil repeats:NO];
     [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
   }
-  link.paused = !(n.wants & VUI_WANTS_PICTURE && how != VUI_FRONT_BEHIND && drawable);
+  link.paused = !(n.wants & VUI_WANTS_PICTURE && how != VUI_HOST_BEHIND && drawable);
   if (n.wants & VUI_WANTS_TEXT) [_text told];
   // (The system calls back while the focus changes: that is why the app only wants it, and it is done here, after its turn.)
   BOOL typing = (n.wants & VUI_WANTS_KEYBOARD) != 0;
-  if (typing != _text.isFirstResponder && how == VUI_FRONT_INPUT) {
+  if (typing != _text.isFirstResponder && how == VUI_HOST_FRONT) {
     if (typing) [_text becomeFirstResponder];
     else [_text resignFirstResponder];
   }
@@ -85,7 +85,7 @@
   [self next:vui_host_turn()];
 }
 - (void)picture:(CADisplayLink *)l {
-  if (how == VUI_FRONT_BEHIND || !drawable) return;
+  if (how == VUI_HOST_BEHIND || !drawable) return;
   @autoreleasepool {
     [self next:vui_host_picture(self.number, l.targetTimestamp, l.targetTimestamp - l.timestamp)];
   }
@@ -104,7 +104,7 @@
   [self setNeedsLayout];
 }
 - (void)measure {
-  if (!self.window || how == VUI_FRONT_BEHIND || self.bounds.size.width < 1 || self.bounds.size.height < 1) return;
+  if (!self.window || how == VUI_HOST_BEHIND || self.bounds.size.width < 1 || self.bounds.size.height < 1) return;
   CGFloat now = self.window.windowScene.screen.nativeScale;
   if (!drawable || !CGSizeEqualToSize(self.bounds.size, size) || now != scale || !UIEdgeInsetsEqualToEdgeInsets(edges, self.safeAreaInsets)) {
     size = self.bounds.size;
@@ -123,7 +123,7 @@
   if (now == how) return;
   int32_t was = how;
   how = now;
-  if (now == VUI_FRONT_BEHIND) {
+  if (now == VUI_HOST_BEHIND) {
     // Nothing of ours comes after this: no picture, no turn.
     link.paused = YES;
     [timer invalidate];
@@ -133,7 +133,7 @@
   }
   // (The app hears that it is seen before it gets its size: what it draws then is shown.)
   [self next:vui_host_front(self.number, now)];
-  if (was == VUI_FRONT_BEHIND) [self measure];
+  if (was == VUI_HOST_BEHIND) [self measure];
 }
 
 // --- Fingers. A UITouch is the same object from its beginning to its end.
@@ -146,14 +146,14 @@
     NSArray<UITouch *> *all = what == VUI_TOUCH_MOVE ? [event coalescedTouchesForTouch:t] : nil;
     for (UITouch *one in all.count ? all : @[ t ]) {
       if (n == sizeof some / sizeof *some) {
-        [self next:vui_host_fingers(self.number, some, n, host_mods(event.modifierFlags))];
+        [self next:vui_host_fingers(self.number, some, n)];
         n = 0;
       }
       CGPoint at = [one preciseLocationInView:self];
       some[n++] = (vui_finger){(int64_t)(intptr_t)t, what, at.x, at.y, 2 * one.majorRadius, one.timestamp};
     }
   }
-  if (n) [self next:vui_host_fingers(self.number, some, n, host_mods(event.modifierFlags))];
+  if (n) [self next:vui_host_fingers(self.number, some, n)];
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
   [self fingers:touches what:VUI_TOUCH_BEGIN event:event];

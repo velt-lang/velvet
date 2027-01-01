@@ -1,0 +1,137 @@
+// parked/ios/play: a tour through the host without a finger on the glass, with PLAY_TOUR=1. Each step does what the system would do, by the same methods, waits
+// until what must come of it is so, and fails after 10 seconds. Going behind and coming back the script
+// does from outside, when "WAITS for …" comes; at "SHOT …" it takes a picture.
+#import "../host/ios.h"
+
+#include "../../../packages/platform/native/vui.h"
+#include "play.h"
+
+// A finger that the program itself puts down.
+@interface PlayedTouch : UITouch {
+ @public
+  CGPoint at;
+}
+@end
+@implementation PlayedTouch
+- (CGPoint)preciseLocationInView:(UIView *)v {
+  return at;
+}
+- (CGFloat)majorRadius {
+  return 10;
+}
+- (NSTimeInterval)timestamp {
+  return CACurrentMediaTime();
+}
+@end
+
+typedef struct {
+  const char *name;
+  void (^does)(void);
+  BOOL (^holds)(void);
+} step;
+
+static PhoneView *v;
+static PhoneText *t;
+static long mark;
+static double since, guide_gap;
+static int failures;
+// The script takes a picture, and then says so by a file.
+static BOOL pictured(void) {
+  NSString *f = [@(getenv("PLAY_SAYS") ?: "") stringByAppendingString:@".shot"];
+  return [NSFileManager.defaultManager removeItemAtPath:f error:NULL];
+}
+static BOOL text_is(NSString *s) { return [@(play_shown()) isEqualToString:s] && [[t textInRange:[t textRangeFromPosition:t.beginningOfDocument toPosition:t.endOfDocument]] isEqualToString:s]; }
+static void woken(void) { play.wake(play.wake_context); }
+static void turn(UIInterfaceOrientationMask way) {
+  UIWindowSceneGeometryPreferencesIOS *p = [[[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:way] autorelease];
+  [v.window.windowScene requestGeometryUpdateWithPreferences:p errorHandler:^(NSError *e) { play_say(e.description.UTF8String); }];
+}
+
+static const step *steps(size_t *count) {
+  static step all[48];
+  size_t n = 0;
+#define STEP(name, does, holds) all[n++] = (step){name, [^{ does; } copy], [^BOOL { return holds; } copy]}
+  STEP("in front, with a size and edges, drawn", , play.front == 2 && play.width > 0 && play.edges[0] > 0 && play.pictures > 0);
+  STEP("it rests: no picture for a second", , ({
+    if (mark != play.pictures) mark = play.pictures, since = CACurrentMediaTime();
+    CACurrentMediaTime() - since > 1;
+  }));
+  STEP("moving, pictures come", play.moving = 1; mark = play.pictures; woken(), play.pictures > mark + 60);
+  STEP("and rest again", play.moving = 0, ({
+    if (mark != play.pictures) mark = play.pictures, since = CACurrentMediaTime();
+    CACurrentMediaTime() - since > 1;
+  }));
+  STEP("a finger on the field brings the keyboard",
+       PlayedTouch *f = [[[PlayedTouch alloc] init] autorelease]; f->at = CGPointMake(play.width / 2, play.height - play.edges[2] - 40);
+       NSSet *s = [NSSet setWithObject:f]; UIEvent *e = [[[UIEvent alloc] init] autorelease];
+       [v touchesBegan:s withEvent:e]; [v touchesEnded:s withEvent:e], play.focused && t.isFirstResponder && play.keyboard > play.edges[2]);
+  STEP("SHOT keyboard", , pictured());
+  STEP("its height is the guide's", , ({
+    guide_gap = fabs((v.bounds.size.height - CGRectGetMinY(v.keyboardLayoutGuide.layoutFrame)) - play.keyboard);
+    guide_gap < 1;
+  }));
+  STEP("letters", [t insertText:@"a"]; [t insertText:@"é"], text_is(@"aé"));
+  STEP("an emoji of several units goes as one", [t insertText:@"👩‍👩‍👧"]; [t deleteBackward], text_is(@"aé"));
+  STEP("composing", [t setMarkedText:@"に" selectedRange:NSMakeRange(1, 0)]; [t setMarkedText:@"日本" selectedRange:NSMakeRange(2, 0)],
+       text_is(@"aé日本") && t.markedTextRange && [t offsetFromPosition:t.markedTextRange.start toPosition:t.markedTextRange.end] == 2);
+  STEP("SHOT composing", , pictured());
+  STEP("settled", [t unmarkText], text_is(@"aé日本") && !t.markedTextRange);
+  STEP("composed and given up", [t setMarkedText:@"x" selectedRange:NSMakeRange(1, 0)]; [t setMarkedText:@"" selectedRange:NSMakeRange(0, 0)],
+       text_is(@"aé日本") && !t.markedTextRange);
+  STEP("the system moves the caret, and types there",
+       t.selectedTextRange = [t textRangeFromPosition:t.beginningOfDocument toPosition:t.beginningOfDocument]; [t insertText:@"b"], text_is(@"baé日本"));
+  STEP("the app takes no more than 5", play.most = 5; t.selectedTextRange = [t textRangeFromPosition:t.endOfDocument toPosition:t.endOfDocument];
+       [t insertText:@"zz"], text_is(@"baé日本"));
+  STEP("the app sets another text", play.most = 0; play_text("one two"); woken(), text_is(@"one two"));
+  STEP("return is a command", [t insertText:@"\n"], play.edit == VUI_EDIT_NEWLINE && text_is(@"one two"));
+  STEP("select all, from the menu", [t selectAll:nil], [t offsetFromPosition:t.selectedTextRange.start toPosition:t.selectedTextRange.end] == 7);
+  STEP("a field of numbers", play.kind = VUI_FIELD_NUMBER; play_text("12"); woken(), t.keyboardType == UIKeyboardTypeDecimalPad && play.keyboard > 0);
+  STEP("turned, with the keyboard", play.heights = 0; turn(UIInterfaceOrientationMaskLandscapeRight), play.width > play.height && play.keyboard > 0 && play.keyboard < 250);
+  STEP("its new height was told once", mark = play.heights; since = CACurrentMediaTime(), CACurrentMediaTime() - since > 0.5 && play.heights == 1);
+  STEP("SHOT turned", , pictured());
+  STEP("the keyboard goes", play_focus(0); woken(), play.keyboard == 0 && !t.isFirstResponder);
+  STEP("turned back", turn(UIInterfaceOrientationMaskPortrait), play.width < play.height);
+  // (UIKit's own, as the simulator's menu does it: for a program to try itself with, never in an app.)
+  STEP("short of memory", [UIApplication.sharedApplication performSelector:NSSelectorFromString(@"_performMemoryWarning")], play.memory == 1);
+  STEP("WAITS for behind", , play.front == 0);
+  STEP("WAITS for front", mark = play.pictures, play.front == 2 && play.pictures > mark);
+  // (From outside the system first asks the user whether it may. An app's own link it opens at once.)
+  STEP("a link", [UIApplication.sharedApplication openURL:[NSURL URLWithString:@"velvetplay://page?id=1"] options:@{} completionHandler:nil], play.linked == 1);
+  STEP("SHOT link", , pictured());
+#undef STEP
+  *count = n;
+  return all;
+}
+
+static void run(size_t at, int tries, BOOL done) {
+  size_t count;
+  static const step *all;
+  if (!all) all = steps(&count), since = CACurrentMediaTime();
+  static size_t n;
+  if (!n) n = count;
+  if (at == n) {
+    play_say([NSString stringWithFormat:@"TOUR over, %d failed, %d calls in calls", failures, play.nested].UTF8String);
+    return;
+  }
+  if (!done) {
+    play_say([NSString stringWithFormat:@"step %s", all[at].name].UTF8String);
+    all[at].does();
+  }
+  BOOL well = all[at].holds(), waits = !strncmp(all[at].name, "WAITS", 5) || !strncmp(all[at].name, "SHOT", 4);
+  if (!well && tries < (waits ? 600 : 200)) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ run(at, tries + 1, YES); });
+    return;
+  }
+  failures += !well;
+  play_say([NSString stringWithFormat:@"%@ %s", well ? @"ok" : @"FAILED", all[at].name].UTF8String);
+  dispatch_async(dispatch_get_main_queue(), ^{ run(at + 1, 0, NO); });
+}
+
+__attribute__((constructor)) static void begin(void) {
+  if (!getenv("PLAY_TOUR")) return;
+  [NSNotificationCenter.defaultCenter addObserverForName:UISceneDidActivateNotification object:nil queue:nil usingBlock:^(NSNotification *_) {
+    if (v) return;
+    v = host_view, t = v.text;
+    dispatch_async(dispatch_get_main_queue(), ^{ run(0, 0, NO); });
+  }];
+}

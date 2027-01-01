@@ -1,7 +1,9 @@
 // The app, its one scene, and its life. iOS has one loop, UIApplicationMain's, which never returns; on it come all calls of vui_host.h.
-#import "host.h"
+#import "ios.h"
 
 #import <QuartzCore/QuartzCore.h>
+
+#include "../../../packages/platform/native/vui.h"
 
 PhoneView *host_view;
 static CFRunLoopSourceRef source; // made before the app begins, for good: `wake` needs it on any thread
@@ -13,6 +15,7 @@ static void perform(void *info) {
   }
 }
 
+double vui_now(void) { return CACurrentMediaTime(); }
 static void wake(void *info) {
   (void)info;
   CFRunLoopSourceSignal(source);
@@ -60,16 +63,16 @@ static void wake(void *info) {
 }
 // In front: it will be seen, with or without the input. What the system puts over it takes only the input.
 - (void)sceneWillEnterForeground:(UIScene *)scene {
-  [host_view front:VUI_FRONT_SEEN];
+  [host_view front:VUI_HOST_SEEN];
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
-  [host_view front:VUI_FRONT_INPUT];
+  [host_view front:VUI_HOST_FRONT];
 }
 - (void)sceneWillResignActive:(UIScene *)scene {
-  [host_view front:VUI_FRONT_SEEN];
+  [host_view front:VUI_HOST_SEEN];
 }
 - (void)sceneDidEnterBackground:(UIScene *)scene {
-  [host_view front:VUI_FRONT_BEHIND];
+  [host_view front:VUI_HOST_BEHIND];
 }
 @end
 

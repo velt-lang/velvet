@@ -1,10 +1,11 @@
 // The iPhone's view, app and text input among themselves. Compiled without ARC.
-#ifndef HOST_H
-#define HOST_H
+#ifndef IOS_H
+#define IOS_H
 
 #import <UIKit/UIKit.h>
 
 #include "copy.h"
+#include "field.h"
 #include "vui_host.h"
 
 @class PhoneText;
@@ -15,7 +16,7 @@
 @property(nonatomic, readonly) PhoneText *text;
 // What the app answered: when its next turn is due, and what it wants.
 - (void)next:(vui_next)n;
-- (void)front:(int32_t)how; // a VUI_FRONT_…
+- (void)front:(int32_t)how; // a VUI_HOST_…
 @end
 
 // --- text.m: what the system's keyboard, input methods and dictation speak with. It lies in the view without a size, and has the focus of the system
@@ -35,7 +36,7 @@ int32_t host_edit(int32_t key, int32_t mods); // the VUI_EDIT_… that a key mea
 @interface PhoneKeyboard : NSObject
 - (instancetype)initWithView:(PhoneView *)view;
 - (void)stop;
-- (void)again; // the view has another size: what it covers may be another part
+- (void)again; // the view has another size: the system says soon what the keyboard covers now, and if not it is worked out
 @end
 
 extern PhoneView *host_view; // app.m's; nil: there is none (yet)

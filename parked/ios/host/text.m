@@ -3,7 +3,7 @@
 //
 // Here: single letters, deleting, composing, the caret moved by the system, the kinds of keyboard. Not yet, and told to nobody: where each
 // letter stands, so there are no handles, no magnifier, no menu and no corrections in place (README.md says what that takes).
-#import "host.h"
+#import "ios.h"
 
 #include <objc/runtime.h>
 #include <stdlib.h>
@@ -59,8 +59,12 @@ static PhoneSpan *range(int64_t from, int64_t to) {
 }
 static span of(UITextRange *r) { return r ? ((PhoneSpan *)r)->s : (span){-1, -1}; }
 
-static const vui_span NONE = {-1, -1};
-static vui_span told_span(span s) { return (vui_span){s.from, s.to}; }
+// Good until the next one.
+static const vui_places *at(span selected, span replace) {
+  static vui_places p;
+  p = (vui_places){selected.from, selected.to, replace.from, replace.to, -1, -1};
+  return &p;
+}
 
 @implementation PhoneText {
   PhoneView *view; // not held: it holds this
@@ -111,10 +115,10 @@ static vui_span told_span(span s) { return (vui_span){s.from, s.to}; }
   BOOL other = kind != f->kind || secret != (f->secret != 0) || lines != (f->lines != 0);
   kind = f->kind, secret = f->secret != 0, lines = f->lines != 0;
   // What the system typed itself stands in the copy already, and then it hears nothing. It would begin its composing and its suggestions anew.
-  int what = copy_against(&text, f->text, f->start, f->selected.from, f->selected.to);
+  int what = copy_against(&text, f->text, f->start, f->from, f->to);
   if (what == COPY_TEXT) [self.inputDelegate textWillChange:self];
   if (what) [self.inputDelegate selectionWillChange:self];
-  copy_told(&text, f->text, f->start, f->selected.from, f->selected.to);
+  copy_told(&text, f->text, f->start, f->from, f->to);
   if (what) [self.inputDelegate selectionDidChange:self];
   if (what == COPY_TEXT) [self.inputDelegate textDidChange:self];
   if (other && self.isFirstResponder) [self reloadInputViews];
@@ -145,10 +149,10 @@ static vui_span told_span(span s) { return (vui_span){s.from, s.to}; }
 - (BOOL)hasText {
   return text.count > 0;
 }
-- (void)type:(NSString *)typed at:(span)at {
+- (void)type:(NSString *)typed at:(span)there {
   const char *utf8 = typed.UTF8String ?: "";
-  span gone = copy_type(&text, utf8, at);
-  [view next:vui_host_text(view.number, VUI_TEXT_INSERT, utf8, NONE, NONE, told_span(gone))];
+  span gone = copy_type(&text, utf8, there);
+  [view next:vui_host_text(view.number, VUI_TEXT_INSERT, utf8, at((span){-1, -1}, gone))];
 }
 - (void)insertText:(NSString *)typed {
   if ([typed isEqualToString:@"\n"] && !lines) {
@@ -178,18 +182,18 @@ static vui_span told_span(span s) { return (vui_span){s.from, s.to}; }
   BOOL known = selected.location != NSNotFound;
   span in = known ? (span){(int64_t)selected.location, (int64_t)NSMaxRange(selected)} : (span){-1, -1};
   span gone = copy_compose(&text, utf8, (span){-1, -1}, in);
-  [view next:vui_host_text(view.number, VUI_TEXT_MARK, utf8, told_span(in), NONE, told_span(gone))];
+  [view next:vui_host_text(view.number, VUI_TEXT_MARK, utf8, at(in, gone))];
 }
 - (void)unmarkText {
   if (text.composed.from < 0) return;
   copy_settle(&text);
-  [view next:vui_host_text(view.number, VUI_TEXT_UNMARK, "", NONE, NONE, NONE)];
+  [view next:vui_host_text(view.number, VUI_TEXT_UNMARK, "", at((span){-1, -1}, (span){-1, -1}))];
 }
 - (void)setSelectedTextRange:(UITextRange *)r {
   span s = of(r);
   if (s.from < 0 || (s.from == text.selected.from && s.to == text.selected.to)) return;
   copy_select(&text, s);
-  [view next:vui_host_text(view.number, VUI_TEXT_SELECT, "", told_span(text.selected), NONE, NONE)];
+  [view next:vui_host_text(view.number, VUI_TEXT_SELECT, "", at(text.selected, (span){-1, -1}))];
 }
 
 // The system's menu, and the shortcuts of a keyboard with keys.
