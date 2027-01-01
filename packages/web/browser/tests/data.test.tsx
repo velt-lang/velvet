@@ -2,7 +2,7 @@
 
 import { type AsyncState, type Begun, type Child, type Context, hydrate, mount, refreshLoads, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
-import { live } from "../data";
+import { live } from "../refresh";
 import { start } from "../lib";
 import { html, Outside, press, same, settled, shown, test } from "./kit";
 

@@ -4,6 +4,7 @@
 
 #include <math.h>
 #include <stdatomic.h>
+#include <stdio.h>
 #include <stdlib.h>
 
 #include "../common/common.h"
@@ -177,9 +178,18 @@ static vui_next as_it_is(void) { return (vui_next){over ? -1 : due(), over ? VUI
 // --- host.h
 
 void vui_host_variant(const char *name) { vui_told_variant(name ? name : ""); }
+// The system's loop never gives the program its turn back, so an error that ends the app is told here or nowhere.
+static void failed(const char *message) {
+  char line[600];
+  snprintf(line, sizeof line, "velvet: the app failed: %s", message);
+  vui_host_fault(line);
+  vui_host_failed();
+}
 vui_next vui_host_begin(void (*wake)(void *context), void *context) {
+  vui_fails_by(failed);
   wake_context = context;
   wake_view = wake;
+  vui_told_types_on_screen(1);
   vui_program_begin();
   return plain(VUI_LIFE_TURN);
 }

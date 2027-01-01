@@ -181,7 +181,7 @@ typedef struct {
   uint32_t role, states;
   int32_t can;
   float box[4];
-  const char *label, *text;
+  const char *label, *text, *words;
   const char *const *actions;
   uint32_t many_actions;
   const int64_t *in;
@@ -200,13 +200,14 @@ static void node(bytes *b, const made *m) {
   }
   if (m->many) n.parts |= HEARD_CHILDREN, put(b, (uint32_t[]){m->many, 0}, 8), put(b, m->in, 8 * m->many);
   if (m->text) n.parts |= HEARD_TEXT, put_text(b, m->text);
+  if (m->words) n.parts |= HEARD_STATES_TEXT, put_text(b, m->words);
   n.size = (uint32_t)(b->length - start);
   memcpy(b->all + start, &n, sizeof n);
 }
 enum { PAGE = 1, TITLE, SAVE, SAVE_TEXT, SURE, YES, YES_TEXT, DISK, GAP };
 static const char *const MORE[] = {"Rename", "Delete"};
 static bytes tree;
-static const char *save_name = "Save";
+static const char *save_name = "Save", *title_states;
 // (With `actions` it has a picture in it too, which a reader would come to by itself anywhere else.)
 static void button(bytes *b, int64_t id, int64_t text, float y, const char *name, uint32_t actions) {
   node(b, &(made){.id = id, .role = HEARD_ROLE_button, .can = HEARD_CAN_PRESS | HEARD_CAN_FOCUS, .box = {10, y, 100, 40},
@@ -220,7 +221,7 @@ static void gives(int dialog, int64_t focus) {
   node(&tree, &(made){.id = PAGE, .role = HEARD_ROLE_application, .box = {0, 0, 400, 800}, .label = "Page",
                       .in = (int64_t[]){TITLE, SAVE, GAP, SURE}, .many = dialog ? 4 : 3});
   node(&tree, &(made){.id = GAP, .role = HEARD_ROLE_group, .box = {10, 600, 100, 40}}); // a box without a name
-  node(&tree, &(made){.id = TITLE, .role = HEARD_ROLE_heading, .box = {10, 10, 200, 30}, .text = "Notes"});
+  node(&tree, &(made){.id = TITLE, .role = HEARD_ROLE_heading, .box = {10, 10, 200, 30}, .text = "Notes", .words = title_states});
   button(&tree, SAVE, SAVE_TEXT, 50, save_name, 2);
   if (dialog) {
     node(&tree, &(made){.id = SURE, .role = HEARD_ROLE_dialog, .states = 1u << HEARD_MODAL, .box = {50, 300, 300, 200},
@@ -292,6 +293,14 @@ static void reader(void) {
   OK(vui_host_heard_changed(0, ids, 8, &kinds) == 2 && kinds == VUI_CHANGE_NODES && (ids[0] == SAVE || ids[1] == SAVE));
   OK(!vui_host_heard_changed(0, ids, 8, &kinds) && !kinds && !strcmp(vui_host_heard_node(0, SAVE)->name, "Saved A disk"));
   IS("[][][][][]");
+  // The program's own words for states that a system may have no sign for come with the node, and a change of them is one.
+  OK(!*vui_host_heard_node(0, TITLE)->states_said);
+  clock_now += 1;
+  title_states = "required, not valid";
+  in_turn = gives_page;
+  OK(vui_host_turn().wants & VUI_WANTS_HEARD && vui_host_heard_changed(0, ids, 8, &kinds) == 1 && ids[0] == TITLE);
+  OK(!strcmp(vui_host_heard_node(0, TITLE)->states_said, "required, not valid") && !*vui_host_heard_node(0, SAVE)->states_said);
+  IS("[]");
   // A dialog over the page is all that is read: the root has it alone, and nothing under it is reached, by no way.
   clock_now += 1;
   in_turn = gives_dialog;
@@ -329,8 +338,18 @@ int main(void) {
   vui_host_variant("store");
   OK(!strcmp(vui_app_variant(), "007") && !vui_app_variant_wrong());
   // What the system tells before the program is there is kept.
+  // An error of the app's own before there is a host waits for it. With one: a line in the system's log, and the process ends as failed.
+  vui_failed("Error: early");
+  OK(!faults && !failures);
+  OK(!vui_types_on_screen());
   vui_host_begin(wake, NULL);
   OK(begun == 1);
+  // A phone's host: one types on the screen here.
+  OK(vui_types_on_screen() == 1);
+  OK(faults == 1 && failures == 1 && !strcmp(fault_said, "velvet: the app failed: Error: early"));
+  vui_failed("Error: it fell");
+  OK(faults == 2 && failures == 2 && !strcmp(fault_said, "velvet: the app failed: Error: it fell"));
+  faults = 0;
   vui_host_surface(0, &first, 400, 800, 3, EDGES);
   vui_host_link(0, "app://a");
   vui_host_front(0, VUI_HOST_SEEN);
