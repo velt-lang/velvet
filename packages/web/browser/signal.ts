@@ -4,20 +4,35 @@
 const CLEAN = 0, CHECK = 1, DIRTY = 2;
 type State = 0 | 1 | 2;
 
+/** That `to` read `from`: in the list of all that it read, in its order, and in the list of all who read that. */
+interface Link {
+  readonly from: Readers;
+  readonly to: Reader;
+  /** What the reader read after it. */
+  then: Link | null;
+  before: Link | null;
+  next: Link | null;
+}
 /** Who read a value. `of`: the computed value it is, which may turn out to be the same after all. */
-export class Readers extends Set<Reader> {
-  constructor(readonly of: Computed<any> | null = null) {
-    super();
-  }
+export class Readers {
+  first: Link | null = null;
+  last: Link | null = null;
+  /** Who read it last, and in which of its runs: a second time says nothing new. */
+  by: Reader | null = null;
+  run = 0;
+  constructor(readonly of: Computed<any> | null) {}
 }
 export interface Reader {
-  sources: Readers[] | null;
+  /** What it read, and while it runs the last that it has read again. */
+  sources: Link | null;
+  at: Link | null;
+  run: number;
   stale(how: State): void;
 }
 
 let reader: Reader | null = null;
 
-/** Runs `run` with its reads kept for `who` (null: nobody). */
+/** Runs `run` with its reads kept for nobody, or only noticed (`building`). */
 function reading<T>(who: Reader | null, run: () => T): T {
   const outer = reader;
   reader = who;
@@ -25,6 +40,21 @@ function reading<T>(who: Reader | null, run: () => T): T {
     return run();
   } finally {
     reader = outer;
+  }
+}
+
+let runs = 0;
+/** Runs `run` for `who`, which hears from now on of what was read, and no longer of what wasn't read again. */
+function following<T>(who: Reader, run: () => T): T {
+  who.run = ++runs;
+  who.at = null;
+  try {
+    return reading(who, run);
+  } finally {
+    const at = who.at as Link | null, rest = at === null ? who.sources : at.then;
+    if (at === null) who.sources = null;
+    else at.then = null;
+    forget(rest);
   }
 }
 
@@ -54,7 +84,7 @@ export function noted(make: () => Place): void {
 declare const __DEV__: boolean;
 
 /** Reads while a page is built: a setup runs once, so nothing would ever follow them. */
-const building: Reader = { sources: null, stale() {} };
+const building: Reader = { sources: null, at: null, run: 0, stale() {} };
 
 export const unread = <T>(run: () => T): T => reading(null, run);
 export const build = <T>(run: () => T): T => reading(building, run);
@@ -67,28 +97,46 @@ export const inBuild = (): boolean => reader === building;
 export function track(readers: Readers | null, of: Computed<any> | null = null): Readers | null {
   if (reader === null || reader === building) return readers;
   readers ??= new Readers(of);
-  if (!readers.has(reader)) {
-    readers.add(reader);
-    (reader.sources ??= []).push(readers);
+  const { at, run } = reader;
+  if (readers.by === reader && readers.run === run) return readers;
+  readers.by = reader;
+  readers.run = run;
+  // Nearly always it is what was read at this place the last time.
+  const was = at === null ? reader.sources : at.then;
+  if (was !== null && was.from === readers) reader.at = was;
+  else {
+    const { last } = readers, link: Link = { from: readers, to: reader, then: was, before: last, next: null };
+    if (last === null) readers.first = link;
+    else last.next = link;
+    readers.last = reader.at = link;
+    if (at === null) reader.sources = link;
+    else at.then = link;
   }
   return readers;
 }
 
-function forget(who: Reader): void {
-  if (who.sources === null) return;
-  for (const readers of who.sources) readers.delete(who);
-  who.sources = null;
+/** Takes `link`, and those that were read after it, out of the lists of who reads. */
+function forget(link: Link | null): void {
+  for (; link !== null; link = link.then) {
+    const { from, before, next } = link;
+    if (before === null) from.first = next;
+    else before.next = next;
+    if (next === null) from.last = before;
+    else next.before = before;
+    // (It would be held by what it read.)
+    if (from.by === link.to) from.by = null;
+  }
 }
 
 export function tell(readers: Readers | null, how: State = DIRTY): void {
-  if (readers !== null && readers.size > 0) for (const r of [...readers]) r.stale(how);
+  for (let l = readers && readers.first; l !== null; l = l.next) l.to.stale(how);
 }
 
 /** Whether something that `who` read has another value. In the order of reading, so that a guard keeps guarding. */
-function changed(who: { state: State; sources: Readers[] | null }): boolean {
+function changed(who: { state: State; sources: Link | null }): boolean {
   if (who.state === CHECK) {
-    for (const s of who.sources ?? []) {
-      s.of?.refresh();
+    for (let l = who.sources; l !== null; l = l.then) {
+      l.from.of?.refresh();
       if ((who.state as State) === DIRTY) return true;
     }
     who.state = CLEAN;
@@ -119,7 +167,9 @@ export class Signal<T> {
 }
 
 export class Computed<T> implements Reader {
-  sources: Readers[] | null = null;
+  sources: Link | null = null;
+  at: Link | null = null;
+  run = 0;
   state: State = DIRTY;
   private readers: Readers | null = null;
   private now: T | undefined = undefined;
@@ -135,11 +185,10 @@ export class Computed<T> implements Reader {
   /** Brings it up to date. */
   refresh(): void {
     if (!changed(this)) return;
-    forget(this);
     this.state = CLEAN;
     const old = this.now, had = this.failed;
     try {
-      this.now = reading(this, this.make);
+      this.now = following(this, this.make);
       this.failed = null;
     } catch (error) {
       this.failed = { error };
@@ -160,7 +209,9 @@ export class Computed<T> implements Reader {
 }
 
 export class Effect implements Reader {
-  sources: Readers[] | null = null;
+  sources: Link | null = null;
+  at: Link | null = null;
+  run = 0;
   state: State = CLEAN;
   waits = false;
   private ended = false;
@@ -169,7 +220,7 @@ export class Effect implements Reader {
   private times = 0;
   private flush = 0;
   /** `depth`: of its owner, parents run first; `renders`: a component's render function, which runs after its effects. */
-  constructor(private run: () => void, readonly depth = 0, readonly renders = false, made?: (e: Effect) => void) {
+  constructor(private make: () => void, readonly depth = 0, readonly renders = false, made?: (e: Effect) => void) {
     made?.(this);
     this.go();
   }
@@ -177,13 +228,14 @@ export class Effect implements Reader {
   go(): void {
     this.waits = false;
     if (this.ended) return;
-    forget(this);
     this.state = CLEAN;
     this.runs = true;
     try {
-      reading(this, this.run);
+      following(this, this.make);
     } finally {
       this.runs = false;
+      // It may have ended in the middle, and read more after that.
+      if (this.ended) this.end();
     }
   }
 
@@ -209,7 +261,8 @@ export class Effect implements Reader {
   end(): void {
     this.ended = true;
     this.waits = false;
-    forget(this);
+    forget(this.sources);
+    this.sources = this.at = null;
   }
 }
 
