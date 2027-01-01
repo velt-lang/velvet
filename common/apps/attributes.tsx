@@ -37,6 +37,7 @@ export const App = component(({ signal }) => {
     <main>
       <input id="ticked" {...box} model={ticked} />
       <input id="chosen" model={chosen} {...radio} />
+      <input id="given" {...{ title: "given", model: chosen }} />
       <i id="seen">{String(ticked.value)} {chosen.value}</i>
       <a id="spread" {...(turn.value === 0 ? first : second)}>spread</a>
       <a id="after" {...(turn.value === 0 ? first : second)} title="mine" lang={turn.value === 0 ? "en" : "sv"}>after</a>

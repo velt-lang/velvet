@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/quick.sh <reactive|core|web-html|web|web-ssr|router|native …>: the quick check of one of the framework's packages: its types, its tests, and the
+# scripts/quick.sh <reactive|core|web-html|web|web-ssr|router|web-router|native …>: the quick check of one of the framework's packages: its types, its tests, and the
 # common apps on its target (common/README.md). It says what is red and where. Under 2 minutes on 4 cores, without network but for the first time,
 # when it fetches two tools of the page's script. $APPS: only these common apps ("rows late"). $MODES: only these ways ("fresh takeover").
 # $BROWSER: the Chromium to use. $WEB, $SERVER: another implementation than common/targets.txt says ("velvet <a folder>").
@@ -65,6 +65,7 @@ for p in "$@"; do
         step "web: the server's program" program server server/main.velt server &&
         step "web: the common apps" apps "fresh takeover early" "$work/server.program" ;;
     web-ssr)
+      step "web-ssr: what a page's script is told" node --test --test-reporter=dot packages/web-ssr/tests/script.test.mjs
       step "web-ssr: its program" program server server/main.velt server && step "web-ssr: the common apps" written "$work/server.program"
       step "web-ssr: the program for many" program many server/many.velt server && step "web-ssr: many requests at once" many ;;
     native)

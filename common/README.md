@@ -18,9 +18,12 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `form` | every kind of input, and what is wrong with it |
 | `begun` | a page begun before it is shown, given up, failed |
 | `samekey` | a key that is worked out again and is the same: its load goes on |
+| `parcel` | a load with dates, a Set, a Map, bytes and a big number in it |
+| `anykey` | loads under keys that are names of every object, or have quotes in them |
 | `halfway` | a page begun of which a part fails, or goes, before all its loads have answers |
 | `named` | the slot between the tags, given by name too |
 | `life` | an app is started, ended and started again |
+| `record` | a `Record` as state is itself: names come, change and go |
 | `shared` | a signal is a signal, whoever made it: a component, its parent or the store |
 | `gone` | what a cleanup reads of a computed value whose source is gone |
 | `attributes` | a spread and a style that change: what is no longer given goes, and nothing in them runs |
