@@ -474,8 +474,12 @@ refuses it even when it is named.
 - The app's own key:
   `velt pack android --keystore ../keys/app.p12 --alias my --passwords-stdin --bundletool ../bundletool.jar`,
   with the keystore's password on the first line of the standard input and
-  the key's on the second, where it has its own. A key that lies in the project is refused, as
-  it would go along with the source.
+  the key's on the second, where it has its own. Before the build the key
+  signs a small file, which alone shows that both are right, and its
+  certificate has to hold
+  [until after 22 October 2033](https://developer.android.com/studio/publish/app-signing#considerations).
+  A key that lies in the project is refused, as it would go along with the
+  source.
 
 ### Decided, for Android
 

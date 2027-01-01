@@ -4,10 +4,11 @@
 
 import { utf8Encode } from "velt/encoding";
 import { BUNDLE_CONFIG, bundleModule, unlikeBundle } from "./android-bundle";
-import { AndroidJob, AndroidTools, linked, Signed } from "./android-steps";
+import { certificateIn, lastDay } from "./certificate";
+import { AndroidJob, AndroidTools, linked, OPEN_WORD, Signed, TRIES } from "./android-steps";
 import { Job } from "./job";
 import { Machine } from "./machine";
-import { heldInZip } from "./zip";
+import { heldInZip, zipOf } from "./zip";
 
 /** The app's own key. `words`: the passwords as the standard input has them, a line each. */
 export type StoreKey = { keystore: string; alias: string; words: string };
@@ -15,15 +16,72 @@ export type StoreKey = { keystore: string; alias: string; words: string };
 /** In English whatever the machine speaks, as what it says is read here. */
 const ENGLISH = "-J-Duser.language=en";
 
+/** An app's key has to hold longer than this (https://developer.android.com/studio/publish/app-signing#considerations). */
+const HOLDS_UNTIL = "2033-10-22";
+
+/** The day on which the certificate that `keytool` printed ends; "" when it printed none. */
+function endOf(said: string): string {
+  const bytes = certificateIn(said);
+  try {
+    return bytes === null ? "" : lastDay(bytes);
+  } catch (e) {
+    return "";
+  }
+}
+
+/** The words that sign `from` into `to` with `key`. */
+const signing = (tools: AndroidTools, key: StoreKey, from: string, to: string): string[] => [
+  tools.jarsigner,
+  ENGLISH,
+  "-keystore",
+  key.keystore,
+  "-signedjar",
+  to,
+  from,
+  key.alias,
+];
+
+/** Why `key` can't sign for the store; "" when it can. It is tried in `work` as it is used later: that alone shows that its own password is right. */
+function unfitKey(machine: Machine, tools: AndroidTools, key: StoreKey, work: string): string {
+  const said = machine.tell(
+    [tools.keytool, ENGLISH, "-exportcert", "-rfc", "-keystore", key.keystore, "-alias", key.alias],
+    key.words,
+  );
+  if (said === null) {
+    return "The --keystore doesn't open with that password, or has nothing of that --alias.";
+  }
+  const ends = endOf(said);
+  if (ends <= HOLDS_UNTIL || ends <= machine.now().slice(0, 10)) {
+    return `The key's certificate ends on ${ends === "" ? "no day that it tells" : ends}, and Google wants an app's key to hold until after ${HOLDS_UNTIL}.`;
+  }
+  const [plain, signed] = [`${work}/key.zip`, `${work}/key-signed.zip`];
+  const wrote = machine.write(
+    plain,
+    zipOf([{ path: "key", starts: false, bytes: utf8Encode("tried") }]),
+  );
+  return wrote !== ""
+    ? `Cannot try the key: ${wrote}.`
+    : machine.tell(signing(tools, key, plain, signed), key.words) === null
+      ? "The key of that --alias can't sign: it may have a password of its own, which goes on the second line, or be a certificate alone."
+      : "";
+}
+
+/** Whether `one` is `other`, or lies in it when that ends with `/`, as a disk finds them that doesn't tell capitals. */
+const isIn = (one: string, other: string): bool =>
+  other.endsWith("/")
+    ? one.toLowerCase().startsWith(other.toLowerCase())
+    : one.toLowerCase() === other.toLowerCase();
+
 /**
- * The key that `job` names, opened once; or the sentence for why not. `tries`: where this user's key for tries lies, which the store isn't given:
- * everybody knows its password.
+ * The key that `job` names, tried in `work`; or the sentence for why not. `tries`: where this user's key for tries lies, which the store isn't
+ * given: everybody knows its password.
  */
 export function storeKey(
   machine: Machine,
   tools: AndroidTools,
   job: Job,
   tries: string,
+  work: string,
 ): StoreKey | string {
   const { keystore, alias } = job;
   if (keystore === "" || alias === "") {
@@ -33,27 +91,23 @@ export function storeKey(
   if (path === null) {
     return "The --keystore can't be read.";
   }
-  if (path.startsWith(`${job.project}/`)) {
+  if (isIn(path, `${job.project}/`)) {
     return "The --keystore lies in the project. Keep it outside, where it can't be handed on with the source.";
   }
-  if (path === tries) {
-    return "The store isn't given the key for tries: everybody knows its password. Name the app's own.";
-  }
   if (!job.passwords) {
-    return "The key's password comes by the standard input: add --passwords-stdin. The first line is the keystore's, the second the key's where it has its own.";
+    return "The key's password comes by the standard input: add --passwords-stdin, and < file behind it or a pipe before it. The first line is the keystore's, the second the key's where it has its own.";
   }
   const lines = machine.passwords();
   if (lines.length === 0 || lines[0] === "") {
-    return "There is no password on the standard input.";
+    return "There is no password on the standard input. Give it by < file or by a pipe: typed by hand it would be seen.";
+  }
+  if (isIn(path, tries) || (alias === TRIES && lines[0] === OPEN_WORD)) {
+    return "The store isn't given the key for tries: everybody knows its password. Name the app's own.";
   }
   const words = `${lines[0]}\n${lines.length > 1 && lines[1] !== "" ? lines[1] : lines[0]}\n`;
-  const said = machine.tell(
-    [tools.keytool, ENGLISH, "-list", "-keystore", path, "-alias", alias],
-    words,
-  );
-  return said === null || !said.includes("PrivateKeyEntry")
-    ? "The --keystore doesn't open with that password, or has no key of that --alias."
-    : { keystore: path, alias, words };
+  const key: StoreKey = { keystore: path, alias, words };
+  const why = unfitKey(machine, tools, key, work);
+  return why === "" ? key : why;
 }
 
 /** Makes the signed bundle in `work`. `bundletool`: its `.jar`. */
@@ -100,9 +154,10 @@ export function storeBundle(
       return none(`bundletool ${step[3]} stopped: ${why}.`);
     }
   }
-  const signing = [tools.jarsigner, ENGLISH, "-keystore", key.keystore, "-signedjar", signed];
-  if (machine.tell([...signing, bundle, key.alias], key.words) === null) {
-    return none("jarsigner stopped: the key may have a password of its own, on the second line.");
+  if (machine.tell(signing(tools, key, bundle, signed), key.words) === null) {
+    return none(
+      "jarsigner stopped, and the key was good before the build: start it by hand to see why.",
+    );
   }
   // (It ends well for a file that nobody signed too, and says so.)
   const verified = machine.hear([tools.jarsigner, ENGLISH, "-verify", signed]) ?? "";
