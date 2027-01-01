@@ -202,6 +202,10 @@ int vui_ime_composes(vui_window *w);
 void vui_told_mark(vui_window *w, const char *text, vui_span selected, vui_span clause, vui_span replace);
 void vui_told_insert(vui_window *w, const char *text, vui_span replace); // typed, in place of what is composed
 void vui_told_unmark(vui_window *w);                                     // what is composed counts as typed
+// So much goes before and after what is selected: UTF-16 units, or with `points` whole code points. For who has no text to count
+// in: the places are found here, in what the program told of its text, and half a letter is never left. What is composed counts as
+// typed first. Where the program told nothing of its text, a VUI_EDIT_DELETE_BACK or _FORWARD for each, 64 at most.
+void vui_told_delete(vui_window *w, int64_t before, int64_t after, int points);
 // The program's text around the caret, from malloc, in at most so many bytes of UTF-8, and where in it the selection
 // is, in bytes. Without what is composed. NULL: the program told nothing of it, or too much is selected.
 char *vui_ime_around(vui_window *w, int64_t room, vui_span *selected);
