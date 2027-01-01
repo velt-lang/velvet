@@ -7,9 +7,10 @@ import type { Injectable } from "velvet/core";
 import { signalOf } from "velvet/core/target";
 import { everyone } from "velvet/session";
 import type { Asker } from "velvet/session";
-import { serverForm, ServerFnError, useForm } from "../src/lib";
+import { InputError, serverForm, ServerFnError, useForm } from "../src/lib";
 import { createServerApp, handleForm, handlers, ServerApp } from "../src/server";
 import type { ServerAppOptions } from "../src/server";
+import { faultOf } from "../src/unscripted";
 import { HOME, users } from "./asked";
 
 type NewBook = { title: string; year: number; secret: string; next?: string };
@@ -97,6 +98,8 @@ class Holder {
   mode: string = "";
   /** What went to the log: the function's name and the error's text. */
   noted: string[] = [];
+  /** What the last page carried for its script: "key = text". */
+  carried: string[] = [];
 }
 
 const holder = new Holder();
@@ -120,15 +123,19 @@ async function page(request: Request): Promise<Response> {
       signal: signalOf(last),
       inject: <V>(what: Injectable<V>): V => last.inject(what),
     };
-    const adding = useForm(forms.add, context);
-    const signing = useForm(forms.signIn, context);
+    const adding = useForm(forms.add, context, { first: { title: "", year: 2027, secret: "" } });
+    const signing = useForm(forms.signIn, context, { first: { name: "", password: "" } });
     const { pathname, search } = new URL(request.url);
     const text = [
       `${request.method} ${pathname}${search} as ${request.headers.get("cookie") ?? "nobody"}`,
-      `title=${adding.field("title").value} year=${adding.field("year").value} secret=${adding.field("secret").value}`,
+      `typed: ${adding.text("title")} ${adding.text("year")}`,
+      `title=${adding.model("title").value} year=${adding.model("year").value} secret=${adding.model("secret").value}`,
       `title: ${adding.issue("title")} year: ${adding.issue("year")} whole: ${adding.error?.message ?? "null"}`,
-      `name=${signing.field("name").value} password=${signing.field("password").value} whole: ${signing.error?.message ?? "null"}`,
+      `name=${signing.model("name").value} password=${signing.model("password").value} whole: ${signing.error?.message ?? "null"} tried: ${adding.tried} ${signing.tried}`,
     ].join("\n");
+    // (A second form over the same line, as a page may have one: the script is told once.)
+    const twice = useForm(forms.add, context);
+    holder.carried = (last.taken() ?? []).map((it) => `${it.key} = ${it.text} ${twice.tried}`);
     return new Response(text, {
       headers: { "content-type": "text/html; charset=utf-8", "x-page": "1" },
     });
@@ -271,9 +278,10 @@ describe("a form sent without a script", () => {
           "x-page: 1",
           "",
           "GET /shelf?page=2 as ann",
+          "typed: null null",
           "title=  year=1815 secret=",
           "title: A book has a title. year: null whole: null",
-          "name= password= whole: null",
+          "name= password= whole: null tried: true false",
         ].join("\n"),
       );
       expect(count.ran - before).toBe(0);
@@ -315,6 +323,9 @@ describe("a form sent without a script", () => {
         const answer = await whole(app, sends("books/add", body));
         return `${answer.split("\n")[0]} ${answer.split("\n").at(-2)}`;
       };
+      // What was typed and is no number stays readable, and the field has its first value.
+      const twelve = await whole(app, sends("books/add", "title=Emma&year=twelve&secret=s"));
+      expect(twelve.includes("typed: null twelve\ntitle=Emma year=2027 secret=\n")).toBe(true);
       expect(await told("title=Emma&year=twelve&secret=s")).toBe(
         "422 title: null year: it should be a number whole: null",
       );
@@ -415,7 +426,7 @@ describe("a form sent without a script", () => {
         { "content-type": "application/json" },
       );
       const answer = await app.answer(call, { page });
-      expect(`${answer?.status} ${await answer?.text()}`).toBe("200 {\"v\":7}");
+      expect(`${answer?.status} ${await answer?.text()}`).toBe("200 {\"v\":7,\"n\":\"/books/7\"}");
     },
   );
 
@@ -472,6 +483,47 @@ describe("a form sent without a script", () => {
     },
   );
 
+  it(
+    "carries what was wrong for the page's script, once, and nothing that the page doesn't show",
+    async () => {
+      const app = appOf();
+      await whole(
+        app,
+        sends("books/add", "title=+&year=18x5&secret=hunter2&other=hunter2", { cookie: "ann" }),
+      );
+      expect(holder.carried.join("\n")).toBe(
+        "velvet/rpc form books/add = " +
+          "{\"issues\":[{\"field\":\"year\",\"says\":\"it should be a number\"},{\"field\":\"other\",\"says\":\"the form has no such field\"}]," +
+          "\"error\":null,\"refill\":[\"title\",\"year\"],\"fields\":[[\"title\",[\" \"]],[\"year\",[\"18x5\"]]]} true",
+      );
+      // A form that went well, and a page that is written for itself, carry nothing.
+      await whole(app, sends("users/sign-in", "name=ann&password=hunter2"));
+      expect(holder.carried.join().includes("hunter2")).toBe(false);
+      expect(
+        holder.carried
+          .join()
+          .startsWith("velvet/rpc form users/sign-in = {\"issues\":[],\"error\":\"The name"),
+      ).toBe(true);
+      await page(new Request(`${HOME}/shelf`));
+      expect(holder.carried.length).toBe(0);
+    },
+  );
+
+  it(
+    "hands the page's form the named fields alone, whatever was sent: a password isn't in it even unseen",
+    () => {
+      const add = answers.find((answer) => answer.route.name === "books/add")!;
+      const fault = faultOf(
+        add,
+        new InputError([{ field: "title", says: "x" }]),
+        "title=Emma&year=1&secret=hunter2&other=hunter2",
+      );
+      expect([...fault.fields.keys()].join()).toBe("title,year");
+      expect(JSON.stringify([...fault.fields.values()]).includes("hunter2")).toBe(false);
+      expect(fault.refill.join()).toBe("title,year");
+    },
+  );
+
   it("names at the start a field to fill in again that the form doesn't have", () => {
     expect(
       () => handleForm(forms.stays, {
@@ -481,4 +533,74 @@ describe("a form sent without a script", () => {
       }),
     ).toThrow("\"books/stays\" refills `titel`, and its fields are title");
   });
+});
+
+/** As a page's script sends a form: a call, with what the form's type says. */
+function calls(name: string, input: string, more: Record<string, string> = {}): Request {
+  return sends(name, `{"v":${input}}`, { "content-type": "application/json", ...more });
+}
+
+describe("a form that a script sent", () => {
+  it("has where it leads beside its answer, and says nothing where nothing leads on", async () => {
+    const app = appOf();
+    const led = await app.answer(
+      calls("books/add", "{\"title\":\"Emma\",\"year\":1815,\"secret\":\"s\"}"),
+    );
+    expect(`${led?.status} ${await led?.text()}`).toBe("200 {\"v\":7,\"n\":\"/books/7\"}");
+    const stays = await app.answer(calls("books/stays", "{\"title\":\"a\"}"));
+    expect(`${stays?.status} ${await stays?.text()}`).toBe("200 {\"v\":\"a\"}");
+    // (An answer that is nothing at all has it too: signing in.)
+    const signed = await app.answer(
+      calls("users/sign-in", "{\"name\":\"ann\",\"password\":\"right\"}"),
+    );
+    expect(`${signed?.status} ${await signed?.text()}`).toBe("200 {\"n\":\"/\"}");
+    expect(signed?.headers.getSetCookie().join("|")).toBe("who=ann; HttpOnly|seen=1");
+  });
+
+  it(
+    "never leads out of the app, whatever `next` says: the same door as without a script",
+    async () => {
+      const app = appOf();
+      const ann = { cookie: "ann" };
+      for (const out of [
+        "//evil.example",
+        "https://evil.example/",
+        "/\\evil.example",
+        "/%2f%2fevil.example",
+        "javascript:alert(1)",
+        "/a\r\nset-cookie: who=ada",
+        "evil",
+      ]) {
+        holder.noted = [];
+        const answer = await app.answer(
+          calls("books/mine", `{"title":${JSON.stringify(out)}}`, ann),
+        );
+        const text = await answer?.text() ?? "";
+        expect(
+          `${answer?.status} ${text.includes("\"n\"")} ${text.includes("It is noted as ")}`,
+        ).toBe("500 false true");
+        expect(text.includes("evil") || text.includes("who=ada")).toBe(false);
+        expect(holder.noted.join()).toBe(
+          "books/mine: its `next` is no path of this app; nobody is sent there",
+        );
+      }
+      const own = await app.answer(calls("books/mine", "{\"title\":\"/books?next=/shelf\"}", ann));
+      expect(`${own?.status} ${await own?.text()}`).toBe(
+        "200 {\"v\":\"/books?next=/shelf\",\"n\":\"/books?next=/shelf\"}",
+      );
+    },
+  );
+
+  it(
+    "ends a `next` that throws as an error of the function, and nothing that it set goes out",
+    async () => {
+      const app = appOf();
+      holder.noted = [];
+      const answer = await app.answer(calls("books/lost", "{\"title\":\"Emma\"}"));
+      const text = await answer?.text() ?? "";
+      expect(`${answer?.status} ${answer?.headers.get("set-cookie")}`).toBe("500 null");
+      expect(text.includes("It is noted as ") && !text.includes("/var/db")).toBe(true);
+      expect(holder.noted.join()).toBe("books/lost: no way on from Emma in /var/db");
+    },
+  );
 });
