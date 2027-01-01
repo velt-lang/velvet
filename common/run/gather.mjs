@@ -14,8 +14,11 @@ function put(file, text) {
 }
 const copy = (from, file) => put(file, readFileSync(from, "utf8").replace(/from "velvet(\/[\w/]+)?"/g, (_, sub) => `from "${name}${sub ?? ""}"`));
 
-// What the program itself needs beside the framework, and the apps it can't have yet, with the reason: program.json.
+// What the program itself needs beside the framework, and the apps it can't have yet, with the reason: program.json. What one main file alone needs of Velt's own
+// packages stands beside it, under its name: server/listen.json.
 const more = existsSync(`${folder}/program.json`) ? JSON.parse(readFileSync(`${folder}/program.json`, "utf8")) : {};
+const own = `${common}${main.replace(/\.velt$/, ".json")}`;
+if (existsSync(own)) more.velt = { ...more.velt, ...JSON.parse(readFileSync(own, "utf8")).velt };
 const apps = readdirSync(`${common}apps`).filter((f) => /\.tsx?$/.test(f) && !(basename(f, ".tsx") in (more.without ?? {})));
 for (const f of apps) copy(`${common}apps/${f}`, `${to}/src/${f}`);
 for (const f of readdirSync(`${common}${dirname(main)}`)) if (/\.(velt|tsx)$/.test(f)) copy(`${common}${dirname(main)}/${f}`, `${to}/${f}`);
