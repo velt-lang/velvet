@@ -25,7 +25,7 @@
 // The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
 // event (`turn`): so what it draws for a new size is on the screen with that size.
 
-const [RESIZE, CLOSE, FRAME, LESS_MOTION, CLIPBOARD, DARK] = [6, 8, 9, 20, 24, 26];
+const [RESIZE, CLOSE, FRAME, LESS_MOTION, CLIPBOARD, DARK, TEXT_SCALE] = [6, 8, 9, 20, 24, 26, 40];
 const PAGE = 65536;
 /** An event for the program: so many numbers, then its text. */
 const [FIELDS, TEXT] = [13, 104];
@@ -36,6 +36,13 @@ const [ANSWER, PASTE] = [2000, 100];
 const MOST = 64 << 20;
 /** (Coarse: what one points with first here is a finger, as on a tablet; with a mouse at it some browsers say it is fine.) */
 const [DARKER, STILLER, COARSE] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce", "pointer: coarse"];
+/**
+ * An element as wide as the text size that the person chose in the browser, or, on Android, in the system. Not the root's size: a page's own sheet
+ * sets that, and here nothing of a sheet wins over `!important` in the element. ("medium" is smaller with a font of one width.)
+ */
+const CHOSEN = { all: "initial", position: "fixed", visibility: "hidden", font: "medium serif", width: "calc(1em * env(preferred-text-scale, 1))", height: "1px" };
+/** That size where nobody chose one (px), and the least and the most that `vui_text_scale` says. */
+const [USUAL, LEAST, LARGEST] = [16, 0.5, 3.5];
 
 const mac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -50,7 +57,7 @@ function cannot(what) {
 /** The program's half. `start`: what the page's gave. */
 export default function platformHost(host, page, start) {
   const { Deferred } = host;
-  let { size: [width, height, scale], seen, dark, still, touched } = start;
+  let { size: [width, height, scale], seen, dark, still, touched, times } = start;
   const queue = [];
   let [rt, window, windows] = [null, 0, 0];
   let [shown, resizing] = [false, false];
@@ -154,6 +161,7 @@ export default function platformHost(host, page, start) {
     dark: (on) => say({ kind: DARK, a: (dark = on) }),
     still: (on) => say({ kind: LESS_MOTION, a: (still = on) }),
     touched: (on) => void (touched = on),
+    times: (now) => say({ kind: TEXT_SCALE, x: (times = now) }),
   };
 
   const open = (title) => {
@@ -182,6 +190,7 @@ export default function platformHost(host, page, start) {
     less_motion: () => still,
     dark: () => dark,
     types_on_screen: () => touched,
+    text_scale: () => times,
     main_modifier: () => (mac() ? 8 : 2),
     window_open: (title) => (window === 0 ? open(title) : 0),
     window_close: close,
@@ -235,6 +244,14 @@ platformHost.page = (page, program) => {
   for (const [what, name] of [[DARKER, "dark"], [STILLER, "still"], [COARSE, "touched"]]) {
     wants(what).addEventListener("change", (e) => program.tell(name, e.matches ? 1 : 0));
   }
+  const chosen = document.createElement("div");
+  for (const [name, value] of Object.entries(CHOSEN)) chosen.style.setProperty(name, value, "important");
+  chosen.ariaHidden = "true";
+  document.documentElement.append(chosen);
+  const sizeOf = () => Math.min(Math.max((parseFloat(getComputedStyle(chosen).width) || USUAL) / USUAL, LEAST), LARGEST);
+  let times = sizeOf();
+  // (It is told for the first time too, where nothing is another.)
+  new ResizeObserver(() => times !== (times = sizeOf()) && program.tell("times", times)).observe(chosen);
   document.addEventListener("visibilitychange", () => program.tell("seen", !document.hidden));
 
   // The clipboard. After the keys for it the browser gives the text by itself (`paste`), without asking the user; else it is asked.
@@ -310,5 +327,5 @@ platformHost.page = (page, program) => {
     paste: askClipboard,
     follow: (url) => location.assign(url),
   };
-  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), touched: wish(COARSE) };
+  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), touched: wish(COARSE), times };
 };
