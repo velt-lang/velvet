@@ -119,7 +119,9 @@ enum {
   VUI_BACK = 37,
   // text: the address that opened the app, or that came while it ran. Each comes, in order, the first ones once there is a window.
   // It is from outside, from anybody: nothing of it is checked, and it goes into no log. At most VUI_LINK_MOST bytes.
-  VUI_LINK = 38
+  VUI_LINK = 38,
+  // --- Of every system again. (39 is spoken for.)
+  VUI_TEXT_SCALE = 40 // x: how many times larger than usual the user wants text now, as `vui_text_scale`
 };
 // NONE: the user chose nothing. CANNOT: the system has no such dialog, or it failed: the program may ask in a way of its own.
 enum { VUI_CHOSEN_PATHS = 1, VUI_CHOSEN_NONE = 2, VUI_CHOSEN_CANNOT = 3 };
@@ -226,6 +228,10 @@ int32_t vui_less_motion(void);
 int32_t vui_dark(void);
 // The colour the user has chosen for what is selected, 0xRRGGBB in sRGB; -1: none, or the OS doesn't say. As above.
 int32_t vui_accent(void);
+// How many times larger than usual the user wants text, by the system's setting for all programs: 1 as a rule, and 1 where the
+// system has none or doesn't say; never less than 0.5 or more than 3.5. Each open window is told of a change (VUI_TEXT_SCALE).
+// It is the factor for running text: how much less large text grows is the program's matter.
+double vui_text_scale(void);
 // The modifier of an app's own shortcuts, as a bit of mods: Command on macOS, Control elsewhere.
 int32_t vui_main_modifier(void);
 // The folder in which this user's programs keep their settings, a whole path in UTF-8 without a slash at its end. It may not
@@ -482,6 +488,8 @@ void vui_test_less_motion(int32_t on);
 // Tests: the same for dark colours; and a colour for `vui_accent` (-1: none, -2: as it really is).
 void vui_test_dark(int32_t on);
 void vui_test_accent(int32_t rgb);
+// Tests: as if the user wanted text so many times larger; 0: as it really is.
+void vui_test_text_scale(double times);
 // Tests: an event that only some systems make.
 void vui_test_event(vui_window *w, int32_t kind, int32_t a, int32_t b);
 // Tests: how often the user's own clipboard has changed, where the system counts it (else 0): ghosts leave it alone.

@@ -81,6 +81,7 @@ static int64_t wished(void) {
 int32_t vui_os_less_motion(void) { return wished() >> 32 & 1; }
 int32_t vui_os_dark(void) { return wished() >> 33 & 1; }
 int32_t vui_os_accent(void) { return (int32_t)(uint32_t)wished(); }
+double vui_os_text_scale(void) { return 1; } // not read yet
 
 static void set_clipboard(const char *text) {
   JNIEnv *e = vui_java();

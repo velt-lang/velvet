@@ -108,6 +108,12 @@ const vui_system *vui_os_system(void);       // what windows are opened on; NULL
 int32_t vui_os_less_motion(void);            // as vui.h's, like the two after it; `vui_told_wishes` tells a change
 int32_t vui_os_dark(void);
 int32_t vui_os_accent(void);
+// As vui.h's `vui_text_scale`, as the system has it: whatever it says, also nonsense, which `vui_text_scale_held` puts right.
+double vui_os_text_scale(void);
+static inline double vui_text_scale_held(double times) {
+  if (!(times > 0)) return 1; // also what is no number
+  return times < 0.5 ? 0.5 : times > 3.5 ? 3.5 : times;
+}
 int32_t vui_key_of(int32_t code);            // a key code of vui.h's for the OS's, less than VUI_KEYS; -1: none
 int32_t vui_code_of(int32_t key);            // the first that gives it; -1: none
 // What a screen reader has to know of a window's life, told on the first thread once it is so, of ghosts too. CLOSED comes
