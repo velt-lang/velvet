@@ -423,7 +423,7 @@ The server's program is given both lists of answers, `[...bookAnswers, ...people
 ```
 
 ```sh
-BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct horse battery" velt run src/server.velt
+BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct-horse-battery" velt run src/server.velt
 ```
 
 In a test somebody is signed in by `as`, without a cookie:

@@ -119,7 +119,7 @@ async function signingOut(plain, said) {
   said.push("signed out, and a kept copy of the cookie opens nothing");
 }
 
-const PASSWORD = "correct horse battery";
+const PASSWORD = "correct-horse-battery";
 const said = [];
 const server = spawn(program, [], { cwd: app, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, BOOKS_PEOPLE: `ann:${PASSWORD}` } });
 try {
