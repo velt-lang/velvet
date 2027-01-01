@@ -89,5 +89,8 @@ for p in "$@"; do
 done
 # (All packages at once: it takes two seconds, and a place that went has to leave the list in the same change.)
 step "no new any" scripts/any.pl
+# (The check above takes the list as it is: a number raised by hand is seen only against what the list was. $ANY_SINCE: another commit.)
+since=${ANY_SINCE:-origin/framework/next}
+! git rev-parse -q --verify "$since^{commit}" > /dev/null 2>&1 || step "the list of any allows no more than at $since" scripts/any.pl --since "$since"
 echo "$([ $bad = 0 ] && echo green || echo RED): $* in $((SECONDS-begun))s"
 exit $bad
