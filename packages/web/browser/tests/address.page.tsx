@@ -406,6 +406,14 @@ test("an address stays as it came while one is there, with what its route doesn'
   other();
 });
 
+test("an id with a percent sign is the same one for who comes there by the address", async (root) => {
+  for (const id of ["100%", "%41", "50%25", "å%"]) {
+    const end = await at(`/shop${book.to({ id }).href}`, root);
+    same([seen(root), r.place.href], [`book ${id}`, book.to({ id }).href]);
+    end();
+  }
+});
+
 test("an id that can't be decoded, on a page that nobody has", async (root) => {
   let mine!: Router;
   const Gets = component(({ inject }) => { mine = inject(router); return () => null; });

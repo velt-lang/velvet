@@ -97,5 +97,5 @@ function kept(base: string, at: number): [last: number, Map<number, [number, num
     return [at, new Map()];
   }
 }
-const stateOf = (at: number): object => ({ ...(typeof history.state === "object" ? history.state : null), velvet: at });
+const stateOf = (at: number): object => ({ ...history.state, velvet: at });
 const numberOf = (state: any): number | null => (typeof state?.velvet === "number" ? state.velvet : null);

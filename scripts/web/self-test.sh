@@ -58,6 +58,14 @@ for leave in 0 1; do
     failed=1
   fi
 done
+# One that goes without an answer is told of at once, and nobody waits for it to the deadline.
+run=$((run + 1)); started=$SECONDS
+output=$(SILENT_BROWSER_GOES=1 perl -e 'alarm 60; exec @ARGV' node "$here/scripts/web/test.mjs" "$here/apps/web/page" "$root/silent-browser.mjs" 50 2>&1)
+status=$?
+if [ "$status" != 1 ] || ! grep -Fq "the browser has gone" <<<"$output" || [ $((SECONDS - started)) -ge 30 ]; then
+  echo "self-test: a browser that went gave $status after $((SECONDS - started))s: $output" >&2
+  failed=1
+fi
 VELVET_NO_WASM=1 expect_failure "$root/good.velt"
 expect_failure "$root/wrong.velt"
 expect_failure "$root/async-wrong.velt"

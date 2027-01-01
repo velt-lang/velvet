@@ -67,10 +67,17 @@ export async function withBrowser(folder, { path, flags = [], odd, below, limit 
       pending.get(message.id)?.(message);
       pending.delete(message.id);
     };
+    // One that has gone answers nothing any more: whoever waits for it is told, and no deadline holds this program up. (It also goes without an answer when it is asked to.)
+    const gone = "the browser has gone";
+    socket.onclose = () => {
+      for (const tell of pending.values()) tell(gone);
+      pending.clear();
+    };
     let opened = false;
     socket.onopen = () => { opened = true; };
     await until("the browser's WebSocket", () => opened, STARTUP);
     const send = (method, params = {}) => new Promise((resolve, reject) => {
+      if (socket.readyState !== WebSocket.OPEN) return void reject(new Error(`web-test: ${gone}: ${method}`));
       const id = ++next;
       const late = setTimeout(() => {
         pending.delete(id);
@@ -78,7 +85,8 @@ export async function withBrowser(folder, { path, flags = [], odd, below, limit 
       }, limit);
       pending.set(id, (message) => {
         clearTimeout(late);
-        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        if (message === gone) reject(new Error(`web-test: ${gone}: ${method}`));
+        else if (message.error) reject(new Error(JSON.stringify(message.error)));
         else resolve(message.result);
       });
       socket.send(JSON.stringify({ id, method, params }));
