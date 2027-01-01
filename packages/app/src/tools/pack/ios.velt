@@ -1,0 +1,223 @@
+// app (internal): an iPhone's or iPad's app as its files: the catalogue of pictures and colours that Apple's compiler is given, and what is in the
+// `.app`. Everything that goes in is named here and checked as it is laid out. Nothing is opened or started here (ios-steps.velt).
+
+import { utf8Encode } from "velt/encoding";
+import { PackedFile } from "../../command";
+import { LAUNCH_COLOUR, LAUNCH_IMAGE } from "../../ios-plist";
+import { bundleOf, Bundle } from "./mac";
+import { askedOfPhone, unfitForPhone } from "./macho";
+import { machinePath, Place } from "./paths-inside";
+import { Plist, plistText } from "./plist";
+import { Picture, pictureOf, pngOf, sized } from "./png";
+import { Entry, unfit } from "./tar";
+
+/** The folder of the catalogue, and what the icon is called in it. */
+export const [CATALOGUE, ICON]: string[] = ["Assets.xcassets", "AppIcon"];
+/** The pixels a side of an icon as it is handed in: the system's own sizes are made of it. */
+const SIDE: i64 = 1024;
+
+/** The three numbers of a colour that is written as `#` and 6 digits of sixteen; null for anything else. */
+function coloursOf(text: string): u8[] | null {
+  const digits = text
+    .slice(1)
+    .toLowerCase()
+    .split("")
+    .map((one) => "0123456789abcdef".indexOf(one));
+  return !text.startsWith("#") || digits.length !== 6 || digits.includes(-1)
+    ? null
+    : [0, 2, 4].map((at) => (digits[at] * 16 + digits[at + 1]) as u8);
+}
+
+/** `picture` on the colour `ground`, with nothing left to see through. */
+function laidOn(picture: Picture, ground: u8[]): Picture {
+  const pixels = [...picture.pixels];
+  for (let at: i64 = 0; at < (pixels.length as i64); at += 4) {
+    const solid = pixels[at + 3] as i64;
+    for (let c: i64 = 0; c < 3; c += 1) {
+      pixels[at + c] =
+        (((pixels[at + c] as i64) * solid + (ground[c] as i64) * (255 - solid) + 127) / 255) as u8;
+    }
+    pixels[at + 3] = 255;
+  }
+  return { ...picture, pixels };
+}
+
+/** The icon as a phone wants it: a full square, as the system cuts its corners by itself and shows black where a picture is clear. */
+function fullIcon(icon: u8[], ground: string): u8[] {
+  const picture = pictureOf(icon);
+  const { width, height, pixels } = picture;
+  if (width !== height || width < SIDE) {
+    throw new Error(
+      `app: the icon has ${width} x ${height} pixels: a square of at least ${SIDE} is wanted`,
+    );
+  }
+  const right = width === SIDE ? picture : sized(picture, SIDE);
+  if (pixels.every((byte, i) => i % 4 !== 3 || byte === 255)) {
+    return width === SIDE ? icon : pngOf(right);
+  }
+  const colours = coloursOf(ground);
+  if (colours === null) {
+    throw new Error(
+      "app: one can see through the icon, which a phone doesn't show. Give launch.background in app.config.velt a colour to lay it on, as #F2EBD4, or save it full",
+    );
+  }
+  return pngOf(laidOn(right, colours));
+}
+
+/** What the catalogue is made of. `background`, `dark`: the colours of the first frame, "" for none; `image`: its picture. */
+export type Shown = { icon: u8[]; background: string; dark: string; image: u8[] | null };
+
+const json = (path: string, inside: string): Entry => ({
+  path: `${CATALOGUE}/${path}Contents.json`,
+  starts: false,
+  bytes: utf8Encode(`{ ${inside}"info": { "author": "xcode", "version": 1 } }\n`),
+});
+
+/** One colour of the first frame, in the dark when `dark`. Throws for what is none. */
+function colour(text: string, dark: bool): string {
+  const all = coloursOf(text);
+  if (all === null) {
+    throw new Error(`app: launch's ${text} is no colour: # and 6 digits of sixteen`);
+  }
+  const [red, green, blue] = all.map((one) => ((one as f64) / 255.0).toFixed(3));
+  const when = dark ? `"appearances": [{ "appearance": "luminosity", "value": "dark" }], ` : "";
+  return `{ ${when}"idiom": "universal", "color": { "color-space": "srgb", "components": { "red": "${red}", "green": "${green}", "blue": "${blue}", "alpha": "1.000" } } }`;
+}
+
+/** The catalogue as Apple's compiler takes it. Throws, with what is wrong, when there is no icon to be made of the picture, or a colour is none. */
+export function phoneCatalogue(shown: Shown): Entry[] {
+  const all: Entry[] = [
+    json("", ""),
+    json(
+      `${ICON}.appiconset/`,
+      `"images": [{ "filename": "icon.png", "idiom": "universal", "platform": "ios", "size": "${SIDE}x${SIDE}" }], `,
+    ),
+    {
+      path: `${CATALOGUE}/${ICON}.appiconset/icon.png`,
+      starts: false,
+      bytes: fullIcon(shown.icon, shown.background),
+    },
+  ];
+  if (shown.background !== "") {
+    const both = [colour(shown.background, false)];
+    if (shown.dark !== "") {
+      both.push(colour(shown.dark, true));
+    }
+    all.push(json(`${LAUNCH_COLOUR}.colorset/`, `"colors": [${both.join(", ")}], `));
+  }
+  if (shown.image !== null) {
+    all.push(
+      json(
+        `${LAUNCH_IMAGE}.imageset/`,
+        `"images": [{ "filename": "image.png", "idiom": "universal" }], `,
+      ),
+      {
+        path: `${CATALOGUE}/${LAUNCH_IMAGE}.imageset/image.png`,
+        starts: false,
+        bytes: shown.image,
+      },
+    );
+  }
+  return all;
+}
+
+/** What goes into the app. `kit`: the version of the system's kit it is built with; `least`: the lowest iOS the plan promises. */
+export type PhoneParts = {
+  name: string;
+  title: string;
+  program: u8[];
+  simulator: bool;
+  least: string;
+  kit: string;
+  files: readonly PackedFile[];
+  /** What the catalogue's compiler made, and the lines it wants in the `Info.plist`. */
+  pictures: readonly Entry[];
+  lines: Plist;
+  /** The profile's file; null for the simulator. */
+  profile: u8[] | null;
+  assets: readonly Entry[];
+  licences: string;
+};
+
+/** The end of an `Info.plist` as ios-plist.velt writes it, before which more is put. */
+const END = "</dict>\n</plist>\n";
+
+/** The plan's `Info.plist` with what the build alone knows. Throws when the plan says one of those too, or wrote another end. */
+function infoOf(parts: PhoneParts, text: string): string {
+  const system = parts.simulator ? "iphonesimulator" : "iphoneos";
+  const more: [string, string][] = [
+    ["LSRequiresIPhoneOS", "<true/>"],
+    ["DTPlatformName", `<string>${system}</string>`],
+    ["DTPlatformVersion", `<string>${parts.kit}</string>`],
+    ["DTSDKName", `<string>${system}${parts.kit}</string>`],
+    ...parts.lines.names.map(
+      (name, i): [string, string] => [name, plistText(parts.lines.values[i])],
+    ),
+  ];
+  const twice = more.find(([name]) => text.includes(`<key>${name}</key>`));
+  if (twice !== undefined) {
+    throw new Error(`app: ${twice[0]} is the build's to say: take it out of ios.plist`);
+  }
+  if (!text.endsWith(END)) {
+    throw new Error("app: the plan's Info.plist doesn't end as it is written here");
+  }
+  const lines = more.map(([name, value]) => `  <key>${name}</key>${value}\n`);
+  return text.slice(0, -END.length) + lines.join("") + END;
+}
+
+/** The first folder or file of a path, as a disk that doesn't tell capitals finds it. */
+const firstOf = (path: string): string => path.split("/")[0].toLowerCase();
+
+/**
+ * The files of the app, from its `.app` on: the program must be for the right one of device and simulator and start where the plan promises, no
+ * file may name one of `places`, every path must be one. Nothing is given when anything is wrong.
+ */
+export function phoneBundle(parts: PhoneParts, places: readonly Place[]): Bundle {
+  const made = new Bundle();
+  const entries: Entry[] = [
+    { path: "LICENCES.txt", starts: false, bytes: utf8Encode(parts.licences) },
+    ...parts.pictures,
+    ...parts.assets,
+  ];
+  const mine = (path: string): bool =>
+    path === "Info.plist" || path === "PrivacyInfo.xcprivacy" || path.includes(".lproj/");
+  for (const file of parts.files.filter((one) => mine(one.path))) {
+    try {
+      const text = file.path === "Info.plist" ? infoOf(parts, file.text) : file.text;
+      entries.push({ path: file.path, starts: false, bytes: utf8Encode(text) });
+    } catch (e) {
+      made.wrong.push((e as Error).message.replace("app: ", ""));
+    }
+  }
+  for (const path of ["Info.plist", "PrivacyInfo.xcprivacy"]) {
+    if (!parts.files.some((one) => one.path === path)) {
+      made.wrong.push(`the plan wrote no ${path}: nothing is packed`);
+    }
+  }
+  if (!parts.pictures.some((one) => one.path === "Assets.car")) {
+    made.wrong.push("actool made no Assets.car: nothing is packed");
+  }
+  if (parts.profile !== null) {
+    entries.push({ path: "embedded.mobileprovision", starts: false, bytes: parts.profile });
+  }
+  try {
+    const asked = askedOfPhone(parts.program, parts.simulator);
+    made.wrong.push(...unfitForPhone(asked, parts.least, parts.name));
+  } catch (e) {
+    made.wrong.push(`${parts.name}: ${(e as Error).message.replace("app: ", "")}`);
+  }
+  // (Here the program lies among all the others, otherwise than on a desktop.)
+  if (entries.some((one) => firstOf(one.path) === parts.name.toLowerCase())) {
+    made.wrong.push(`${parts.name} can't be the program's name: something else in the app has it`);
+  }
+  entries.push({ path: parts.name, starts: true, bytes: parts.program });
+  for (const entry of entries) {
+    const why = [machinePath(entry.path, entry.bytes, places), unfit(entry.path)];
+    made.wrong.push(...why.filter((one) => one !== ""));
+  }
+  if (made.wrong.length === 0) {
+    const bundle = bundleOf(parts.title);
+    made.entries.push(...entries.map((one): Entry => ({ ...one, path: `${bundle}/${one.path}` })));
+  }
+  return made;
+}

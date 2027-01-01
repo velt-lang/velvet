@@ -1,0 +1,205 @@
+// 3d (internal): a glTF file's materials and images.
+
+import { Color, within } from "../color";
+import { Material, MaterialOptions } from "../material";
+import { Filled, Want } from "./filled";
+import { Doc, MaterialDoc, TextureDoc, TransformDoc } from "./format";
+import { pick } from "./numbers";
+import { Late, LateImages, shownAs } from "./late";
+import { Images } from "./pictures";
+
+/** Where a material's images lie on a shape: which of its places (`TEXCOORD_…`), and moved how. */
+export type Laid = { readonly set: i64; readonly by: TransformDoc | null; readonly key: string };
+
+export type Paint = { readonly material: Material; readonly laid: Laid };
+
+/** glTF's numbers for an image that repeats, and for those that aren't smoothed. */
+const REPEATS: i64 = 10497;
+const ROUGH: i64[] = [9728, 9984, 9986];
+
+const AS_IT_IS: Laid = { set: 0, by: null, key: "0" };
+
+export class Paints {
+  readonly #doc: Doc;
+  readonly #leftOut: (what: string) => void;
+  #made: Map<i64, Paint> = new Map<i64, Paint>();
+  readonly #images: Images;
+  readonly #filled: Filled;
+  /** Images that there was no room for. */
+  readonly #late: Late[] = [];
+
+  constructor(doc: Doc, images: Images, filled: Filled, leftOut: (what: string) => void) {
+    this.#filled = filled;
+    this.#images = images;
+    this.#doc = doc;
+    this.#leftOut = leftOut;
+  }
+
+  /** Those that there was no room for, or null. */
+  late(): LateImages | null {
+    return this.#late.length === 0 ? null : new LateImages(this.#filled, this.#late);
+  }
+
+  /** Material `i`; without one, glTF's own. */
+  get(i: i64 | undefined, where: string): Paint {
+    const key = i ?? -1;
+    const have = this.#made.get(key);
+    if (have !== undefined) {
+      return have;
+    }
+    const made: Paint =
+      i === undefined
+        ? { material: new Material({ metalness: 1.0, roughness: 1.0 }), laid: AS_IT_IS }
+        : this.#make(i, where);
+    this.#made.set(key, made);
+    return made;
+  }
+
+  #make(i: i64, where: string): Paint {
+    const m = pick(this.#doc.materials, i, where, "material");
+    const at = `materials[${i}]`;
+    const metal = m.pbrMetallicRoughness;
+    const base = metal?.baseColorFactor ?? [1.0, 1.0, 1.0, 1.0];
+    const glow = m.emissiveFactor ?? [0.0, 0.0, 0.0];
+    if (base.length !== 4 || glow.length !== 3) {
+      throw new Error(`gltf: ${at}: a colour has 4 numbers, the light it gives off 3`);
+    }
+    const mode = m.alphaMode ?? "OPAQUE";
+    if (mode !== "OPAQUE" && mode !== "MASK" && mode !== "BLEND") {
+      throw new Error(`gltf: ${at}: there is no alphaMode "${mode}"`);
+    }
+    const all = imagesOf(m);
+    let laid: Laid | null = null;
+    for (const t of all) {
+      if (t !== undefined) {
+        const here = laidBy(t);
+        if (laid !== null && laid.key !== here.key) {
+          this.#leftOut(`${at}: its images lie in different ways: all lie as the first`);
+          break;
+        }
+        laid = here;
+      }
+    }
+    const e = m.extensions;
+    const late: { want: Want; slot: i64 }[] = [];
+    let shown: MaterialOptions = {};
+    for (const [slot, name] of PLACES.entries()) {
+      const want = this.#want(all[slot], isColor(slot as i64), `${at}.${name}`);
+      if (want !== null) {
+        const t = this.#filled.get(want, `textures[${all[slot]?.index ?? 0}]`);
+        shown = t === null ? shown : { ...shown, ...shownAs(slot as i64, t) };
+        if (t === null) {
+          late.push({ want, slot: slot as i64 });
+        }
+      }
+    }
+    const material = new Material({
+      color: color(base),
+      metalness: metal?.metallicFactor ?? 1.0,
+      roughness: metal?.roughnessFactor ?? 1.0,
+      emissive: color([...glow, 1.0]),
+      emissiveIntensity: e?.KHR_materials_emissive_strength?.emissiveStrength ?? 1.0,
+      transparent: mode === "BLEND",
+      alphaTest: mode === "MASK" ? m.alphaCutoff ?? 0.5 : 0.0,
+      doubleSided: m.doubleSided ?? false,
+      unlit: e?.KHR_materials_unlit !== undefined,
+      normalScale: m.normalTexture?.scale ?? 1.0,
+      ...shown,
+    });
+    for (const { want, slot } of late) {
+      this.#late.push({ material, want, slot });
+    }
+    if ((m.occlusionTexture?.strength ?? 1.0) !== 1.0) {
+      this.#leftOut(`${at}.occlusionTexture: its strength`);
+    }
+    return { material, laid: laid ?? AS_IT_IS };
+  }
+
+  /** The image that `t` is of. */
+  #want(t: TextureDoc | undefined, isColor: bool, where: string): Want | null {
+    if (t === undefined) {
+      return null;
+    }
+    const { source, sampler } = pick(this.#doc.textures, t.index, where, "texture");
+    const how = sampler === undefined ? undefined : at(this.#doc.samplers, sampler);
+    if ((how?.wrapS ?? REPEATS) !== REPEATS || (how?.wrapT ?? REPEATS) !== REPEATS) {
+      this.#leftOut(`samplers[${sampler}]: an image that doesn't repeat`);
+    }
+    if (ROUGH.includes(how?.magFilter ?? 0) || ROUGH.includes(how?.minFilter ?? 0)) {
+      this.#leftOut(`samplers[${sampler}]: an image that isn't smoothed`);
+    }
+    if (source === undefined) {
+      this.#leftOut(`textures[${t.index}]: its image is of a kind that isn't known`);
+      return null;
+    }
+    return { image: this.#images.first(source), isColor };
+  }
+}
+
+/** What a material's images are for, in the order of `imagesOf`, as the file names it. */
+const PLACES = [
+  "pbrMetallicRoughness.baseColorTexture",
+  "normalTexture",
+  "pbrMetallicRoughness.metallicRoughnessTexture",
+  "occlusionTexture",
+  "emissiveTexture",
+];
+
+function isColor(slot: i64): bool {
+  return slot === 0 || slot === 4;
+}
+
+/** A material's images: colour, bumps, metal and roughness, occlusion, its own light. */
+function imagesOf(m: MaterialDoc): (TextureDoc | undefined)[] {
+  const metal = m.pbrMetallicRoughness;
+  return [
+    metal?.baseColorTexture,
+    m.normalTexture,
+    metal?.metallicRoughnessTexture,
+    m.occlusionTexture,
+    m.emissiveTexture,
+  ];
+}
+
+/** The images of the materials with such numbers; what a file says wrongly is told when they are made. */
+export function imagesIn(doc: Doc, materials: Set<i64>): Want[] {
+  const out: Want[] = [];
+  for (const i of materials) {
+    const m = at(doc.materials, i);
+    for (const [slot, t] of (m === undefined ? [] : imagesOf(m)).entries()) {
+      const image = t === undefined ? undefined : at(doc.textures, t.index)?.source;
+      if (image !== undefined) {
+        out.push({ image, isColor: isColor(slot as i64) });
+      }
+    }
+  }
+  return out;
+}
+
+/** The `i`th of `list`, if there is one. */
+export function at<T>(list: (readonly T[]) | undefined, i: i64): T | undefined {
+  return list === undefined || i < 0 || i >= (list.length as i64) ? undefined : list[i];
+}
+
+function laidBy(t: TextureDoc): Laid {
+  const by = t.extensions?.KHR_texture_transform ?? null;
+  const set = by?.texCoord ?? t.texCoord ?? 0;
+  if (by === null) {
+    return { set, by, key: `${set}` };
+  }
+  return { set, by, key: `${set} ${by.offset} ${by.rotation} ${by.scale}` };
+}
+
+/** From linear light, as glTF has it. */
+export function color(parts: readonly f64[]): Color {
+  const [r, g, b] = [encoded(parts[0]), encoded(parts[1]), encoded(parts[2])];
+  return { r, g, b, a: within(parts[3], 0.0, 1.0) };
+}
+
+function encoded(light: f64): f64 {
+  const x = within(light, 0.0, 1.0);
+  if (x === 1.0) {
+    return 1.0;
+  }
+  return x <= 0.0031308 ? x * 12.92 : 1.055 * x ** (1.0 / 2.4) - 0.055;
+}

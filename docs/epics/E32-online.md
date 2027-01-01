@@ -63,7 +63,7 @@ By inspection of [rule 5](E19-engine.md) and the packages, before a server build
   from game. Its steering should use the step hooks, with debug drawing in the client.
   Give ways the same navigation data on both sides. Commit paths and cell arrivals at
   numbered boundaries. Record the results of work done on other threads if order matters.
-- Figure and ragdoll import scene3d, which depends on GPU and media. Start the server with
+- Figure and ragdoll import velvet/3d, which depends on GPU and media. Start the server with
   [Character](../../packages/physics/src/character.velt) and collision shapes. Split the
   decisions to walk, stagger, fall and rise from the model and animator. Bake joint lengths,
   limits, hit shapes and any motion needed by the rules as data. A server needs the physical

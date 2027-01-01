@@ -1,0 +1,112 @@
+// 3d: the contact times and the local pose of a stride. Shared by loading and playback.
+import { Placement, Vec3, vec3 } from "velvet/math";
+import { sample } from "./animator";
+import { Clip, Moves } from "./clip";
+import { Humanoid } from "./humanoid";
+import { turn } from "./model_turns";
+import { PLACED, read, write } from "./pose";
+
+/** One in-place cycle. Contact times in seconds, distance per single step in model units. */
+export type StrideClip = {
+  readonly clip: Clip;
+  readonly left: f64;
+  readonly right: f64;
+  readonly metres: f64;
+  /** Steps from each mark to lift-off. Omit to measure the shoe on a plane. */
+  readonly support?: { left: f64; right: f64 };
+};
+
+export function problem(clip: Clip, foot: string, why: string): Error {
+  return new Error(`3d: "${clip.name}", ${foot} foot: ${why}`);
+}
+
+export function checkCycle(body: Humanoid, clip: Clip): void {
+  if (!(clip.duration > 0.0 && clip.duration < Infinity)) {
+    throw problem(clip, "left and right", "give one cycle with a positive duration");
+  }
+  for (const track of clip.tracks) {
+    if (track.node < 0 || track.node >= (body.model.nodes.length as i64)) {
+      throw problem(clip, "left and right", "retarget the clip to this model first");
+    }
+  }
+  for (let i: i64 = 0; i < 2; i++) {
+    if (body.legs[i].end < 0) {
+      throw problem(clip, i === 0 ? "left" : "right", "name the ankle joint in the body plan");
+    }
+  }
+}
+
+// Phase 0 is the left foot, 1 the right and 2 the left again. Either interval may wrap.
+export function timeAt(row: StrideClip, phase: f64): f64 {
+  const { left, right, clip } = row;
+  const toRight = right > left ? right - left : right + clip.duration - left;
+  const at =
+    phase < 1.0 ? left + phase * toRight : right + (phase - 1.0) * (clip.duration - toRight);
+  return at >= clip.duration ? at - clip.duration : at;
+}
+
+export function between(a: Placement, b: Placement, t: f64): Placement {
+  return {
+    position: a.position.lerp(b.position, t),
+    rotation: a.rotation.slerp(b.rotation, t),
+    scale: a.scale.lerp(b.scale, t),
+  };
+}
+
+export class StridePose {
+  readonly data: f64[];
+  readonly #body: Humanoid;
+  readonly #key: f64[] = [0.0, 0.0, 0.0, 0.0];
+
+  constructor(body: Humanoid) {
+    this.#body = body;
+    this.data = new Array<f64>((body.model.nodes.length as i64) * PLACED).fill(0.0);
+    this.take(null, 0.0);
+  }
+
+  take(clip: Clip | null, seconds: f64): void {
+    const { nodes } = this.#body.model;
+    const [data, key] = [this.data, this.#key];
+    for (let i: i64 = 0; i < (nodes.length as i64); i++) {
+      const { position, rotation, scale } = nodes[i];
+      write(data, i, { position, rotation, scale });
+    }
+    if (clip === null) {
+      return;
+    }
+    for (const track of clip.tracks) {
+      sample(track, seconds, key);
+      const n = track.node;
+      const { position, rotation, scale } = read(data, n);
+      if (track.moves === Moves.Rotation) {
+        write(data, n, { position, rotation: turn(key), scale });
+      } else {
+        const at = vec3(key[0], key[1], key[2]);
+        if (track.moves === Moves.Position) {
+          write(data, n, { position: at, rotation, scale });
+        } else {
+          write(data, n, { position, rotation, scale: at });
+        }
+      }
+    }
+  }
+
+  // At load time only. Follow the ankle through every parent, including the armature.
+  sole(n: i64, offset: Vec3): Vec3 {
+    let delta = this.#body.turns[n].inverse().rotate(offset);
+    for (let p = n; p >= 0; p = this.#body.model.nodes[p].parent) {
+      delta = read(this.data, p).rotation.rotate(delta);
+    }
+    return this.at(n) + delta;
+  }
+
+  at(n: i64): Vec3 {
+    const nodes = this.#body.model.nodes;
+    let v = read(this.data, n).position;
+    for (let p = nodes[n].parent; p >= 0; p = nodes[p].parent) {
+      const { position, rotation, scale } = read(this.data, p);
+      v = position + rotation.rotate(vec3(v.x * scale.x, v.y * scale.y, v.z * scale.z));
+    }
+    return v;
+  }
+}
