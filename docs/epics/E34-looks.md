@@ -158,8 +158,8 @@ Its makers give [an example](https://github.com/KhronosGroup/3D-Formats-Guidelin
 
 **How they come in:**
 
-- *There:* glTF with colour, normal, roughness and occlusion, unpacked on another thread; arrays of images in `velvet-gpu`.
-- *Missing:* compressed formats in `velvet-gpu`, KTX2, and loading by need (E29, piece 7, only chooses a size). A first step can do without: four materials at 1024 pixels in an array take 67 MB unpacked.
+- *There:* glTF with colour, normal, roughness and occlusion, unpacked on another thread; arrays of images in `velvet/gpu`.
+- *Missing:* compressed formats in `velvet/gpu`, KTX2, and loading by need (E29, piece 7, only chooses a size). A first step can do without: four materials at 1024 pixels in an array take 67 MB unpacked.
 - *A limit to know:* a surface with a mirror reads 15 textures and 16 with occlusion, which is all that every card has. The ground's materials have to be arrays, one place for all colours, one for all normals.
 - A repository isn't the place for hundreds of megabytes. The start fetches or a release carries them, as E12's people are; the valley must also start without them.
 
@@ -182,7 +182,7 @@ samples alone were 7 to 9 ms on an M4 (E29), which smoothing over time may give 
 *What one sees:* grass in tufts that bends in the wind, thick in clearings and at the water, thin under spruces; twigs, cones and small stones; a path with an edge; no bare straight edge where the land has a step; and below it needles, moss
 and earth that differ in structure, not only in colour. Steep rock without the smear.
 
-*How:* `Grass` in `velvet-plants` beside the fern (built: a meadow around the eye whose blades the card puts on the ground). The method is that of Eric Wohllaib's talk [Procedural Grass in Ghost of Tsushima](https://gdcvault.com/play/1027033/Advanced-Graphics-Summit-Procedural-Grass) (GDC 2021): each blade stands by itself as real triangles, in clumps, with simpler forms farther away; there a compute step makes the blades, here patches with fewer and fewer of them are chosen by the processor. As planned: blades as geometry, not cut-out cards (so nothing new flickers), few forms, instances by cell around the eye, three forms by distance. Each blade takes the ground's colour at its foot and
+*How:* `Grass` in `velvet/scene3d/plants` beside the fern (built: a meadow around the eye whose blades the card puts on the ground). The method is that of Eric Wohllaib's talk [Procedural Grass in Ghost of Tsushima](https://gdcvault.com/play/1027033/Advanced-Graphics-Summit-Procedural-Grass) (GDC 2021): each blade stands by itself as real triangles, in clumps, with simpler forms farther away; there a compute step makes the blades, here patches with fewer and fewer of them are chosen by the processor. As planned: blades as geometry, not cut-out cards (so nothing new flickers), few forms, instances by cell around the eye, three forms by distance. Each blade takes the ground's colour at its foot and
 the ground's normal for its light, so that its end isn't seen. Places by `sow`, from the same rules as `earth.velt`. The ground gets four materials in an array, made by code first, then scanned ones in the same places.
 
 *Cost elsewhere:* placing 100,000 objects and more by rules took [about 0.25 ms](https://www.guerrilla-games.com/media/News/Files/GDC2017_VanMuijden_GPUBasedProceduralPlacementInHorizonZeroDawn.pdf) of a PlayStation 4's card. For drawing grass one finds
@@ -216,7 +216,7 @@ through the depth that ambient occlusion has already. (c) The mist in a coarse v
 *Cost elsewhere:* (a) a read of a texture or two; baked light has [almost no cost while drawing](https://docs.godotengine.org/en/stable/tutorials/3d/global_illumination/using_lightmap_gi.html). (b) No published figure found.
 (c) [About 1.1 ms](https://www.advances.realtimerendering.com/s2014/wronski/bwronski_volumetric_fog_siggraph2014.pdf) in a game of 2013 on that time's consoles, with a volume of 160 by 90 by 64, whatever the picture's size.
 
-*Levels:* (a) all, as it is what the light *is*; (b) from `high`; (c) from `high`, with twice the volume at `highest`. Below, today's mist. (`velvet-gpu` has flat images, arrays and cubes; a volume has to be added, on all systems at once.)
+*Levels:* (a) all, as it is what the light *is*; (b) from `high`; (c) from `high`, with twice the volume at `highest`. Below, today's mist. (`velvet/gpu` has flat images, arrays and cubes; a volume has to be added, on all systems at once.)
 
 *Judged by:* **the way out of the wood against the sun, the crop under 3.** Done when one can tell trunk, branch and ground apart in the darkest quarter of it, and the lit part isn't paler than before.
 

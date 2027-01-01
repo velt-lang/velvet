@@ -1,6 +1,6 @@
 # E7: core
 
-**Folder:** `packages/core` (after E6 is merged). **Goal:** what every component needs and no component should
+**Folder:** `packages/native` (after E6 is merged). **Goal:** what every component needs and no component should
 write itself. **Done when:** a list of 100,000 rows scrolls at the display's rate, everything on screen can be
 reached and used by keyboard, and motion never stutters.
 
@@ -215,7 +215,7 @@ A small player that stands freely on the desktop: no frame, what is behind it se
 dropped on it. All an app writes:
 
 ```tsx
-import { component, rgb, run, signal, useWindow } from "velvet";
+import { component, rgb, run, signal, useWindow } from "velvet/native";
 
 const Player = component(() => {
   const win = useWindow();

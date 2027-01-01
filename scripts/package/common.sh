@@ -23,7 +23,7 @@ names_no_folder() {
 part() { printf '\n%s\n%s\n\n' "$(printf '=%.0s' {1..80})" "$1"; }
 
 # assets <to>: the app's own files, as a folder of that name; an app without any has none. What begins with a point stays behind, as
-# velvet-files finds none of that.
+# velvet/files finds none of that.
 assets() {
   [ -d "$source/apps/$app/assets" ] || return 0
   cp -RL "$source/apps/$app/assets" "$1"
@@ -47,7 +47,7 @@ licences() {
     echo "https://github.com/gfx-rs/wgpu-native/pull/619, by which a program can ask for small blocks of memory."
     echo
     cat "$graphics"
-    if grep -q '"velvet-sound"' "$source/apps/$app/package.velt"; then
+    if grep -q '"velvet/sound"' "$source/apps/$app/package.velt"; then
       part "dr_libs, https://github.com/mackron/dr_libs"; cat "$source/packages/sound/native/common/dr_libs/LICENSE"
     fi
   } > "$1"

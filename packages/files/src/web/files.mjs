@@ -1,4 +1,4 @@
-// files, in a browser: bytes by an address beside the page: `native_web.velt` and `assets-page.velt` call these. (velvet-platform's platform.mjs says how
+// files, in a browser: bytes by an address beside the page: `native_web.velt` and `assets-page.velt` call these. (velvet/platform's platform.mjs says how
 // a page takes such a module in.)
 
 /** Why not: src/native.velt's. */

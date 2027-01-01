@@ -1,0 +1,213 @@
+// native (internal): `<input>` and `<textarea>`: a box that scrolls, and in it one element that shows the text,
+// which a `Field` paints. The box is a `<view>` with all that the app says on the tag.
+
+import { inject } from "velvet/reactive";
+import { Mods } from "velvet/platform";
+import { styleOf } from "./attr";
+import { component } from "./component";
+import { elements } from "./element";
+import { Fn, Handler, PointerButton, UiEvent } from "./event";
+import { EDITING } from "./editing";
+import { Field } from "./field";
+import { Handles } from "./handles";
+import { AttrValue, Child, Element, jsx, jsxComponent } from "./jsx-runtime";
+import { LATER } from "./later";
+import { Binding } from "./model";
+import { ref, UiElement } from "./ref";
+import { fielded } from "./style";
+
+/** What a `model`'s function is called with, as any handler is: it takes nothing. */
+const NOBODY: UiEvent = new UiEvent();
+
+/** `then` after the app's own handler, unless that stops the event. */
+function after(own: AttrValue, then: Handler): Fn {
+  return (e: UiEvent): unknown => {
+    const given = typeof own === "function" ? own(e) : undefined;
+    if (!e.stopped) {
+      const _ = then(e);
+    }
+    return given;
+  };
+}
+
+/**
+ * The attributes on the tag, as `jsx` gets them: other ones at each render. An object of a class, as two lists in the props
+ * would be compared with what they were in every turn, for each field on a page, though nobody can change them.
+ */
+export class Attributes {
+  readonly names: string[];
+  readonly values: AttrValue[];
+
+  constructor(names: string[], values: AttrValue[]) {
+    this.names = names;
+    this.values = values;
+  }
+}
+
+type Tag = { many: bool; given: Attributes };
+
+let made: ((tag: Tag) => Element) | null = null;
+
+/** What `<input>` and `<textarea>` are. */
+export function editable(tag: Tag, key: string | null): Element {
+  // (Not as this file is loaded: JSX imports it, and components are made of JSX.)
+  const make = made ?? define();
+  made = make;
+  return jsxComponent(make, tag, key, tag.many ? "textarea" : "input");
+}
+
+const define = (): (tag: Tag) => Element => component<Tag>(({ props, onMounted, onUnmounted }) => {
+  const field = new Field(props.many, inject(LATER), inject(EDITING));
+  const inside = ref<UiElement>();
+  let shown: string | null = null;
+  /** A finger was held on it, and selects until it is up; and whether it had the focus before the finger came. */
+  const hold = { on: false, had: false };
+  let handles: Handles | null = null;
+  onMounted(() => {
+    field.attach(inside.current?.place ?? null);
+  });
+  onUnmounted(() => {
+    field.end();
+  });
+  return () => {
+    const own = new Map<string, AttrValue>();
+    const [names, values]: [string[], AttrValue[]] = [[], []];
+    let model: Binding | null = null;
+    field.placeholder = "";
+    field.most = -1;
+    let [secret, readOnly] = [false, false];
+    // (Read once: a list that a prop gives is looked through each time, for whoever follows it.)
+    const { names: given, values: its } = props.given;
+    for (let i = 0; i < given.length; i++) {
+      const [name, v] = [given[i], its[i]];
+      switch (name) {
+        case "model":
+          if (typeof v === "function") {
+            model = new Binding(() => v(NOBODY));
+          }
+          break;
+        case "value":
+          if (typeof v === "string" && v !== shown) {
+            shown = v;
+            field.put(v);
+          }
+          break;
+        case "placeholder":
+          field.placeholder = typeof v === "string" ? v : "";
+          break;
+        case "readOnly":
+          readOnly = v === true;
+          break;
+        case "maxLength":
+          if (typeof v === "number") {
+            // (An i64, as its type says; as an f64 it can't be read.)
+            const most = v as i64;
+            field.most = most > 0 ? most : 0;
+          }
+          break;
+        case "type":
+          secret = v === "password" && !props.many;
+          break;
+        case "style":
+        case "onFocus":
+        case "onBlur":
+        case "onContextMenu":
+        case "onLongPress":
+        case "onPointerDown":
+        case "onPointerMove":
+        case "onPointerUp":
+          own.set(name, v);
+          break;
+        default:
+          if (name === "disabled" && v === true) {
+            field.blur();
+          }
+          names.push(name);
+          values.push(v);
+          break;
+      }
+    }
+    field.secret = secret;
+    field.readOnly = readOnly;
+    const kept = model;
+    field.write = kept === null ? null : (text) => kept.write(text);
+    field.read = kept === null ? null : () => kept.read() as string;
+    if (kept !== null) {
+      field.put(kept.read() as string);
+    }
+    const style = styleOf(own.get("style"));
+    field.colours(style);
+    const add = (name: string, v: AttrValue): void => {
+      names.push(name);
+      values.push(v);
+    };
+    add("style", fielded(style, props.many));
+    if (!names.includes("focusable")) {
+      add("focusable", true);
+    }
+    if (!names.includes("role")) {
+      add("role", "textbox");
+    }
+    if (secret) {
+      // Who reads the screen aloud must not read this.
+      add("secret", true);
+    }
+    add("onFocus", after(own.get("onFocus"), (e) => field.focus(e.focusVisible)));
+    add("onBlur", after(own.get("onBlur"), (_) => field.blur()));
+    // A finger scrolls: only a tap, or one that is held, is told to the field, which moves the caret at once.
+    add(
+      "onPointerDown",
+      after(own.get("onPointerDown"), (e) => {
+        hold.had = field.focused;
+        if (e.button === PointerButton.Main && e.pointerType !== "touch") {
+          e.capture();
+          field.down(e.x, e.y, e.clicks as i64, (e.mods & Mods.Shift) !== 0);
+        }
+      }),
+    );
+    add(
+      "onLongPress",
+      after(own.get("onLongPress"), (e) => {
+        if (e.pointerType === "touch") {
+          e.capture();
+          e.stop();
+          hold.on = true;
+          field.holds(e.x, e.y);
+        }
+      }),
+    );
+    add(
+      "onContextMenu",
+      after(own.get("onContextMenu"), (e) => {
+        if (field.asks(e.x, e.y)) {
+          // What it is in may have a menu of its own.
+          e.stop();
+        }
+      }),
+    );
+    add("onPointerMove", after(own.get("onPointerMove"), (e) => field.drag(e.x, e.y)));
+    add(
+      "onPointerUp",
+      after(own.get("onPointerUp"), (e) => {
+        // (Only the main button selects.)
+        if (e.button === PointerButton.Main) {
+          const tap = e.pointerType === "touch" && !hold.on && !e.cancelled && e.clicks > 0;
+          hold.on = false;
+          if (tap && e.clicks < 2 && field.covers(e.x, e.y)) {
+            field.tapped();
+          } else if (tap) {
+            field.taps(e.x, e.y, e.clicks as i64, (e.mods & Mods.Shift) !== 0, hold.had);
+          }
+          field.up();
+        }
+      }),
+    );
+    const all: Child[] = [<text ref={inside}>{""}</text>];
+    if (field.handles.value) {
+      const both = handles ?? new Handles(field);
+      handles = both;
+      all.push(both.at(false), both.at(true));
+    }
+    return jsx("view", names, values, all, null);
+  };
+});

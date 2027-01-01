@@ -8,7 +8,7 @@ never in a circle.
 | 1 | **Ground:** no window, no GPU: works something out, reads files, starts programs | `math` `fine` `threads` `reactive` `layout` `a11y` `files` `packs` `physics` `ways` `levels` `lsp` `textmate` `code-json` | 1 |
 | 2 | **System:** what an operating system does, in Velt's words | `platform` `gpu` `text` `media` `sound` `web` | 1, 2 |
 | 3 | **Pictures:** draws, and knows no page and no game | `scene` `scene3d` `materials` `particles` `plants` `ragdoll` `characters` | 1 to 3, not `platform` |
-| 4a | **Pages** | `core` `velvet` `kit` `canvas3d` `code` `code-languages` | 1 to 3, 4a |
+| 4a | **Pages** | `core` `velvet/native` `kit` `canvas3d` `code` `code-languages` | 1 to 3, 4a |
 | 4b | **Games** | `game` `crowd` `figure` `water` `sequences` | 1 to 3, 4b |
 | 5 | **Tools:** look into a page or a game, or change it | `devtools` `tune` `workbench` `level-view` | 1 to 5 |
 | 6 | **Apps** | everything in `apps/`, and `heapcount` | all |
@@ -17,9 +17,9 @@ never in a circle.
 - **Pages and games don't know each other.** An app without 3D fetches no physics, a game without pages no layout, unless
   it has `devtools`. `canvas3d` is where a page shows a world, `devtools` where both are looked into.
 - **Code of a system** (C, Objective-C) is in row 2 and in `files`, which maps files into memory. `heapcount`, which is ours, has some to count with. Nowhere else.
-- **An app of pages names `velvet`**, and `kit` if it wants components with a look. **A game names `game`, `platform`, `gpu` and `scene3d`**, then what it has:
+- **An app of pages names `velvet/native`**, and `kit` if it wants components with a look. **A game names `game`, `platform`, `gpu` and `scene3d`**, then what it has:
   `physics`, `levels`, `sound`, `particles` …
-- **Packages import `velvet`**, which is `core` under the name the compiler looks for. Only packages that need more of it than an
+- **Packages import `velvet/native`**, which is `core` under the name the compiler looks for. Only packages that need more of it than an
   app does import `core`.
 
 ## For whom
@@ -52,8 +52,8 @@ each line with what takes it away. The list only gets shorter.
 - **`game` needs `platform`: stays.** It turns keys and pads into actions and runs in a window. `Part` names only the type `Event`. A package of
   events alone below both would cut it, and `platform` could hand its names on, so nobody's code would change if it is ever wanted. Today it
   would win nothing: whoever shows a figure has a window.
-- **`devtools` stays one package.** Its three entries need different things: the overlay `velvet`, `/scene` also `game`, `physics` and
-  `scene3d`, `/view` alone `canvas3d`. A game's figures are written with `velvet`'s text, so a game with `/scene` has `velvet` anyway;
+- **`devtools` stays one package.** Its three entries need different things: the overlay `velvet/native`, `/scene` also `game`, `physics` and
+  `scene3d`, `/view` alone `canvas3d`. A game's figures are written with `velvet/native`'s text, so a game with `/scene` has `velvet/native` anyway;
   `canvas3d` is what it fetches for nothing, 2,900 lines without code of a system. An app with only the overlay fetches the 3D packages too.
   A split at `/scene` would mend that and gives users a new name: to be done when what they fetch is measured and is too much.
 - **`tune` is for users:** `<Tune>` stands in their own app while they work on it. **`testkit` too:** it is how they test a page.
