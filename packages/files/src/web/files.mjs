@@ -14,7 +14,7 @@ export default function files() {
   const bytesOf = async (path, at, count) => {
     const address = path.split("/").map(encodeURIComponent).join("/");
     // One that is wanted whole is asked for as such: then the server may pack it, and the browser keep it.
-    const size = sizes[path.replace(/^assets\//, "")];
+    const size = sizes[path.startsWith("assets/") ? path.slice(7) : `/${path}`];
     const whole = at === 0 && size === count;
     try {
       const answer = await fetch(address, whole ? {} : { headers: { Range: `bytes=${at}-${at + count - 1}` } });
