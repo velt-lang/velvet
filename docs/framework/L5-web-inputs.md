@@ -32,7 +32,8 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    when it is given up. The place is looked for once and has to outlive what is put there; two portals to one place stand in the order in which they
    were made. On a server it writes nothing. **Dialog** (there, `dialog.ts`, `browser/tests/dialog.test.tsx` and the common app
    `dialog`): `<dialog modal open={asks.value} onClose={…}>`. Beside `modal`, `open` is the browser's own `showModal()`: above all else, the focus goes
-   in, stays in, and comes back when it closes or goes. One that a server wrote open becomes modal when the script has it. Somebody may close it
+   in, stays in, and comes back when it closes or goes. One that a server wrote open becomes modal when the script has it, and whoever was in one of
+   its fields is there still. Another value that is as true as the last leaves an open one alone. Somebody may close it
    (Esc): `onClose` has to tell the state, or it can't be opened again. Written on the tag itself, not in a spread.
 5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.test.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
    tag itself, one out of a spread isn't taken). The common app `focus` has it on every way. Left: focus on the first field that is wrong,
