@@ -18,7 +18,9 @@ interface Page {
    */
   kept?: () => void;
 }
-export const page: Page = ((globalThis as any).__ui ??= { data: {} });
+// (Its own, and not what the window has by that name: in a page that no server wrote, an element with the id `__ui` is found there.)
+const own = globalThis as { __ui?: Page };
+export const page: Page = Object.hasOwn(own, "__ui") ? own.__ui! : (own.__ui = { data: {} });
 
 function forget(key: string): void {
   delete page.data[key];

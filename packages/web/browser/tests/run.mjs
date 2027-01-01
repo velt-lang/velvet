@@ -91,7 +91,7 @@ try {
   const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true), ...takes };
   const server = createServer(({ url }, response) => {
     const code = scripts[url];
-    response.writeHead(200, { "content-type": `text/${code ? "javascript" : "html"}; charset=utf-8` }).end(code ?? (takes[`${url}.js`] ? `<!doctype html><title>tests</title><body><main id="app"></main><script src="${url}.js"></script>` : `<!doctype html><title>tests</title><script src="/${url === "/dev" ? "dev" : "tests"}.js"></script><body>`));
+    response.writeHead(200, { "content-type": `text/${code ? "javascript" : "html"}; charset=utf-8` }).end(code ?? (takes[`${url}.js`] ? `<!doctype html><title>tests</title><body><main id="app"></main><script src="${url}.js"></script>` : `<!doctype html><title>tests</title><i id="__ui"></i><script src="/${url === "/dev" ? "dev" : "tests"}.js"></script><body>`));
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   // (Without its guard against a page that writes its history without an end: after some 200 entries it would take no more, and the router's tests need them.)
