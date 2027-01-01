@@ -160,7 +160,7 @@ static jlong host_delete(JNIEnv *e, jclass c, jint window, jint before, jint aft
   return packed(vui_host_delete(window, before, after, points));
 }
 // A text of ours for Java: UTF-8 that is right, as native/common gives it.
-static jstring java_text(JNIEnv *e, const char *text) {
+jstring vui_java_text(JNIEnv *e, const char *text) {
   size_t n = strlen(text), count = 0;
   jchar *units = malloc((n + 1) * sizeof *units);
   if (!units) abort();
@@ -182,7 +182,18 @@ static jstring host_field(JNIEnv *e, jclass c, jint window, jintArray numbers) {
   if (!f) return NULL;
   const jint all[FIELD_NUMBERS] = {(jint)f->start, (jint)f->from, (jint)f->to, f->kind, f->flags};
   (*e)->SetIntArrayRegion(e, numbers, 0, FIELD_NUMBERS, all);
-  return java_text(e, f->text);
+  return vui_java_text(e, f->text);
+}
+static jlong host_heard(JNIEnv *e, jclass c, jint window, jboolean on) {
+  (void)e; (void)c;
+  return packed(vui_host_heard(window, on));
+}
+static jlong host_ask(JNIEnv *e, jclass c, jint window, jlong id, jint ask, jint which, jdouble x, jdouble y, jstring text) {
+  (void)c;
+  char *t = text ? vui_utf8_of(e, text) : NULL;
+  vui_next n = vui_host_ask(window, id, ask, which, x, y, t);
+  free(t);
+  return packed(n);
 }
 static jlong host_keyboard(JNIEnv *e, jclass c, jint window, jdouble height, jdouble seconds) {
   (void)e; (void)c;
@@ -224,6 +235,8 @@ static const JNINativeMethod calls[] = {
     {"edit", "(II)J", (void *)host_edit},
     {"delete", "(IIII)J", (void *)host_delete},
     {"field", "(I[I)Ljava/lang/String;", (void *)host_field},
+    {"heard", "(IZ)J", (void *)host_heard},
+    {"ask", "(IJIIDDLjava/lang/String;)J", (void *)host_ask},
     {"keyboard", "(IDD)J", (void *)host_keyboard},
     {"front", "(II)J", (void *)host_front},
     {"back", "(IIDI)J", (void *)host_back},
@@ -242,6 +255,6 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
   native_class = (*e)->NewGlobalRef(e, c);
   woken = (*e)->GetStaticMethodID(e, native_class, "woken", "(J)V");
   if (!woken || (*e)->RegisterNatives(e, native_class, calls, sizeof calls / sizeof *calls) != JNI_OK) return JNI_ERR;
-  if (!vui_system_load(e)) return JNI_ERR;
+  if (!vui_system_load(e) || !vui_heard_load(e, native_class)) return JNI_ERR;
   return JNI_VERSION_1_6;
 }
