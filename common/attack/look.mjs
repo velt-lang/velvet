@@ -1,12 +1,14 @@
 // common: what a browser has to make of the page of places.tsx, place by place. `look` runs in the page: run.mjs sends its text there.
 
 /**
- * What is wrong with the page `html` that was written for the text `T`, as a list; `shape`: the elements of the page for a harmless text. `run`: it is also loaded
+ * What is wrong with the page `page` that was written for the text `given`, as a list; `shape`: the elements of the page for a harmless text. `run`: it is also loaded
  * with its scripts, in a frame, and the late parts and the data looked at.
  */
-export async function look(html, T, shape, run) {
+export async function look(page, given, shape, run) {
   const wrong = [];
   const is = (what, ok) => void (ok || wrong.push(what));
+  // Half a pair of surrogates can't go over the wire: a browser reads U+FFFD for it. (The page's script has it whole all the same, as JSON writes it.)
+  const T = given.toWellFormed(), html = page.toWellFormed();
   // A parser leaves the sign 0 out of a text between tags, and elsewhere puts U+FFFD for it.
   const left = T.replaceAll("\0", ""), put = T.replaceAll("\0", "\ufffd");
   // (What has a spread may be given another id by it.)
@@ -96,13 +98,13 @@ export async function look(html, T, shape, run) {
   places(w.document, null);
   const data = w.__ui?.data ?? {}, keys = Object.keys(data);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  const under = (name) => keys.find((k) => { try { return same(JSON.parse(k), [name, T]); } catch { return false; } });
+  const under = (name) => keys.find((k) => { try { return same(JSON.parse(k), [name, given]); } catch { return false; } });
   const parcel = data[under("needed")];
   is(`data: the keys are ${JSON.stringify(keys)}`, under("needed") !== undefined && under("late") !== undefined);
-  is(`data: the needed is ${JSON.stringify(parcel)}`, parcel?.text === T && same(parcel.list, [T, T]) && same(Object.keys(parcel.named), [T]) && parcel.named[T] === T);
-  is("data: what it inherits from", parcel?.named !== undefined && [w.Object.prototype, null].includes(Object.getPrototypeOf(parcel.named)) && Object.hasOwn(parcel.named, T));
-  is(`data: the late is ${JSON.stringify(data[under("late")])}`, data[under("late")] === T);
-  is("data: what failed", Object.values(w.__ui?.failed ?? {}).every((said) => said === T || said === "this could not be loaded"));
+  is(`data: the needed is ${JSON.stringify(parcel)}`, parcel?.text === given && same(parcel.list, [given, given]) && same(Object.keys(parcel.named), [given]) && parcel.named[given] === given);
+  is("data: what it inherits from", parcel?.named !== undefined && [w.Object.prototype, null].includes(Object.getPrototypeOf(parcel.named)) && Object.hasOwn(parcel.named, given));
+  is(`data: the late is ${JSON.stringify(data[under("late")])}`, data[under("late")] === given);
+  is("data: what failed", Object.values(w.__ui?.failed ?? {}).every((said) => said === given || said === "this could not be loaded"));
   for (let i = before; i < wrong.length; i++) wrong[i] = `with its scripts: ${wrong[i]}`;
   frame.remove();
   return { wrong, shape: shapeOf(doc) };

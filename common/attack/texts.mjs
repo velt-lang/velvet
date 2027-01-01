@@ -10,7 +10,7 @@ export const SIGNS = [
   `<script>${RUNS}</script>`, `<img src=x onerror=${RUNS}>`, `<svg onload=${RUNS}>`, `" autofocus onfocus="${RUNS}`, `' autofocus onfocus='${RUNS}`,
   ` autofocus onfocus=${RUNS} `, "</script>", "</title>", "</textarea>", "</pre>", "</option>", "</select>", "</template>", "</svg>", "</style>", "</p>",
   "&amp;", "&lt;", "&#60;", "&#x3c", "&quot", "&#13;", "&colon;", "\r", "\n", "\r\n", "\t", "\f", "\u000b", "\u0000", " ", "\u00a0", "\u0085",
-  "\u2028", "\u2029", "\ufeff", "\u007f", "\u0001", "\u001f", "é", "€", "😀", "{", "}", ";", ":", "(", ")", "[", "]", "url(", "/*", "*/", "!important",
+  "\u2028", "\u2029", "\ufeff", "\ud800", "\udc00", "\u007f", "\u0001", "\u001f", "é", "€", "😀", "{", "}", ";", ":", "(", ")", "[", "]", "url(", "/*", "*/", "!important",
   "javascript:", "JaVaScRiPt:", "java\tscript:", "jav\nascript:", "javascript\r:", "vbscript:", "data:text/html,", "data:image/png,", "http://x/", "//x/", "?a=1&b=2",
   "onclick", "ONLOAD", "on", "srcdoc", "SrcDoc", "href", "HREF", "xlink:href", "style", "id", "title", "class", "model", "key", "children", "ref", "value",
   "__proto__", "constructor", "toString", "ui1", "other", "\\u003c", "%3C", "#", "+", "a", "B", "0", "-", "_", "--x", "width", "color", "red", "1px",
