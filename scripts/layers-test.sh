@@ -55,6 +55,12 @@ echo 'import { G } from "velvet/math/more";' > packages/scene/src/shared.ts
 is "an import in a .ts of src counts" 1 'packages/scene uses velvet/math, and its package.velt'
 mkdir -p packages/scene/browser; echo 'import { G } from "velvet/math/more";' > packages/scene/browser/index.ts
 is "one in a page's own .ts doesn't" 0 ''
+printf '%s\n' "const said = 'begins: import \"velvet/math/more\" where it starts'; const its = \"it's\";" > packages/scene/src/shared.ts
+is "a package named in a sentence between ' and ' is no import" 0 ''
+printf '%s\n' 'import {' '  G,' '} from "velvet/math/more";' > packages/scene/src/shared.ts
+is "an import over several lines counts" 1 'packages/scene uses velvet/math, and its package.velt'
+printf '%s\n' "const its = \"it's\"; const more = await import(\"velvet/math/more\"); const too = \"it's\";" > packages/scene/src/shared.ts
+is "one that is asked for inside a line counts, also between two apostrophes of other texts" 1 'packages/scene uses velvet/math, and its package.velt'
 package packages/ways velvet/scene3d/ways "\"velvet/math\": $W, \"velvet/gpu\": $W"; echo 'import { G } from "velvet/gpu";' >> packages/ways/src/lib.velt
 listed 'upward packages/ways velvet/gpu: a reason'
 is "a listed one is let be" 0 ''
@@ -126,4 +132,9 @@ theirs
 is "one that nobody uses is refused, and what stands in its object is no name" 1 "apps/hello names velt/net/http/server and doesn't use it"
 rm -r packages/platform
 is "so is a place without a package" 1 'there is no package platform'
+FETCHED='"velt/net/http/server": { git: "https://example.org/velt", rev: "0123abcd", path: "packages/http-server" }'
+package apps/hello hello "\"velvet/native\": $W, $FETCHED" "devDependencies: { \"velvet/golden\": $W },"; echo 'import { serve } from "velt/net/http/server";' >> apps/hello/src/main.velt
+is "a package that is fetched from elsewhere is named and used as any other" 0 ''
+package apps/hello hello "\"velvet/native\": $W, $FETCHED" "devDependencies: { \"velvet/golden\": $W },"; echo 'import { fetch } from "velt/net/http";' >> apps/hello/src/main.velt
+is "and one that is named and not used is said, by its name alone" 1 "apps/hello names velt/net/http/server and doesn't use it"
 exit $bad

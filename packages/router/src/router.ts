@@ -61,7 +61,7 @@ export class Router {
   }
   /** Whether it is this place; `within`: or one whose path goes on from it. (The query doesn't count.) */
   isAt(place: Place, within: boolean = false): boolean {
-    const [here, there] = [pathOf(this.place), pathOf(place)];
+    const [here, there] = [this.place.path, place.path];
     return here === there || within && here.startsWith(there === "/" ? "/" : `${there}/`);
   }
   /** A change is under way: a guard is waited for, or something that a new level loads and that isn't `late`. For a bar at the top, say. */
@@ -181,10 +181,4 @@ function added<T>(all: Signal<readonly T[]>, one: T, { stays }: Half): () => voi
     onCleanup(end);
   }
   return end;
-}
-
-/** Without what stands after the path. */
-function pathOf({ href }: Place): string {
-  // (No regular expression: each link on a server asks it, and Velt compiles one anew each time.)
-  return href.split("#")[0].split("?")[0];
 }

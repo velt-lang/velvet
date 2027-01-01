@@ -1,0 +1,123 @@
+// shelf (its server alone): what is answered to a request: a function's call, a form that a browser sent by itself, or one of the two pages. It knows no socket:
+// the main program listens, and a test asks here.
+
+import type { ServerApp } from "velvet/rpc/server";
+import { pageResponse, ServerOut } from "velvet/web/ssr";
+import type { Shell } from "velvet/web/ssr";
+import { ShelfPage, SignInPage } from "../pages.tsx";
+import { users } from "./users";
+
+const SHELL: Shell = {
+  html:
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title></title><link rel=\"stylesheet\" href=\"/shelf.css\"></head><body><div id=\"app\"><!--app--></div></body></html>",
+};
+
+/**
+ * The same with the page's script, which makes alive what stands there when it comes. `address`: where the script is, with what tells one version of it
+ * from the next, "/shelf.js?v=1f0c…": a browser keeps a script, and an old one must not run over a newer server's page.
+ */
+export function scripted(address: string): Shell {
+  return { html: SHELL.html.replace("</head>", `<script src="${address}" defer></script></head>`) };
+}
+
+/** Under this name the shelf's page finds, in its script, what it was written with. */
+export const WRITTEN_WITH = "shelf/page";
+
+/** What every page says of itself to the browser. (Not `no-referrer`: a form of this page needs to say where it comes from, or it is taken for a stranger's.) */
+function guarded(answer: Response): Response {
+  const headers = new Headers(answer.headers);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set("referrer-policy", "same-origin");
+  return new Response(answer.body, { status: answer.status, headers });
+}
+
+function plain(status: number, says: string): Response {
+  return new Response(says, {
+    status,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function to(path: string): Response {
+  return new Response(null, {
+    status: 303,
+    headers: { location: path, "cache-control": "no-store" },
+  });
+}
+
+/**
+ * A file as it is, the stylesheet or the page's script, to whoever asks: it says nothing about anybody, so a browser may keep it. `kept`: for how long, five
+ * minutes if nothing is said.
+ */
+export function handed(
+  text: string,
+  type: string,
+  request: Request,
+  kept: string = "max-age=300",
+): Response {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return plain(405, "Nothing here takes that.");
+  }
+  return new Response(request.method === "HEAD" ? null : text, {
+    headers: {
+      "content-type": `${type}; charset=utf-8`,
+      "cache-control": kept,
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+/**
+ * One of the two pages, for whoever asks: the shelf for who is signed in, signing in for everybody else. `script`: the shell with the page's script in it, when one comes with
+ * the page: the script is told what the shelf was written with.
+ */
+export async function page(
+  app: ServerApp,
+  request: Request,
+  script: Shell | null = null,
+): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return plain(405, "Nothing here takes that.");
+  }
+  const { pathname, searchParams } = new URL(request.url);
+  if (pathname !== "/" && pathname !== "/sign-in") {
+    return plain(404, "There is no such page.");
+  }
+  // (The request's own sign: when the reader goes, what the page still waits for is given up.)
+  const out = new ServerOut(request, request.signal);
+  // (Asking who it is makes the page private by itself: no cache between keeps it for the next one.)
+  const user = await users.of(out);
+  if (user === null && pathname === "/") {
+    return to("/sign-in");
+  }
+  if (user !== null && pathname === "/sign-in") {
+    return to("/");
+  }
+  const filter = searchParams.get("q") ?? "";
+  const year = new Date().getFullYear();
+  if (user !== null && script !== null) {
+    out.last.carry(WRITTEN_WITH, JSON.stringify({ who: user.name, filter, year }));
+  }
+  return guarded(
+    await app.within(
+      out,
+      () => pageResponse(
+        (o) => user === null ? SignInPage({}, o) : ShelfPage({ who: user.name, filter, year }, o),
+        out,
+        script ?? SHELL,
+      ),
+    ),
+  );
+}
+
+/** `from`: the caller's address, as the server that listens has it. */
+export async function answer(
+  app: ServerApp,
+  request: Request,
+  from: string,
+  script: Shell | null = null,
+): Promise<Response> {
+  const written = (asked: Request): Promise<Response> => page(app, asked, script);
+  return (await app.answer(request, { from, page: written })) ?? (await page(app, request, script));
+}

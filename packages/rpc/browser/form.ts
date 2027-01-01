@@ -1,15 +1,16 @@
 // velvet/rpc, a page's half: `useForm`, the form of velvet/use over a server's function. Explained in src/form.velt, whose names and rules these are.
 
+import { ownPath } from "velvet/core";
 import { useForm as form } from "velvet/use";
 import type { Issue } from "velvet/use";
 import { InputError } from "./errors";
 
-type Line = ((input: unknown) => Promise<unknown>) & { action: string; route: { name: string } };
-type Context = Parameters<typeof form>[1];
+type Line = ((input: unknown, options?: { led: (n: unknown) => void }) => Promise<unknown>) & { action: string; route: { name: string } };
+type Context = Parameters<typeof form>[0];
 type Values = Record<string, unknown>;
 interface Start {
   first?: Values;
-  rules?: Parameters<typeof form>[0]["rules"];
+  rules?: Parameters<typeof form>[1]["rules"];
 }
 /** What the server found wrong with this form when a browser had sent it by itself: it wrote the page with it, and carried it here for the script. */
 interface Fault {
@@ -50,11 +51,32 @@ function refilled(first: Values, { refill, fields }: Fault) {
   return { values, texts };
 }
 
-export const useForm = (to: Line, context: Context, start: Start = {}) => {
+/**
+ * Where the form's function leads, as the server said it with the answer. Another page of this site: a whole new document in place of this one, as after a form
+ * that the browser sent by itself: nothing of who was here before stays, and going back doesn't send again. The page it stands on stays. Anything else is nowhere.
+ */
+const led = (n: unknown) => {
+  const to = typeof n === "string" ? ownPath(n) : null;
+  if (to !== null && to !== location.pathname + location.search) location.replace(to);
+};
+
+/**
+ * The form's address with the page it stands on in it, as the server writes it: a browser that sends the form by itself is led back there. A page that was
+ * written again after a mistake stands at the function's own address, and says there where it stood.
+ */
+const actionOf = (action: string) => {
+  if (typeof location === "undefined") return action;
+  const { pathname, search } = location;
+  const at = pathname.startsWith("/rpc/") ? new URLSearchParams(search).get("from") : pathname + search;
+  const own = at === null ? null : ownPath(at);
+  return own === null || own.startsWith("/rpc/") ? action : `${action}?from=${encodeURIComponent(own)}`;
+};
+
+export const useForm = (c: Context, to: Line, start: Start = {}) => {
   const fault = carried(to.route.name);
   const again = fault && start.first ? refilled(start.first, fault) : null;
-  return form({ ...start, first: again?.values ?? start.first, send: to }, context, {
-    action: to.action,
+  return form(c, { ...start, first: again?.values ?? start.first, send: (input: unknown) => to(input, { led }) }, {
+    action: actionOf(to.action),
     issuesOf: (e) => (e instanceof InputError ? e.issues : null),
     issues: fault?.issues ?? null,
     error: fault?.error ?? null,

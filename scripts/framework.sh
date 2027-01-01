@@ -14,7 +14,7 @@ step() {
 }
 page_breaks() { scripts/quick.sh tools && COMMON_NODE=$PWD/target/common/node node common/breaks.mjs target/common; }
 ours=(); for p in reactive core use router rpc session headless web-html web web-ssr web-router native-router; do [ -d "packages/$p" ] && ours+=("packages/$p"); done
-step format velt fmt "${ours[@]}" common apps/shop --check
+step format velt fmt "${ours[@]}" common apps/shop apps/shop-window apps/shelf --check
 step "no cast to a function type" scripts/function-casts.pl
 step "a server takes in no proxy" scripts/server-needs.pl
 [ ! -d apps/hello ] || step "an app takes in what it uses" scripts/app-needs.sh
@@ -23,10 +23,14 @@ step "a server takes in no proxy" scripts/server-needs.pl
 [ ! -d packages/native ] || step "packages in their layers" scripts/layers.pl
 [ ! -d packages/native ] || step "file sizes" scripts/file-sizes.pl
 step "both readers of the steps" common/run/same-reader.sh
+step "every page in one program" common/run/one-program.sh
 for p in reactive core use router rpc session headless web-html web web-ssr web-router native-router; do step "$p" scripts/quick.sh "$p"; done
 [ ! -d packages/native ] || step "native" env LIMIT="${LIMIT:-600}" scripts/quick.sh native
+step "a server that listens, asked over HTTP" common/run/serving.sh
 step "the shop" scripts/dev.sh test shop
 step "the shop in a window" scripts/dev.sh test shop-window
+[ ! -d apps/shelf ] || step "the shelf" scripts/dev.sh test shelf
+[ ! -d apps/shelf ] || step "the shelf, in a browser without scripts" scripts/web/shelf-walk.sh
 for what in "$@"; do
   case $what in
     --breaks) step "the common apps can fail" page_breaks; step "the packages' tests can fail" scripts/mutate.sh packages/core packages/router packages/web-ssr ;;

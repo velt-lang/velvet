@@ -1,0 +1,342 @@
+// velvet/router: a target that keeps the pages one came by: what goes under and stays, what is shown again, and what ends.
+
+import { describe, expect, it } from "velt/test";
+import { component } from "velvet/core";
+import type { Child } from "velvet/core";
+import { layout, LayoutProps, MemoryHistory, page, pages, Place, route, Router } from "../src/lib";
+import type { Seat } from "../src/seat";
+import { Going, StackSeat } from "../src/stack";
+import type { Stack } from "../src/stack";
+import { App } from "./stage";
+
+const Any = component(() => (out) => out.text(""));
+const Frame = component<LayoutProps>(() => (out) => out.text(""));
+const home = route("/");
+const book = route("/books/:id");
+const away = route("/away");
+const guarded = route("/guarded");
+
+let lets: Place | null = null;
+
+const all = pages([
+  layout(Frame, [
+    page(home, Any),
+    page(book, Any),
+    page(guarded, Any, { beforeEnter: () => lets }),
+  ]),
+  page(away, Any),
+]);
+
+/** A history that says which of its entries one is at. */
+class Counted extends MemoryHistory {
+  at: number = 0;
+  #last: number = 0;
+
+  override push(address: string): void {
+    super.push(address);
+    this.at += 1;
+    this.#last = this.at;
+  }
+  override go(by: number): boolean {
+    const to = this.at + by;
+    if (to < 0 || to > this.#last || by === 0) {
+      return false;
+    }
+    // (Before anybody hears of it: then it is where the router asks.)
+    this.at = to;
+    return super.go(by);
+  }
+}
+
+/** An app whose seats keep `keep` levels. */
+function app(keep: number = 10, setups: Record<string, (r: Router) => void> = {}): App {
+  lets = null;
+  const history = new Counted("/");
+  const stack: Stack = {
+    going: new Going(),
+    keep,
+    at: () => history.at,
+    levels: (levels) => levels.map((l): Child => (l.under ? `u${l.child as number}` : l.child)),
+  };
+  const one = new App(all, "/", history, stack);
+  one.stage.setups = setups;
+  one.open();
+  const _s = [one.shown, one.said];
+  return one;
+}
+
+/** What `seat` gives, the lowest first: a level that is under stands in brackets. */
+function given(a: App, seat: Seat | null): string {
+  const shows = seat?.shows.peek() ?? null;
+  if (!Array.isArray(shows)) {
+    return "nothing";
+  }
+  const names: string[] = [];
+  for (let i: number = 0; i < shows.length; i++) {
+    const one: Child = shows[i];
+    const under = typeof one === "string";
+    const n = typeof one === "string" ? parseInt(one.slice(1)) : (one as number);
+    const name = a.stage.name(a.stage.items[n]);
+    names.push(under ? `(${name})` : name);
+  }
+  return names.join(" ");
+}
+
+/** The seat in the layout that is shown. */
+function inner(a: App): Seat | null {
+  return a.root.item?.seat ?? null;
+}
+
+async function back(a: App, by: number = -1): Promise<string> {
+  if (by === -1) {
+    a.router.back();
+  } else {
+    a.router.forward();
+  }
+  await a.quiet();
+  return a.shown;
+}
+
+describe("a page that another is pushed onto", () => {
+  it(
+    "stays given, under the new one, and is shown again by back without being made anew",
+    async () => {
+      const a = app();
+      a.router.push(book.to({ id: "1" }));
+      expect(a.shown).toBe("shell > /books/:id:1 at /books/1");
+      expect(given(a, inner(a))).toBe("(/) /books/:id:1");
+      expect(a.said).toBe("+/books/:id:1");
+      expect(await back(a)).toBe("shell > / at /");
+      // What one came back from is given no more: it has ended.
+      expect(given(a, inner(a))).toBe("/");
+      expect(a.said).toBe("");
+    },
+  );
+
+  it(
+    "is made anew when one goes forward to it again: it ended when one came back from it",
+    async () => {
+      const a = app();
+      a.router.push(book.to({ id: "1" }));
+      const _ = [await back(a), a.said];
+      expect(await back(a, 1)).toBe("shell > /books/:id:1 at /books/1");
+      expect(a.said).toBe("+/books/:id:1");
+      expect(given(a, inner(a))).toBe("(/) /books/:id:1");
+    },
+  );
+
+  it("keeps none of what `replace` takes the place of", () => {
+    const a = app();
+    a.router.push(book.to({ id: "1" }));
+    a.router.replace(book.to({ id: "2" }));
+    expect(a.shown).toBe("shell > /books/:id:2 at /books/2");
+    expect(given(a, inner(a))).toBe("(/) /books/:id:2");
+  });
+
+  it("forgets what was ahead when one goes elsewhere after back", async () => {
+    const a = app();
+    a.router.push(book.to({ id: "1" }));
+    a.router.push(book.to({ id: "2" }));
+    expect(given(a, inner(a))).toBe("(/) (/books/:id:1) /books/:id:2");
+    const _ = await back(a);
+    a.router.push(book.to({ id: "3" }));
+    expect(a.shown).toBe("shell > /books/:id:3 at /books/3");
+    expect(given(a, inner(a))).toBe("(/) (/books/:id:1) /books/:id:3");
+  });
+
+  it(
+    "ends when more than `keep` are under, the lowest first, and is made anew when one gets there",
+    async () => {
+      const a = app(2);
+      for (const id of ["1", "2", "3"]) {
+        a.router.push(book.to({ id }));
+      }
+      expect(given(a, inner(a))).toBe("(/books/:id:1) (/books/:id:2) /books/:id:3");
+      const _ = [await back(a), await back(a), a.said];
+      expect(await back(a)).toBe("shell > / at /");
+      expect(a.said).toBe("+/");
+      expect(given(a, inner(a))).toBe("/");
+    },
+  );
+
+  it("is the one of its entry, when one goes back by more than a step", async () => {
+    const a = app();
+    a.router.push(book.to({ id: "1" }));
+    a.router.push(book.to({ id: "2" }));
+    const _ = [a.shown, a.said];
+    const _g = a.history.go(-2);
+    await a.quiet();
+    expect(a.shown).toBe("shell > / at /");
+    expect(a.said).toBe("");
+    expect(given(a, inner(a))).toBe("/");
+  });
+
+  it("leaves all that is under as it is when only the query is another one", async () => {
+    const a = app();
+    a.router.push(book.to({ id: "1" }));
+    a.history.push("/books/1?x=1");
+    expect(given(a, inner(a))).toBe("(/) /books/:id:1");
+  });
+});
+
+describe("the router of a level that is under", () => {
+  it("stands where the level stood, and follows the app again when it is seen", async () => {
+    const a = app();
+    const first = inner(a)?.item?.router ?? null;
+    expect(first?.place.href ?? "").toBe("/");
+    a.router.push(book.to({ id: "1" }));
+    const _ = a.shown;
+    expect(first?.place.href ?? "").toBe("/");
+    expect(inner(a)?.item?.router.place.href ?? "").toBe("/books/1");
+    expect(a.router.place.href).toBe("/books/1");
+    const _b = await back(a);
+    expect(first?.place.href ?? "").toBe("/");
+    expect(inner(a)?.item?.router === first).toBe(true);
+  });
+
+  it(
+    "is held with its layout: a page in a layout that is under stands where it stood",
+    async () => {
+      const a = app();
+      a.router.push(book.to({ id: "1" }));
+      const _ = a.shown;
+      const shell = a.root.item?.router ?? null;
+      const page1 = inner(a)?.item?.router ?? null;
+      a.router.push(away.to());
+      expect(a.shown).toBe("/away at /away");
+      expect(given(a, a.root)).toBe("(shell) /away");
+      expect(`${shell?.place.href} ${page1?.place.href}`).toBe("/books/1 /books/1");
+      const _s = a.said;
+      // Back: the layout with what was in it, the page that was seen and the one under it.
+      expect(await back(a)).toBe("shell > /books/:id:1 at /books/1");
+      expect(a.said).toBe("");
+      expect(given(a, a.root)).toBe("shell");
+      expect(given(a, inner(a))).toBe("(/) /books/:id:1");
+      expect(await back(a)).toBe("shell > / at /");
+      expect(a.said).toBe("");
+    },
+  );
+});
+
+describe("coming back to a page that is kept", () => {
+  it("asks its guard again, and one that says no ends it unseen", async () => {
+    const a = app();
+    a.router.push(guarded.to());
+    await a.quiet();
+    a.router.push(book.to({ id: "1" }));
+    await a.quiet();
+    expect(given(a, inner(a))).toBe("(/) (/guarded) /books/:id:1");
+    const _ = a.said;
+    // Signed out meanwhile.
+    lets = book.to({ id: "9" });
+    expect(await back(a)).toBe("shell > /books/:id:9 at /books/9");
+    expect(given(a, inner(a))).toBe("(/) /books/:id:9");
+    expect(a.said).toBe("+/books/:id:9");
+    expect(a.history.address).toBe("/books/9");
+  });
+});
+
+describe("a page in which something isn't saved", () => {
+  /** Who was asked, and what they answer. */
+  let asked: string[] = [];
+  let may = false;
+  const unsaved = (name: string) => (r: Router): void => {
+    const _ = r.beforeLeave(
+      () => true,
+      () => {
+        asked.push(name);
+        return may;
+      },
+    );
+  };
+  const fresh = (keep: number = 10): App => {
+    asked = [];
+    may = false;
+    return app(keep, { "/": unsaved("home"), "/books/:id:1": unsaved("book 1") });
+  };
+
+  it("isn't asked when another page is pushed onto it: it stays", async () => {
+    const a = fresh();
+    a.router.push(book.to({ id: "2" }));
+    await a.quiet();
+    expect(a.shown).toBe("shell > /books/:id:2 at /books/2");
+    expect(asked.join()).toBe("");
+    // Nor when one comes back to it: what one comes back from says nothing of the kind.
+    expect(await back(a)).toBe("shell > / at /");
+    expect(asked.join()).toBe("");
+  });
+
+  it(
+    "is asked when one goes back from it, and stays after a no; the one under it isn't asked",
+    async () => {
+      const a = fresh();
+      a.router.push(book.to({ id: "1" }));
+      await a.quiet();
+      expect(asked.join()).toBe("");
+      expect(await back(a)).toBe("shell > /books/:id:1 at /books/1");
+      expect(asked.join()).toBe("book 1");
+      expect(a.history.address).toBe("/books/1");
+      may = true;
+      expect(await back(a)).toBe("shell > / at /");
+      expect(asked.join()).toBe("book 1,book 1");
+    },
+  );
+
+  it("is asked when `replace` takes its place", async () => {
+    const a = fresh();
+    a.router.replace(book.to({ id: "2" }));
+    await a.quiet();
+    expect(asked.join()).toBe("home");
+    expect(a.shown).toBe("shell > / at /");
+  });
+
+  it("isn't asked when `replace` takes the place of the one above it", async () => {
+    const a = fresh();
+    a.router.push(book.to({ id: "2" }));
+    await a.quiet();
+    a.router.replace(book.to({ id: "3" }));
+    await a.quiet();
+    expect(a.shown).toBe("shell > /books/:id:3 at /books/3");
+    expect(asked.join()).toBe("");
+  });
+
+  it("isn't dropped beyond `keep`: nobody could be asked", async () => {
+    const a = fresh(1);
+    a.router.push(book.to({ id: "2" }));
+    a.router.push(book.to({ id: "3" }));
+    await a.quiet();
+    // The one that says nothing of the kind goes in its place, each time.
+    expect(given(a, inner(a))).toBe("(/) /books/:id:3");
+    a.router.push(book.to({ id: "4" }));
+    await a.quiet();
+    expect(given(a, inner(a))).toBe("(/) /books/:id:4");
+    expect(asked.join()).toBe("");
+  });
+
+  it("is asked at a push where none is kept, stays after a no, and ends after a yes", async () => {
+    const a = fresh(0);
+    a.router.push(book.to({ id: "2" }));
+    await a.quiet();
+    expect(asked.join()).toBe("home");
+    expect(a.shown).toBe("shell > / at /");
+    may = true;
+    a.router.push(book.to({ id: "2" }));
+    await a.quiet();
+    expect(asked.join()).toBe("home,home");
+    // It said yes: so it isn't kept for what isn't saved in it.
+    expect(given(a, inner(a))).toBe("/books/:id:2");
+  });
+});
+
+describe("a seat that keeps", () => {
+  it("lets go of all of it when it ends", () => {
+    const a = app();
+    a.router.push(book.to({ id: "1" }));
+    a.router.push(book.to({ id: "2" }));
+    const seat = inner(a);
+    expect(seat instanceof StackSeat ? seat.under.length : -1).toBe(2);
+    seat?.end();
+    expect(seat instanceof StackSeat ? seat.under.length : -1).toBe(0);
+    expect(seat?.item === null).toBe(true);
+  });
+});

@@ -12,6 +12,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = (path) => pathToFileURL(join(process.env.VELVET_ROOT ?? fileURLToPath(new URL("../../../../", import.meta.url)), path));
 const { bundle } = await import(here("common/page/bundle.mjs"));
 const { withBrowser } = await import(here("scripts/web/browser.mjs"));
+// (The one beside these tests: in a copy with a break in it, the copy's.)
+const { transform } = await import(new URL("../transform.mjs", import.meta.url));
 
 const folder = fileURLToPath(new URL("./", import.meta.url)), work = mkdtempSync(join(tmpdir(), "velvet-web-tests-"));
 /** The script of the tests whose names end so. */
@@ -22,7 +24,7 @@ async function script(ending, dev) {
   return readFileSync(outfile);
 }
 /** What only a page that asks for it has in its script: a `model`, a `style` or a spread on a tag, a view, a portal, a modal dialog, `useData`. The others pay nothing for them. */
-const ASKED_FOR = ["model.ts", "style.ts", "view.ts", "portal.ts", "dialog.ts", "wrong.ts", "data.ts"];
+const ASKED_FOR = ["model.ts", "style.ts", "styled.ts", "spread.ts", "view.ts", "portal.ts", "dialog.ts", "wrong.ts", "data.ts", "trusted.ts"];
 async function plain() {
   const { files } = await bundle({ contents: 'import { component, start } from "velvet"; start(component(() => () => "x"), document.body);', folder, ui: fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""), outfile: join(work, "plain.js") });
   const there = ASKED_FOR.filter((f) => files.some((name) => name.endsWith(`/${f}`)));
@@ -42,6 +44,38 @@ async function taking() {
   }
   return rows;
 }
+/**
+ * Pages with a spread on a tag (takes/): the code for a style as an object is in a page's script when some file of the page writes the word `style`, and not
+ * otherwise. What each shows in the browser; the last also as a development build, which says why.
+ */
+const WARNS = "style: a spread holds a style as an object, and no script of this page writes the word `style`: it is left out. Write style={…} on the tag, or the name where the object is made";
+const SPREADS = [
+  ["spread", false, false, '<p title="a title" lang="en">x</p>', "a spread that holds no style: nothing of a style is in the page's script"],
+  ["spread-look", false, true, '<p title="a title" style="color: red; padding-left: 2px;">x</p>', "a spread whose style another file made and named: the page has the code, and the style"],
+  ["spread-made-up", false, false, '<p title="a title">x</p><i style="color: blue">y</i> ', "a spread whose style has a name that is put together: an object is left out, a text is an attribute"],
+  ["spread-data", false, false, '<p title="a title" style="color: red;">x</p> 0 <p title="another" style="color: red;">x</p> ', "a spread whose style came as data, in a server's page: what the server wrote stays at the takeover, and a later change of it does nothing"],
+  ["spread-data", true, false, `<p title="a title" style="color: red;">x</p> 1 <p title="another" style="color: red;">x</p> ${WARNS}|${WARNS}`, "the same in a development build: said at the takeover, and at the change"],
+  ["spread-made-up", true, false, `<p title="a title">x</p><i style="color: blue">y</i> ${WARNS}`, "the same in a development build: it is left out, and said why"],
+];
+async function spreading() {
+  const rows = [], ui = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+  for (const [file, dev, styled, , what] of SPREADS) {
+    const name = `${file}${dev ? "-dev" : ""}`, outfile = join(work, `${name}.js`), { files } = await bundle({ contents: `import "./takes/${file}";`, folder, ui, outfile, dev });
+    takes[`/${name}.js`] = readFileSync(outfile);
+    const has = ["/style.ts", "/styled.ts", "web-html/src/style.ts"].filter((end) => files.some((f) => f.endsWith(end))).length;
+    rows.push([`${what} (its script)`, has === (styled ? 3 : 0) && files.some((f) => f.endsWith("/spread.ts")) ? null : `${has} of the three files of a style are in it, with ${files.filter((f) => f.endsWith("/spread.ts")).length} of a spread`]);
+  }
+  return rows;
+}
+async function spread(tab, open) {
+  const rows = [];
+  for (const [file, dev, , wanted, what] of SPREADS) {
+    await open(`${file}${dev ? "-dev" : ""}`);
+    const { result } = await tab.send("Runtime.evaluate", { expression: "globalThis.said", returnByValue: true });
+    rows.push([what, result.value === wanted ? null : `it said ${JSON.stringify(result.value)}, wanted ${JSON.stringify(wanted)}`]);
+  }
+  return rows;
+}
 /** What each of those pages said of its load, in the browser. */
 async function said(tab, open) {
   const rows = [];
@@ -53,13 +87,28 @@ async function said(tab, open) {
   }
   return rows;
 }
+/** What the transform refuses when a script is built: `html` beside children. */
+function refusals() {
+  const said = (source) => { try { transform("x.tsx", source); return "taken"; } catch (e) { return e.message; } };
+  const both = said('const a = <div html={h}>more</div>;'), kid = said('const a = <div html={h}><i /></div>;'), alone = said('const a = [<div html={h} />, <div html={h}></div>];');
+  return ["html beside children is refused when the script is built", both.includes("this <div> has children as well") && kid.includes("this <div> has children as well") && alone === "taken" ? null : `${both} / ${kid} / ${alone}`];
+}
+/** The tags that can't have `html` are one list, written twice: the page's and the server's. */
+function lists() {
+  const page = readFileSync(new URL("../trusted.ts", import.meta.url), "utf8").match(/const REFUSES = \/\^\((.*?)\)\$\//)[1].split("|").sort();
+  const velt = readFileSync(here("packages/web-ssr/src/raw.velt"), "utf8"), from = velt.indexOf("function refuses");
+  const server = [...velt.slice(from, velt.indexOf("default:", from)).matchAll(/case "([a-z]+)":/g)].map((m) => m[1]).sort();
+  return ["the tags that can't have html are the same on a page and on a server", page.length > 5 && `${page}` === `${server}` ? null : `the page has ${page}, the server ${server}`];
+}
 let red = 0, all = [];
 try {
-  all.push(await plain(), ...(await taking()));
+  all.push(await plain(), ...(await taking()), ...(await spreading()));
+  all.push(refusals());
+  all.push(lists());
   const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true), ...takes };
   const server = createServer(({ url }, response) => {
     const code = scripts[url];
-    response.writeHead(200, { "content-type": `text/${code ? "javascript" : "html"}; charset=utf-8` }).end(code ?? (takes[`${url}.js`] ? `<!doctype html><title>tests</title><body><main id="app"></main><script src="${url}.js"></script>` : `<!doctype html><title>tests</title><script src="/${url === "/dev" ? "dev" : "tests"}.js"></script><body>`));
+    response.writeHead(200, { "content-type": `text/${code ? "javascript" : "html"}; charset=utf-8` }).end(code ?? (takes[`${url}.js`] ? `<!doctype html><title>tests</title><body><main id="app"></main><script src="${url}.js"></script>` : `<!doctype html><title>tests</title><i id="__ui"></i><script src="/${url === "/dev" ? "dev" : "tests"}.js"></script><body>`));
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   // (Without its guard against a page that writes its history without an end: after some 200 entries it would take no more, and the router's tests need them.)
@@ -79,7 +128,7 @@ try {
       all.push(...result.value);
     }
     // (After the others: the tests of an address go back in the history, and their page is the first in it.)
-    all.push(...(await said(tab, open)));
+    all.push(...(await said(tab, open)), ...(await spread(tab, open)));
   });
   server.close();
 } finally {

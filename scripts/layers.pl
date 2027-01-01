@@ -77,6 +77,9 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
     my $into = $ships ? \%src : \%else;
     # (What stands in a template is a text that is shown, or a program that a test writes: no import of this file.)
     (my $plain = $code) =~ s/$template/``/gs;
+    # (Nor what stands between ' and ': a sentence that names a package, 'import "velvet/x" where …', is a text. An import's own name is
+    # between " and ", which is gone past first, so that an apostrophe inside one begins nothing.)
+    $plain =~ s/($quoted)|'(?:[^'\\\n]|\\.)*'/defined $1 ? $1 : "''"/ge;
     $into->{$folder}{$_} = 1 for $plain =~ /\b(?:from|import)\s*\(?\s*"([a-z][^"]*)"/g, $all =~ /\@jsxImportSource\s+([a-z][\w\/-]*)/g;
     # (A tag's end: only who has tags uses the package that they are from.)
     $shows ||= $ships && $plain =~ m{</[\w>]|/>};

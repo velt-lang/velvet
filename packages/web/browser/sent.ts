@@ -10,6 +10,8 @@ interface Page {
   wait?: Record<string, number>;
   /** Loads that failed on the server, with what may be said of it. */
   failed?: Record<string, string>;
+  /** What code on the server carried for the script, by key (`Last.carry`): a table that inherits from nothing. */
+  carried?: Record<string, string>;
   /** Puts late content in its place. */
   late?: (id: number | string) => void;
   /**
@@ -18,7 +20,9 @@ interface Page {
    */
   kept?: () => void;
 }
-export const page: Page = ((globalThis as any).__ui ??= { data: {} });
+// (Its own, and not what the window has by that name: in a page that no server wrote, an element with the id `__ui` is found there.)
+const own = globalThis as { __ui?: Page };
+export const page: Page = Object.hasOwn(own, "__ui") ? own.__ui! : (own.__ui = { data: {} });
 
 function forget(key: string): void {
   delete page.data[key];
