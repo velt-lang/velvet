@@ -1,12 +1,12 @@
 // An input's two ways to a value. Only a page with a `model` on a tag has this in its script: transform.mjs gives it to the templates that need it.
 
 import { effect, owned, owner } from "./owner";
-import { Bound } from "./props";
-import { unread, type Place } from "./signal";
+import { Bound, type Model } from "./props";
+import { unread } from "./signal";
 import { decimal } from "./view";
 
-/** Two ways between an input and `model`, a signal or what reads one. `found`: the server wrote it, and it may have been used before the script was there. */
-export function bindModel(el: HTMLInputElement, of: Place | (() => unknown), found: boolean): void {
+/** Two ways between an input and `model`, a signal or what reads one. `found`: the server wrote it, and it may have been used before the script was there. What it gives takes the one of the next render. */
+export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Bound {
   const model = new Bound(of);
   // A checkbox holds true or false, or is one text of a list; a radio button is one text of several.
   const box = el.type === "checkbox", one = el.type === "radio", by = owner;
@@ -33,12 +33,17 @@ export function bindModel(el: HTMLInputElement, of: Place | (() => unknown), fou
     }
   });
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
-  if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => owned(by, show)); });
+  if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
   else show();
-  el.addEventListener(box || one || el.localName === "select" ? "change" : "input", take);
+  const on = (name: string, run: () => void): void => {
+    el.addEventListener(name, run);
+    by.onEnd(() => el.removeEventListener(name, run));
+  };
+  on(box || one || el.localName === "select" ? "change" : "input", take);
   // What is no number is forgotten when the field is left.
-  el.addEventListener("blur", () => {
+  on("blur", () => {
     const now = unread(() => model.value);
     if (!box && !one && typeof now === "number" && el.value !== String(now)) el.value = String(now);
   });
+  return model;
 }
