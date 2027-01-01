@@ -24,6 +24,9 @@ while :; do
   parent=$above
 done
 
+# The guide for authors shows these packages: its code is theirs, line for line.
+perl "$root/scripts/outside/guide.pl"
+
 # One command at a time. Even a failed publish goes only to the new directory.
 invoke() {
   [ "$VELT_REGISTRY" = "$top/registry" ] && [ -d "$VELT_REGISTRY" ] || exit 2

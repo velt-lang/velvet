@@ -22,3 +22,6 @@ No path into the checkout is available to the app.
 * Install again with only web entries and no permission for native libraries.
   The web app takes `icons` and `icons/web`. Its lock must be free of the window
   packages even when both entries are available in the registry.
+
+The guide for authors, `docs/extending.md`, shows the code of these packages. `perl scripts/outside/guide.pl`,
+which the trial runs first, fails when a block of code there is no longer in the file it names.
