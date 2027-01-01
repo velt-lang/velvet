@@ -34,11 +34,11 @@ export async function until(what, ask, milliseconds) {
 export const CALM = [{ name: "prefers-color-scheme", value: "light" }, { name: "prefers-reduced-motion", value: "no-preference" }];
 
 /**
- * Serves `folder` (`odd`: serve.mjs) and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. `tab`: `origin`;
+ * Serves `folder` (`odd`, `below`: serve.mjs) and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. `tab`: `origin`;
  * `send(method, params)`, a call of the protocol, which throws when there is no answer within `limit` ms; `evaluate(code)`, a value of the page's; `on(method, fn)`, an event of the protocol.
  */
-export async function withBrowser(folder, { path, flags = [], odd, limit = 60000 }, use) {
-  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd);
+export async function withBrowser(folder, { path, flags = [], odd, below, limit = 60000 }, use) {
+  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd, below);
   const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
   // (A stand-in for a browser is a script, which Windows doesn't start by its name.)
   const [program, ...first] = path?.endsWith(".mjs") ? [process.execPath, path] : [path || findBrowser()];

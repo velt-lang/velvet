@@ -187,14 +187,18 @@ site/
 - **The address:** all paths are relative, so the folder may lie anywhere.
   An app whose router has a `base` says it as `web.scope` too; the page
   then gets `<base href>`, as `/shop/books/7` would else look for its files
-  under `/shop/books/`.
+  under `/shop/books/`. The server then gives `index.html` for every
+  address below that has no file, which the command says at its end.
 - **The manifest** has what `app.config.velt` says under `web`; without a
   word there it says `display: "browser"`, and no browser offers to install
   the app. The icon's sizes are made from `icon` unless `web.icons` names
-  them, and then each picture's real size is checked. No service worker:
+  them, and then each picture's real size is checked, before the build. A page
+  has one title: `locales` can't change it, nor are `opens` and `scheme` told
+  to a browser yet, and the pack says so. No service worker:
   what works offline is the app's matter.
-- **`appVariant()`** reads the name from the page, by the word that a phone's
-  view has for it already. `velvet/platform`'s page half gives none today.
+- **`appVariant()`** reads the name from the page: `velvet.variant`, the word
+  that Android's manifest has for it. A name that is none is an error, as on
+  a phone.
 - **Checked before it is done:** every module that `velt_modules.mjs`
   imports is there; the program is one of WebAssembly; the unpacked size
   stands in `page.mjs`; the list names each file with its size, those of
@@ -259,7 +263,6 @@ machine: each is one line of somebody else's tool around this archive.
 
 | What | Whose |
 |---|---|
-| The variant's name on a page | `velvet/platform`'s page half |
 | One function that answers for `share/public/`: types, how long to keep, a name's sum; today the shelf and the shop each have their own, told by a variable where the folder is | `velvet/web/ssr` |
 | `velt build --js`, and where an app names the file its page begins with | Velt |
 
@@ -270,7 +273,10 @@ machine: each is one line of somebody else's tool around this archive.
    but for the folder that each build has for itself. `velvet/wasm` tells
    the modules where that is (`home` of `host`), and `velvet/files` asks
    there.
-2. Title, language, icons, manifest, `web.scope`, the variant.
+2. **Done.** Title, language, icons, manifest, `web.scope`, the variant.
+   `web-manifest.velt` writes the manifest from the plan, as the other
+   systems' own files are written; `web-index.velt` puts the words into the
+   page, `web-icons.velt` makes the pictures.
 3. Hello from outside the repository: packed twice with the
    same result, served by a plain server of
    files from a folder below its root, pressed, typed into and scrolled in
