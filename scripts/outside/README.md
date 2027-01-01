@@ -7,6 +7,9 @@ publishing on the current host, a graphics device for the off-screen picture and
 Perl with JSON::PP. It starts no registry server, and has a home of
 the compiler of its own in its folder: nothing it installs lies in the user's cache afterwards, which it checks.
 
+`scripts/outside/pack-web.sh <new folder>` tries `velt pack web` in the same way, with `web-app`, an
+app of its own: a quarter of an hour, and Chromium.
+
 The script publishes copies of the Velvet dependencies to a fresh directory
 registry, using the workspace version, leaving out development dependencies
 and building native libraries just for this host. It then installs and publishes

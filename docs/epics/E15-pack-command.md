@@ -277,13 +277,15 @@ machine: each is one line of somebody else's tool around this archive.
    `web-manifest.velt` writes the manifest from the plan, as the other
    systems' own files are written; `web-index.velt` puts the words into the
    page, `web-icons.velt` makes the pictures.
-3. Hello from outside the repository: packed twice with the
-   same result, served by a plain server of
-   files from a folder below its root, pressed, typed into and scrolled in
-   a browser; then a second version laid over the first while the first is
-   open. Breaks: a file left out of the list, a stray file beside the
-   program, a title with `</title>` in it. `web-app.sh` and
-   `page-folder.mjs` go.
+3. **Done, but for what goes.** `scripts/outside/pack-web.sh`: an app that
+   has Velvet from a registry alone is packed twice with the same result,
+   and served from a folder below the site's root; then a second version is
+   laid over the first while that is open. The first reads its own file
+   still, and without its folder it can't. A stray file stays behind, and a
+   title with `</title>` in it is a text. Typing and scrolling were tried
+   with the gallery. `web-app.sh` and `page-folder.mjs` go when each app
+   that is opened in a browser has an `app.config.velt`, and the pinned
+   Velt starts `velt pack`; `told.mjs` goes then too.
 4. Pages with a server, by the shop, without a script: the archive is
    unpacked on a clean Linux, started from another folder, and walked
    through with scripts off. Breaks: `assets/` handed out, an `.env` that
