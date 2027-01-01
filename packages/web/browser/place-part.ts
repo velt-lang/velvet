@@ -1,9 +1,9 @@
 // Puts what JSX gives into the page: which part it becomes.
 
 import { Block, BlockPart } from "./block";
-import { ChildPart } from "./component";
+import { ChildPart } from "velvet/core/page/component";
 import { ListPart } from "./list";
-import { Child, Self, type Part, type Place } from "./part";
+import { Child, Self, type Part, type Place } from "velvet/core/page/part";
 import { removeNodes, TextPart, textOf } from "./text";
 import { Cursor } from "./cursor";
 

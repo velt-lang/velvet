@@ -2,7 +2,7 @@
 // value by value, never node by node.
 
 import { Handler } from "./handler";
-import { Part, type Key, type N } from "./part";
+import { Part, type Key, type N } from "velvet/core/page/part";
 import { edge, textOf, TextPart } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor, differs } from "./cursor";

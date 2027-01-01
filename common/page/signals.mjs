@@ -9,10 +9,10 @@ import assert from "node:assert/strict";
 const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
 const ui = resolve(process.argv[2]), packages = new URL("../../packages/", import.meta.url).pathname;
 const read = (file) => readFileSync(`${packages}${file}`, "utf8");
-const tests = read("reactive/tests/frame.test.velt"), paths = read("core/tests/own-path.test.velt").replace("../src/own-path", "./own-path").replace(/^import .*"velt\/test";$/m, "");
+const tests = read("reactive/tests/frame.test.velt"), paths = read("core/tests/own-path.test.velt").replace("../src/own-path", `${packages}core/src/page/own-path`).replace(/^import .*"velt\/test";$/m, "");
 const { outputFiles } = await build({
-  stdin: { contents: `${tests}\n${paths}`.replace(/"\.\.\/src\/frame(\/objects)?"/g, '"./frame"'), resolveDir: ui, loader: "ts" }, bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning",
-  define: { __DEV__: "false" }, external: ["velt/test"],
+  stdin: { contents: `${tests}\n${paths}`.replace(/"\.\.\/src\/frame(\/objects)?"/g, JSON.stringify(`${packages}reactive/src/page/frame`)), resolveDir: ui, loader: "ts" }, bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning",
+  define: { __DEV__: "false" }, external: ["velt/test"], alias: { "velvet/core/page": `${packages}core/src/page`, "velvet/reactive/page": `${packages}reactive/src/page` },
 });
 const all = [];
 let around = "";

@@ -1,7 +1,7 @@
 // A `<dialog modal>`: its `open` is the browser's `showModal()`, which puts it above all else, keeps the focus in it and gives it back. Only a page with
 // such a tag has this in its script: transform.mjs gives it to the templates that need it.
 
-import { owner } from "./owner";
+import { owner } from "velvet/reactive/page/owner";
 
 /** `open` of a modal dialog. What it gives takes the value of each later render, and ends with the dialog. */
 export function modalDialog(el: HTMLDialogElement, open: unknown): { give(open: unknown): void; end(): void } {

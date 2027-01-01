@@ -17,8 +17,8 @@
 
 export { block, template } from "./block";
 export { bindModel as model } from "./model";
-export { elementRef } from "./ref";
+export { elementRef } from "velvet/core/page/ref";
 export { modalDialog } from "./dialog";
-export { child } from "./part";
-export { spread } from "./props";
+export { child } from "velvet/core/page/part";
+export { spread } from "velvet/core/page/props";
 export { setAll as attributes, setStyle as style } from "./style";

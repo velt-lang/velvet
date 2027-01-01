@@ -17,7 +17,7 @@ export const blocks = {
     // A file of an app or of a package that is no `.tsx` may still hand a context on and load through it.
     build.onLoad({ filter: /\.ts$/ }, (args) => {
       // (The page's half itself, the files beside this one, takes it in by its own imports.)
-      if (args.path.slice(0, args.path.lastIndexOf("/") + 1) === HERE) return undefined;
+      if (args.path.slice(0, args.path.lastIndexOf("/") + 1) === HERE || args.path.includes("/src/page/")) return undefined;
       const text = readFileSync(args.path, "utf8");
       return text.includes("useData") ? { contents: withData(text), loader: "ts" } : undefined;
     });

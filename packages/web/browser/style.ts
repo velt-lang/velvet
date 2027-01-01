@@ -4,9 +4,9 @@
 import { isProperty, isWhole } from "velvet/web/html/style";
 import { Handler } from "./handler";
 import { bindModel } from "./model";
-import { owned, Owner, owner } from "./owner";
+import { owned, Owner, owner } from "velvet/reactive/page/owner";
 import { LINKS, setAttr } from "./place";
-import type { Bound, Model } from "./props";
+import type { Bound, Model } from "velvet/core/page/props";
 
 declare const __DEV__: boolean;
 

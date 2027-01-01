@@ -1,6 +1,6 @@
 // web: who hears of a signal. (What signals promise stands in the tests of velvet/reactive/frame, which run on the page's too.)
 
-import { Effect, flush, Signal } from "../signal";
+import { Effect, flush, Signal } from "velvet/reactive/page/signal";
 import { same, test } from "./kit";
 
 test("an effect that ends in the middle of its run hears of nothing that it reads after", () => {

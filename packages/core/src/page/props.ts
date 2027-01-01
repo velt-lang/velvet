@@ -1,6 +1,6 @@
 // The props that a component sees, and the model among them.
 
-import { Computed, noted, placeOf, readerNow, Signal, track, type Effect, type Place, type Readers } from "./signal";
+import { Computed, noted, placeOf, readerNow, Signal, track, type Effect, type Place, type Readers } from "velvet/reactive/page/signal";
 
 export type Model = Place | (() => unknown);
 /** What `model` is given, `() => state.name` or a signal, as one place with a value: the same as long as its component or its input is there. */
