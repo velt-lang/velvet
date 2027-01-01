@@ -21,4 +21,5 @@ export { elementRef } from "./ref";
 export { modalDialog } from "./dialog";
 export { child } from "./part";
 export { spread } from "./props";
+export { raw } from "./raw";
 export { setAll as attributes, setStyle as style } from "./style";
