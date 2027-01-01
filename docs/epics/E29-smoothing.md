@@ -104,6 +104,9 @@ pictures flicker more. So it stays at 4 wide and 10 pictures, which is the cheap
 
 The samples: their memory for colour and depth, and their time. It has to cost less than they do on the cards we have, or no level gets it.
 
+On an M4, using two pictures in turns saved about 0.2 ms at 2560 × 1440 and 0.4 ms at 3420 × 2214. Gathering depth added 0.3 to 0.7 ms and skipping the past on flat patches added 0.05 to 0.12 ms.
+Sharing samples in a compute pass saved only 0.1 to 0.4 ms once bloom and the finish had read its result, and changed some pixels. The mix still takes about 2.3 ms at 2560 × 1440. A later trial could use half precision where the card has it.
+
 ## The order
 
 A rough try first, thrown away afterwards: the shift, the mixing, and leaves with their movement, on the valley's walk. It is filmed beside today's picture at the same size and at 60 % of it, measured against a picture with 16
