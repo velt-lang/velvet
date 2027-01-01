@@ -1,0 +1,254 @@
+// What a phone's system calls (native/host.h), down to the events that a program reads, without a phone: this file is the system and the
+// program. native/phone/host.c with all of native/common. It says nothing when all is well. tests/chosen.test.velt builds it, with the
+// compiler's checks of addresses, and of threads where it has them.
+#include "../native/host.h"
+
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../native/common/common.h"
+#include "../native/phone.h"
+#include "../native/phone/windows.h"
+
+// --- The system: a clock that only the test moves, and nothing else.
+static double clock_now = 100;
+double vui_now(void) { return clock_now; }
+int32_t vui_os_begin(void) { return 1; }
+const vui_system *vui_os_system(void) { return &vui_phone_windows; }
+int32_t vui_os_less_motion(void) { return 0; }
+static int32_t dark;
+int32_t vui_os_dark(void) { return dark; }
+int32_t vui_os_accent(void) { return -1; }
+void vui_os_heard(vui_window *w, int32_t what) { (void)w, (void)what; }
+void vui_os_pads_start(void) {}
+void vui_os_pads_stop(void) {}
+int32_t vui_os_pad_rumble(int32_t pad, double strong, double weak, double seconds) { return (void)pad, (void)strong, (void)weak, (void)seconds, 0; }
+int32_t vui_link_out(const char *url) { return (void)url, 0; }
+
+static int failed;
+static char said[1 << 14];
+static void say(const char *form, ...) {
+  va_list all;
+  va_start(all, form);
+  size_t n = strlen(said);
+  vsnprintf(said + n, sizeof said - n, form, all);
+  va_end(all);
+}
+static void is(int line, const char *wanted) {
+  if (strcmp(said, wanted)) failed = printf("FAILED line %d: \"%s\", not \"%s\"\n", line, said, wanted);
+  said[0] = 0;
+}
+// What the program heard since the last one.
+#define IS(wanted) is(__LINE__, wanted)
+#define OK(claim) if (!(claim)) failed = printf("FAILED line %d: %s\n", __LINE__, #claim)
+
+// --- The program: it writes down what it reads, and draws when a frame comes.
+static vui_window *win;
+static vui_phone_surface *on;
+static int wakes, pictures, drew_on, asks_again;
+static void (*in_turn)(void); // once, in its next turn
+static void wake(void *context) { (void)context, wakes++; }
+static void going(void *of) { (void)of, say("going;"); }
+
+static void program(void *context) {
+  (void)context;
+  say("[");
+  for (vui_event e = vui_next_event(); e.kind; e = vui_next_event()) {
+    switch (e.kind) {
+      case VUI_RESIZE: say("size %gx%g@%g;", e.x, e.y, e.z); break;
+      case VUI_COVERED: say("covered %g %g %g %g %g;", e.x, e.y, e.z, e.w, e.at_y); break;
+      case VUI_FOCUS: say("focus %d;", e.a); break;
+      case VUI_PAUSED: say("paused %d;", e.a); break;
+      case VUI_TOUCH: say("finger %d %d %g,%g at %g mods %d;", e.a, e.b, e.x, e.y, e.z, e.c); break;
+      case VUI_BACK: say("back %d %g;", e.a, e.x); break;
+      case VUI_LINK: say("link %s;", e.text); break;
+      case VUI_KEY: say("key %d %d;", e.a, e.b); break;
+      case VUI_TEXT: say("text %c;", e.a); break;
+      case VUI_COMMIT: say("commit '%s' %d %d;", e.text, e.c, e.d); break;
+      case VUI_COMPOSE: say("compose '%s';", e.text); break;
+      case VUI_EDIT: say("edit %d;", e.a); break;
+      case VUI_FRAME:
+        if (on->surface && vui_window_visible(win)) pictures++, drew_on = on->number, say("draws;");
+        else say("sees nothing;");
+        if (asks_again) vui_window_request_frame(win);
+        break;
+      default: say("%d %d;", e.kind, e.a);
+    }
+  }
+  void (*now)(void) = in_turn;
+  in_turn = NULL;
+  if (now) now();
+  say("]");
+}
+
+static const double EDGES[4] = {50, 0, 30, 0}, FLAT[4];
+static int first, second; // surfaces: only their addresses count
+static vui_next next;
+
+static void calls_back(void) {
+  // As a system does that is asked for the keyboard in the middle of a turn.
+  vui_next n = vui_host_keyboard(0, 300, 0);
+  OK(n.due == 0 && !n.wants);
+}
+static void wakes_itself(void) { vui_wake(NULL); }
+static void writes(void) { vui_window_set_text_input(win, 1, 0, 0, 1, 20, "ab", 0, 2, 2); }
+static void writes_same(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "abc", 0, 3, 3); }
+static void stops(void) { vui_stop(); }
+
+int main(void) {
+  FILE *log = freopen("host-log.tmp", "w+", stderr);
+  if (!log) return printf("FAILED no log\n");
+  // What the system tells before the program is there is kept.
+  vui_host_begin(wake, NULL);
+  vui_host_surface(0, &first, 400, 800, 3, EDGES);
+  vui_host_link(0, "app://a");
+  vui_host_front(0, VUI_HOST_SEEN);
+  OK(!vui_begin());
+  vui_turn_begin(program, NULL);
+  win = vui_window_open("", NAN, NAN, 640, 480, 0, 0);
+  OK(win && !vui_window_open("", 0, 0, 1, 1, 0, 0));
+  on = vui_window_surface(win);
+  on->going = going;
+  double covered[5];
+  vui_window_covered(win, covered);
+  OK(vui_window_width(win) == 400 && vui_window_height(win) == 800 && covered[0] == 50 && covered[2] == 30);
+  OK(on->surface == &first);
+  vui_window_request_frame(win);
+  OK(wakes == 1); // for all of it
+  next = vui_host_turn();
+  IS("[size 400x800@3;covered 50 0 30 0 0;link app://a;size 400x800@3;]");
+  OK(next.wants == VUI_WANTS_PICTURE && next.due < 0);
+  next = vui_host_front(0, VUI_HOST_FRONT);
+  IS("[focus 1;]");
+  next = vui_host_picture(0, 100.016, 0.008);
+  IS("[draws;]");
+  OK(!next.wants && pictures == 1);
+
+  // No picture comes by itself, however long the view waits with it.
+  vui_window_request_frame(win);
+  clock_now += 10;
+  next = vui_host_turn();
+  IS("[]");
+  OK(next.wants == VUI_WANTS_PICTURE);
+  vui_host_picture(0, 0, 0);
+  IS("[draws;]");
+
+  // Turned: one turn, one layout, and it is drawn when the call is back. Another surface is another number, and the old one goes first.
+  vui_host_surface(0, &first, 800, 400, 3, FLAT);
+  IS("[size 800x400@3;covered 0 0 0 0 0;draws;]");
+  int number = on->number;
+  vui_host_surface(0, &second, 800, 400, 3, FLAT);
+  IS("going;[draws;]");
+  OK(on->surface == &second && on->number == number + 1 && drew_on == on->number);
+  vui_host_surface(0, NULL, 0, 0, 1, FLAT);
+  IS("going;");
+  OK(!on->surface);
+  vui_host_picture(0, 0, 0);
+  IS("");
+  vui_host_surface(0, &first, 400, 800, 3, EDGES);
+  IS("[size 400x800@3;covered 50 0 30 0 0;draws;]");
+
+  // Fingers: each with its time, and behind another app all are cancelled and the program has written what it keeps when the call is back.
+  vui_finger two[] = {{7, VUI_TOUCH_BEGIN, 1, 2, 0, 99.5}, {8, VUI_TOUCH_BEGIN, 3, 4, 0, 99.6}};
+  vui_host_fingers(0, two, 2, 1);
+  IS("[finger 0 1 1,2 at 99.5 mods 1;finger 1 1 3,4 at 99.6 mods 1;]");
+  vui_finger all = {-1, VUI_TOUCH_CANCEL, 0, 0, 0, 0};
+  vui_host_fingers(0, &all, 1, 0);
+  IS("[finger 0 4 1,2 at 110 mods 1;finger 1 4 3,4 at 110 mods 1;]");
+  vui_host_fingers(0, two, 1, 0);
+  IS("[finger 0 1 1,2 at 99.5 mods 0;]");
+  wakes = 0;
+  vui_host_front(0, VUI_HOST_BEHIND);
+  IS("[finger 0 4 1,2 at 110 mods 0;focus 0;paused 1;]");
+  OK(!vui_window_visible(win) && !wakes);
+  // A wake is the only way to a turn there: what asks for one within a call isn't lost with its `due`.
+  in_turn = wakes_itself;
+  vui_host_turn();
+  OK(wakes == 1);
+  vui_wake(NULL);
+  OK(wakes == 1); // the view was asked already
+  vui_host_turn();
+  vui_wake(NULL);
+  OK(wakes == 2);
+  IS("[][]");
+  vui_host_turn();
+  IS("[]");
+  vui_host_front(0, VUI_HOST_FRONT);
+  IS("[paused 0;draws;focus 1;]");
+
+  // The system calls from within a call: nothing runs in the middle of the turn, and it is made up for.
+  in_turn = calls_back;
+  next = vui_host_turn();
+  IS("[]");
+  OK(next.due == 0);
+  next = vui_host_turn();
+  IS("[covered 50 0 30 0 300;]");
+  OK(next.due < 0);
+  vui_host_keyboard(0, 0, 0);
+  IS("[covered 50 0 30 0 0;]");
+
+  // "Back" is the program's as soon as it says so.
+  OK(!(vui_host_back(0, VUI_TOUCH_END, 0, 0).wants & VUI_WANTS_BACK));
+  IS("");
+  vui_window_set_takes_back(win, 1);
+  OK(vui_host_turn().wants & VUI_WANTS_BACK);
+  vui_host_back(0, VUI_TOUCH_END, 0, 0);
+  IS("[][back 3 0;]");
+
+  // What is typed. The system hears of the text when the program changed it, and not of what it typed itself.
+  in_turn = writes;
+  next = vui_host_turn();
+  OK(next.wants & VUI_WANTS_TEXT && next.wants & VUI_WANTS_KEYBOARD);
+  vui_places at = {-1, -1, -1, -1, -1, -1};
+  in_turn = writes_same;
+  next = vui_host_text(0, VUI_TEXT_INSERT, "c", &at);
+  OK(!(next.wants & VUI_WANTS_TEXT));
+  IS("[][commit 'c' -1 -1;]");
+  at.replace_from = 1, at.replace_to = 3;
+  vui_host_text(0, VUI_TEXT_INSERT, "", &at);
+  IS("[commit '' 1 3;]");
+  at.replace_from = at.replace_to = -1;
+  vui_host_text(0, VUI_TEXT_MARK, "x", &at);
+  vui_host_text(0, VUI_TEXT_UNMARK, NULL, &at);
+  IS("[compose 'x';][compose '';commit 'x' -1 -1;]");
+  vui_host_edit(0, VUI_EDIT_NEWLINE);
+  IS("[edit 80;]");
+  vui_window_set_text_input(win, 0, 0, 0, 0, 0, "", -1, 0, 0);
+  OK(!(vui_host_edit(0, VUI_EDIT_NEWLINE).wants & VUI_WANTS_KEYBOARD));
+  IS("[]");
+  vui_host_key(0, 65, 1, 0, 29, "a");
+  vui_host_key(0, 65, 0, 0, 29, NULL);
+  IS("[key 65 1;text a;][key 65 0;]");
+
+  dark = 1;
+  vui_host_wishes();
+  IS("[26 1;]");
+  vui_host_memory();
+  IS("[35 0;]");
+
+  // Another window is refused in words, and changes nothing.
+  next = vui_host_front(1, VUI_HOST_BEHIND);
+  OK(next.wants == (VUI_WANTS_BACK | VUI_WANTS_PICTURE) && vui_window_visible(win));
+  IS("");
+
+  // It closes its window and leaves its loop: the view hears that it is over, and of nothing else after that.
+  in_turn = stops;
+  next = vui_host_turn();
+  OK(next.wants == VUI_WANTS_END && next.due < 0);
+  next = vui_host_front(0, VUI_HOST_BEHIND);
+  OK(next.wants == VUI_WANTS_END && vui_host_picture(0, 0, 0).wants == VUI_WANTS_END);
+  IS("[]");
+  vui_window_close(win);
+  vui_end();
+  rewind(log);
+  char line[256];
+  int lines = 0;
+  while (fgets(line, sizeof line, log)) lines++;
+  fclose(log);
+  remove("host-log.tmp");
+  OK(lines == 2);
+  return failed != 0;
+}
