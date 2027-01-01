@@ -1,5 +1,7 @@
 // platform (tests), Android: a keyboard for the screen that types what a broadcast tells it, for an emulator's system without one:
-// am broadcast -a velvet.keyboard.DO --es what commit|compose|finish|delete|select|key|action [--es text …] [--ei a n] [--ei b n]
+// am broadcast -a velvet.keyboard.DO --es what commit|compose|finish|delete|points|select|key|action|hold [--es text …] [--ei a n] [--ei b n]
+// `hold` keeps the field's connection of that moment, and `--ez late true` says the next thing to that one, as a keyboard does that is slow.
+// It writes into the log what kind of field it is given, in numbers, and never a text.
 package velvet.keyboard;
 
 import android.content.BroadcastReceiver;
@@ -18,7 +20,7 @@ public class Keyboard extends InputMethodService {
   private final BroadcastReceiver told = new BroadcastReceiver() {
     @Override
     public void onReceive(Context c, Intent i) {
-      InputConnection to = getCurrentInputConnection();
+      InputConnection to = i.getBooleanExtra("late", false) ? held : getCurrentInputConnection();
       if (to == null) {
         Log.i("velvet", "keyboard: nothing to type into");
         return;
@@ -31,6 +33,8 @@ public class Keyboard extends InputMethodService {
         case "compose": done = to.setComposingText(text, 1); break;
         case "finish": done = to.finishComposingText(); break;
         case "delete": done = to.deleteSurroundingText(a, b); break;
+        case "points": done = to.deleteSurroundingTextInCodePoints(a, b); break;
+        case "hold": held = to; done = true; break;
         case "select": done = to.setSelection(a, b); break;
         case "key": sendDownUpKeyEvents(a); done = true; break;
         case "action": done = to.performEditorAction(a); break;
@@ -41,6 +45,18 @@ public class Keyboard extends InputMethodService {
       Log.i("velvet", "keyboard: " + what + " " + done + ", before the caret " + (before == null ? -1 : before.length()));
     }
   };
+
+  private InputConnection held;
+
+  @Override
+  public void onStartInput(android.view.inputmethod.EditorInfo info, boolean again) {
+    super.onStartInput(info, again);
+    int kind = info.inputType & android.text.InputType.TYPE_MASK_VARIATION;
+    boolean password = (info.inputType & android.text.InputType.TYPE_MASK_CLASS) == android.text.InputType.TYPE_CLASS_TEXT
+        && kind == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD;
+    boolean learns = (info.imeOptions & android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) == 0;
+    Log.i("velvet", "keyboard: a field, password " + password + ", learns " + learns + ", type " + info.inputType);
+  }
 
   @Override
   public void onCreate() {

@@ -38,6 +38,14 @@ ${names.map((n) => `    case "${n}":\n      return <${upper(n)} />;`).join("\n")
 `);
 const at = (path) => relative(resolve(to), resolve(path));
 const needs = { [name]: at(folder), ...Object.fromEntries(Object.entries(more.dependencies ?? {}).map(([n, path]) => [n, at(`${common}../${path}`)])) };
+// Velt's own packages that are in no registry yet, by their folder among them: "velt": { "velt/net/http/server": "http-server" }. scripts/env.sh says where they are.
+for (const [n, sub] of Object.entries(more.velt ?? {})) {
+  if (!process.env.VELT_PACKAGES) {
+    console.error(`gather: ${n} is one of Velt's own packages, and they aren't on this machine: scripts/framework-toolchain.sh fetches them (then source scripts/env.sh again)`);
+    process.exit(1);
+  }
+  needs[n] = `${process.env.VELT_PACKAGES}/${sub}`;
+}
 put(`${to}/package.velt`, `import type { Package } from "velt/package";
 
 export const pkg: Package = {
