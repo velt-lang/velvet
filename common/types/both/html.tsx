@@ -72,6 +72,11 @@ export const Right = component(({ signal }) => {
       <my-map zoom="3" place="Lund" />
       {/* @ts-expect-error: the added tag needs its place */}
       <my-map zoom={3} />
+      {/* @ts-expect-error: a script takes no text: what a program worked out would be escaped there and not read back */}
+      <script type="application/ld+json">{JSON.stringify({ name: name.value })}</script>
+      {/* @ts-expect-error: nor does a style, also one that stands in the source */}
+      <style>p b</style>
+      <style media="print" /><script src="/b.js" defer />
       {/* @ts-expect-error: a page in an attribute is left out */}
       <iframe srcdoc="<p>" />
     </main>

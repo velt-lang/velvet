@@ -128,13 +128,20 @@ export interface MetaTag extends Attributes<UiElement> {
   property?: string;
 }
 
-export interface StyleTag<C> extends Attributes<UiElement>, Loads<UiElement> {
+/**
+ * What a `<script>` and a `<style>` take between their tags: nothing, and this text is what the error shows. A text that a program worked out would be escaped
+ * as HTML there, which a browser doesn't read back in those two (`>` in CSS arrives as `&gt;`, JSON as `{&quot;a&quot;…`), and in a script that runs it would
+ * stand as it is. A type can't tell such a text from one that stands in the source, so neither is taken until the compiler can tell them apart.
+ */
+export type NoText = "a <script> or <style> takes no text here: data for the page belongs in useData, a fixed script or style in the shell's head";
+
+export interface StyleTag extends Attributes<UiElement>, Loads<UiElement> {
   media?: string;
   blocking?: "render";
-  children?: C;
+  children?: NoText;
 }
 
-export interface ScriptTag<C> extends Attributes<UiElement>, Loads<UiElement> {
+export interface ScriptTag extends Attributes<UiElement>, Loads<UiElement> {
   src?: string;
   /** `module`, `importmap`, `speculationrules`, or the kind of data that it holds. */
   type?: string;
@@ -146,7 +153,7 @@ export interface ScriptTag<C> extends Attributes<UiElement>, Loads<UiElement> {
   referrerpolicy?: Referrer;
   blocking?: "render";
   fetchpriority?: FetchPriority;
-  children?: C;
+  children?: NoText;
 }
 
 export interface SlotTag<C> extends Attributes<UiElement> {
