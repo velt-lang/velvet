@@ -29,6 +29,32 @@ export const all = pages([
 <Link to={book.to({ shelf: "a", id: b.id })}>Kindred</Link>  // without `id`: a compile error
 ```
 
+In a window the routes are the same file, and the table is the window's own:
+
+```tsx
+// window.tsx
+import { component } from "velvet/native";
+import { NativeOut } from "velvet/native/out";
+import { Link, RouterProvider } from "velvet/native/router";
+import { layout, page, pages } from "velvet/router";
+import type { LayoutProps } from "velvet/router";
+import { book, books } from "./routes";
+
+const Shell = component<LayoutProps>(({ slots }) => () => (
+  <view>
+    <Link to={books.to()}><text>Books</text></Link>
+    <Link to={book.to({ shelf: "a", id: "7" })} label="Kindred" />
+    {slots.default?.()}
+  </view>
+));
+const all = pages<NativeOut>([layout(Shell, [page(books, Books), page(book, Book)])]);
+
+// It begins at `start`, or at "/" without one. Of the addresses that reach the app from outside only these are its own.
+export const App = component(() => () => (
+  <RouterProvider pages={all} start={books.to()} links={["shelf:", "https://shelf.example"]} />
+));
+```
+
 ## Decided
 
 1. **A route is a value, a link takes a `Place`, and only a route makes one.** So a link to nowhere doesn't compile, and no global type has to be
@@ -59,9 +85,9 @@ export const all = pages([
 | `/books/%zz`, `%00` | the table's `missing` | 404 | as in a browser |
 | no such page, `missing()` | the table's `missing` | the same, 404 | the same |
 | `redirect()`, a guard's place | `replace` | 303; `moved` 308 | `replace` |
-| back | the page is made anew and scrolled to where it was, once its data is there | | it was kept: state, scrolling, focus |
+| back | the page is made anew and scrolled to where it was, once its data is there | | it is to be kept: state, scrolling, focus. **Not yet:** today the page is made anew, as in a browser, and is not scrolled to where it was; a layout that stays keeps its state and its focus |
 | at the first page | the browser leaves | | a phone's system has it, and leaves the app |
-| an address from outside | the browser's | the request's | followed when it begins with one of the provider's `links`, a scheme (`shop:`) or an origin (`https://shop.example`), exactly, and a page has it; else dropped without a word. The one that opened the app is its first page |
+| an address from outside | the browser's | the request's | followed when it begins with one of the provider's `links`, a scheme (`shop:`) or an origin (`https://shop.example`), exactly, capitals too, and a page has it; else dropped without a word. An entry of `links` that is neither throws when the provider is made. The one that opened the app is its first page |
 
 A change: `beforeLeave`, `beforeEach`, `beforeEnter`; the setups and loads of the new levels; the address and the page at once; `afterEach`, title, focus, scrolling. So the setup of what comes runs before the end of what goes, in each target; one that is given up before it was shown ends with its cleanups and `onUnmounted`, without an `onMounted`. A second change
 while the first is under way takes its place. To where one is: nothing. A change that comes to nothing (a guard throws, or another one overtakes it) leaves no trace in the history: a browser that went back already is sent forward again. Guards that send on and on: after ten an error with the last two places.
