@@ -35,6 +35,8 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | [E38](E38-router.md) | Pages by their address: routes, layouts, links (types and a plan) | `packages/router` | E7 | 4 |
 | [E39](E39-server-functions.md) | Functions of a server, called with their types from a page, a window or a phone; who is signed in | `packages/rpc`, `packages/session` | the framework's core | later |
 | [E40](E40-one-signal.md) | One class Signal, and one Computed, for a window, a page and a server (a plan) | `packages/reactive` | the framework's core | 4 |
+| [E41](E41-one-form.md) | One form of velvet/reactive: the old names as thin functions over the framework's (a plan) | `packages/reactive` | E40 | 4 |
+| [E42](E42-screens.md) | Screens: how one page follows another, the swipe that leads back, a bar, tabs, a list beside its detail (a plan) | `packages/native-router`, `packages/native`, `packages/kit` | E38, E9 | 4 |
 
 The goal (2026-12-22): the best GUI framework for Velt, for UIs and 3D games, with best-class
 performance; waves follow each other without a stop until there are powerful demos of both.

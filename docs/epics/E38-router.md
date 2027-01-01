@@ -29,6 +29,32 @@ export const all = pages([
 <Link to={book.to({ shelf: "a", id: b.id })}>Kindred</Link>  // without `id`: a compile error
 ```
 
+In a window the routes are the same file, and the table is the window's own:
+
+```tsx
+// window.tsx
+import { component } from "velvet/native";
+import { NativeOut } from "velvet/native/out";
+import { Link, RouterProvider } from "velvet/native/router";
+import { layout, page, pages } from "velvet/router";
+import type { LayoutProps } from "velvet/router";
+import { book, books } from "./routes";
+
+const Shell = component<LayoutProps>(({ slots }) => () => (
+  <view>
+    <Link to={books.to()}><text>Books</text></Link>
+    <Link to={book.to({ shelf: "a", id: "7" })} label="Kindred" />
+    {slots.default?.()}
+  </view>
+));
+const all = pages<NativeOut>([layout(Shell, [page(books, Books), page(book, Book)])]);
+
+// It begins at `start`, or at "/" without one. Of the addresses that reach the app from outside only these are its own.
+export const App = component(() => () => (
+  <RouterProvider pages={all} start={books.to()} links={["shelf:", "https://shelf.example"]} />
+));
+```
+
 ## Decided
 
 1. **A route is a value, a link takes a `Place`, and only a route makes one.** So a link to nowhere doesn't compile, and no global type has to be
@@ -59,8 +85,9 @@ export const all = pages([
 | `/books/%zz`, `%00` | the table's `missing` | 404 | as in a browser |
 | no such page, `missing()` | the table's `missing` | the same, 404 | the same |
 | `redirect()`, a guard's place | `replace` | 303; `moved` 308 | `replace` |
-| back | the page is made anew and scrolled to where it was, once its data is there | | it was kept: state, scrolling, focus |
+| back | the page is made anew and scrolled to where it was, once its data is there | | it was kept: its state, its scrolling and its focus, and its effects ran meanwhile. Its guards are asked again, and one that says no ends it unseen. What one comes back from ends. `keep` (10) pages stay under the one that is seen; the lowest beyond that ends, and is made anew when one gets there |
 | at the first page | the browser leaves | | a phone's system has it, and leaves the app |
+| an address from outside | the browser's | the request's | followed when it begins with one of the provider's `links`, a scheme (`shop:`) or an origin (`https://shop.example`), exactly, capitals too; any other is dropped without a word, and so is one of more than 2,000 characters. An entry of `links` that is neither throws when the provider is made. **The one that opens the app** is its first page, and under it lie the pages one would have come by, so that back leads somewhere: the page the app begins at, then each beginning of its path that a page has (`/books` under `/books/7`); none of them is made before one goes back to it. **One that comes while the app runs** is gone to from where one is. Where no page has it, the table's `missing`. Guards are asked as for any page. An address only shows a page: nothing is done because one came |
 
 A change: `beforeLeave`, `beforeEach`, `beforeEnter`; the setups and loads of the new levels; the address and the page at once; `afterEach`, title, focus, scrolling. So the setup of what comes runs before the end of what goes, in each target; one that is given up before it was shown ends with its cleanups and `onUnmounted`, without an `onMounted`. A second change
 while the first is under way takes its place. To where one is: nothing. A change that comes to nothing (a guard throws, or another one overtakes it) leaves no trace in the history: a browser that went back already is sent forward again. Guards that send on and on: after ten an error with the last two places.
@@ -101,6 +128,9 @@ an own question is for a change within the app. Nobody is asked for another quer
 | [Solid Router](https://github.com/solidjs/solid-router) | plain `<a>`, `aria-current` and no classes of its own; a question before leaving that can be answered later | loading ahead at a pointer: later |
 | [SvelteKit](https://svelte.dev/docs/kit/accessibility) | the title read out, the focus set back, `autofocus`; [all loads at once](https://svelte.dev/docs/kit/load) | routes from folders; [the page is kept](https://svelte.dev/docs/kit/state-management) when a param changes |
 | [.NET MAUI Shell](https://learn.microsoft.com/en-us/dotnet/maui/fundamentals/shell/navigation) | addresses in an app without an address bar; a stack; leaving can be put off until somebody has answered | addresses are texts, a wrong one throws when it runs |
+| [React Navigation](https://reactnavigation.org/docs/deep-linking/), [Android's app links](https://developer.android.com/training/app-links) | the app names the beginnings of the addresses that are its own, a scheme of its own and its site's origin; what stands behind is the path; the system is told of them apart, in the app's settings | no `*` in a host: each origin is written out. A scheme's address has no host: `shop://books/7` is `/books/7` |
+| [Flutter's Navigator](https://api.flutter.dev/flutter/widgets/Navigator/defaultGenerateInitialRoutes.html), [React Navigation's `initialRouteName`](https://reactnavigation.org/docs/configuring-links/), [Android's synthetic back stack](https://developer.android.com/guide/navigation/backstack) | an app that a link opens gets the pages under it that one would have come by: Flutter pushes each beginning of the path, React Navigation the navigator's first screen, Android the start of each graph on the way | the beginnings of the path that the table has, and the start under them; no word for it in an app. They are entries of the history only: a page is made when one gets there |
+| [React Navigation's stack](https://reactnavigation.org/docs/navigation-lifecycle/), [SwiftUI's NavigationStack](https://developer.apple.com/documentation/swiftui/navigationstack), [Android's Navigation](https://developer.android.com/guide/navigation/backstack) | a screen that another is pushed onto stays as it is and is shown again by back; what is popped ends; each screen has a container of its own | React Navigation keeps every screen of a stack and tells it of focus and blur; here a number of them, `keep`. Android's fragments lose their views under another and get saved state back; here the elements themselves stay. No event for "seen again" yet |
 
 The browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API) does the focus and the scrolling itself, but is new in 2026: the history API first.
 
@@ -109,7 +139,6 @@ The browser's [Navigation API](https://developer.mozilla.org/en-US/docs/Web/API/
 - **A page's code when it is visited:** a second kind of `show` for `page`; the title and the guard stand in the table, so they are known before.
 - **Loading ahead when a link is pointed at:** loads have keys, and lie in `Last`; a page would name its loads in its options.
 - **Movement between pages:** `Move` says from where, to where and which way.
-- **Links from outside** into a window or a phone's app: `resolve(address)` gives the place, or null.
 - **Several stacks** (a phone's tabs): a second `RouterProvider`. Not tried.
 - Optional parts of a path: two routes.
 

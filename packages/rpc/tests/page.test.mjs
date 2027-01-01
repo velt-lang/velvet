@@ -6,9 +6,14 @@ import { test } from "node:test";
 
 const { buildSync } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
 const entry = new URL("../browser/lib.ts", import.meta.url).pathname;
-const alias = { "velvet/core/wire": new URL("../../core/browser/wire.ts", import.meta.url).pathname };
+// (`velvet/core` is the page's half of the framework, whose `refreshLoads` the page's own tests try: here it says what it was given.)
+const alias = {
+  "velvet/core/wire": new URL("../../core/browser/wire.ts", import.meta.url).pathname,
+  "velvet/core": new URL("./refreshed.mjs", import.meta.url).pathname,
+  "velvet/use": new URL("../../use/browser/lib.ts", import.meta.url).pathname,
+};
 const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, alias, write: false, format: "esm", target: "es2022" });
-const { serverFn, serverForm, ServerFnError, InputError, OutOfDate, Unreachable } = await import(
+const { serverFn, serverForm, ServerFnError, InputError, OutOfDate, Unreachable, useForm } = await import(
   `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`
 );
 
@@ -56,6 +61,42 @@ test("says which version of the app it is, when the server's page said so", asyn
   await all();
   assert.equal(sent.headers["x-velvet-rpc"], "3");
   delete globalThis.__ui;
+});
+
+test("what the function named is asked for anew before the caller goes on", async () => {
+  globalThis.refreshed = [];
+  answers(200, '{"v":{"id":2},"k":["books","[\\"book\\",2]"]}');
+  const call = add({});
+  assert.deepEqual(globalThis.refreshed, []);
+  assert.deepEqual(await call, { id: 2 });
+  assert.deepEqual(globalThis.refreshed, [["books", '["book",2]']]);
+  answers(200, '{"k":["books"]}');
+  assert.equal(await add({}), undefined);
+  assert.equal(globalThis.refreshed.length, 2);
+});
+
+// (The same two answers, and the same rule, as network.test.velt has for a program: a server of another day may still write a key as a list.)
+test("of the keys only texts are taken, and only out of a list", async () => {
+  globalThis.refreshed = [];
+  answers(200, '{"v":1,"k":["books",["book",2],null,7]}');
+  await all();
+  assert.deepEqual(globalThis.refreshed, [["books"]]);
+  answers(200, '{"v":1,"k":"books"}');
+  await all();
+  assert.equal(globalThis.refreshed.length, 1);
+});
+
+test("nothing is asked for anew without keys, after an error, or for a value's own field of that name", async () => {
+  globalThis.refreshed = [];
+  for (const text of ["{}", '{"v":"books"}', '{"v":{"k":["books"]}}', '{"v":"\\"k\\":[1]"}']) {
+    answers(200, text);
+    await all();
+  }
+  answers(409, '{"e":{"kind":"","says":"No.","code":"","issues":[]},"k":["books"]}');
+  await assert.rejects(all());
+  answers(200, '{"v":1,"k":["books"]}', false);
+  await assert.rejects(all());
+  assert.deepEqual(globalThis.refreshed, []);
 });
 
 test("an error is the one that the server threw", async () => {
@@ -108,4 +149,133 @@ test("what can't be written isn't sent", async () => {
   answers(200, "{}");
   await assert.rejects(add({ year: NaN }), /`year`: NaN can't be written/);
   assert.equal(sent, null);
+});
+
+/** As a setup gives it: a cell for each value; an object that is no list is itself, as in a page, and has no `value`. */
+const context = { signal: (value) => (value === null || typeof value !== "object" || Array.isArray(value) ? { value } : value) };
+const input = (kind, issues) => `{"e":{"kind":"${kind}","says":"x","code":"","issues":${JSON.stringify(issues)}}}`;
+
+const FIRST = { title: "", year: 2027 };
+
+test("a form is the form of velvet/use over the line: its address, its fields, and after sending the answer", async () => {
+  const adding = useForm(add, context, { first: FIRST });
+  assert.deepEqual([adding.form.action, adding.form.method], ["/rpc/books/add", "post"]);
+  const title = adding.field("title");
+  assert.deepEqual([title.name, title.model.value, title["aria-invalid"], adding.model("year").value], ["title", "", false, 2027]);
+  assert.deepEqual([adding.tried, adding.error, adding.pending, adding.result], [false, null, false, undefined]);
+  title.model.value = "Emma";
+  answers(200, '{"v":{"id":7,"title":"Emma"}}');
+  await adding.send();
+  assert.equal(sent.body, '{"v":{"title":"Emma","year":2027}}');
+  assert.deepEqual([adding.result, adding.error, adding.pending], [{ id: 7, title: "Emma" }, null, false]);
+});
+
+test("a form says what the server found wrong beside its field and of the whole, and never rejects", async () => {
+  const adding = useForm(add, context, { first: FIRST });
+  answers(400, input("input", [{ field: "title", says: "A book has a title." }]));
+  await adding.send();
+  assert.deepEqual([adding.shown("title"), adding.shown("year"), adding.error], ["A book has a title.", null, null]);
+  assert.equal(adding.field("title")["aria-invalid"], true);
+  answers(400, input("input", [{ field: "", says: "Nothing of it was kept." }]));
+  await adding.send();
+  assert.deepEqual([adding.shown("title"), adding.error.message], [null, "Nothing of it was kept."]);
+  answers(409, '{"e":{"kind":"","says":"We have this one already.","code":"taken","issues":[]}}');
+  await adding.send();
+  assert.deepEqual([adding.error.constructor, adding.error.code, adding.pending], [ServerFnError, "taken", false]);
+  globalThis.fetch = async () => {
+    throw new TypeError("Failed to fetch");
+  };
+  await adding.send();
+  assert.equal(adding.error.constructor, Unreachable);
+});
+
+test("a form sends nothing that its rules find wrong, and once while one is under way", async () => {
+  let [calls, open] = [0, () => {}];
+  globalThis.fetch = async () => {
+    calls += 1;
+    await new Promise((done) => (open = done));
+    return new Response('{"v":1}', { headers: { "x-velvet-rpc": "1" } });
+  };
+  const rules = (book, issues) => book.title === "" && issues.wrong("title", "Said by the page.");
+  const adding = useForm(add, context, { first: FIRST, rules });
+  await adding.send();
+  assert.deepEqual([calls, adding.shown("title")], [0, "Said by the page."]);
+  adding.model("title").value = "Emma";
+  const first = adding.send();
+  await adding.send();
+  assert.deepEqual([calls, adding.pending, adding.result], [1, true, undefined]);
+  open();
+  await first;
+  assert.deepEqual([calls, adding.pending, adding.result], [1, false, 1]);
+});
+
+test("a form that is a button alone takes nothing", async () => {
+  const leaving = useForm(add, context);
+  answers(200, "{}");
+  await leaving.send();
+  assert.deepEqual([sent.body, leaving.error, leaving.pending], ["{}", null, false]);
+});
+
+test("a form begins with what the server found wrong when a browser had sent it by itself, and takes that once", () => {
+  const fault = { issues: [{ field: "year", says: "it should be a number" }], error: "Not now.", refill: ["title", "year", "lent", "tags"], fields: [["title", ["Emma"]], ["year", ["18x5"]], ["tags", ["old", "dear"]], ["secret", ["never"]]] };
+  globalThis.__ui = { carried: { "velvet/rpc form books/add": JSON.stringify(fault), "velvet/rpc form other": "{" } };
+  const first = { title: "", year: 2027, lent: true, tags: [], secret: "" };
+  const adding = useForm(add, context, { first });
+  assert.deepEqual(adding.values, { title: "Emma", year: 2027, lent: false, tags: ["old", "dear"], secret: "" });
+  assert.deepEqual([adding.tried, adding.shown("year"), adding.text("year"), adding.text("title"), adding.error.message], [true, "it should be a number", "18x5", null, "Not now."]);
+  assert.deepEqual(Object.keys(globalThis.__ui.carried), ["velvet/rpc form other"]);
+  // One that is made anew begins as new; what can't be read is nothing.
+  const again = useForm(add, context, { first });
+  assert.deepEqual([again.values.title, again.tried, again.error], ["", false, null]);
+  assert.equal(useForm(serverForm("other"), context, { first }).tried, false);
+  // A number that is one is the value, and no text beside it.
+  globalThis.__ui = { carried: { "velvet/rpc form books/add": JSON.stringify({ ...fault, issues: [], fields: [["year", [" 1815 "]]] }) } };
+  const right = useForm(add, context, { first });
+  assert.deepEqual([right.values.year, right.text("year"), right.values.title], [1815, null, ""]);
+  delete globalThis.__ui;
+});
+
+test("a form goes where its function leads when that is another page of this site, in place of this one; the same page stays", async () => {
+  const went = [];
+  globalThis.location = { pathname: "/sign-in", search: "?from=shelf", replace: (to) => went.push(to) };
+  const signing = useForm(serverForm("people/sign-in"), context, { first: { name: "ann" } });
+  answers(200, '{"n":"/"}');
+  await signing.send();
+  assert.deepEqual([went, signing.done, signing.error], [["/"], true, null]);
+  answers(200, '{"v":7,"k":["books"],"n":"/books?page=2#top"}');
+  globalThis.refreshed = [];
+  await signing.send();
+  assert.deepEqual([went, globalThis.refreshed, signing.result], [["/", "/books?page=2#top"], [["books"]], 7]);
+  // The page it stands on: nothing goes, and what is another now was asked anew.
+  answers(200, '{"k":["books"],"n":"/sign-in?from=shelf"}');
+  await signing.send();
+  assert.equal(went.length, 2);
+  assert.equal(globalThis.refreshed.length, 2);
+  // Nothing said: nothing goes.
+  answers(200, "{}");
+  await signing.send();
+  assert.equal(went.length, 2);
+  delete globalThis.location;
+});
+
+test("a form goes nowhere that is no path of this site, whatever the answer says", async () => {
+  const went = [];
+  globalThis.location = { pathname: "/sign-in", search: "", replace: (to) => went.push(to) };
+  const signing = useForm(serverForm("people/sign-in"), context, { first: { name: "ann" } });
+  for (const out of ["//evil.example", "https://evil.example/", "/\\evil.example", "/%2f%2fevil.example", "javascript:alert(1)", "/a\r\nb", "evil", "", 7, null, ["/"], { to: "/" }]) {
+    answers(200, JSON.stringify({ n: out }));
+    await signing.send();
+    assert.deepEqual([went, signing.done], [[], true], JSON.stringify(out));
+  }
+  delete globalThis.location;
+});
+
+test("a call that is no form hears nothing of where anything leads", async () => {
+  const went = [];
+  globalThis.location = { pathname: "/", search: "", replace: (to) => went.push(to) };
+  answers(200, '{"v":1,"n":"/elsewhere"}');
+  assert.equal(await all(), 1);
+  assert.equal(await add({ title: "Emma" }), 1);
+  assert.deepEqual(went, []);
+  delete globalThis.location;
 });

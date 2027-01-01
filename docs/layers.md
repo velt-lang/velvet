@@ -5,8 +5,8 @@ never in a circle.
 
 | # | Layer | Packages | May use |
 |---|---|---|---|
-| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive` `core` `router` `rpc` `session` `web/html` `headless`; later `velvet` | 1 |
-| 2a | **Ground:** no window, no GPU: works something out, reads files, keeps threads busy | `math` `threads` `layout` `a11y` `files` `packs` | 1, 2a |
+| 1 | **Framework:** signals, and what a component is; knows no system, no card and no element | `reactive` `core` `use` `router` `rpc` `session` `web/html` `headless`; later `velvet` | 1 |
+| 2a | **Ground:** no window, no GPU: works something out, reads files, keeps threads busy | `math` `threads` `layout` `a11y` `files` `packs` `app` | 1, 2a |
 | 2b | **Platforms:** where an app of ours runs: what macOS, Windows, Linux or a page of a browser gives it, in Velt's words; iOS and Android come here | `platform` `wasm` | 1 to 2b |
 | 3a | **Engine:** with code of a system: the card, letters, images and sound | `gpu` `text` `media` `sound` | 1, 2a, 3a |
 | 3b | **Engine, what a frame shows:** in two dimensions | `scene` | 1, 2a, 3a, 3b |
@@ -14,7 +14,7 @@ never in a circle.
 | 4b | **3D, pictures:** a world and what one puts into it; knows no page and no window | `scene3d` `scene3d/materials` `scene3d/particles` `scene3d/plants` `scene3d/ragdoll` `scene3d/characters` `scene3d/sequences` `scene3d/level-view` | 1, 2a, 3a to 4b |
 | 4c | **Games** | `scene3d/game` `scene3d/crowd` `scene3d/figure` `scene3d/water` | 1 to 4c |
 | 5a | **Renderers of text and pages:** what a tag is in a server's answer and on a web page, later in a terminal; fetches no engine and no code of a system | `web/ssr` `web` `web/router`; later `terminal` | 1, `web` also `web/ssr`, `web/router` also `web`, `web/router` also `web/ssr` |
-| 5b | **Renderers with the engine:** a tag is an element in a window of ours | `native` | 1 to 3b |
+| 5b | **Renderers with the engine:** a tag is an element in a window of ours | `native` `native/router` | 1 to 3b, `native/router` also `native` |
 | 6a | **On top, the ground:** what an editor knows, and no element of it | `code/json` `lsp` `textmate` | 1, 2a, 6a |
 | 6b | **On top** | `kit` `canvas3d` `code` `code/languages` | 1 to 4b, 5b to 6b |
 | 7 | **Tools:** look into a page or a game, or change it | `devtools` `tune` `workbench` | 1 to 7 |
@@ -30,6 +30,7 @@ A name in the table is what stands behind `velvet/`: `kit` is the package `velve
   whatever its name begins with: it may use `core` and `web/html`, never `web`. So `velvet/web` can have no `src/ssr.velt`, no `src/html.velt` and no such folders.
   (`velvet/web/page` is no package: it is the module `src/page.velt` of `velvet/web`.) **`velvet/web/router`** is one, so that a page without a router takes none in; what is for one half alone is in
   `velvet/web/router/page` and `velvet/web/router/ssr`.
+  **`velvet/native/router`** is one for the same reason: a window without a router takes none in, and `velvet/native` doesn't name it.
 - **`velvet/web` and `velvet/wasm` are two things.** `web` is a renderer, whose tags are the page's own elements. `wasm` is a platform: with it an app of `velvet/native` runs in a page, and draws itself.
 - **Pages and games don't know each other.** An app without 3D fetches no physics, a game without pages no layout, unless
   it has `devtools`. `canvas3d` is where a page shows a world, `devtools` where both are looked into.

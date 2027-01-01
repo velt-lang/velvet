@@ -1,5 +1,6 @@
 // The names of velvet/core and velvet/web for the page's half, which is TypeScript: the same words and rules as
 // core/src/*.velt, where they are explained. tests/ holds a file that both check.
+import type { UiElement } from "./jsx-runtime";
 
 export interface Model<T> { value: T; peek(): T }
 /** `followed`: for files that a server runs too, where nothing is; a page follows every one. */
@@ -83,6 +84,18 @@ export interface WebContext<P> extends Context<P> { readonly root: HTMLElement }
 
 export declare function component<P = {}>(setup: (context: Context<P>) => () => Child): (props: Tag<P>) => Part;
 export declare function webComponent<P = {}>(setup: (context: WebContext<P>) => () => Child): (props: Tag<P>) => Part;
+/**
+ * `<Portal to="#layer">…</Portal>`: what is between the tags stands at the end of the element that `to` finds, a selector; without one, at the end of
+ * the body. It lives and ends with the place where it is written, and its errors go to the scope around that. A server writes nothing for it.
+ * The place is looked for once, when the portal is shown, and has to outlive what is put there: one that goes takes the content along, and one that
+ * comes in its stead isn't asked for. Two portals to one place stand in the order in which they were made, not in which they are written.
+ */
+export declare function Portal(props: { to?: string; children?: Child }): Part;
+/**
+ * Puts the focus into the first field, in the order of the page, whose `name` the form has an issue for; false: there is none, and on a server always.
+ * `within`: only fields in this element, such as the form's own, which a ref gives. For a form of velvet/use after a `send` that found something wrong.
+ */
+export declare function focusWrong(form: { issue(name: never): string | null }, within?: UiElement | null): boolean;
 /** `address` itself when it is a path of this app, else null: for a `next`, a link, a Referer that somebody else wrote. */
 export declare function ownPath(address: string): string | null;
 export declare function untrack<T>(read: () => T): T;
@@ -92,6 +105,10 @@ export declare function replace<T extends object>(state: T, next: T): void;
 export declare function onCleanup(run: () => void): void;
 export declare function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B>;
 export declare function trimmed(of: Model<string>): Model<string>;
+/** What is typed reaches the value when the field is left, or at Enter, not at each key: `model={whenLeft(name)}`. */
+export declare function whenLeft<T>(of: Model<T>): Model<T>;
+/** What is typed reaches the value `ms` milliseconds after the last key, and at once when the field is left: `model={debounce(query, 300)}`. */
+export declare function debounce<T>(of: Model<T>, ms: number): Model<T>;
 export declare function numeric(of: Model<number>): Model<string>;
 /** A number that may be missing: an empty field is null. */
 export declare function numberOrNull(of: Model<number | null>): Model<string>;

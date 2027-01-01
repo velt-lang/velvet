@@ -12,6 +12,8 @@ globalThis.common = (() => {
     else if (["input", "textarea", "select"].includes(e.localName)) is.value = e.value;
     else is.value = e.getAttribute("value");
     if (ticked(e)) is.checked = e.checked;
+    // (Of several that a select lets one choose, each says itself whether it is: the select's value is only the first of them.)
+    else if (e.localName === "option" && e.closest("select")?.multiple) is.checked = e.selected;
     is.disabled = e.disabled === true;
     is.hidden = e.hidden === true;
     is.href = e.getAttribute("href");
@@ -24,13 +26,18 @@ globalThis.common = (() => {
     return words.length === 0 ? "" : ` [${words.map(([n, v]) => (v === true ? n : `${n}=${JSON.stringify(v)}`)).join(" ")}]`;
   }
 
+  /** What stands in `parent`, with what a translator wrapped (`<font>`, which no app has) taken for what is in it. */
+  function shown(parent) {
+    return [...parent.childNodes].flatMap((n) => (n.localName === "font" ? shown(n) : [n]));
+  }
+
   function lines(parent, indent, out) {
     let text = "";
     const flush = () => {
       if (text !== "") out.push(indent + JSON.stringify(text));
       text = "";
     };
-    for (const n of parent.childNodes) {
+    for (const n of shown(parent)) {
       if (n.nodeType === 3) text += n.data;
       else if (n.nodeType === 1) {
         flush();
@@ -59,7 +66,9 @@ globalThis.common = (() => {
     if (verb === "leave") return find(id).blur();
     const e = find(id);
     e.focus();
-    e.value = text;
+    const option = e.multiple && e.localName === "select" ? [...e.options].find((o) => o.value === text) : null;
+    if (option) option.selected = !option.selected;
+    else e.value = text;
     if (verb === "type") e.dispatchEvent(new InputEvent("input", { bubbles: true }));
     else {
       e.dispatchEvent(new Event("input", { bubbles: true }));

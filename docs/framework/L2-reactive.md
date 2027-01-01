@@ -11,8 +11,10 @@ in one variable of the module. And `src/frame.velt` with `src/frame/`: the form 
 tests in `tests/frame.test.velt` are green. **The tests are right:** the page's signals pass the same file (`common/page/signals.mjs`), so when one seems wrong, look
 at `packages/web/browser/signal.ts` first.
 
-**One graph for both.** An effect of the frame is one more kind of node (`TURN`) in the same tables, and `flush` runs it: by its depth (`src/turns.velt`), before the
-views, and after a view around it that waits. So a window's view may read a signal of the frame, and a component of the core may stand in a window. Tests of the two
+**One graph for both, and one kind of effect.** An effect is a node of the kind `TURN` in the same tables, and `flush` runs it: by its depth (`src/turns.velt`), before the
+views, and after a view around it that waits. `effect` of `velvet/reactive`, which `velvet/native` gives on, is the frame's: **in a window too, effects run parents first,
+those side by side in the order in which they read what changed, and one that never ends is stopped alone** (an error of the flush; the others and the views have their
+turn, and it runs again when something it reads changes). So a window's view may read a signal of the frame, and a component of the core may stand in a window. Tests of the two
 together: `tests/turns.velt`. A signal belongs to nobody, it lasts as long as something holds it; an effect ends with its owner, and so does a computed value, which
 keeps its last value then. (So one that was made under a condition isn't worked out once the condition is gone. Made elsewhere, in a handler say, it lasts as long as
 something holds it. On a page every one does, as nothing there has to be given back: one that is kept outside its maker may be worked out after the maker is gone. A
@@ -33,8 +35,8 @@ and the object and the signal go apart; a page holds it as it is, in a `Signal`.
 2. **`frame/objects.velt`:** done, over the window's comparing (`object.velt`): Velt has no typed proxy of a list, so only the object that `signal({ … })` gives is a
    proxy. The promise is that a change is shown; that a reader of one field alone runs is the page's, not this one's. A program that doesn't take this file in has neither
    the proxy nor the comparing (`InPlace` in `src/tables.velt` is null there).
-3. **The two become one.** `velvet/native` moves to the frame's functions with the lane for the native target; then `src/frame` is the package's own form and the
-   old names stay as thin functions over it. No app changes a line.
+3. **The two become one** ([E41](../epics/E41-one-form.md)): `signal` and `effect` are done, each one line over the frame's; the old kind of effect and its row in
+   the flush are gone. `src/frame` is the package's own form and the old names stay as thin functions over it. No app changes a line.
 4. **Doors.** A server's program takes in `cells.velt` and nothing of the graph. Test it: build a page of the server and look for the graph's names in it.
 
 **Common apps:** `counter`, `order`, `inplace`, `held`, `life`, `record`, `replace`, `shared`, `gone`.

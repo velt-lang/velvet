@@ -3,6 +3,20 @@
 Components without a look, for every target. Each has its state and what the keys do; what is shown is the app's, by slots. Their files have no
 tag (`jsxImportSource` is `velvet/core`), so the same component stands in a window, in a page and in a server's HTML.
 
+**`velvet/kit` doesn't stand on these classes, on purpose.** Its Tabs and seven more controls stand on `velvet/native`'s own `Choice`, which goes
+by the order of the elements in the window, asks the window which of them can be used, moves the focus, and renders only the two options that
+change. `TabsList` would take over some thirty of its lines and be fed all that at every key. What keeps the two the same is one table of keys,
+`tests/keys-table.velt`, run against these classes and against the kit's controls (`packages/kit/tests/same-keys.velt`).
+
+**The keys don't know a writing direction yet.** Right is the next and left the one before in every language, here and in the kit; in a page
+written from right to left the tabs stand the other way round and the arrows then go against the eye. Proposed, not built: a prop
+`dir?: "ltr" | "rtl"` on `Tabs` (and on whatever comes with arrows across), which turns `ArrowLeft` and `ArrowRight` round in `press` and
+nothing else: `next()` and `previous()` keep meaning the order of `ids`, so a window's own keys and a vertical list are untouched. It is given,
+not found out: the part has no element to ask, as
+[HTML's `dir`](https://developer.mozilla.org/en-US/docs/Web/HTML/Global_attributes/dir) is the page's and a window has its own. So does
+[Radix's Tabs](https://www.radix-ui.com/primitives/docs/components/tabs), with a `dir` prop that the app or a provider around it gives. The
+table of keys gets a `dir` beside `vertical` the same day, so that the kit turns with it.
+
 ## Choice
 
 A list one chooses from with the keys.
@@ -37,6 +51,7 @@ A list one chooses from with the keys.
 
 ```tsx
 // In a window (velvet/native). The chosen row has the app's colour, the row the keys are on is raised: two looks, as they are two things.
+// A row is no stop for Tab (`focusable={false}`): the list has the focus, and what can be pressed would be a stop by itself.
 <Choice ids={books.map((b) => b.id)} model={chosen} slots={{
   frame: (f) => (
     <view role="listbox" label="Books" focusable onKey={keys({
@@ -49,6 +64,7 @@ A list one chooses from with the keys.
       role="option"
       label={title(r.id)}
       selected={r.chosen}
+      focusable={false}
       style={{ background: r.chosen ? theme.primary : r.active ? theme.raised : undefined }}
       onPress={() => r.choose()}
     >
@@ -86,3 +102,202 @@ A list one chooses from with the keys.
   class of its own (`ChoiceList`) that can be tested without showing anything. No machine: four moves need none.
 - **Not here yet:** typing a letter to go to a row, choosing several, rows that can't be chosen. Each needs something of the rows that an id
   doesn't say.
+
+## Tabs
+
+One of several panels, opened by its tab. One tab is always open: the model's, or the first where the model names none that is there.
+
+```tsx
+// In a page and in a server's HTML (velvet/web). The tab the keys are on is the one stop for Tab; the arrows reach the others.
+<Tabs ids={["said", "about"]} model={open} slots={{
+  list: (f) => (
+    <div role="tablist" aria-label="The book" onKeyDown={(e) => { if (f.list.press(e.key)) e.preventDefault(); }}>{f.tabs}</div>
+  ),
+  tab: (t) => (
+    <button role="tab" id={`tab-${t.id}`} aria-selected={t.selected} aria-controls={`panel-${t.id}`} tabindex={t.tabStop} onClick={() => t.choose()}>
+      {names[t.id]}
+    </button>
+  ),
+  panel: (p) => <div role="tabpanel" id={`panel-${p.id}`} aria-labelledby={`tab-${p.id}`} tabindex={0}>{pages[p.id]}</div>,
+}} />
+```
+
+After a key the page puts the focus on the tab the keys are on (`document.getElementById(`tab-${f.list.active}`)?.focus()`): the part says
+where the focus belongs, the target puts it there.
+
+```tsx
+// In a window (velvet/native). The row of tabs has the focus, and the tabs are no stops of their own.
+<Tabs ids={["said", "about"]} model={open} slots={{
+  list: (f) => (
+    <view role="tablist" label="The book" focusable style={{ direction: "row" }} onKey={keys({
+      right: () => f.list.next(), left: () => f.list.previous(), home: () => f.list.first(), end: () => f.list.last(),
+      enter: () => f.list.choose(), space: () => f.list.choose(),
+    })}>{f.tabs}</view>
+  ),
+  tab: (t) => (
+    <view role="tab" label={names[t.id]} selected={t.selected} focusable={false} style={t.selected ? on : t.active ? near : off} onPress={() => t.choose()}>
+      <text>{names[t.id]}</text>
+    </view>
+  ),
+  panel: (p) => <view role="tabpanel" label={names[p.id]}>{pages[p.id]}</view>,
+}} />
+```
+
+| | |
+|---|---|
+| `ids` | the tabs, by a name each that stays its own when they change, in the order they are shown in: the arrows go by it |
+| `off` | `(id) => boolean`: a tab that can't be used now. The arrows, Home and End pass it by and a press on it does nothing; it is still there, and open if the model names it |
+| `model` | the open tab's id: a signal, or a function that reads one field. Never null: one is always open, the first that can be used where the model names none |
+| `vertical` | the tabs stand one under the other: up and down move, not left and right |
+| `manual` | the arrows only move, Enter or a space opens: for panels that take a while. Else the tab the keys come to is opened at once |
+| `wrap` | the arrows go round at the ends; true when not said |
+| `keepPanels` | every panel is shown and told whether it is the open one (`selected`), so that what was typed or scrolled in it stays: hide the others |
+| slot `tab` | one tab: `id`, `index`, `selected` (it is open), `active` (the keys are on it), `tabStop` (0 or -1), `off`, `choose()` for a press |
+| slot `list` | `tabs`, to stand in the element that is the row of them, and `list`: `next`, `previous`, `first`, `last`, `choose`, `press(name)`, `open`, `active`, `tabStop(id)` |
+| slot `panel` | a panel: `id`, `selected` |
+
+- `press` takes the two arrows of the tabs' direction alone; the other two it leaves to the page, to scroll with.
+- A press that comes late, on a tab that has gone, does nothing. When the open tab goes, the first is open; the model is left as it is.
+- No effect keeps any of it right, so a server's HTML has the open panel and the right stop for Tab.
+- **What it leaves to the target:** the elements and their roles, the ids that tie a tab to its panel, putting the focus on a tab, and hiding
+  a kept panel.
+
+### How others do it
+
+- The [tabs pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/tabs/): the arrows of the tabs' direction move and
+  go round, Home and End, one stop for Tab; tabs open as the focus comes ('automatic') unless a panel is slow to show. **Taken:** all of it,
+  with `manual` for the slow ones.
+- [Radix's Tabs](https://www.radix-ui.com/primitives/docs/components/tabs) has Root, List, Trigger and Content as components, and
+  `activationMode`. **Taken:** the three parts, as slots; its `forceMount` is our `keepPanels`.
+- [React Aria's `useTabList`](https://react-spectrum.adobe.com/react-aria/useTabList.html) keeps the state apart from what is shown
+  (`useTabListState`). **Taken:** `TabsList` is that state, and can be used without the component.
+- [Headless UI's Tabs](https://headlessui.com/react/tabs) gives each tab `selected` to draw by, and has `manual` and `vertical`. **Taken:** those
+  two words, and the values of the slot `tab`.
+
+## Dialog
+
+Something that is asked above all else. It has whether it is open, why it closed, and whether Escape and a press outside may close it.
+Showing it above the rest and keeping the focus in it is the target's own, and each target has it: a page the browser's modal `<dialog>`, a
+window a layer that is modal.
+
+```tsx
+// In a page and in a server's HTML (velvet/web). The browser's modal dialog keeps the focus in and gives it back; it is told here what
+// happened, and kept from closing where it is to stay open.
+<Dialog model={asks} onClose={(why) => { if (why !== "button") said.value = "not now"; }} slots={{
+  trigger: (d) => <button onClick={() => d.show()}>Empty the basket</button>,
+  content: (d) => (
+    <dialog modal open={d.open} aria-labelledby="ask"
+      onCancel={(e) => { if (!d.escape()) e.preventDefault(); }}
+      onClose={() => d.close("escape")}
+      onClick={(e) => { if (e.target === e.currentTarget) d.outside(); }}>
+      <h2 id="ask">Empty the basket?</h2>
+      <button onClick={() => { mine.empty(); d.close(); }}>Empty it</button>
+      <button onClick={() => d.close()}>Keep it</button>
+    </dialog>
+  ),
+}} />
+```
+
+```tsx
+// In a window (velvet/native): a `Layer` that is modal. Nothing below it can be used, the focus goes to its first element, and it says when
+// Escape or a press outside want it closed. Made once, in the setup; it asks the dialog of the newest render (apps/shop-window/src/emptying.velt).
+let asked: DialogState | null = null;
+const over = new Layer();
+over.modal = true;
+over.leave = (why) => (why === "escape" ? asked?.escape() ?? false : why === "outside" ? asked?.outside() ?? false : false);
+
+<Dialog model={asks} slots={{
+  trigger: (d) => <view role="button" label="Empty the basket" focusable onPress={() => d.show()} />,
+  content: (d) => {
+    asked = d;
+    return d.open && (
+      <view role="dialog" label="Empty the basket?" layer={over}>
+        <text>Empty the basket?</text>
+        <view role="button" label="Keep it" focusable onPress={() => d.close()} />
+        <view role="button" label="Empty it" focusable onPress={() => { mine.empty(); d.close(); }} />
+      </view>
+    );
+  },
+}} />
+```
+
+| | |
+|---|---|
+| `model` | whether it is open: a signal, or a function that reads one field |
+| `keepOpen` | Escape and a press outside don't close it: only something in it does. For a question that must be answered |
+| `onClose` | it closed by one of its own ways: `"escape"`, `"outside"` or `"button"`. Not called when the model is closed from outside |
+| slots `trigger`, `content` | both are given the dialog: `open`, `show()`, `close(why?)`, `escape()`, `outside()`, `press(name)` |
+
+- Both slots are shown whether it is open or not, and told which: a page's `<dialog>` stays in the page and gets `open`; a window writes
+  `d.open && …`. What is heavy in a page's dialog is written the same way, inside the `<dialog>`: `{d.open && <Form />}`.
+- Why it closed is told to `onClose` alone, once, as it closes: the part keeps no reason, since a model that is opened and closed from outside
+  would leave an old one standing. An app that shows the reason later keeps it itself.
+- `escape()` and `outside()` say whether it closed: false when it isn't open or is to be kept open. `press(name)` is true for Escape while it is
+  open, also when it stays open: the key is the dialog's then, and the page does nothing else with it.
+- Closing one that is closed says nothing; `onClose` hears each closing once.
+- `show()`, `close()`, `escape()`, `outside()` and `press()` read the model without following it: an effect that calls one of them is not
+  run again because the dialog opened or closed.
+- **What it leaves to the target:** being above all else, the focus going in, staying in and coming back, and what a reader is told (a name by
+  `aria-labelledby` or `label`). The part never moves the focus.
+
+### How others do it
+
+- The [modal dialog pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/): Tab stays inside, Escape
+  closes, the focus goes in when it opens and back to what opened it when it closes, and it has a name. **Taken:** Escape and the name as the
+  part's and the app's; the focus as the target's, which does it itself.
+- [The browser's `<dialog>`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/dialog) with `showModal()` does all of that for a page,
+  and says `cancel` before it closes at Escape. **Taken:** it is what a page's `content` writes; `escape()` answers its `cancel`.
+- [Radix's Dialog](https://www.radix-ui.com/primitives/docs/components/dialog) has Root, Trigger and Content, and `onEscapeKeyDown` and
+  `onPointerDownOutside` to keep it open. **Taken:** trigger and content as slots; one word, `keepOpen`, for both ways of leaving.
+- [Headless UI's Dialog](https://headlessui.com/react/dialog) is closed by its parent's state alone (`open`, `onClose`). **Taken:** the model is
+  the only state; `onClose` also says why.
+- [React Aria's `useOverlayTriggerState`](https://react-spectrum.adobe.com/react-stately/useOverlayTriggerState.html) keeps open, `open()` and
+  `close()` apart from what is shown. **Taken:** `DialogState` is that, and can be used without the component.
+
+## Disclosure
+
+A button that shows and hides what belongs to it.
+
+```tsx
+// In a page and in a server's HTML (velvet/web). A button presses itself at Enter and a space.
+<Disclosure model={more} slots={{
+  button: (d) => <button aria-expanded={d.open} aria-controls="said" onClick={() => d.toggle()}>What readers said</button>,
+  panel: (d) => <div id="said" hidden={!d.open}>…</div>,
+}} />
+```
+
+```tsx
+// In a window (velvet/native). A view with a role of button is pressed by Enter and a space too.
+<Disclosure model={more} slots={{
+  button: (d) => (
+    <view role="button" label="What readers said" expanded={d.open} focusable onPress={() => d.toggle()}>
+      <text>What readers said</text>
+    </view>
+  ),
+  panel: (d) => d.open && <view>…</view>,
+}} />
+```
+
+| | |
+|---|---|
+| `model` | whether it is open: a signal, or a function that reads one field |
+| `off` | it can't be opened or closed by its own ways now (`toggle`, `show`, `hide`, the keys). A model that is set from outside still opens and closes it |
+| slots `button`, `panel` | both are given the disclosure: `open`, `off`, `toggle()`, `show()`, `hide()`, `press(name)` |
+
+- Both slots are shown whether it is open or not, and told which: a panel that is to keep what is in it is hidden, one that isn't is left out.
+- `press(name)` is for an element that is no button: Enter or a space toggle, and it is true for those two also while the disclosure is off.
+- `toggle()`, `show()` and `hide()` read the model without following it: an effect that calls one of them is not run again because the
+  disclosure opened or closed.
+- **What it leaves to the target:** the button's element, `aria-expanded` and `aria-controls` (or `expanded`), hiding the panel, and saying
+  that it is off: `disabled={d.off}` on a page's button, `disabled` on a window's.
+
+### How others do it
+
+- The [disclosure pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/): a button with
+  `aria-expanded`, Enter and a space toggle, the focus stays on the button. **Taken:** all of it.
+- [The browser's `<details>`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/details) does it without a script for a page alone.
+  **Otherwise here:** one state for a page and a window, that the app can read and set; a page may still write `<details open={d.open}>`.
+- [Headless UI's Disclosure](https://headlessui.com/react/disclosure) gives its button and panel `open` to draw by, and a `close()`.
+  **Taken:** the two slots and their value.
+- [Radix's Collapsible](https://www.radix-ui.com/primitives/docs/components/collapsible) has Root, Trigger and Content, with `disabled`.
+  **Taken:** `off`.
