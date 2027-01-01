@@ -27,11 +27,19 @@ export type ImageOptions = {
 export const AS_IS: ImageOptions = {};
 
 let made: i64 = 0;
+/** Whether it was said that a large picture was lost and can't come back: once is enough. */
+let said = false;
+
+type PictureOptions = { density?: f64; premultiplied?: bool; again?: () => (readonly u8[]) | null };
 
 /**
  * A picture: RGBA, a byte each, rows without padding, the alpha not multiplied in unless
  * `premultiplied`. `density`: its pixels per point (2 for an `@2x` file). Keep it as long as it is
  * shown: what the GPU has of it belongs to it, and `dispose()` frees that.
+ *
+ * `again`: for one with a side over 256 pixels, of which the GPU has the only copy. When the GPU was lost (a laptop woke up, a driver was replaced), it
+ * is asked for the pixels when the picture is next shown, once for each loss. That is in the middle of painting, so be quick; who needs time gives
+ * `null`: the picture is see-through then, until a new `Image` is shown in its place.
  */
 export class Image {
   /** In pixels. */
@@ -46,29 +54,34 @@ export class Image {
   #device: i32 = -1;
   #lost: bool = false;
   #disposed: bool = false;
+  readonly #premultiplied: bool;
+  readonly #again: (() => (readonly u8[]) | null) | null;
 
-  constructor(
-    width: i32,
-    height: i32,
-    pixels: readonly u8[],
-    options: { density?: f64; premultiplied?: bool } = {},
-  ) {
+  constructor(width: i32, height: i32, pixels: readonly u8[], options: PictureOptions = {}) {
     if (width < 1 || height < 1 || width > MOST || height > MOST) {
       throw new RangeError(`scene: an image of ${width}x${height}: a side is 1 to ${MOST} pixels`);
-    }
-    const bytes = (width as i64) * (height as i64) * 4;
-    if (pixels.length < bytes) {
-      throw new RangeError(`scene: ${pixels.length} bytes for ${width}x${height} pixels`);
     }
     this.width = width;
     this.height = height;
     this.density = options.density ?? 1.0;
-    this.#pixels = pixels.slice();
-    if (!(options.premultiplied ?? false)) {
-      premultiply(this.#pixels);
-    }
+    this.#premultiplied = options.premultiplied ?? false;
+    this.#again = options.again ?? null;
+    this.#pixels = this.#copied(pixels);
     made += 1;
     this.id = made;
+  }
+
+  /** A copy of `pixels` as the GPU wants them. */
+  #copied(pixels: readonly u8[]): u8[] {
+    const bytes = (this.width as i64) * (this.height as i64) * 4;
+    if (pixels.length < bytes) {
+      throw new RangeError(`scene: ${pixels.length} bytes for ${this.width}x${this.height} pixels`);
+    }
+    const mine = pixels.slice();
+    if (!this.#premultiplied) {
+      premultiply(mine);
+    }
+    return mine;
   }
 
   /** It goes in the atlas (`Scene`'s). */
@@ -92,11 +105,15 @@ export class Image {
     have?.dispose();
     this.#device = gpuGeneration();
     if (!this.small && this.#pixels.length === 0) {
-      // Its only pixels were the lost GPU's. A new texture is see-through.
-      this.#lost = true;
-      const none = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
-      this.#texture = none;
-      return none;
+      // Its only pixels were the lost GPU's. Without others a new texture is see-through.
+      const again = this.#again === null ? missed(this.width, this.height) : this.#again();
+      this.#lost = again === null;
+      if (again === null) {
+        const none = Texture.create(1, 1, Format.Rgba8, TextureUse.Sampled);
+        this.#texture = none;
+        return none;
+      }
+      this.#pixels = this.#copied(again);
     }
     const t = Texture.create(this.width, this.height, Format.Rgba8, TextureUse.Sampled);
     t.write(0, 0, this.width, this.height, this.#pixels);
@@ -108,8 +125,8 @@ export class Image {
   }
 
   /**
-   * The GPU was lost, and this image, too large to be kept beside it, with it: it shows nothing, and is to
-   * be made again from its pixels.
+   * The GPU was lost, and this image, too large to be kept beside it, with it, and `again` gave no pixels: it shows
+   * nothing, and another is to be made.
    */
   get lost(): bool {
     return this.#lost;
@@ -128,6 +145,18 @@ export class Image {
     this.#texture?.dispose();
     this.#texture = null;
   }
+}
+
+/** A large picture is gone that says nothing of how to have it again. No pixels; and whoever reads the log is told, once. */
+function missed(width: i32, height: i32): (readonly u8[]) | null {
+  if (!said) {
+    said = true;
+    console.warn(
+      `Image: the graphics card was lost, and with it a picture of ${width}x${height}: over 256 pixels a side there is no second copy. ` +
+        "Give it `again`, a function that gives its pixels once more: new Image(width, height, pixels, { again })",
+    );
+  }
+  return null;
 }
 
 function premultiply(p: u8[]): void {
