@@ -89,12 +89,15 @@ export function owned<T>(by: Owner, run: () => T): T {
 
 /** Whether a server's elements are taken over now. */
 export let taking = false;
-export function takeover<T>(run: () => T): T {
-  taking = true;
+/** `run`, over what a server wrote when `found`. */
+export function takeover<T>(found: boolean, run: () => T): T {
+  // (A setup may start another app, over a server's page of its own or in an empty place.)
+  const outer = taking;
+  taking = found;
   try {
     return run();
   } finally {
-    taking = false;
+    taking = outer;
   }
 }
 
