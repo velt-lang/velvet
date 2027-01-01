@@ -19,12 +19,13 @@ Checking the contents of the zip
 Made target/windows/store/Hello-0.1.0-windows-x64.zip
 ```
 
-With a staging variant and an external test key, Field Notes gives this
+With a staging variant and no supplied key, Field Notes gives this
 once the Android target is available.
 
 ```text
 $ velt pack android --variant staging
 Android arm64 / staging    Field Notes (Preview) 1.0.0    org.example.notes.staging
+Made a local Android test key in your app data. Never used for store.
 Building Field Notes (Preview) for release
 Packing host, libraries, manifest, icon, assets and licences
 Checking alignment
@@ -35,15 +36,14 @@ Made target/android/staging/notes-1.0.0-android-arm64.apk
 ```text
 $ velt pack --help
 Make a release package in target/<system>/<variant>/.
-Usage  velt pack [system] [--variant name]
-       velt config [system] [--variant name]
+Usage  velt pack [system] [--variant name] [--plan]
 System  windows, mac, linux, android, ios or web. Default is this computer.
 Variant  store unless named.
-config prints the packing plan without building or signing.
+--plan prints the packing plan without building, signing or writing files.
 ```
 
 ```text
-$ velt config android --variant staging
+$ velt pack android --variant staging --plan
 Android arm64 / staging    Field Notes (Preview) 1.0.0    org.example.notes.staging
 title    Field Notes (Preview)      app.title + staging.nameSuffix
 id       org.example.notes.staging  app.id + staging.idSuffix
@@ -55,7 +55,7 @@ output   target/android/staging/notes-1.0.0-android-arm64.apk
 
 The example shortens the list. Print **all** fields, origins, removals,
 permissions, unsupported entries, licence sources and output names.
-`config` may describe another system even without its SDK. It writes
+`--plan` may describe another system even without its SDK. It writes
 nothing and never reads a signing key. An incomplete plan prints what
 is known and exits with an error. Help needs no app inspection.
 
@@ -79,8 +79,8 @@ its output has to be withheld.
 ## One copy of the command
 
 Propose `packages/native/tools/pack/` in `velvet/native`, already a direct
-dependency of Hello, Hearth and the valley. Include the two command entry
-points and their data when publishing that package. No app imports a
+dependency of Hello, Hearth and the valley. Include the command entry
+point and its data when publishing that package. No app imports a
 packer. Nothing from these tools should reach its executable. Test that
 the published package actually carries the files, with no checkout beside
 it. A wrapper package alone must not silently run a dependency's command.
@@ -92,7 +92,7 @@ paths even if another Velt is on the search path.
 
 | Part | Job |
 |---|---|
-| `pack.velt`, `config.velt` | Read the arguments once. Both call `plan.velt`. Only the first continues. |
+| `pack.velt` | Read the arguments once. Call `plan.velt` and stop after printing for `--plan`. |
 | `plan.velt` | Apply E15's app settings rules. Take the resolved version, including a workspace version. Inspect files and package needs as data. Resolve the host to a target descriptor at the boundary. |
 | `build.velt` | Ask the same Velt for a release build with the chosen variant. Use the current project's files, including edits. Pass each argument separately, with no shell. |
 | `assets.velt`, `icons.velt` | Copy the visible tree under `assets/`, including nested files. Reject links out of it and duplicate output names. Decode the square PNG once, apply the badge, make the sizes requested by the writer. |
@@ -100,7 +100,7 @@ paths even if another Velt is on the search path.
 | `check.velt` | Inspect the binary and every library, then read the finished package back against the plan. |
 | `windows.velt`, `mac.velt`, `linux.velt`, `android.velt`, `ios.velt`, `web.velt` | Each writer owns the target layout, external programs and target checks. Each returns a file list and one result. |
 
-All work, including scratch files and child outputs, belongs under
+All build output, including scratch files and child outputs, belongs under
 `target/<system>/<variant>/`. Accept one known system and a declared
 single-component variant. Refuse a link that leads out, even in a parent
 folder. Stage in a new subfolder. Replace the finished archive only after
@@ -126,7 +126,7 @@ Docker or this repository.
 
 Build a desktop app on its own system and architecture first. For example,
 on Linux an attempt to pack for Windows says `Pack windows on Windows.
-Use velt config windows to inspect the plan here.` Check all required
+Use velt pack windows --plan to inspect the plan here.` Check all required
 programs before compiling. Name the missing one, even if another tool in
 the same kit is present.
 
@@ -190,16 +190,28 @@ Write the ZIP entries in Velt. Include `classes.dex` and uncompressed
 libraries by ABI. Check both the libraries' load alignment and archive
 offsets. [Align and verify](https://developer.android.com/tools/zipalign)
 with `zipalign -P 16`, then [sign and verify](https://developer.android.com/tools/apksigner).
-Nothing writes to the APK after signing. No automatic test key in the
-output folder. The signer takes an external keystore and reads the
-password through a protected input. An APK to try and a store bundle
+Nothing writes to the APK after signing. The signer takes an external
+keystore and reads the password through a protected input.
+
+Only for a variant other than `store`, if no key was supplied, use
+`keytool` once to create a private test keystore in the user's own
+application data outside the project. This is the one persistent write
+outside the output tree. Reuse it for updates and say
+`Using your local Android test key. Never used for store.`
+Keep it out of archives and build logs. Fail if a supplied key cannot
+be read. Never fall back to a test key on that error. For `store`
+require a supplied key and reject the local test identity even if
+explicitly selected. `--plan` neither creates nor opens a keystore.
+
+An APK to try and a store bundle
 are different deliverables. The latter comes later.
 
 - `Android needs javac and java. Install JDK 17 or later.`
 - `Android needs android.jar. Install SDK Platform 36 for this host.`
 - `Android needs d8. Install the matching Android SDK Build Tools.`
   Name the missing program for AAPT2, zipalign or apksigner too.
-- `No Android signing key supplied. Supply one outside the project to make an installable APK.`
+- `Creating a local Android test key needs keytool from the JDK.`
+- `Android store needs your signing key. Supply one outside the project.`
 
 ### iPhone, iPad and web
 
@@ -269,7 +281,9 @@ site from a clean origin. These are release tests outside `velt pack`.
    test at a time. Compare Hello and Hearth with [E15](E15-packaging.md)
    before retiring any script.
 4. Add the web folder, then the Android APK and Apple mobile bundle with
-   their hosts. Test each signing failure without printing its input.
+   their hosts. Check that two staging runs use the same test identity,
+   an inspection creates none and store refuses it. Test each signing
+   failure without printing its input.
    A store submission is never a side effect of packing.
 
 ## How others do it
