@@ -116,11 +116,7 @@ demo then says so in its strip, since its figures mean something else.
 4. Phones, after [E24 phones](E24-phones.md) has what the app needs. The devices are the owner's: every install is asked for through
    the coordinator, with a build that has run elsewhere first.
 
-## A comparison with others, later and only on a yes
+## Not part of this
 
-A step of its own, not begun: nothing of theirs is downloaded or built for this plan. If it is wanted, it is fair only like this:
-the same phone, charged and cool, nothing else running; release builds of all; the same screen as far as each can make it, with the same
-pictures (made by the same rule) and the same number of cards and small things; the same played fingers, by a tool outside the apps
-that plays them into the system, so that no app plays its own; each measured by the system's own count of late pictures, not by its
-own strip; five runs each, all figures given, also where ours is behind. What each could not do the same way is written beside its
-figure. The figures go to the owner first and are not put on GitHub.
+No app of another framework is made beside it, and nothing of theirs is downloaded or built. The demo's figures are our own runs,
+compared between our machines and our builds.
