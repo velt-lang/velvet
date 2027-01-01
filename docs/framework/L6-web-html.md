@@ -7,8 +7,13 @@ is written well can be read aloud.
 
 ## What is there
 
-`src/lib.velt`: all elements of the standard, their attributes in the first draft, handlers that get the few fields of an event that a server's file may name.
-`for_tsc.py` writes `packages/web/browser/jsx-runtime.d.ts` from it: run it after every change, and never edit that part by hand.
+`src/lib.velt`: all elements of the standard, each with the type of its attributes; handlers that get the few fields of an event that a server's file may name.
+The types by concern: `global.velt` (every tag's, and the choices that several share), `content.velt`, `embedded.velt`, `forms.velt`, `svg.velt`, `element.velt` (what a `ref` has),
+`event.velt`. `for_tsc.py` writes `packages/web/browser/tags/*.d.ts` from them, a file for a file: run it after every change (`--check` says whether they are up to
+date), and never edit those by hand.
+
+**Done of step 1:** every tag's attributes by the standard's index, choices, numbers and truths. **Left of it:** `rel`, `sandbox` and `sizes` are texts still (a list of
+words needs both writers to join one); a form's `method` is a text until `velvet/rpc` hands it on as a choice; `srcdoc` is left out on purpose.
 
 ## What to do
 
