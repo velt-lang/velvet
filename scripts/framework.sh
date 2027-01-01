@@ -21,12 +21,12 @@ step "a server takes in no proxy" scripts/server-needs.pl
 [ ! -d packages/native ] || step "packages in their layers" scripts/layers.pl
 [ ! -d packages/native ] || step "file sizes" scripts/file-sizes.pl
 step "both readers of the steps" common/run/same-reader.sh
-for p in reactive core rpc session web-html web web-ssr; do step "$p" scripts/quick.sh "$p"; done
+for p in reactive core router rpc session web-html web web-ssr web-router; do step "$p" scripts/quick.sh "$p"; done
 [ ! -d packages/native ] || step "native" env LIMIT="${LIMIT:-600}" scripts/quick.sh native
 step "the shop" scripts/dev.sh test shop
 for what in "$@"; do
   case $what in
-    --breaks) step "the common apps can fail" page_breaks; step "the packages' tests can fail" scripts/mutate.sh packages/core packages/web-ssr ;;
+    --breaks) step "the common apps can fail" page_breaks; step "the packages' tests can fail" scripts/mutate.sh packages/core packages/router packages/web-ssr ;;
     --budgets) step "what it costs" scripts/budgets.sh; tail -n 40 "$log" | grep -E '^(ok|RED|LEFT)' | sed 's/^/     /' ;;
     *) echo "framework.sh: what is $what?"; exit 2 ;;
   esac
