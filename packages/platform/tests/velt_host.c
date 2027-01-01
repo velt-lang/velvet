@@ -52,7 +52,8 @@ int main(void) {
     if (due < -1) failed = printf("FAILED it is due in %lld ms\n", (long long)due);
     over = runs && velvet_settle();
   }
-  velt_end();
+  if (velt_end()) failed = printf("FAILED it ends with an error\n");
+  if (velt_run_ready() >= -1) failed = printf("FAILED it has a turn after its end\n");
   if (turns < 3) failed = printf("FAILED it was over after %d turns\n", turns);
   if (!from_another) failed = printf("FAILED no other thread woke it\n");
   return failed != 0;
