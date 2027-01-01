@@ -53,8 +53,8 @@ One screen, three layers, each to be grasped at any moment. Nothing waits for an
    a spring each, a badge on each visible card that counts. They are the "much" of the demo and can be set to 0, 200 or 2000.
 5. **The strip of figures**, always there, small (below).
 
-To improve on with the owner: whether the wall is pictures alone or a feed with text; whether a second finger may hold the sheet while
-the first scrolls the wall (touch only).
+Settled: a card is a picture, a title and two lines; and a second finger may hold the sheet while the first scrolls the wall, by
+touch only.
 
 ## Heavy work beside it
 
@@ -96,7 +96,7 @@ Missing or not known, each to be shown by a small program before the app is buil
    taken by the router's lane as a later piece of E42. The demo's card is one screen and doesn't wait for it.
 3. **A grasp in mid-air.** A press on something that moves must find it where it is drawn now, not where layout put it.
 4. **Late pictures.** `meter` tells the parts of a frame; whether it tells that a picture missed the screen's turn is to be seen.
-   If not, that is one number more from the window.
+   It needs the screen's real interval; if the window can't tell it, that is one number more in the header, for all systems at once.
 5. **Played fingers in a real window.** The tests play into a `Stage`; the run needs the same into a window that is shown.
 6. **Columns in `ListView`**, and pictures that are made while the wall moves without a late picture (made on another thread, shown
    when they are there).
