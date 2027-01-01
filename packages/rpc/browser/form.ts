@@ -57,12 +57,15 @@ function refilled(first: Values, fields: Fault["fields"]) {
  */
 const OWN = /^\/(?![\\/]|%2f|%5c)\S*$/i;
 
+/** The page that the form stands on. */
+const here = () => location.pathname + location.search;
+
 /**
  * Where the form's function leads, as the server said it with the answer. Another page of this site: a whole new document in place of this one, as after a form
  * that the browser sent by itself: nothing of who was here before stays, and going back doesn't send again. The page it stands on stays. Anything else is nowhere.
  */
 const led = (n: unknown) => {
-  if (typeof n === "string" && OWN.test(n) && n !== location.pathname + location.search) location.replace(n);
+  if (typeof n === "string" && OWN.test(n) && n !== here()) location.replace(n);
 };
 
 /**
@@ -70,8 +73,8 @@ const led = (n: unknown) => {
  * written again after a mistake stands at the function's own address, and says there where it stood.
  */
 const actionOf = (action: string) => {
-  const { pathname, search } = location;
-  const at = pathname.startsWith("/rpc/") ? new URLSearchParams(search).get("from") : pathname + search;
+  const page = here();
+  const at = page.startsWith("/rpc/") ? new URLSearchParams(location.search).get("from") : page;
   return at ? `${action}?from=${encodeURIComponent(at)}` : action;
 };
 

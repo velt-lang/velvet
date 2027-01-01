@@ -59,7 +59,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     const now = shown(), value = model.peek();
     if (composing || waits) return;
     // While somebody types "1." into a number, the number is 1: what they typed stays.
-    if (typeof value === "number" && +el.value === +(now as string) && el.value !== "") return;
+    if (typeof value === "number" && +el.value === value && el.value !== "") return;
     if (now !== is()) {
       if (box || one) el.checked = now as boolean;
       else if (many) options((o) => (o.selected = listed(value).includes(o.value)));
@@ -119,7 +119,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   // What is no number is forgotten when the field is left.
   on("blur", () => {
     const now = model.peek();
-    if (!box && !one && typeof now === "number" && el.value !== String(now)) el.value = String(now);
+    if (!box && !one && typeof now === "number") el.value = String(now);
   });
   return Object.assign(model, {
     end: () => by.end(),

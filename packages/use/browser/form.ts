@@ -77,9 +77,12 @@ const hear = () => {
   (globalThis as Partial<Hears>).addEventListener?.("blur", over, false);
 };
 
-const NO_FIELDS = "useForm: no `first` values, so no fields";
+declare const __DEV__: boolean;
+const NO_FIELDS = __DEV__ ? "useForm: no `first` values, so no fields" : "useForm 1";
 
 const at = <T extends { field: string }>(all: T[], name: string) => all.find((i) => i.field === name);
+/** All but that one's. */
+const but = <T extends { field: string }>(all: T[], name: string) => all.filter((i) => i.field !== name);
 /** What is wrong with the form as a whole, each as an error. */
 const wholes = (all: Issue[]) => all.filter((i) => i.field === "").map((i) => new Error(i.says));
 
@@ -92,9 +95,9 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
   const touched = signal<string[]>([]);
   hear();
   const unread = (name: string, text: string | null, says: string) => {
-    const others = typed.value.filter((t) => t.field !== name);
-    if (text !== null) typed.value = [...others, { field: name, text, says }];
-    else if (others.length !== typed.value.length) typed.value = others;
+    const others = but(typed.value, name);
+    if (text !== null) others.push({ field: name, text, says });
+    if (text !== null || others.length !== typed.value.length) typed.value = others;
   };
   const tried = signal(!!over?.issues || over?.error != null);
   const dirty = signal(false);
@@ -137,7 +140,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
       if (Object.is(all()[name], next)) return;
       values.value = [{ ...all(), [name]: next }];
       dirty.value = true;
-      if (at(told.value, name)) told.value = told.value.filter((i) => i.field !== name);
+      if (at(told.value, name)) told.value = but(told.value, name);
     },
     peek: () => all()[name],
     unread: (text: string | null, says = "it isn't what this field takes") => unread(name, text, says),

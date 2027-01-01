@@ -32,11 +32,9 @@ const bounds = new WeakMap<HTMLElement, { bound: ReturnType<typeof bindModel>; t
 
 function setModel(el: HTMLInputElement, model: unknown, found: boolean): void {
   const is = Object(model) === model, { type } = el, was = bounds.get(el);
-  if (was !== undefined) {
-    if (is && was.type === type) return was.bound.give(model as Model);
-    was.bound.end();
-    bounds.delete(el);
-  }
+  if (is && was?.type === type) return was.bound.give(model as Model);
+  was?.bound.end();
+  bounds.delete(el);
   if (is) bounds.set(el, { bound: bindModel(el, model as Model, found), type });
 }
 
