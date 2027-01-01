@@ -6,6 +6,9 @@ tag (`jsxImportSource` is `velvet/core`), so the same component stands in a wind
 A component lets go of its tag when it ends. So an app may keep what its slots are given, a dialog's state for a window's layer say, and sets
 nothing to null: late events then do nothing. Who makes one of the classes without its component calls `end()` when what shows it goes.
 
+Each is used in a real page with its keys, a mouse and a finger by `scripts/web/headless.mjs` (`scripts/quick.sh headless`), and its page,
+`scripts/web/headless/page.tsx`, has them all, written as below.
+
 **`velvet/kit` doesn't stand on these classes, on purpose.** Its Tabs and seven more controls stand on `velvet/native`'s own `Choice`, which goes
 by the order of the elements in the window, asks the window which of them can be used, moves the focus, and renders only the two options that
 change. `TabsList` would take over some thirty of its lines and be fed all that at every key. What keeps the two the same is one table of keys,

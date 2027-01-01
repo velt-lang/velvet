@@ -69,6 +69,7 @@ native_apps() {
   [ -n "${VELT_PACKAGES:-}" ] || { "${run[@]}"; return; }
   program listen server/listen.velt server && node common/run/beside.mjs "$work/listen.program" "${run[@]}"
 }
+headless_page() { tools && node scripts/web/headless.mjs; }
 use_page() { tools && node --test --test-reporter=dot packages/use/tests/page.test.mjs; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 if [ "$1" = tools ]; then tools; exit; fi
@@ -99,6 +100,7 @@ for p in "$@"; do
         step "native: the common apps" native_apps ;;
     app) step "app: files an app writes, right and wrong" packages/app/tests/files/check.sh ;;
     use) step "use: a page's form" use_page ;;
+    headless) step "headless: each component in a page" headless_page ;;
     native-router) step "native-router: the two halves of its page" node --test --test-reporter=dot packages/native-router/tests/halves.test.mjs ;;
     rpc)
       step "rpc: a page's calls" rpc_page
