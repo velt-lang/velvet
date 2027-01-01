@@ -3,6 +3,7 @@
 import { describe, expect, it } from "velt/test";
 import { responseParts } from "velt/net/http";
 import { component, pageResponse, pageText, ServerOut } from "../src/lib";
+import type { Child } from "velvet/core";
 import type { Shell } from "../src/lib";
 
 const SHELL: Shell = { html: "<!doctype html><title></title><body><!--app--></body>" };
@@ -108,6 +109,121 @@ describe("data", () => {
     from.good("here");
     expect((await work).includes("<p>here</p>")).toBe(true);
   });
+});
+
+describe("a page that was made for somebody", () => {
+  const sent = async (said: string, asks: boolean, late: boolean = false): Promise<string> => {
+    const to = out("/");
+    const answer = new Later();
+    const Later_ = component(({ useData }) => {
+      const data = useData("later", () => answer.answer, { late: true });
+      return () => <p>{data.match<string>({ pending: () => "wait", ready: (v) => v })}</p>;
+    });
+    const App = component(() => {
+      // (As velvet/session does when somebody asks.)
+      if (asks) {
+        to.last.asked();
+      }
+      return () => (late ? <Later_ /> : <p>here</p>);
+    });
+    if (said !== "") {
+      to.response.headers.set("cache-control", said);
+    }
+    const response = await pageResponse((o) => App({}, o), to, SHELL);
+    answer.good("there");
+    await response.text();
+    return response.headers.get("cache-control") ?? "nothing";
+  };
+
+  it("is kept by no cache on the way, whatever was said", async () => {
+    expect(await sent("", true)).toBe("private, no-cache");
+    for (const said of [
+      "public, max-age=60",
+      "max-age=60",
+      'private="set-cookie"',
+      "x-private",
+      'foo="x, private, y", public',
+      'foo="a\\", private, b", public',
+      'foo="x, private',
+    ]) {
+      expect(await sent(said, true)).toBe("private, no-cache");
+    }
+    // What says as much, or more, stays.
+    for (const said of [
+      "no-store",
+      "Private, max-age=5",
+      "max-age=0,private",
+      'foo="x, y", no-store',
+    ]) {
+      expect(await sent(said, true)).toBe(said);
+    }
+  });
+
+  it("is kept by none that has a header of its own either", async () => {
+    const to = out("/");
+    const own = ["cdn-cache-control", "surrogate-control", "some-cdn-cache-control"];
+    for (const name of own) {
+      to.response.headers.set(name, "max-age=60");
+    }
+    to.last.asked();
+    const App = component(() => () => <p>here</p>);
+    const { headers } = await pageResponse((o) => App({}, o), to, SHELL);
+    expect(own.filter((name) => headers.has(name)).join()).toBe("");
+  });
+
+  /** A page whose late part asks who it is for: whether their own is in it, and what the log was told. */
+  const lateAsks = async (said: Record<string, string>): Promise<string> => {
+    const [to, answer] = [out("/"), new Later()];
+    const Whose = component(() => {
+      to.last.asked();
+      return () => <p>ann's</p>;
+    });
+    const Late = component(({ useData }) => {
+      const data = useData("later", () => answer.answer, { late: true });
+      return () => <p>{data.match<Child>({ pending: () => "wait", ready: (v) => <Whose /> })}</p>;
+    });
+    for (const [name, value] of Object.entries(said)) {
+      to.response.headers.set(name, value);
+    }
+    let told = "";
+    const response = await pageResponse((o) => Late({}, o), to, SHELL, (e) => {
+      told += e.message;
+    });
+    answer.good("there");
+    const shown = (await response.text()).includes("ann");
+    return `${shown ? "shown" : "not shown"}, ${told.includes("gone out for everybody") ? "told" : "nothing told"}`;
+  };
+
+  it(
+    "is none any more once it has gone out for everybody: a late part that asks fails alone",
+    async () => {
+      expect(await lateAsks({ "cache-control": "public, max-age=60" })).toBe("not shown, told");
+      expect(await lateAsks({})).toBe("shown, nothing told");
+      expect(await lateAsks({ "cache-control": "private" })).toBe("shown, nothing told");
+    },
+  );
+
+  it("has gone out for everybody also when one cache alone was told to keep it", async () => {
+    for (const name of ["cdn-cache-control", "surrogate-control", "some-cdn-cache-control"]) {
+      expect(await lateAsks({ [name]: "max-age=60" })).toBe("not shown, told");
+      expect(await lateAsks({ [name]: "max-age=60", "cache-control": "private" })).toBe(
+        "not shown, told",
+      );
+    }
+  });
+
+  it("is told from one for everybody, of which nothing is said", async () => {
+    expect(await sent("", false)).toBe("nothing");
+    expect(await sent("public, max-age=60", false)).toBe("public, max-age=60");
+  });
+
+  it(
+    "may turn out to be one when a late part comes, so nobody keeps that either unless the app said so",
+    async () => {
+      expect(await sent("", false, true)).toBe("private, no-cache");
+      expect(await sent("public, max-age=60", false, true)).toBe("public, max-age=60");
+    },
+  );
 });
 
 describe("data that fails", () => {

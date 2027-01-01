@@ -122,6 +122,11 @@ export class Seat {
     }
     this.shows.value = child;
   }
+  /** The level that the router stands at, with nothing before it that could stay meanwhile. */
+  first(): void {
+    const item = this.itemOf(null);
+    this.show(item, this.moves.half.around(item));
+  }
 
   /** In an effect: whether what waits is ready. */
   look(): void {
