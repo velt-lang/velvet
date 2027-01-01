@@ -1,26 +1,26 @@
 // app (internal): the steps of `velt pack` in their order, from the words that were typed to the archive that is written, and each
 // refusal as one message with its exit code: 2 for a wrong call, 1 for a plan or a step that stops, 0 when it is made. The
-// machine is handed in: the tool gives the real one, a test its own. The three desktops are packed so far, and a window in a page.
+// machine is handed in: the tool gives the real one, a test its own. The three desktops are packed so far, a window in a page, and a server that writes its pages.
 
-import { Program, PackedFile, planOf } from "../../command";
-import { gzip } from "velt/compress";
-import { packedFiles } from "../../packed-files";
+import { PackedFile, planOf } from "../../command";
+import { Packed, packedFiles } from "../../packed-files";
 import { planText } from "../../plan";
-import { Disk, gather, Gathered } from "../../project";
-import { Around, Plan } from "../../resolve";
-import { MANIFEST_FILE, webWrong } from "../../web-manifest";
+import { Disk, gather } from "../../project";
+import { Around } from "../../resolve";
+import { webWrong } from "../../web-manifest";
 import { argumentsOf, HELP_LINES } from "./arguments";
-import { assetsIn, Called, THE_APPS } from "./assets";
+import { filesIn, Job } from "./job";
 import { linuxArchive, linuxFolder } from "./linux";
 import { macBundle, macFolder, macImage, stripped } from "./mac";
 import { Done, Machine, NONE } from "./machine";
-import { licencesText, Notice } from "./notices";
+import { licencesText } from "./notices";
+import { privateKey } from "./not-for-others";
 import { packageFiles } from "./package-files";
 import { packageNotices } from "./package-notices";
 import { tooShort } from "./paths-inside";
 import { Entry } from "./tar";
-import { serving, webFolder } from "./web";
-import { webIcons } from "./web-icons";
+import { serverWrong } from "./web-server";
+import { onWeb, page, server } from "./web-steps";
 import { windowsArchive, windowsFolder } from "./windows";
 
 /** The folders a workspace is looked for in above the app's. */
@@ -38,42 +38,8 @@ export function projectOf(disk: Disk, folder: string): string {
   return folder;
 }
 
-/** The visible files of `folder` as entries, `before` in front of each path; or why not, as a text. `called`: as messages say it, the app's assets without it. */
-function filesIn(
-  machine: Machine,
-  folder: string,
-  before: string,
-  called: Called = THE_APPS,
-): Entry[] | string {
-  const assets = assetsIn(machine.tree, folder, called);
-  if (assets.wrong !== "") {
-    return assets.wrong;
-  }
-  const all: Entry[] = [];
-  for (const path of assets.files) {
-    const bytes = machine.bytes(`${folder}/${path}`);
-    if (bytes === null) {
-      return `${called.said}/${path} can't be read.`;
-    }
-    all.push({ path: `${before}${path}`, starts: false, bytes });
-  }
-  return all;
-}
-
 /** The systems that are packed so far, and how a message calls each. */
 const PACKED: Record<string, string> = { linux: "Linux", windows: "Windows", mac: "Mac" };
-
-/** One pack of a desktop's: for whom, and what goes in beside the program. */
-type Job = {
-  plan: Plan;
-  program: Program;
-  files: readonly PackedFile[];
-  notices: readonly Notice[];
-  /** What the packages bring. */
-  brought: readonly Entry[];
-  /** Whose signature a Mac's app gets; "" for none. */
-  identity: string;
-};
 
 /** What every desktop packs, read already. */
 type Parts = {
@@ -172,90 +138,18 @@ function desktop(machine: Machine, job: Job, done: Done): Done {
       ? windowsFolder(title, version)
       : system === "mac" ? macFolder(title, version) : linuxFolder(title, version);
   const file = `${inside}/${folder}${system === "windows" ? ".zip" : system === "mac" ? ".dmg" : ".tar.gz"}`;
+  const keys = parts.assets.map(privateKey).filter((why) => why !== "");
   const wrong =
-    system === "mac"
-      ? onMac(machine, job, parts, work, file)
-      : asArchive(machine, job, parts, work, folder, file);
+    keys.length > 0
+      ? keys
+      : system === "mac"
+        ? onMac(machine, job, parts, work, file)
+        : asArchive(machine, job, parts, work, folder, file);
   if (wrong.length > 0) {
     done.err.push(...wrong);
     return done.stop(1, NONE);
   }
   done.out.push(`Made ${file}`);
-  return done;
-}
-
-/** What an app on the web is, by the packages that it has; `wrong`: why neither. */
-type OnWeb = { said: string; server: bool; wrong: string };
-
-/** Nothing is guessed from the app's files: a window and a server are two programs, and a package has one. */
-function onWeb(found: Gathered): OnWeb {
-  const has = (name: string): bool => found.packages.some(
-    (one) => one.ships && one.led.endsWith(` -> ${name}`),
-  );
-  const [window, server] = [has("velvet/native"), has("velvet/web/ssr")];
-  const wrong =
-    window && server
-      ? "This package has a window and a server. Pack them from a package each."
-      : window || server
-        ? ""
-        : "Web needs velvet/native or velvet/web/ssr. Install the app's dependencies.";
-  return { said: server ? "pages that a server writes" : "a window in a page", server, wrong };
-}
-
-/** So many bytes, as one reads it. */
-function inMegabytes(bytes: i64): string {
-  return `${((bytes as f64) / 1000000.0).toFixed(1)} MB`;
-}
-
-/** Builds a window in a page and puts its folder in the place of the last one. */
-function page(machine: Machine, job: Job, done: Done): Done {
-  const { plan, program } = job;
-  const head = `Web ${plan.variant}`;
-  const inside = `target/web/${plan.variant}`;
-  const built = `${machine.folder}/${inside}/work/page`;
-  // (Before the build, which takes minutes.)
-  const icons = webIcons(plan, (path) => machine.bytes(`${machine.folder}/${path}`));
-  if (icons.wrong.length > 0) {
-    done.err.push(...icons.wrong);
-    return done.stop(1, NONE);
-  }
-  const code = machine.build(machine.folder, built, "web");
-  if (code !== 0) {
-    return done.stop(1, `${head} stopped at velt build (exit ${code}). ${NONE}`);
-  }
-  const [of, own] = [
-    filesIn(machine, built, "", { said: "the built page", whose: "the page's" }),
-    filesIn(machine, `${machine.folder}/assets`, "assets/"),
-  ];
-  if (typeof of === "string" || typeof own === "string") {
-    return done.stop(1, `${typeof of === "string" ? of : own} ${NONE}`);
-  }
-  const licences = licencesText(plan.settings.text(["title"]) ?? program.name, job.notices);
-  const parts = {
-    plan,
-    name: program.name,
-    built: of,
-    assets: [...own, ...job.brought],
-    icons: icons.entries,
-    manifest: job.files.find((one) => one.path === MANIFEST_FILE)?.text ?? "",
-    licences,
-  };
-  const site = webFolder(parts, machine.places);
-  if (site.wrong.length > 0) {
-    done.err.push(...site.wrong);
-    return done.stop(1, NONE);
-  }
-  const why = machine.put(`${machine.folder}/${inside}/site`, site.entries);
-  if (why !== "") {
-    return done.stop(1, `Cannot write ${inside}/site: ${why}. ${NONE}`);
-  }
-  const wasm = site.entries.find((one) => one.path === `${site.folder}/program.wasm`)!.bytes;
-  const sizes = [wasm.length as i64, gzip(wasm).length as i64].map(inMegabytes);
-  done.out.push(
-    `Made ${inside}/site/`,
-    `The program has ${sizes[0]}, ${sizes[1]} with gzip.`,
-    ...serving(plan.settings.text(["web", "scope"])),
-  );
   return done;
 }
 
@@ -283,7 +177,12 @@ export function packing(words: readonly string[], machine: Machine): Done {
     return done.stop(planned.instead.code, planned.instead.text.trimEnd());
   }
   const web = system === "web" ? onWeb(found) : null;
-  const stop = web === null ? "" : web.wrong === "" ? webWrong(planned.plan) : web.wrong;
+  const stop =
+    web === null
+      ? ""
+      : web.wrong !== ""
+        ? web.wrong
+        : web.server ? serverWrong(planned.plan) : webWrong(planned.plan);
   const plan = stop === "" ? planned.plan : planned.plan.stoppedBy(stop);
   const brought = packageFiles(found, machine.tree, machine.bytes);
   if (brought.wrong !== "") {
@@ -299,10 +198,14 @@ export function packing(words: readonly string[], machine: Machine): Done {
   if (web !== null && web.wrong !== "") {
     return done.stop(1, `${web.wrong} ${NONE}`);
   }
-  if (web?.server ?? PACKED[system] === undefined) {
+  if (web === null && PACKED[system] === undefined) {
+    return done.stop(1, `Packing for ${system} is not available yet. ${NONE}`);
+  }
+  if (web !== null && web.server && machine.system !== "linux") {
+    const see = "Use velt pack web --plan to inspect the plan here.";
     return done.stop(
       1,
-      `Packing ${web === null ? `for ${system}` : web.said} is not available yet. ${NONE}`,
+      `A server for the web is packed on Linux: its program is built there. ${see}`,
     );
   }
   if (web === null && machine.system !== system) {
@@ -319,7 +222,9 @@ export function packing(words: readonly string[], machine: Machine): Done {
       `The path of ${short.kind} is too short to be looked for in the program. Pack from a folder with a longer one. ${NONE}`,
     );
   }
-  const packed = packedFiles(plan, found.program);
+  // (A server's pages are its own: no manifest is written for it.)
+  const packed =
+    web !== null && web.server && plan.whole ? new Packed() : packedFiles(plan, found.program);
   if (packed.wrong !== "") {
     done.err.push(planText(plan).trimEnd());
     return done.stop(1, `${packed.wrong}. ${NONE}`);
@@ -346,5 +251,7 @@ export function packing(words: readonly string[], machine: Machine): Done {
     brought: brought.entries,
     identity,
   };
-  return web === null ? desktop(machine, job, done) : page(machine, job, done);
+  return web === null
+    ? desktop(machine, job, done)
+    : web.server ? server(machine, job, done) : page(machine, job, done);
 }

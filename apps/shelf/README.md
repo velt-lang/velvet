@@ -42,6 +42,14 @@ of its content, so a browser keeps it for good and never runs an old one over a 
 folder can't do by itself yet: the compiler that this repository is pinned to builds no script for a browser, so the repository has a stand-in
 (`scripts/web/shelf-script.mjs` fills a folder with the stylesheet and the script; `SHELF_FILES` names it).
 
+## To another machine
+
+`velt pack web` makes one archive for a machine with Linux: the program, `public/`, the licences, and `START.txt`, which says what the server has to
+be given there (`app.config.velt` names it, in words). **A file in `public/` can be read by everybody.** What is the server's alone goes into `assets/`:
+nobody is handed a file from there. No key, no password and no database goes along: the packer takes nothing that lies elsewhere, and stops where it
+finds one among those files. (`velt pack` comes with a later Velt than the pinned one; until then it is started by its file, as
+`scripts/web/shelf-packed.sh` does.)
+
 ## The order in which it was written
 
 1. **The lines** (`src/lines.ts`): every function of the server as one line with the type of what goes in and what comes out, and the rules a type

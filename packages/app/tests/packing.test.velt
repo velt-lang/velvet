@@ -518,9 +518,6 @@ describe("velt pack web", () => {
     expect(both.out.join("\n")).toContain(
       "\n\nThis package has a window and a server. Pack them from a package each.\n\nNot packed: 1 to mend first.\n",
     );
-    expect(stops(["velvet/web/ssr"])).toBe(
-      "1,0,0,Packing pages that a server writes is not available yet. No package made.",
-    );
   });
 
   it("stops before the build for an address outside of its folder, and for a small icon", () => {
@@ -551,6 +548,16 @@ describe("velt pack web", () => {
     );
   });
 
+  it("takes no private key along", () => {
+    const log = new Log();
+    const key = { [`${APP}/assets/tls.pem`]: "-----BEGIN PRIVATE KEY-----\n" };
+    const done = packing(["web"], onPage(log, { ...files(["velvet/native"]), ...key }));
+    expect(said(done)).toBe(
+      "1\nassets/tls.pem holds a private key. Nobody gets that with an app.\nNo package made.",
+    );
+    expect(log.ran.length).toBe(0);
+  });
+
   it("leaves the last folder where it is when the build fails or the page isn't whole", () => {
     const log = new Log();
     const failed = packing(["web"], onPage(log, files(["velvet/native"]), "linux", 3));
@@ -559,5 +566,126 @@ describe("velt pack web", () => {
     const less = packing(["web"], onPage(log, files(["velvet/native"], without)));
     expect(said(less)).toBe("1\nvelt build made no index.html\nNo package made.");
     expect(log.ran.length).toBe(0);
+  });
+});
+
+describe("velt pack web of an app with a server", () => {
+  const HERE: Record<string, string> = {
+    ...FILES,
+    "/work/ws/velt.lock.json": LOCK([OWN, entry("velvet/web/ssr", "")].join()),
+    [`${APP}/package.velt`]: PACKAGE.replace(
+      `"velvet/app": "^1.0.0"`,
+      `"velvet/app": "^1.0.0", "velvet/web/ssr": "^1.0.0"`,
+    ),
+    "/work/ws/packages/velvet/web/ssr/package.velt": "",
+    "/work/ws/packages/velvet/web/ssr/src/assets/ok.svg": "<svg/>",
+    [`${APP}/public/hello.css`]: "a{}",
+  };
+  const BUILT = `${APP}/target/web/store/work/hello`;
+  const KEY = "-----BEGIN PRIVATE KEY-----\nMIIE\n";
+  /** Packs the app with `more` beside its files, and a program that fits. */
+  const packed = (
+    log: Log,
+    more: Record<string, string> = {},
+    system: string = "linux",
+    code: i64 = 0,
+  ): Done => {
+    const all = machine(log, { ...HERE, ...more }, system, code);
+    const bytes = all.bytes;
+    all.bytes = (path) => path === BUILT ? FITS : bytes(path);
+    return packing(["web"], all);
+  };
+  /** The files of the archive, by their paths in its folder. */
+  const held = (log: Log): string => {
+    const all = heldInGz(log.bytes).map((one) => one.path);
+    return all
+      .filter((path) => !all.some((other) => other.startsWith(`${path}/`)))
+      .map((path) => path.slice(path.indexOf("/") + 1))
+      .join();
+  };
+
+  it("makes an archive for Linux of it, and says what the server has to be given", () => {
+    const log = new Log();
+    const config = HERE[`${APP}/app.config.velt`].replace(
+      `category: "utility"`,
+      `web: { environment: { HELLO_KEYS: "what the cookies are signed with", HELLO_AT: "its address" } }`,
+    );
+    const done = packed(log, { [`${APP}/app.config.velt`]: config });
+    expect([done.code, done.err.join()].join()).toBe("0,");
+    expect(done.out.join("\n")).toBe(
+      "Made target/web/store/hello-0.1.0-web-linux-x86_64.tar.gz\n" +
+        "Where it runs the server has to be given HELLO_KEYS, HELLO_AT: START.txt in it says what for.\n" +
+        "It has 1 file in public/, which everybody can read, and 3 of its own.\n" +
+        "It speaks http: https and compressing are the business of the server before it.",
+    );
+    expect(log.built.join()).toBe(`${APP} -> ${BUILT}`);
+    expect(log.written.join()).toBe(`${APP}/target/web/store/hello-0.1.0-web-linux-x86_64.tar.gz`);
+    expect(held(log)).toBe(
+      "START.txt,bin/hello,share/LICENCES.txt,share/assets/a.txt,share/assets/deep/b.txt,share/package-assets/velvet.web.ssr/ok.svg,share/public/hello.css,share/velvet-variant",
+    );
+    const silent = packed(new Log());
+    expect(silent.out[1]).toContain("web.environment in app.config.velt names nothing");
+  });
+
+  it(
+    "has no secret, no database and no folder of data in it, wherever somebody left one beside the app",
+    () => {
+      const log = new Log();
+      const SECRET = "hunter2-hunter2";
+      const done = packed(log, {
+        [`${APP}/.env`]: SECRET,
+        [`${APP}/production.env`]: SECRET,
+        [`${APP}/site.key`]: `${KEY}${SECRET}`,
+        [`${APP}/shelf.db`]: `SQLite format 3\0${SECRET}`,
+        [`${APP}/data/books.json`]: SECRET,
+        [`${APP}/target/old.txt`]: SECRET,
+        [`${APP}/notes.txt`]: SECRET,
+        [`${APP}/assets/.env`]: SECRET,
+        [`${APP}/public/.env`]: SECRET,
+        [`${APP}/public/.git/config`]: SECRET,
+      });
+      expect(done.code).toBe(0);
+      expect(utf8DecodeLossy(gunzip(log.bytes))).not.toContain(SECRET);
+      expect(held(log)).toBe(
+        "START.txt,bin/hello,share/LICENCES.txt,share/assets/a.txt,share/assets/deep/b.txt,share/package-assets/velvet.web.ssr/ok.svg,share/public/hello.css,share/velvet-variant",
+      );
+    },
+  );
+
+  it("stops before the build where one lies among the files that go along", () => {
+    for (const [path, text, says] of [
+      ["assets/tls.pem", KEY, "assets/tls.pem holds a private key"],
+      ["public/tls.txt", KEY, "public/tls.txt holds a private key"],
+      ["public/production.env", "A=1", "public/production.env has the settings of one machine"],
+      ["assets/books.bin", "SQLite format 3\0", "assets/books.bin is a database"],
+      ["public/shelf.db", "", "public/shelf.db is a database"],
+    ]) {
+      const log = new Log();
+      const done = packed(log, { [`${APP}/${path}`]: text });
+      expect(done.code).toBe(1);
+      expect(done.err.join("|")).toContain(says);
+      expect(log.built.length + log.written.length).toBe(0);
+    }
+  });
+
+  it("is made on Linux alone, and not when its build fails", () => {
+    const log = new Log();
+    expect(said(packed(log, {}, "mac"))).toBe(
+      "1\nA server for the web is packed on Linux: its program is built there. Use velt pack web --plan to inspect the plan here.",
+    );
+    expect(log.built.length).toBe(0);
+    expect(said(packed(log, {}, "linux", 3))).toBe(
+      "1\nWeb store stopped at velt build (exit 3). No package made.",
+    );
+    expect(log.written.length).toBe(0);
+  });
+
+  it("no system's app takes a private key along", () => {
+    const log = new Log();
+    const done = packing([], machine(log, { ...FILES, [`${APP}/assets/tls.pem`]: KEY }));
+    expect(said(done)).toBe(
+      "1\nassets/tls.pem holds a private key. Nobody gets that with an app.\nNo package made.",
+    );
+    expect(log.written.length).toBe(0);
   });
 });

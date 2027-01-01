@@ -218,6 +218,7 @@ icon, no `install.sh`).
 
 ```text
 <name>-<version>-web-linux-x86_64/
+  START.txt               what it has to be given where it runs, and how it starts
   bin/<name>              the server
   share/velvet-variant
   share/LICENCES.txt
@@ -236,10 +237,10 @@ icon, no `install.sh`).
 - **Where the secrets are not.** Not in the archive, and not in the plan or in
   a message. A key, a password or a database's address is read by the
   server from its surroundings as it starts. The packer reads no such
-  variable and packs no `.env`. An entry that is a private key by its first
-  line stops the pack, with the file's name; that is looked for where every
-  entry is searched for a folder of this machine, so it holds for each
-  system. What somebody writes into the source is in the program: no packer can tell.
+  variable and packs no `.env`. A file with a private key in it
+  stops the pack, with the file's name, on every system. For a server so do a
+  store of keys, a `.env` under another name and a database: by what begins
+  the file, or by its name. What somebody writes into the source is in the program: no packer can tell.
 - **The page's script** is made by `velt build --js`, which needs a coming
   Velt, into `public/`, with a sum in its name. What is the server's alone
   can't get into it: the build refuses such a file, and a test holds a
@@ -252,9 +253,11 @@ icon, no `install.sh`).
   look at the program are `tar.velt` and `elf.velt` as they are.
 - **Licences** go along for each package that is in the server or in the
   page's script.
-- **Said at the end:** how to start it, and that https and compression are
-  the business of the server before it. Which variables it reads, only its
-  author knows.
+- **What it has to be given:** only its author knows which variables it reads,
+  so the app's file names them, `web.environment`, each in words and never
+  with its value. `START.txt` says them to who runs the server, and the
+  command says their names at its end. Where the file names none, both say
+  that.
 
 It doesn't make a container, a service's file or a copy on somebody's
 machine: each is one line of somebody else's tool around this archive.
@@ -286,10 +289,14 @@ machine: each is one line of somebody else's tool around this archive.
    with the gallery. `web-app.sh` and `page-folder.mjs` go when each app
    that is opened in a browser has an `app.config.velt`, and the pinned
    Velt starts `velt pack`; `told.mjs` goes then too.
-4. Pages with a server, by the shop, without a script: the archive is
-   unpacked on a clean Linux, started from another folder, and walked
-   through with scripts off. Breaks: `assets/` handed out, an `.env` that
-   goes along, a key in `public/`.
+4. **Done, but for a clean system.** Pages with a server, by the shelf, without
+   a script: `web-server.velt` names the entries, `not-for-others.velt` says
+   what stops a pack. `scripts/web/shelf-packed.sh` leaves a key, a database,
+   a folder of data and an `.env` beside the app and looks that none of it
+   is in the archive; unpacks that elsewhere, starts the program from another
+   folder with an empty environment, asks for what nobody may have, and walks
+   through it with scripts off. A system with nothing of ours on it is still
+   to come: that takes a container.
 5. The script, with the shelf, when the compiler writes one.
 6. A small server of files for trying a folder on one's own machine, so that
    nobody needs another program to look at their page. Proposed as a second
