@@ -36,9 +36,13 @@ Made target/android/staging/notes-1.0.0-android-arm64.apk
 ```text
 $ velt pack --help
 Make a release package in target/<system>/<variant>/.
-Usage  velt pack [system] [--variant name] [--plan]
+Usage  velt pack [system] [--variant name] [--plan] [signing options]
+       velt tool velvet pack [system] [--variant name] [--plan] [signing options]
 System  windows, mac, linux, android, ios or web. Default is this computer.
 Variant  store unless named.
+Android  --keystore file --alias name [--passwords-stdin]
+Mac      --identity name
+iOS      --identity name --profile file
 --plan prints the packing plan without building, signing or writing files.
 ```
 
@@ -50,6 +54,7 @@ id       org.example.notes.staging  app.id + staging.idSuffix
 icon     assets/icon.png + TEST     app.icon + staging.iconBadge
 camera   optional                   notes -> notebook -> camera
          Take a picture to put on the open page.
+signing  local test key on pack only, unchecked
 output   target/android/staging/notes-1.0.0-android-arm64.apk
 ```
 
@@ -76,19 +81,57 @@ Name the field and source line for bad data. Never print keys, passwords,
 signing arguments or the environment. Report the failed stage even when
 its output has to be withheld.
 
+## Choosing a signer
+
+These are paths and selectors only. The shell variables in the example
+stand for paths outside the project and names chosen by the publisher.
+The app's files contain none of them.
+
+```sh
+velt pack android --keystore "$STORE_FILE" --alias "$KEY_ALIAS"
+velt pack mac --identity "$SIGNER"
+velt pack ios --identity "$SIGNER" --profile "$PROFILE_FILE"
+```
+
+- Android takes the keystore and alias together. Prompt with echo off for
+  the store password and the key password. For automation,
+  `--passwords-stdin` takes those two lines in order from a private pipe.
+  Supply the same line twice if both passwords are the same. Missing
+  input fails. Only the signing step can read that pipe. Feed the two
+  lines to [apksigner on standard input](https://developer.android.com/tools/apksigner).
+  Never accept passwords as arguments, write them to disk or pass them
+  through the build environment.
+- Select an [Apple signing identity](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)
+  in the keychain. The key stays there. The system handles any unlock.
+  Without a selector the Mac makes a local ad hoc signature. An iOS
+  device also needs the profile file matching the final id and rights.
+  Fail on an absent or ambiguous identity, a mismatched profile or a
+  rejected password. Never substitute another signer.
+- Reject signing options for the wrong system. Treat half a pair or
+  `--passwords-stdin` without an external Android key as an incomplete
+  selection. Never create a key to complete it.
+
+`--plan` checks only which options are present. It never prompts, reads
+standard input, opens a file for signing, queries the keychain or starts
+a signer. With both Android options it prints `signing  external key,
+unchecked`. With neither on a store build it still prints the rest, then
+`signing  incomplete, give --keystore and --alias` and exits 1. Likewise
+name missing Apple options. A complete plan cannot prove the key works.
+
 ## One copy of the command
 
-Propose `packages/native/tools/pack/` in `velvet/native`, already a direct
-dependency of Hello, Hearth and the valley. Include the command entry
-point and its data when publishing that package. No app imports a
-packer. Nothing from these tools should reach its executable. Test that
-the published package actually carries the files, with no checkout beside
-it. A wrapper package alone must not silently run a dependency's command.
+Both `velt pack` and the explicit `velt tool velvet pack` run the same
+entry. Put it at `packages/native/src/tools/pack.velt` in `velvet/native`,
+already a direct dependency of Hello, Hearth and the valley. Keep its
+parts and data under `src/tools/pack/` too. Only `src/` travels in the
+published package. A normal app never imports the command.
 
-Velt starts the chosen entry in the project root and passes the arguments
-untouched, the path of the running Velt, the command package's folder and
-the resolved packages. Only an explicit invocation runs it. Use those
-paths even if another Velt is on the search path.
+Velt starts the chosen entry in the project root. It passes the arguments
+untouched and gives the tool the path of the running Velt, its own package
+folder and the resolved packages in `VELT_TOOL_INFO`. Use that Velt even
+if another is on the search path. Refuse missing or incomplete information
+with `Run this command through velt pack.` Only an explicit invocation
+runs it. An install never does.
 
 | Part | Job |
 |---|---|
@@ -100,19 +143,40 @@ paths even if another Velt is on the search path.
 | `check.velt` | Inspect the binary and every library, then read the finished package back against the plan. |
 | `windows.velt`, `mac.velt`, `linux.velt`, `android.velt`, `ios.velt`, `web.velt` | Each writer owns the target layout, external programs and target checks. Each returns a file list and one result. |
 
-All build output, including scratch files and child outputs, belongs under
-`target/<system>/<variant>/`. Accept one known system and a declared
-single-component variant. Refuse a link that leads out, even in a parent
-folder. Stage in a new subfolder. Replace the finished archive only after
-verification. A failed build never reuses a stale binary. Do not copy
-the project to a fixed folder or run `git archive`. No global install,
-source edits or shared scratch directory.
+### Where a build writes
 
-The build needs an output root for intermediates as well as the final
-program, and a way to map source paths to neutral names. An output file
-option alone does neither. Prove these two things first with Velt.
-If either is missing, report the gap before shipping. Never rewrite
-arbitrary bytes in a linked program to disguise a leaked path.
+Let `out` mean `target/<system>/<variant>/`. Accept one known system and
+a single-component variant. Refuse a link that leads out, even in a
+parent folder. Give this invocation a fresh folder `work` inside `out`.
+Use all three settings together, only for the child processes.
+
+| What | Where |
+|---|---|
+| Release program and intermediate files | `velt build --release -o <work>/app` with the target's executable suffix. Intermediate files can sit right beside the program. |
+| Build cache | `VELT_BUILD_CACHE=<out>/cache`. Keep it for the next packing of this target and variant. |
+| Temporary files | `TMPDIR=<work>/tmp`, or both `TEMP` and `TMP` there on Windows. Create it before starting the build. |
+
+Velt's install record `target/velt/install-<system>.json`, lock file
+`velt.lock.json` and shared `~/.velt` remain outside that tree. The local
+Android test key described below also lives separately. None is an input
+to the archive's file list.
+
+**Pack only named files.** Resolve resources to individual entries.
+After linking, complete the plan with the actual required libraries and
+the writer's generated entries. Pass that exact list to the archiver.
+Where a writer needs a tree, assemble a fresh one from those entries and
+check it against the list. Never archive the build folder. Verify before
+replacing a finished archive. Neither an old binary nor a cache entry can
+stand in for a missing result. Do not copy the project to a fixed folder
+or run `git archive`.
+
+Package-relative source names need a coming Velt. Always use `--release`,
+never `-g`. A program that explicitly asks for `import.meta.url`,
+`import.meta.filename` or `import.meta.dirname` can still embed a full
+path. Keep the byte check even on release builds. On a match, name the
+offending entry and say `A build path remains. Check import.meta.url,
+filename and dirname. Use packaged assets for app files.` Do not print
+the path or rewrite arbitrary bytes in a linked program.
 
 The user needs the normal build prerequisites of the app. A source build
 of the graphics library still needs Cargo. If absent, say
@@ -195,8 +259,8 @@ keystore and reads the password through a protected input.
 
 Only for a variant other than `store`, if no key was supplied, use
 `keytool` once to create a private test keystore in the user's own
-application data outside the project. This is the one persistent write
-outside the output tree. Reuse it for updates and say
+application data outside the project. Keep its credentials in the
+system's credential store. Reuse it for updates and say
 `Using your local Android test key. Never used for store.`
 Keep it out of archives and build logs. Fail if a supplied key cannot
 be read. Never fall back to a test key on that error. For `store`
@@ -233,7 +297,7 @@ is a separate concern.
 ## Proof before delivery
 
 **Every pack.** Check the staged files, then check the extracted contents
-against that same list. Search programs and libraries for the project,
+against that same list. Search every entry and its name for the project,
 package cache, build and home folders, including Windows spellings, case
 and UTF-16LE as well as UTF-8. An unreadable file fails. Report the file
 and the kind of path found, without repeating the private path. Verify
@@ -267,6 +331,11 @@ site from a clean origin. These are release tests outside `velt pack`.
    command from the published package. No local package map or scripts.
    Try help, inspection and packaging on the current desktop, Linux
    first. Use a release program, one nested asset, an icon and licences.
+   Run both command spellings. Inspect an ordinary build without the
+   command and check that neither the packer nor its private data is
+   linked or shipped. Pack again with the same cache and a stray file
+   beside the executable. The stray file must stay behind. Add a path
+   from `import.meta.filename` to the program and require a refusal.
    Run the unpacked folder elsewhere. Break the asset copy and check that
    the test fails. Prove the output boundary and absence of machine paths
    here. No signing.
@@ -282,8 +351,10 @@ site from a clean origin. These are release tests outside `velt pack`.
    before retiring any script.
 4. Add the web folder, then the Android APK and Apple mobile bundle with
    their hosts. Check that two staging runs use the same test identity,
-   an inspection creates none and store refuses it. Test each signing
-   failure without printing its input.
+   an inspection creates none and store refuses it. Give the plan an
+   unreadable path and a pipe that must remain unread. It should report
+   an unchecked choice. Packing must then refuse the path. Check every
+   failure with dummy inputs and look for them in output and logs.
    A store submission is never a side effect of packing.
 
 ## How others do it
