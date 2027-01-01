@@ -3,7 +3,7 @@
 **Goal.** Forms as one expects them: every kind of input bound to a value, validation, focus, dialogs through a portal, SVG.
 
 **Folder:** `packages/web/browser`, the files for inputs, portal and focus; the rest there is [L4](L4-web.md)'s.
-**Check:** `APPS="form model kinds portal foreign" scripts/quick.sh web`.
+**Check:** `APPS="form model kinds portal focus dialog foreign" scripts/quick.sh web`.
 
 ## What is there
 
@@ -30,14 +30,16 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    without one the end of the body. A place that the same render brings is found when the render is done; one that is nowhere is an error in a
    development build, and the body otherwise. In what is made before it is shown (a router's next page) the content comes when that is shown, and never
    when it is given up. The place is looked for once and has to outlive what is put there; two portals to one place stand in the order in which they
-   were made. On a server it writes nothing. **Dialog:** the element `<dialog>` first; focus goes in, stays in, and
-   comes back: `showModal()` for `open` beside a new attribute `modal`, which waits for the tag's type (L6).
+   were made. On a server it writes nothing. **Dialog** (there, `dialog.ts`, `browser/tests/dialog.test.tsx` and the common app
+   `dialog`): `<dialog modal open={asks.value} onClose={…}>`. Beside `modal`, `open` is the browser's own `showModal()`: above all else, the focus goes
+   in, stays in, and comes back when it closes or goes. One that a server wrote open becomes modal when the script has it. Somebody may close it
+   (Esc): `onClose` has to tell the state, or it can't be opened again. Written on the tag itself, not in a spread.
 5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.test.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
-   tag itself, one out of a spread isn't taken). Left: a common app for it, which waits for `ref` and the element's type in the server's half; focus on the
-   first field that is wrong, which waits for the form.
+   tag itself, one out of a spread isn't taken). The common app `focus` has it on every way. Left: focus on the first field that is wrong,
+   which waits for the form.
 6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too (there: `nodes.ts` and the common app `icon`, fresh and takeover).
 
-**Common apps:** `form`, `model`, `kinds`, `portal`, and new ones you add with their steps: `dialog`, `svg`. A step the runners can't do yet goes into
+**Common apps:** `form`, `model`, `kinds`, `portal`, `focus`, `dialog`; `icon` for SVG. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
 **Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`: no other field is written, and one text changes.

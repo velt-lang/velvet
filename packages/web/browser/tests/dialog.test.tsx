@@ -1,0 +1,103 @@
+// web: a `<dialog modal>`: `open` shows it above all else, by the browser's own `showModal()`: the focus goes in, stays in, and comes back.
+
+import { hydrate, Signal } from "velvet/core";
+import { component, mount } from "velvet/web/page";
+import { same, settled, shown, test } from "./kit";
+
+const modal = (root: Element): boolean => root.querySelector("dialog")!.matches(":modal");
+const active = (): string => document.activeElement?.id ?? "";
+
+test("a modal dialog is shown by `open`: the focus goes in, and comes back when it closes", async (root) => {
+  document.body.append(root);
+  const open = new Signal(false);
+  const end = await shown(component(() => () => (
+    <p>
+      <button id="opener" onClick={() => { open.value = true; }}>open</button>
+      <dialog modal open={open.value} onClose={() => { open.value = false; }}><input id="inside" /></dialog>
+    </p>
+  )), root);
+  const dialog = root.querySelector("dialog")!, opener = root.querySelector<HTMLElement>("#opener")!;
+  same([dialog.open, modal(root)], [false, false]);
+  opener.focus();
+  opener.click();
+  await settled();
+  same([dialog.open, modal(root), active()], [true, true, "inside"]);
+  open.value = false;
+  await settled();
+  same([dialog.open, active()], [false, "opener"]);
+  // Somebody closes it, with Esc or a form in it: the program hears of it, and can open it again.
+  open.value = true;
+  await settled();
+  dialog.close();
+  await new Promise((done) => dialog.addEventListener("close", done, { once: true }));
+  await settled();
+  same([open.peek(), dialog.open], [false, false]);
+  open.value = true;
+  await settled();
+  same(modal(root), true);
+  end();
+});
+
+test("a dialog that is open from the start is modal when the page has it, on a server's page too, and is the server's element", async (root) => {
+  document.body.append(root);
+  const end = await shown(component(() => () => <dialog modal open><input id="first" /></dialog>), root);
+  same([modal(root), active()], [true, "first"]);
+  end();
+  root.innerHTML = '<dialog modal="" open=""><input id="served"></dialog>';
+  const served = root.querySelector("dialog")!;
+  same(modal(root), false);
+  hydrate(component(() => () => <dialog modal open><input id="served" /></dialog>), root);
+  await settled();
+  same([root.querySelector("dialog") === served, modal(root), active()], [true, true, "served"]);
+});
+
+test("a modal dialog that goes by itself while it is open gives the focus back", async (root) => {
+  document.body.append(root);
+  const there = new Signal(false);
+  const end = await shown(component(() => () => (
+    <p><button id="from">from</button>{there.value && <dialog modal open><input id="in-it" /></dialog>}</p>
+  )), root);
+  root.querySelector<HTMLElement>("#from")!.focus();
+  there.value = true;
+  await settled();
+  same(active(), "in-it");
+  there.value = false;
+  await settled();
+  same([root.querySelector("dialog"), active()], [null, "from"]);
+  end();
+});
+
+test("a dialog without `modal` is as HTML has it: `open` is its attribute, and nothing is above the page", async (root) => {
+  const open = new Signal(true);
+  const end = await shown(component(() => () => <dialog open={open.value}>x</dialog>), root);
+  same([root.querySelector("dialog")!.open, modal(root)], [true, false]);
+  open.value = false;
+  await settled();
+  same(root.querySelector("dialog")!.open, false);
+  end();
+});
+
+test("a modal dialog that ends before the page had it is never shown, and nothing is said", async (root) => {
+  const end = mount(component(() => () => <dialog modal open>x</dialog>), root);
+  const dialog = root.querySelector("dialog")!;
+  end();
+  await settled();
+  same(dialog.open, false);
+});
+
+test("in what is begun before it is shown, a modal dialog opens when that is shown, if it is still to be open then", async (root) => {
+  document.body.append(root);
+  const show = new Signal(false), first = new Signal(true), second = new Signal(true);
+  const Page = component(() => () => <p><dialog id="one" modal open={first.value}>1</dialog><dialog id="two" modal open={second.value}>2</dialog></p>);
+  const end = await shown(component(({ out }) => {
+    const it = out.begins()(<Page />);
+    return () => <section>{show.value && it}</section>;
+  }), root);
+  first.value = false;
+  await settled();
+  show.value = true;
+  await settled();
+  const [one, two] = root.querySelectorAll("dialog");
+  same([one.open, two.matches(":modal")], [false, true]);
+  end();
+});
