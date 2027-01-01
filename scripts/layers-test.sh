@@ -55,6 +55,12 @@ echo 'import { G } from "velvet/math/more";' > packages/scene/src/shared.ts
 is "an import in a .ts of src counts" 1 'packages/scene uses velvet/math, and its package.velt'
 mkdir -p packages/scene/browser; echo 'import { G } from "velvet/math/more";' > packages/scene/browser/index.ts
 is "one in a page's own .ts doesn't" 0 ''
+printf '%s\n' "const said = 'begins: import \"velvet/math/more\" where it starts'; const its = \"it's\";" > packages/scene/src/shared.ts
+is "a package named in a sentence between ' and ' is no import" 0 ''
+printf '%s\n' 'import {' '  G,' '} from "velvet/math/more";' > packages/scene/src/shared.ts
+is "an import over several lines counts" 1 'packages/scene uses velvet/math, and its package.velt'
+printf '%s\n' "const its = \"it's\"; const more = await import(\"velvet/math/more\"); const too = \"it's\";" > packages/scene/src/shared.ts
+is "one that is asked for inside a line counts, also between two apostrophes of other texts" 1 'packages/scene uses velvet/math, and its package.velt'
 package packages/ways velvet/scene3d/ways "\"velvet/math\": $W, \"velvet/gpu\": $W"; echo 'import { G } from "velvet/gpu";' >> packages/ways/src/lib.velt
 listed 'upward packages/ways velvet/gpu: a reason'
 is "a listed one is let be" 0 ''
