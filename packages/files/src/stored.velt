@@ -1,0 +1,116 @@
+// files (internal): `Stored`, the files that lie in a zip file as they are, not packed smaller: an app's own files in Android's package,
+// which is such a file. Each is a part of that one file, so it is read as any other piece, by any thread, and never copied out.
+
+import { utf8Decode } from "velt/encoding";
+import { Files, readBy } from "./files";
+import { nameOf, quoted } from "./name";
+import { Piece, ReadOptions } from "./piece";
+
+/** Bytes of the file from a place on, at once; fewer when it ends before. (`rangeNow` of stored-read.velt; a test gives its own.) */
+export type ReadNow = (from: i64, length: i64) => u8[];
+
+/** The end of the list of what is in it, and one line of that list, and what stands before a thing's bytes: PKZIP's, each with its sign. */
+const [END, LINE, BEFORE]: i64[] = [22, 46, 30];
+const [END_SIGN, LINE_SIGN, BEFORE_SIGN]: i64[] = [0x06054b50, 0x02014b50, 0x04034b50];
+/** A note may follow the end, as long as this at most. */
+const NOTE: i64 = 65535;
+
+type Entry = { size: i64; head: i64; plain: bool; from: i64 };
+
+function number(bytes: readonly u8[], at: i64, count: i64): i64 {
+  let n: i64 = 0;
+  for (let i = count - 1; i >= 0; i--) {
+    n = n * 256 + (bytes[at + i] as i64);
+  }
+  return n;
+}
+
+export class Stored implements Files {
+  readonly place: string;
+  readonly #path: string;
+  readonly #read: ReadNow;
+  readonly #all: Map<string, Entry> = new Map<string, Entry>();
+
+  /**
+   * The things of the zip file `path` whose names begin with `under`, by their names after that. `length`: how long the file is. Throws
+   * when it is no such file, or one of the large kind (more than 4 GB, or 65,535 things).
+   */
+  constructor(path: string, under: string, length: i64, read: ReadNow) {
+    [this.place, this.#path, this.#read] = [`${path}, ${under}`, path, read];
+    const tail = read(length > END + NOTE ? length - END - NOTE : 0, END + NOTE);
+    let end = (tail.length as i64) - END;
+    while (end >= 0 && number(tail, end, 4) !== END_SIGN) {
+      end -= 1;
+    }
+    if (end < 0) {
+      throw new Error(`files: ${path} is no zip file: its list has no end`);
+    }
+    const [count, size, at] = [number(tail, end + 10, 2), number(tail, end + 12, 4), number(tail, end + 16, 4)];
+    if (count === 65535 || at === 0xffffffff) {
+      throw new Error(`files: ${path} is a zip file of the large kind, which isn't read`);
+    }
+    const list = read(at, size);
+    let line: i64 = 0;
+    for (let i: i64 = 0; i < count; i++) {
+      if (line + LINE > (list.length as i64) || number(list, line, 4) !== LINE_SIGN) {
+        throw new Error(`files: ${path} is damaged: its list ends at thing ${i} of ${count}`);
+      }
+      const [named, more, note] = [number(list, line + 28, 2), number(list, line + 30, 2), number(list, line + 32, 2)];
+      const name = utf8Decode(list.slice(line + LINE, line + LINE + named));
+      if (name.startsWith(under) && !name.endsWith("/")) {
+        this.#all.set(name.slice(under.length), {
+          size: number(list, line + 24, 4),
+          head: number(list, line + 42, 4),
+          plain: number(list, line + 10, 2) === 0,
+          from: -1,
+        });
+      }
+      line += LINE + named + more + note;
+    }
+  }
+
+  /** How many there are. */
+  get count(): i64 {
+    return this.#all.size;
+  }
+
+  /** Where its bytes begin is read from the file when it is first asked for: some thirty bytes. */
+  at(name: string): Piece | null {
+    const n = nameOf(name);
+    const entry = this.#all.get(n);
+    if (entry === undefined) {
+      return null;
+    }
+    if (!entry.plain) {
+      throw new Error(
+        `files: ${quoted(n)} is packed smaller in ${this.#path}, which isn't read: it has to lie there as it is`,
+      );
+    }
+    if (entry.from < 0) {
+      const before = this.#read(entry.head, BEFORE);
+      if ((before.length as i64) < BEFORE || number(before, 0, 4) !== BEFORE_SIGN) {
+        throw new Error(`files: ${this.#path} is damaged where ${quoted(n)} begins`);
+      }
+      // (Its own lengths, not the list's: what aligns a thing in the file is written here alone.)
+      entry.from = entry.head + BEFORE + number(before, 26, 2) + number(before, 28, 2);
+    }
+    return { name: n, size: entry.size, path: this.#path, from: entry.from };
+  }
+
+  async look(name: string): Promise<Piece | null> {
+    return this.at(name);
+  }
+
+  async read(name: string, options?: ReadOptions): Promise<u8[]> {
+    return await readBy(this, name, options ?? {});
+  }
+
+  list(under?: string): string[] {
+    const begins = under ?? "";
+    return [...this.#all.keys()].filter((n) => n.startsWith(begins)).sort();
+  }
+
+  takesAway(name: string): bool {
+    return false;
+  }
+}

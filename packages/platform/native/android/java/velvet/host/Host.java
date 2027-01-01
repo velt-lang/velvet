@@ -25,6 +25,7 @@ final class Host {
     System.loadLibrary(library);
     begun = true;
     if (variant != null) Native.variant(variant);
+    Native.packed(a.getPackageCodePath());
     next(Native.begin());
     Sound.look();
   }

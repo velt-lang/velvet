@@ -1,0 +1,89 @@
+// files: the files that lie in a zip file as they are, as an app's own do in Android's package.
+
+import { mkdirSync, removeSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { exec } from "velt/process/child";
+import { utf8Decode } from "velt/encoding";
+import { afterAll, describe, expect, it } from "velt/test";
+import { storedIn } from "../src/stored-read";
+import { Stored } from "../src/stored";
+
+const root = `${tmpdir().replaceAll("\\", "/")}/velvet-stored-${pid()}`;
+
+afterAll(() => {
+  removeSync(root, { recursive: true });
+});
+
+/** A zip file as scripts/android/pack.sh makes one: `lib` and `assets` as they are, then something packed smaller, and a note at the end. */
+async function zipped(): Promise<string> {
+  const files: Record<string, string> = {
+    "lib/arm64-v8a/libapp.so": "not an asset",
+    "assets/levels/garden.level.json": '{"name":"garden"}',
+    "assets/looks/day.look": "bright",
+    "assets/empty": "",
+    "small/assets/packed.txt": "a".repeat(4000),
+  };
+  for (const name of Object.keys(files)) {
+    const path = `${root}/in/${name}`;
+    mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
+    writeFileSync(path, files[name]);
+  }
+  const zip = `${root}/app.zip`;
+  const made = await exec("sh", [
+    "-c",
+    `cd '${root}/in' && zip -q -X -0 -r '${zip}' lib assets && cd small && zip -q -X -9 -r '${zip}' assets && ` +
+    `printf 'a note' | zip -q -z '${zip}'`,
+  ]);
+  expect(`${made.code} ${made.stderr}`).toBe("0 ");
+  return zip;
+}
+
+describe("what lies in a zip file as it is", () => {
+  it("is found by its name under a folder, lies where the file says, and is read as any piece", async () => {
+    const zip = await zipped();
+    const all = storedIn(zip, "assets/");
+    expect(all.list()).toEqual(["empty", "levels/garden.level.json", "looks/day.look", "packed.txt"]);
+    expect(all.list("levels/")).toEqual(["levels/garden.level.json"]);
+    expect(all.count).toBe(4);
+    const piece = all.at("levels/garden.level.json");
+    expect(`${piece?.path === zip} ${piece?.size} ${(piece?.from ?? 0) > 0}`).toBe("true 17 true");
+    expect(utf8Decode(await all.read("levels/garden.level.json"))).toBe('{"name":"garden"}');
+    expect(utf8Decode(await all.read("looks/day.look", { at: 1, length: 3 }))).toBe("rig");
+    expect((await all.read("empty")).length).toBe(0);
+    expect(all.at("levels/none")).toBe(null);
+    expect(all.at("libapp.so")).toBe(null);
+    expect(storedIn(zip, "lib/").list()).toEqual(["arm64-v8a/libapp.so"]);
+  });
+
+  it("says of a thing that is packed smaller that it isn't read, and of a file that is no zip that it is none", async () => {
+    const zip = await zipped();
+    expect(() => storedIn(zip, "assets/").at("packed.txt")).toThrow("is packed smaller in");
+    writeFileSync(`${root}/none.zip`, "PK no list at all, though it is longer than the end of one would be");
+    expect(() => storedIn(`${root}/none.zip`, "assets/")).toThrow("is no zip file");
+    expect(() => storedIn(`${root}/missing.zip`, "assets/")).toThrow();
+  });
+
+  it("takes where a thing's bytes begin from what stands before them, not from the list", () => {
+    // One thing "a" with the bytes "xyz", and five bytes before them that the list doesn't have: as a file that was aligned.
+    const le = (n: i64, count: i64): u8[] => {
+      const out: u8[] = [];
+      for (let i: i64 = 0; i < count; i++) {
+        out.push(((n >> (8 * i)) & 255) as u8);
+      }
+      return out;
+    };
+    const before: u8[] = [...le(0x04034b50, 4), ...new Array<u8>(22).fill(0), ...le(1, 2), ...le(5, 2), 97, 0, 0, 0, 0, 0];
+    const body: u8[] = [120, 121, 122];
+    const line: u8[] = [
+      ...le(0x02014b50, 4), ...new Array<u8>(6).fill(0), ...le(0, 2), ...new Array<u8>(8).fill(0), ...le(3, 4), ...le(3, 4),
+      ...le(1, 2), ...le(0, 2), ...le(0, 2), ...new Array<u8>(8).fill(0), ...le(0, 4), 97,
+    ];
+    const at = (before.length + body.length) as i64;
+    const end: u8[] = [...le(0x06054b50, 4), 0, 0, 0, 0, ...le(1, 2), ...le(1, 2), ...le(line.length as i64, 4), ...le(at, 4), 0, 0];
+    const file = [...before, ...body, ...line, ...end];
+    const all = new Stored("made", "", file.length as i64, (from, length) => file.slice(from, from + length));
+    const piece = all.at("a");
+    expect(`${piece?.from} ${piece?.size}`).toBe(`${before.length} 3`);
+  });
+});

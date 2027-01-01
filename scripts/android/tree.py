@@ -10,7 +10,7 @@ does = os.environ.get("VELT_DOES", "").split()
 # Our C for Android, where Velt builds it.
 COMMON = "app window input ghost test pads wishes ime edit clipboard choose heard heard_text heard_table life"
 ANDROID = {
-    "files": (["native/posix/file.c"], []),
+    "files": (["native/posix/file.c", "native/android/packed.c"], []),
     "media": (["native/linux/decode.c"], []),
     "sound": (["native/android/device.c", "native/linux/thread.c", "native/linux/file.c"], ["aaudio", "m"]),
     "gpu": (["native/android/vulkan.c", "native/phone/handle.c"], ["android", "mediandk", "dl", "m"]),
@@ -48,12 +48,14 @@ for file in glob.glob(root + "*/package.velt"):
         if "crate" not in does:
             text = re.sub(r'crate: "[^"]*",', 'system: { default: "m" },', text)
         text = text.replace('default: "./src/hosting.velt"', 'default: "./src/phone/hosting.velt"')
+        text = text.replace('default: "./src/assets-folder.velt"', 'default: "./src/android/assets-packed.velt"')
         open(file, "w").write(text)
         continue
     text = cut(cut(cut(cut(text, "platforms:", "{", "}"), "sources:", "[", "]"), "links:", "[", "]"), "targets:", "[", "]")
     text = re.sub(r'\n\s*crate: "[^"]*",', "", text)
     text = re.sub(r'(\n      \w+: \{)(?! headers: \["<)', r'\1 system: { default: "m" },', text)
     text = text.replace('default: "./src/hosting.velt"', 'default: "./src/phone/hosting.velt"')
+    text = text.replace('default: "./src/assets-folder.velt"', 'default: "./src/android/assets-packed.velt"')
     open(file, "w").write(text)
 
 headers = {"platform": "platform/native/vui.h", "sound": "sound/native/sound.h"}

@@ -95,6 +95,14 @@ static void host_variant(JNIEnv *e, jclass c, jstring name) {
   vui_host_variant(n);
   free(n);
 }
+// packages/files' word, a weak one: an app without that package has none, and links and runs.
+__attribute__((weak)) void vfiles_packed_in(const char *path);
+static void host_packed(JNIEnv *e, jclass c, jstring path) {
+  (void)c;
+  char *p = vui_utf8_of(e, path);
+  if (vfiles_packed_in) vfiles_packed_in(p);
+  free(p);
+}
 static jlong host_begin(JNIEnv *e, jclass c) {
   (void)c;
   char trace[PROP_VALUE_MAX];
@@ -243,6 +251,7 @@ static jlong host_wishes(JNIEnv *e, jclass c) {
 // By a table and not by their names: so a wrong one is found as the library is loaded, and no name has to be seen from outside.
 static const JNINativeMethod calls[] = {
     {"variant", "(Ljava/lang/String;)V", (void *)host_variant},
+    {"packed", "(Ljava/lang/String;)V", (void *)host_packed},
     {"begin", "()J", (void *)host_begin},
     {"turn", "()J", (void *)host_turn},
     {"surface", "(ILandroid/view/Surface;DDDDDDD)J", (void *)host_surface},

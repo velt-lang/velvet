@@ -5,8 +5,8 @@
 # KEYSTORE names another (its password in the file KEYSTORE_PASSWORD_FILE).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# = 4 ] || { echo "usage: pack.sh <SDK> <AndroidManifest.xml> <folder of libraries> <file.apk>" >&2; exit 2; }
-sdk=$1 manifest=$2 libraries=$3 apk=$4
+[ $# = 4 ] || [ $# = 5 ] || { echo "usage: pack.sh <SDK> <AndroidManifest.xml> <folder of libraries> <file.apk> [<the app's assets>]" >&2; exit 2; }
+sdk=$1 manifest=$2 libraries=$3 apk=$4 assets=${5:-}
 platform=$sdk/platforms/android-36/android.jar
 tools=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
 strip=$(ls "$sdk"/ndk/*/toolchains/llvm/prebuilt/*/bin/llvm-strip 2>/dev/null | tail -1)
@@ -28,6 +28,12 @@ for from in "$libraries"/*/; do
   done
 done
 (cd "$work/apk" && zip -q -X -0 -r "$work/plain.apk" lib && zip -q -X "$work/plain.apk" classes.dex)
+# The app's own files, as they are too: `assets()` of velvet/files reads each where it lies in the .apk (packages/files/src/stored.velt),
+# and one that is packed smaller it refuses. (Not what begins with a point.)
+if [ -n "$assets" ] && [ -d "$assets" ]; then
+  mkdir "$work/own" && cp -R "$assets" "$work/own/assets"
+  (cd "$work/own" && zip -q -X -0 -r "$work/plain.apk" assets -x '*/.*')
+fi
 # 4. Each library at a multiple of 16 KB in the file, as pages of that size want it.
 "$tools/zipalign" -P 16 -f 4 "$work/plain.apk" "$work/aligned.apk"
 "$tools/zipalign" -c -P 16 4 "$work/aligned.apk"

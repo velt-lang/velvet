@@ -14,7 +14,7 @@ ndk=$1 wgpu=$2 out=$3 app=${4:-$root/packages/platform/tests/android/picture.c}
 gpu=$root/packages/gpu/native platform=$root/packages/platform/native
 text=$root/packages/text/native files=$root/packages/files/native
 with=("$text"/*.c "$text"/android/*.c "$text"/linux/{faces,shape,raster,colour,marks}.c -DVTEXT_LIBS_OWN -I"$text/linux/include"
-  "$files"/common/*.c "$files"/posix/file.c)
+  "$files"/common/*.c "$files"/posix/file.c "$files"/android/*.c)
 tools=$(echo "$ndk"/toolchains/llvm/prebuilt/*/bin)
 for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   target=${pair%:*} name=${pair#*:}

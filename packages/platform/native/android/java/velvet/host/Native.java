@@ -22,6 +22,8 @@ final class Native {
 
   // Which copy of the app was packed; before `begin`, or not at all.
   static native void variant(String name);
+  // The app's package, a file: its own files lie in it (packages/files). Before `begin`.
+  static native void packed(String path);
   static native long begin();
   static native long turn();
   // `surface` null: it is gone, and nothing uses it once this returns. Size and edges in points.
