@@ -10,11 +10,11 @@ bad=0
 cat > docs/layers.md <<'PAGE'
 | # | Layer | Packages | May use |
 |---|---|---|---|
-| 1 | Ground | `math` `ways` | 1 |
+| 1 | Ground | `math` `scene3d/ways`; later `core` | 1 |
 | 2 | System | `gpu` `platform` | 1, 2 |
 | 3 | Pictures | `scene` | 1 to 3, not `platform` |
-| 4a | Pages | `core` | 1 to 3, 4a |
-| 4b | Games | `game` | 1 to 3, 4b |
+| 4a | Pages | `native` | 1 to 3, 4a |
+| 4b | Games | `scene3d/game` | 1 to 3, 4b |
 | 5 | Apps | `apps/` | all |
 | T | For tests | `golden` | 1 to 4a, T |
 PAGE
@@ -105,8 +105,12 @@ package apps/hello hello "" "jsx: { importSource: \"velvet/native\" }, devDepend
 is "the package of the tags is for the tests when only they have tags" 0 ''
 package apps/hello hello "" "jsx: { importSource: \"velvet/native\" }, devDependencies: { \"velvet/native\": $W, \"velvet/golden\": $W },"; echo 'const page = () => <view />;' > apps/hello/src/main.velt
 is "and ships when what ships has some" 1 "apps/hello uses velvet/native, and its package.velt doesn't name it but for tests"
-package packages/new velvet-new ""
+package packages/new velvet/new ""
 is "a package without a place in the table is refused" 1 'packages/new has no place in the table'
+package packages/deep velvet/scene/deep ""; sed 's/| `scene` |/| `scene` `scene\/deep` |/' docs/layers.md > page; cp docs/layers.md kept; mv page docs/layers.md
+echo 'import { D } from "velvet/scene/deep";' >> packages/native/src/lib.velt
+is "a name that begins with another's is its own package's" 1 "packages/native uses velvet/scene/deep, and its package.velt doesn't name it"
+mv kept docs/layers.md
 rm -r packages/platform
 is "so is a place without a package" 1 'there is no package platform'
 exit $bad
