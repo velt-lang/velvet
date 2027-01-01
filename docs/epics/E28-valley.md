@@ -28,6 +28,7 @@ code: no model, image or sound from elsewhere.
 | Water | the stream is a sheet that falls with its banks and is lost in the pool, the pool a mirror with rings where one wades, where something falls in and where the stream does | `velvet/scene3d`, `velvet/scene3d/water` |
 | The raft and stones | at the far shore lies a raft that floats, carries whoever steps onto it and glides on when they come with a run; near the water F throws a stone | `velvet/scene3d/physics`, `velvet/scene3d/water` |
 | Walking | a body that climbs steps and slides along walls, a head that sways, keys, mouse and pad, and a pilot | `velvet/scene3d/physics`, `velvet/scene3d/game` |
+| Dawn | C plays the flight. C again gives the view back. The walker waits while the eye crosses the valley. Tab returns to the walk and opens settings. C has no effect there. | `velvet/scene3d/sequences` |
 | Light | one low sun with soft shadows, a sky, mist in the hollow | `velvet/scene3d` |
 
 ## Four looks

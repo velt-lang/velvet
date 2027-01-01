@@ -56,7 +56,9 @@ precomputed turns.
 ## Loading the route
 
 Before calling `take`, load the images and sounds and keep the cells along
-`plan.around` in reach. A level follows one eye. A new call to `around` can
+`plan.around` in reach. A game that holds the whole world, like the valley,
+can check once that the route lies inside it and skip the circle below.
+A level that streams cells follows one eye. A new call to `around` can
 evict a previous place, so use one circle that covers the route and the
 player. For a short flight take the player's starting place as its centre.
 Find the largest horizontal distance to a route point once and add the

@@ -4,13 +4,14 @@ import { existsSync, readFileSync, removeSync, writeFileSync } from "velt/fs";
 import { tmpdir } from "velt/os";
 import { setEnv } from "velt/process";
 import { afterAll, beforeAll, describe, expect, it } from "velt/test";
-import { Material, Quat, vec3, World } from "velvet/scene3d";
+import { Material, Quat, Vec3, vec3, World } from "velvet/scene3d";
+import { Standing, standingOn } from "../src/houses/places";
 import { Journal } from "../src/journal";
 import { Land } from "../src/land";
-import { Lantern } from "../src/lantern";
+import { HIGH, Lantern } from "../src/lantern";
 import { Pool } from "../src/pool";
 import { Scene } from "../src/scene";
-import { onWay, POOL } from "../src/shape";
+import { onStream, onWay, POOL } from "../src/shape";
 import { Walk } from "../src/walk";
 
 const HERE = `${tmpdir()}/velvet-valley-walk-${process.pid}`;
@@ -27,8 +28,9 @@ afterAll(() => {
 
 type Evening = { readonly walk: Walk; readonly lantern: Lantern; readonly journal: Journal };
 
-function evening(file: string | null): Evening {
-  const [walk, lantern] = [new Walk(LAND, [], []), new Lantern(new World(), LAND, new Material())];
+function evening(file: string | null, built: readonly Standing[] = []): Evening {
+  const walk = new Walk(LAND, [], [], built);
+  const lantern = new Lantern(new World(), LAND, new Material());
   return { walk, lantern, journal: new Journal(file) };
 }
 
@@ -144,5 +146,97 @@ describe("a walk", () => {
     // A folder is no file: it is told, and nobody stops.
     expect(await e.journal.open(e.walk, e.lantern)).toBe(false);
     await e.journal.save(e.walk, e.lantern);
+  });
+});
+
+describe("a walk from before the houses", () => {
+  const built = standingOn(LAND);
+  const house = built.find((s) => s.row.kind === "clubhouse")!;
+  // (It isn't turned.)
+  const [door, open] = [
+    house.place.at + house.built.stands[0],
+    house.place.at + house.built.stands[1],
+  ];
+
+  /** Saves somebody there, and a lantern whose foot is there, where nothing is built, and opens it where the houses stand. */
+  const opened = async (name: string, at: Vec3, foot: Vec3): Promise<Evening> => {
+    const file = `${HERE}/${name}/walk.book`;
+    const before = evening(file);
+    before.walk.goOn(at, { yaw: 0.0, pitch: 0.0, led: false, along: 90.0 });
+    before.lantern.place = { how: "stands", at: foot + vec3(0.0, HIGH, 0.0) };
+    await before.journal.save(before.walk, before.lantern);
+    const now = evening(file, built);
+    expect(await now.journal.open(now.walk, now.lantern)).toBe(true);
+    return now;
+  };
+
+  /** So far one gets in a second and a half, the way where one gets farthest. */
+  const goes = ({ body, solid }: Walk): f64 => {
+    const from = body.position;
+    let far = 0.0;
+    for (const way of [
+      vec3(1.0, 0.0, 0.0),
+      vec3(-1.0, 0.0, 0.0),
+      vec3(0.0, 0.0, 1.0),
+      vec3(0.0, 0.0, -1.0),
+    ]) {
+      body.position = from;
+      for (let i = 0; i < 90; i++) {
+        body.move(way * 1.7, 1.0 / 60.0);
+        solid.step(1.0 / 60.0);
+      }
+      const to = body.position - from;
+      far = Math.max(far, Math.hypot(to.x, to.z));
+    }
+    return far;
+  };
+
+  it("goes on beside the clubhouse where that stands now, with the lantern in reach", async () => {
+    const { x, z } = house.place.at;
+    const middle = vec3(x, LAND.at(x, z), z);
+    const { walk, lantern } = await opened("inside", middle, middle);
+    const p = walk.body.position;
+    expect(Math.hypot(p.x - x, p.z - z)).toBeGreaterThan(2.5);
+    expect(Math.hypot(p.x - x, p.z - z)).toBeLessThan(7.0);
+    // (No roof or floor above the head: the ray begins in the walker's own body, which isn't meant.)
+    const up = vec3(0.0, 1.0, 0.0);
+    expect(walk.solid.raycast(p + up, up, 0.7, { ignore: walk.body.body }) === null).toBe(true);
+    expect(lantern.place.how).toBe("stands");
+    expect(lantern.use(walk.seen)).toBe(true);
+    expect(goes(walk)).toBeGreaterThan(1.5);
+  });
+
+  it("goes on where one stood on the terrace, and in the stream", async () => {
+    const { walk, lantern } = await opened("terrace", door, open);
+    expect((walk.body.position - door).length()).toBeLessThan(0.001);
+    expect((lantern.place.at - open).length()).toBeCloseTo(HIGH, 3);
+    // (Nobody is set down in water, but who stood in it stays.)
+    const [x, z] = onStream(0.5);
+    const wades = (await opened("wades", vec3(x, 0.0, z), open)).walk.body.position;
+    expect(Math.hypot(wades.x - x, wades.z - z)).toBeLessThan(0.001);
+  });
+
+  it("is lifted onto a floor that lies above it now", async () => {
+    const land = vec3(open.x, LAND.at(open.x, open.z), open.z);
+    expect(open.y - land.y).toBeGreaterThan(0.1);
+    const { walk, lantern } = await opened("below", land, land);
+    expect((walk.body.position - open).length()).toBeLessThan(0.02);
+    expect((lantern.place.at - open).length()).toBeCloseTo(HIGH, 1);
+  });
+
+  it("puts the lantern on the terrace's boards, and not into a wall", () => {
+    const { walk, lantern } = evening(null, built);
+    const puts = (at: Vec3, yaw: f64): bool => {
+      walk.goOn(at, { yaw, pitch: 0.0, led: false, along: 90.0 });
+      lantern.place = { how: "carried", at };
+      const high = at.y + 1.2;
+      return lantern.use(walk.seen, (x, z) => walk.room.forLantern(x, z, high));
+    };
+    expect(puts(open, 0.5 * Math.PI)).toBe(true);
+    expect(lantern.place.at.y - open.y).toBeCloseTo(HIGH, 2);
+    expect(open.x - lantern.place.at.x).toBeCloseTo(0.8, 2);
+    // Close to the door, and looking at it.
+    expect(puts(door - vec3(0.0, 0.0, 1.1), 0.0)).toBe(false);
+    expect(lantern.place.how).toBe("carried");
   });
 });

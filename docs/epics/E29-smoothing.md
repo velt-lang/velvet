@@ -1,13 +1,18 @@
 # E29: smoothing over several pictures, the design
 
-Pieces 8 to 10 of [E29](E29-graphics-settings.md). Nothing of it is built. It begins with a rough try that may end it (see "The order").
+Pieces 8 to 10 of [E29](E29-graphics-settings.md). Pieces 1 to 3 of its order are built, as `RendererOptions.overTime`: what stands still, what moves
+and has bones, and what shaders move. It is in no level until its cost is measured on a Mac and a PC. The steady depth, and what is drawn after it, are to come.
 
 **What it is.** Each picture is drawn with one sample a pixel and the camera a part of a pixel aside, and is mixed with what the pictures before had at the same place of the world. `smoothing` gets a third
 value: `off`, `samples`, `time`. It is for what samples don't help: leaves, needles, grass and everything else that is thinner than a pixel, and for a picture that is drawn smaller than it is shown.
 
 ## How others do it
 
-Read in their documentation; none of their code was looked at.
+The design follows the documentation below. Later, when counting texture reads, we also looked at the filters in Filament and Godot. No code was copied.
+
+- **Filament** lets a game filter the new picture and the past separately.
+  ([options in the React Native binding](https://margelo.github.io/react-native-filament/docs/api/interfaces/TemporalAntiAliasingOptions))
+  We keep both filters. The new one finds thin edges and the old one keeps them sharp as the eye moves.
 
 - **Bevy** wants samples off, and movement written for everything on screen, "very important". It is not for what is blended by alpha; particles are drawn after it. `reset` forgets the past, after a cut. It names its
   own faults: ghosts behind what moves, and thin things that flicker or disappear.
@@ -20,22 +25,52 @@ Read in their documentation; none of their code was looked at.
 - **Godot** has it beside samples, and says that it blurs a little in motion and leaves ghosts.
   ([docs](https://docs.godotengine.org/en/stable/tutorials/3d/3d_antialiasing.html))
 
+Where a thing was, for what isn't only seen from elsewhere:
+
+- **Unity's HDRP** writes it for the things that moved or bend, in a pass before the picture; "camera motion vectors for pixels that did not write motion vectors" are worked out from the depth afterwards. A thing can be
+  told to write none, and what is seen through writes none by itself.
+  ([manual](https://docs.unity3d.com/Packages/com.unity.render-pipelines.high-definition@17.2/manual/Motion-Vectors.html))
+- **Bevy** has a pass for it too, two half floats a pixel, with the last picture's matrices and bones.
+  ([prepass](https://docs.rs/bevy/latest/bevy/core_pipeline/prepass/index.html))
+- **Godot** runs each vertex shader a second time, "with the previous camera transform", and stores the difference in a texture.
+  ([docs](https://docs.godotengine.org/en/stable/engine_details/architecture/internal_rendering_architecture.html)) Whoever sets a thing down elsewhere has to say so, or it leaves a ghost: `instance_teleport`.
+  ([docs](https://docs.godotengine.org/en/stable/classes/class_renderingserver.html))
+
+Ours is the first two's way, but without their pass and their texture: only what moved works its old place out, in the picture itself.
+
 ## What it needs from scene3d
 
 **The shifted camera.** Only the matrix that the main pass draws with. What chooses forms, shadows, lamps and picking go on with the plain one, or they would tremble. 8 places at full size, more for a smaller picture.
 
-**Movement,** a target more in the main pass (two half floats), by three kinds:
+**Movement,** in the alpha of what is solid: that is 1 always, and in a half float there are 16384 numbers from 1 up, 7 bits for each way of a pixel. So the main pass needs no second target, and the pipelines of it stay as
+they are. (More bits, and rounding by chance, changed nothing that could be measured.) By three kinds:
 
 | What | Where it was |
 |---|---|
 | stands still | from its depth and the last camera; nothing is written |
-| is moved, turned, or has bones | the objects' table and the bones keep the last picture's rows, only of what changed |
+| is moved, turned, or has bones | the rows of its matrix, and its bones, as they were in this view's last picture; only of what changed |
 | is moved by a shader: leaves, grass, a game's own | the same function a second time, with the last picture's `time` |
 
 The third is twice the work for each corner of a leaf: its cost is the first thing to measure. A shader of a game's gets it by itself when `time` is all that changes in it; one whose values change as well needs the
 last ones kept.
 
+**Where the old rows are.** Each view saves its own rows on the card after drawing. Two cameras can draw at different rates. A short list says which groups of 64 objects and which skins changed since this view last drew.
+The card copies their rows behind the draw indices in the same buffer. It moves the saved rows when that buffer grows. A surface with bones and two buffers of a game's own still needs only eight storage buffers.
+One bit per object tells a corner whether to read the old rows. A new object, one returning after it was hidden, or one given another shape or material has no old place to read.
+The first picture saves all rows. After that, if the same group keeps moving, even the list of groups stays on the card.
+With smoothing and a visible sky, the buffer takes about 52 bytes per object and 48 per bone, with a quarter to grow. In a very large world that can exceed the size a card allows for one binding.
+
+**Set down elsewhere:** a way of more than about 30 drawn pixels across or down counts as none that is known, and the thing begins anew there. So nobody has to say it.
+
+**What isn't told yet:** a fine model, whose pieces the card chooses, when it is moved as a whole; and a shader's own values that change from picture to picture. Both are held within the colours around them, as
+everything else, and are a little less smooth while they move.
+
+Only the picture asks for it: the shadows' maps and the depth that is drawn before the picture need no movement, and their shaders work out one place. (The rough try worked out both there too, and paid for it.)
+
 **Leaves** are cut by a plain test, which the shift makes smooth. Where a tree goes from one form to the next the pattern is another in each picture, so that it becomes a fading over.
+
+**Images** are read finer than a pixel's distance says, by `log2(shown / drawn) + 1` halvings: several places of a pixel are looked at, and the target has more pixels than are drawn. It is done on the finished text of a shader, so a game's own
+ones have it without a word.
 
 **What was hidden** a moment ago has no past: the old colour goes when its depth doesn't fit, and otherwise is held within the mean and the spread of the 3 by 3 pixels around. Too tight and leaves flicker again, too
 loose and there are ghosts: this is the one knob that matters, and it is set by numbers and by eye.
@@ -64,6 +99,25 @@ So this step writes a second thing, **a steady depth,** as large as the target, 
 Its weakness: a leaf thinner than a drawn pixel is there or not there, while its colour is mixed. Behind it water may be seen a little too much or too little, but always the same. Edges of what is seen through are as with one
 sample; if that shows, it is drawn with samples of its own.
 
+## Shadows on the ground: no filter of their own
+
+Their edges shimmer while one walks, twice as much in a picture of 60 % as in a whole one: the picture's pixels are too coarse for them. A wider look into the shadow's map was tried and left. On flat ground a pixel covers a long
+thin strip of the map, so the nine looks were laid along that instead of over 5 by 5 of its pixels. How much the difference to a picture with 16 looks a pixel changes from one picture to the next, of 255, for the shadows alone
+(measured on a software card, `medium`'s sharp shadows, 16 pictures of the valley's walk, at one place and one hour):
+
+| | today | along the strip | rough smoothing over time |
+|---|---|---|---|
+| 60 % | 3.22 | 3.11 | 2.56 |
+| 100 % | 1.52 | 1.26 | - |
+
+A stronger one made it worse. So smoothing over time is what helps them, without a line about shadows.
+
+## The past lags a little
+
+It is read between its pixels, by a filter 4 wide. That can't move something as thin as a pixel by a tenth of one: it stays behind by some hundredths in each picture, and over ten pictures one measures it. On thin bars before a sky, that a
+camera passes slowly, most of the gain went by that; a filter 6 wide, or a past of 5 pictures instead of 10, brought half of it back. In the valley's wood the same two changed next to nothing in how near it is to the truth, and fewer
+pictures flicker more. So it stays at 4 wide and 10 pictures, which is the cheapest too. For a game of thin wires this is the place to look.
+
 ## When there is no past
 
 - **A cut:** `camera.cut()`; and by itself when the camera went farther or turned more in one picture than anybody walks or looks around. That picture is as with one sample, and the next ones get better.
@@ -73,6 +127,9 @@ sample; if that shows, it is drawn with samples of its own.
 ## What it gives back
 
 The samples: their memory for colour and depth, and their time. It has to cost less than they do on the cards we have, or no level gets it.
+
+On an M4, using two pictures in turns saved about 0.2 ms at 2560 × 1440 and 0.4 ms at 3420 × 2214. Gathering depth added 0.3 to 0.7 ms and skipping the past on flat patches added 0.05 to 0.12 ms.
+Sharing samples in a compute pass saved only 0.1 to 0.4 ms once bloom and the finish had read its result, and changed some pixels. The mix still takes about 2.3 ms at 2560 × 1440. A later trial could use half precision where the card has it.
 
 ## The order
 
