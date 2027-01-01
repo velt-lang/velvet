@@ -1,0 +1,118 @@
+// velvet/web/ssr: what somebody does in a page before its script is there, while late content still comes: a place with a field that somebody has been at keeps it,
+// all others are filled at once, and a page whose script never comes shows everything in the end. In Chromium. usage: node early.test.mjs (scripts/quick.sh web-ssr;
+// $BROWSER: the one to use). With the page's script: the mode `answered` of common/page/run.mjs.
+
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { until, withBrowser } from "../../../scripts/web/browser.mjs";
+
+const { status, stdout, stderr } = spawnSync("velt", ["run", fileURLToPath(new URL("early.velt", import.meta.url))], { encoding: "utf8" });
+if (status !== 0) throw new Error(stderr);
+const parts = stdout.split("\n").filter((l) => l.startsWith('"')).map((l) => JSON.parse(l));
+// The script of its own that the server puts into a page with late data.
+const script = /<script>(__ui=[^]*?)<\/script>/.exec(parts[0])[1];
+
+let red = 0, green = 0;
+function same(what, is, wanted) {
+  const [a, b] = [is, wanted].map((x) => JSON.stringify(x));
+  if (a === b) return void green++;
+  red++;
+  console.log(`RED  ${what}\n     seen   ${a}\n     wanted ${b}`);
+}
+
+/** In the page: what each way of being at a field does. */
+function kinds(script) {
+  const FIELDS = `<input><input type="checkbox"><input type="checkbox" checked><input type="radio" name="r"><input type="radio" name="r" checked><input type="range"><input type="color">
+    <input type="number" value="abc"><input type="date"><input type="file"><input type="password"><input type="submit"><input type="hidden" value="h"><input value="a&#10;b"><input name="reset">
+    <textarea>\n\nx</textarea><textarea></textarea><select><option>a<option>b</select><select><option>a<option selected>b</select><select multiple><option>a<option selected>b<option>c</select><select></select>
+    <button value="v">b</button><ol><li value="3">c</li></ol>`;
+  const TOUCHES = {
+    nobody: () => {},
+    text: (at) => { at("input").value = "x"; },
+    "a tick": (at) => { at("[type=checkbox]").checked = true; },
+    "a tick taken away": (at) => { at("[type=checkbox]", 1).checked = false; },
+    "a radio button": (at) => { at("[type=radio]").checked = true; },
+    "a range": (at) => { at("[type=range]").value = 3; },
+    "a colour": (at) => { at("[type=color]").value = "#ff0000"; },
+    "a password": (at) => { at("[type=password]").value = "secret"; },
+    "a long text": (at) => { at("textarea", 1).value = "t"; },
+    "an option": (at) => { at("select").selectedIndex = 1; },
+    "the first option": (at) => { at("select", 1).selectedIndex = 0; },
+    "one more option": (at) => { at("select", 2).options[0].selected = true; },
+    "one more after that, which its value doesn't say": (at) => { at("select", 2).options[2].selected = true; },
+    "a field called reset": (at) => { at("[name=reset]").value = "n"; },
+    "the focus alone": (at) => at("input").focus(),
+  };
+  const late = (id, html) => {
+    const t = document.createElement("template");
+    t.id = `ui${id}`;
+    t.innerHTML = html;
+    document.body.append(t);
+    __ui.late(id);
+  };
+  return Object.entries(TOUCHES).map(([name, touch]) => {
+    document.body.innerHTML = `<div><!--0--><section>${FIELDS}</section><!--/0--></div><div><!--1-->waits<!--/1--></div>`;
+    (0, eval)(script);
+    const [one, two] = document.querySelectorAll("div"), section = one.querySelector("section"), all = () => JSON.stringify([...section.querySelectorAll("*")].map((e) => [e.value, e.checked, e.selected]));
+    touch((what, i = 0) => section.querySelectorAll(what)[i]);
+    const before = all();
+    late("0", "<b>zero</b>");
+    late("1", "<b>one</b>");
+    const stays = one.contains(section) && all() === before, said = [stays, two.textContent, document.querySelectorAll("template").length];
+    __ui.kept && __ui.kept();
+    return [name, ...said, one.innerHTML];
+  });
+}
+
+/** The page itself, part by part: `between` is done in it when the first is there. It gives what the page shows before the rest, after it, and once it has loaded. */
+async function page(tab, server, between) {
+  const ask = async (expression) => {
+    const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    if (e) throw new Error(e.exception?.description ?? e.text);
+    return result.value;
+  };
+  const SHOWN = "[...document.querySelectorAll('section')].map((s) => `${s.textContent} [${s.querySelector('input').value}]`)";
+  const loading = tab.send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+  await until("the first part", () => ask("document.querySelectorAll('section').length === 2 && globalThis.__ui !== undefined"), 5000);
+  await ask(between);
+  server.rest();
+  await until("the rest", () => ask("'inner' in __ui.data"), 5000);
+  const held = await ask(SHOWN);
+  server.end();
+  await loading;
+  await until("the whole page", () => ask("document.readyState === 'complete'"), 5000);
+  await ask("new Promise((done) => setTimeout(done, 0))");
+  return [held, await ask(SHOWN), await ask("document.querySelectorAll('template').length")];
+}
+
+const work = mkdtempSync(join(tmpdir(), "velvet-early-"));
+const server = createServer(({ url }, response) => {
+  // (Its script never comes.)
+  if (url !== "/") return void response.writeHead(404).end();
+  response.writeHead(200, { "content-type": "text/html; charset=utf-8" }).write(parts[0]);
+  server.rest = () => parts.slice(1).forEach((p) => response.write(p));
+  server.end = () => response.end();
+});
+await new Promise((done) => server.listen(0, "127.0.0.1", done));
+try {
+  await withBrowser(work, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
+    await tab.send("Page.enable");
+    const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `(${kinds})(${JSON.stringify(script)})`, returnByValue: true });
+    if (e) throw new Error(e.exception?.description ?? e.text);
+    for (const [name, ...is] of result.value) same(`a place where somebody was at: ${name}`, is, [name !== "nobody", "one", 0, "<!--0--><b>zero</b><!--/0-->"]);
+    const whole = ["oneinner []", "two []"];
+    same("nobody was there: all is put in at once", await page(tab, server, "0"), [whole, whole, 0]);
+    same("typed in the first: it stays, and the second is there; then the script is known not to come", await page(tab, server, "document.querySelector('input').value = 'Kin'; 0"), [["… [Kin]", "two []"], whole, 0]);
+    same("the focus in the second", await page(tab, server, "document.querySelectorAll('input')[1].focus()"), [["oneinner []", "… []"], whole, 0]);
+  });
+} finally {
+  server.closeAllConnections();
+  server.close();
+  rmSync(work, { recursive: true, force: true, maxRetries: 5 });
+}
+console.log(`web-ssr: before the page's script is there: ${green} green, ${red} red`);
+process.exit(red === 0 && green > 0 ? 0 : 1);
