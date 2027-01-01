@@ -43,7 +43,7 @@ opens: wav flac mp3 m4a
 | Graphics library | In the program | Nothing |
 | Shaders | In the program | Nothing |
 | An app's files | In the folder `assets` beside its `package.velt`, always: `assets()` of `velvet/files` finds them beside the program where it is packed (`assets`, `../share/assets`, `../Resources/assets`), and else going up from the program to the folder with `package.velt`; never where it was started. `package.sh` takes them along by itself | Nothing. No line in `app.txt`, no function in `vui.h` |
-| An app's files on Android | Inside the .apk, under `assets/`, as they are; `assets()` gives them as parts of that one file (`docs/android.md`). No path of their own |
+| An app's files on Android | Inside the .apk, under `assets/`, stored as they are; `assets()` gives them as parts of that one file (`packages/files/src/stored.velt`). They have no path of their own | Nothing |
 | The city's people (`apps/neon/src/files.velt`) | `assets/people`, fetched, not in Git | Nothing |
 | glTF files with pictures beside them | By the path given | By name, `loadGltf(name, { from: assets() })` |
 | Settings | The user's folder; `scripts/env.sh` turns them off here | Nothing |
