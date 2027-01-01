@@ -2,7 +2,7 @@
 
 import type { Context } from "./cx";
 import { owned, Owner, owner, takeover } from "./owner";
-import { child, target, type Part } from "./part";
+import { child, target } from "./part";
 import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
@@ -24,10 +24,8 @@ export { defineInjectable, Injectable } from "./stores";
 export { debounce, numberOrNull, numeric, trimmed, view, whenLeft } from "./view";
 
 // What the files that know no element take from a page (part.ts).
-Object.assign(target, {
-  shown: (was: Part | null, v: unknown, at: Cursor) => (was === null ? part(v, at) : patched(was, v)),
-  seen: onSeen,
-});
+target.shown = patched;
+target.seen = onSeen;
 Scoped.part = ErrorPart;
 
 /** `setup` runs once for each place the component stands in; the function it gives runs again when something it read changes. */

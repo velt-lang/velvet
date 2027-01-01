@@ -30,7 +30,7 @@ async function plain() {
 }
 /** Pages of their own (takes/), so that what one writes brings nothing into another: what loads is in a page where a file of it writes `useData`, whose file ever that is. */
 const TAKES = { library: "a package's component that loads, in an app that loads nothing itself", "hands-on": "a context handed on to another file, which loads through it", wraps: "a package's own function around useData, in an app that never writes the word" };
-const SENTENCE = "useData: write its name out (`cx.useData`, `{ useData }`), so that the page takes in what loads";
+const SENTENCE = "useData: write its name out, so that the page takes in what loads";
 const takes = {};
 async function taking() {
   const rows = [], ui = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");

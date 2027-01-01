@@ -47,9 +47,7 @@ export interface Target {
   seen(own: unknown, hidden: boolean, f: () => unknown): void;
   /** Whether the server's answer is still on its way. */
   loading(): boolean;
-  /** A late part's template, which has done its work. */
-  gone(id: string | number): void;
-  /** `run` when the answer has ended. */
-  atEnd(run: () => void): void;
+  /** From now on `ended` runs when the answer has ended. Gives what takes a late part's template away, once it has done its work. */
+  heard(ended: () => void): (id: string | number) => void;
 }
 export const target = {} as Target;

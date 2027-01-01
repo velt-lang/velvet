@@ -20,7 +20,7 @@ export const begun: { begin: ((own: Owner, child: unknown) => Begun) | null } = 
 /** What data.ts puts here when a file of the app writes `useData`, so that a page without data has none of its code. */
 export const loading: { of: (cx: Context) => Loads } = {
   of: () => {
-    throw new Error("useData: write its name out (`cx.useData`, `{ useData }`), so that the page takes in what loads");
+    throw new Error("useData: write its name out, so that the page takes in what loads");
   },
 };
 

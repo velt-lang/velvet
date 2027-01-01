@@ -6,5 +6,7 @@ import { gone } from "./late";
 import { target } from "./part";
 
 target.loading = () => document.readyState === "loading";
-target.gone = gone;
-target.atEnd = (run) => document.addEventListener("DOMContentLoaded", run);
+target.heard = (ended) => {
+  document.addEventListener("DOMContentLoaded", ended);
+  return gone;
+};
