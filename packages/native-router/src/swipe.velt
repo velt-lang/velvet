@@ -2,10 +2,11 @@
 // rendered for it before it is lifted.
 
 import { Pull, signal } from "velvet/native";
-import type { Length, PageMove, Spring, Style } from "velvet/native";
+import type { Color, Length, PageMove, Spring, Style, UiEvent } from "velvet/native";
 
-/** The system's own finger: no element's has this number. */
+/** The system's own finger, sideways; and one on a page that came over, downwards. (No element's has these numbers.) */
 const FINGER: i64 = -1;
+const HAND: i64 = -2;
 
 /** The two that go along, and how each looks meanwhile: its springs are the finger's. */
 export type Pulled = {
@@ -16,7 +17,11 @@ export type Pulled = {
   /** What the upper one is at last when it goes: in points, as its springs are. (Of a path that is one part points and one part shares only the first
    * would take over how fast they are.) */
   readonly goes: Style;
+  /** What lies between them, and how much of it is there. */
+  readonly shade: { readonly color: Color; readonly much: Spring } | null;
   readonly pull: Pull;
+  /** The finger that may have it. */
+  readonly by: i64;
 };
 
 /** What the finger finds: two levels, one on the other, the size of what both stand in, and how pages move there. */
@@ -37,6 +42,12 @@ export class Swipe {
   #at: number = 0;
   /** It was lifted just now: the "back" that comes is its, and no button's. */
   #lifted: boolean = false;
+  /** Of the hand: how high the room of the pages is, and no further up than this it takes the page. */
+  #high: f64 = 1.0;
+  #least: f64 = 0.0;
+  #fresh: boolean = false;
+  /** Goes back, and says at which entry of the history one is. (Null where nothing is to go back to, and at the end: it holds what holds this.) */
+  way: { readonly back: () => void; readonly at: () => number } | null = null;
 
   /** What goes along with a finger, or still glides back from one. (Followed.) */
   get now(): Pulled | null {
@@ -45,12 +56,18 @@ export class Swipe {
 
   /** A finger began its way back, from the entry `at` of the history. `find`: the two it would take. */
   begins(far: f64, at: number, find: () => Pair | null): void {
+    this.#begins(FINGER, far, at, find);
+  }
+  #begins(by: i64, far: f64, at: number, find: () => Pair | null): void {
+    const had = this.#now.peek();
+    if (had !== null && had.by !== by) {
+      return;
+    }
     this.#lost = false;
     this.#at = at;
-    const had = this.#now.peek();
     if (had !== null) {
       // (It catches what glides back from the last one, where that is.)
-      const _ = had.pull.begin(FINGER, far);
+      const _ = had.pull.begin(by, far);
       return;
     }
     const pair = find();
@@ -58,20 +75,63 @@ export class Swipe {
       return;
     }
     const pull = new Pull({ length: 1.0 });
-    const { comes, under } = pair.moves;
-    const _ = pull.begin(FINGER, far);
+    const { comes, under, shade } = pair.moves;
+    const _ = pull.begin(by, far);
     this.#now.value = {
       over: pair.over,
       under: pair.under,
       overLooks: between(NOTHING, comes, pull, pair),
       underLooks: between(under, NOTHING, pull, pair),
       goes: inPoints(comes, pair),
+      shade:
+        by === HAND && shade !== undefined ? { color: shade, much: pull.along(1.0, 0.0) } : null,
       pull,
+      by,
     };
   }
   moves(far: f64): void {
     this.#now.peek()?.pull.move(FINGER, far);
   }
+  /** A finger begins to drag the page that is seen, which came over another. (Which way it goes is known with its first move.) */
+  takes(): void {
+    this.#fresh = true;
+  }
+  /**
+   * It takes the page down from its place, and no further up. One that goes sideways takes nothing. (What scrolls in the page has the finger first, as
+   * long as it can: native decides that.)
+   */
+  pulls({ deltaX, deltaY }: UiEvent, find: (entry: number) => Pair | null): void {
+    if (!this.#fresh) {
+      this.#now.peek()?.pull.move(HAND, Math.max(deltaY / this.#high, this.#least));
+      return;
+    }
+    this.#fresh = false;
+    const at = this.way?.at() ?? 0;
+    const pair = find(at - 1);
+    if (pair === null || Math.abs(deltaX) > Math.abs(deltaY)) {
+      return;
+    }
+    this.#high = pair.height;
+    const far = deltaY / pair.height;
+    this.#begins(HAND, far, at, () => pair);
+    this.#least = far - (this.#now.peek()?.pull.far.peek() ?? 0.0);
+  }
+  /** Far enough, or thrown down, the page goes back; else it glides to its place again. */
+  drops({ cancelled }: UiEvent): void {
+    const now = this.#now.peek();
+    if (now === null || now.by !== HAND || !now.pull.held) {
+      return;
+    }
+    const to = cancelled ? now.pull.cancel(HAND) : now.pull.end(HAND);
+    const way = this.way;
+    if (to > 0.0 && way !== null && way.at() === this.#at) {
+      way.back();
+    }
+    // (Whoever was asked said no, or is still thinking: it is where it was.)
+    const _ = this.#now.peek()?.pull.to(0.0);
+    this.#still();
+  }
+
   /** It is lifted: `ends` comes next. */
   lifts(): void {
     this.#lifted = true;
@@ -79,9 +139,12 @@ export class Swipe {
   /** The finger was taken away, or whoever was asked said no, or is still thinking: both glide back to where they were. */
   cancels(): void {
     this.#lost = false;
+    const _ = this.#now.peek()?.pull.cancel(FINGER);
+    this.#still();
+  }
+  #still(): void {
     const pull = this.#now.peek()?.pull ?? null;
-    const _ = pull?.cancel(FINGER);
-    if (pull !== null && !pull.far.moving) {
+    if (pull !== null && !pull.held && !pull.far.moving) {
       // (It never left its place, or is there again at once: nothing changes that `rests` could hear of.)
       this.#now.value = null;
     }
@@ -140,6 +203,11 @@ function between(from: Style, to: Style, pull: Pull, { width, height }: Pair): S
 function inPoints(style: Style, { width, height }: Pair): Style {
   const at = style.translate;
   return { ...style, translate: { x: points(at?.x, width), y: points(at?.y, height) } };
+}
+
+/** Whether a page that comes so comes from below: then a finger may pull it down again. */
+export function fromBelow({ comes }: PageMove): boolean {
+  return points(comes.translate?.y, 1.0) > 0.0;
 }
 
 function points(v: Length | Spring | undefined, whole: f64): f64 {
