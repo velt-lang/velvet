@@ -402,7 +402,7 @@ typed element above.
 Keep a picture to 256 pixels a side where you can. Of one that small Velvet has a copy beside the graphics card's, and puts it there again when the card
 was lost (a laptop woke up, a driver was replaced). A larger one is only there, in an app as in a package: give it `again`, a function that is
 asked for the pixels once more, `new Image(width, height, pixels, { again })`. It gives them, or `null` when that takes time; then show a new `Image`
-when they are there. Write the function before the picture, and not into its options, when both use the same pixels.
+when they are there. It is asked once for each loss: whoever may drop that work looks at `lost` when the picture is shown again. Write the function before the picture, and not into its options, when both use the same pixels.
 
 **How others do it.** A page's browser fills a path by the rule the file names, non-zero unless it says otherwise
 ([`d`](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/d),
