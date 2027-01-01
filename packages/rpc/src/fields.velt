@@ -1,0 +1,155 @@
+// rpc (internal): a form's fields, as a browser sends them, to what the line's type says they are. They are written as the JSON that a call would have sent,
+// so one reader judges both: what is missing, out of range or of another type is said by `velvet/core/wire`.
+
+import { appendJsonString } from "velt/encoding/json";
+import { StringBuilder } from "velt/text";
+import { InputError } from "./errors";
+import type { Issue } from "./errors";
+
+/** What was sent, while the generated code asks for the fields of the type one by one. */
+export class Sent {
+  readonly #fields: Map<string, string[]>;
+  readonly #asked: Set<string> = new Set<string>();
+  readonly #to: StringBuilder = new StringBuilder();
+  #whole: bool = false;
+  #written: i64 = 0;
+  readonly issues: Issue[] = [];
+
+  constructor(fields: Map<string, string[]>) {
+    this.#fields = fields;
+  }
+  /** The type has fields: without it, it takes nothing. */
+  begin(): void {
+    this.#whole = true;
+  }
+  /** A field that the type has once. Twice is nobody's form. */
+  one(name: string, kind: string, orNull: bool): void {
+    this.#asked.add(name);
+    const texts = this.#fields.get(name);
+    if (kind === "b") {
+      // (A tick that isn't set isn't sent at all.)
+      this.name(name);
+      this.#to.append(texts === undefined || texts[0] === "false" ? "false" : "true");
+      return;
+    }
+    if (texts === undefined) {
+      this.none(name, orNull);
+      return;
+    }
+    if (texts.length > 1) {
+      this.issues.push({ field: name, says: "it is there more than once" });
+      return;
+    }
+    // (An empty text for a number is "missing", not 0; or null, where the type has that word for it.)
+    const text = kind === "t" ? texts[0] : texts[0].trim();
+    if (kind === "t" || text !== "") {
+      this.name(name);
+      this.value(name, text, kind);
+    } else {
+      this.none(name, orNull);
+    }
+  }
+  /** A field that the type has as a list: as often as its name stands there, in that order. */
+  all(name: string, kind: string): void {
+    this.#asked.add(name);
+    this.name(name);
+    this.#to.append("[");
+    let first = true;
+    for (const given of this.#fields.get(name) ?? []) {
+      const text = kind === "t" ? given : given.trim();
+      if (kind !== "t" && text === "") {
+        continue;
+      }
+      this.#to.append(first ? "" : ",");
+      first = false;
+      this.value(name, text, kind);
+    }
+    this.#to.append("]");
+  }
+  /** The JSON of it all, as a call would have sent it. Throws an `InputError` with what no reader needs to look at: a field that the type hasn't, a number that is none. */
+  text(): string {
+    for (const name of this.#fields.keys()) {
+      if (!this.#asked.has(name)) {
+        this.issues.push({ field: name, says: "the form has no such field" });
+      }
+    }
+    if (this.issues.length > 0) {
+      throw new InputError(this.issues);
+    }
+    return this.#whole ? `{"v":{${this.#to.toString()}}}` : "{}";
+  }
+  /** Nothing stands there: left out, which the reader calls missing unless the type allows it. */
+  private none(name: string, orNull: bool): void {
+    if (orNull) {
+      this.name(name);
+      this.#to.append("null");
+    }
+  }
+  private name(name: string): void {
+    this.#to.append(this.#written === 0 ? "" : ",");
+    this.#written += 1;
+    appendJsonString(this.#to, name);
+    this.#to.append(":");
+  }
+  private value(name: string, text: string, kind: string): void {
+    if (kind === "n" && !numeric(text)) {
+      this.issues.push({ field: name, says: "it should be a number" });
+      this.#to.append("0");
+    } else if (kind === "n") {
+      this.#to.append(text);
+    } else {
+      appendJsonString(this.#to, text);
+    }
+  }
+}
+
+/** The sign at `i`, or -1 behind the end. */
+function at(text: string, i: i64): i64 {
+  return i < text.length ? (text.charCodeAt(i) as i64) : -1;
+}
+
+/** Where the digits that begin at `i` end. */
+function past(text: string, i: i64): i64 {
+  let end: i64 = i;
+  while (at(text, end) >= 48 && at(text, end) <= 57) {
+    end += 1;
+  }
+  return end;
+}
+
+/** A number as JSON writes one, which is what a browser's field for numbers gives: "12", "-0.5", "1e3". Not "0x10", not "1,5", not ".5". */
+function numeric(text: string): bool {
+  const first: i64 = at(text, 0) === 45 ? 1 : 0;
+  let i = past(text, first);
+  if (i === first || (i - first > 1 && at(text, first) === 48)) {
+    return false;
+  }
+  if (at(text, i) === 46) {
+    const end = past(text, i + 1);
+    if (end === i + 1) {
+      return false;
+    }
+    i = end;
+  }
+  if (at(text, i) === 101 || at(text, i) === 69) {
+    const from: i64 = at(text, i + 1) === 43 || at(text, i + 1) === 45 ? i + 2 : i + 1;
+    const end = past(text, from);
+    if (end === from) {
+      return false;
+    }
+    i = end;
+  }
+  return i === text.length;
+}
+
+export declare generated("./fields_generate") function putFields<T>(from: Sent): void;
+
+/**
+ * The fields of a form as the JSON of a `T`, for `read<T>`: texts as they are; numbers, dates and digits out of their text, and none where the text is empty; a tick true
+ * when its name is there; a list for a name that the type has as one. A `T` with something in it that no field can be doesn't compile.
+ */
+export function fieldsText<T>(fields: Map<string, string[]>): string {
+  const sent = new Sent(fields);
+  putFields<T>(sent);
+  return sent.text();
+}
