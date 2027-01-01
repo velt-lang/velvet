@@ -59,11 +59,9 @@ password say, is nowhere in the answer.
     check: bookRules,
     handler: async ({ input }) => {
       const title = input.title.trim();
-      return shelf.with((s): Book => {
-        const book = { id: s.books.length + 1, title, year: input.year };
-        s.books.push(book);
-        return { ...book };
-      });
+      const year = input.year;
+      const id = shelf.with((s): number => s.books.push({ id: s.books.length + 1, title, year }));
+      return { id, title, year };
     },
     invalidates: () => ["books"],
     // Where a browser goes that sent the form by itself, and what of it is filled in again when something was wrong.
