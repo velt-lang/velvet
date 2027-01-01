@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const here = (path) => pathToFileURL(join(process.env.VELVET_ROOT ?? fileURLToPath(new URL("../../../../", import.meta.url)), path));
 const { bundle } = await import(here("common/page/bundle.mjs"));
 const { withBrowser } = await import(here("scripts/web/browser.mjs"));
+const { transform } = await import(here("packages/web/browser/transform.mjs"));
 
 const folder = fileURLToPath(new URL("./", import.meta.url)), work = mkdtempSync(join(tmpdir(), "velvet-web-tests-"));
 /** The script of the tests whose names end so. */
@@ -28,9 +29,16 @@ async function plain() {
   const there = ASKED_FOR.filter((f) => files.some((name) => name.endsWith(`/${f}`)));
   return ["a page that asks for none of them has nothing of a model, a style, a view, a portal or a modal dialog in its script", files.length < 5 ? `only ${files.length} sources were found in it` : there.length > 0 ? `it has ${there.join(", ")}` : null];
 }
+/** What the transform refuses when a script is built: `html` beside children. */
+function refusals() {
+  const said = (source) => { try { transform("x.tsx", source); return "taken"; } catch (e) { return e.message; } };
+  const both = said('const a = <div html={h}>more</div>;'), kid = said('const a = <div html={h}><i /></div>;'), alone = said('const a = [<div html={h} />, <div html={h}></div>];');
+  return ["html beside children is refused when the script is built", both.includes("this <div> has children as well") && kid.includes("this <div> has children as well") && alone === "taken" ? null : `${both} / ${kid} / ${alone}`];
+}
 let red = 0, all = [];
 try {
   all.push(await plain());
+  all.push(refusals());
   const scripts = { "/tests.js": await script(".test.tsx", false), "/dev.js": await script(".dev.tsx", true) };
   const server = createServer(({ url }, response) => {
     const code = scripts[url];
