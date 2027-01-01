@@ -1,0 +1,237 @@
+// app (internal): makes a finished Windows program one that a person starts by a double click: no console window, an icon in each
+// size, and what Explorer tells of it. Velt's linker makes console programs only and takes no resources, so they are put into the
+// file: one section more at its end, and a few numbers changed. The format: https://learn.microsoft.com/windows/win32/debug/pe-format.
+
+import { utf8Encode } from "velt/encoding";
+import { Bytes, low, up, wide, write } from "./bytes";
+import {
+  FOLDER,
+  GROUP,
+  Headers,
+  headersOf,
+  ICON,
+  KIND,
+  RESOURCES,
+  sideOf,
+  SIGNATURE,
+  TABLES,
+  VERSION,
+  WINDOWED,
+} from "./pe";
+
+/** What Explorer tells of the program. `version`: as 1.2.3. */
+export type Told = { title: string; about: string; version: string; name: string };
+
+/** A resource to be written: its kind, its number among those of its kind, its bytes. */
+type Made = { kind: i64; id: i64; bytes: u8[] };
+
+const ENGLISH: i64 = 0x409;
+/** The code page that says two bytes a letter. */
+const UNICODE: i64 = 1200;
+
+/** A block of a version resource: its length, its value's, whether that is text, its name, its value, and the blocks in it. */
+function block(name: string, text: bool, value: u8[], inside: readonly u8[][]): u8[] {
+  const all: u8[] = [0, 0, 0, 0, ...low(text ? 1 : 0, 2), ...wide(`${name}\0`)];
+  write(all, 2, low(text ? (value.length as i64) / 2 : (value.length as i64), 2));
+  const fill = (): void => {
+    all.push(...new Array<u8>((up(all.length as i64, 4) - (all.length as i64)) as f64).fill(0));
+  };
+  fill();
+  all.push(...value);
+  for (const one of inside) {
+    fill();
+    all.push(...one);
+  }
+  write(all, 0, low(all.length as i64, 2));
+  return all;
+}
+
+/** The three numbers of a version like 1.2.3, or 1.2.3-beta; null when it has none, or one that Windows can't hold. */
+export function numbersOf(version: string): i64[] | null {
+  const parts = version.split(".");
+  if (parts.length < 3) {
+    return null;
+  }
+  const numbers: i64[] = [];
+  for (const [i, part] of parts.slice(0, 3).entries()) {
+    let digits = 0;
+    while (digits < part.length && "0123456789".includes(part.charAt(digits))) {
+      digits += 1;
+    }
+    if (digits === 0 || (i < 2 && digits < part.length)) {
+      return null;
+    }
+    const number = Number.parseInt(part.slice(0, digits)) as i64;
+    if (number > 65535) {
+      return null;
+    }
+    numbers.push(number);
+  }
+  return numbers;
+}
+
+function versionBlock(told: Told): u8[] {
+  const numbers = numbersOf(told.version);
+  if (numbers === null) {
+    throw new Error(
+      `app: Windows needs a version like 1.2.3, each number at most 65535: ${told.version}`,
+    );
+  }
+  const number = [numbers[0] * 65536 + numbers[1], numbers[2] * 65536];
+  const fixed = [0xfeef04bd, 0x10000, ...number, ...number, 0x3f, 0, 0x40004, 1, 0, 0, 0];
+  const lines: [string, string][] = [
+    ["FileDescription", told.title],
+    ["ProductName", told.title],
+    ["Comments", told.about],
+    ["FileVersion", told.version],
+    ["ProductVersion", told.version],
+    ["InternalName", told.name],
+    ["OriginalFilename", `${told.title}.exe`],
+  ];
+  const texts = lines.map(([name, value]) => block(name, true, wide(`${value}\0`), []));
+  return block("VS_VERSION_INFO", false, fixed.flatMap((one) => low(one, 4)), [
+    block("StringFileInfo", true, [], [block("040904b0", true, [], texts)]),
+    block(
+      "VarFileInfo",
+      true,
+      [],
+      [block("Translation", false, [...low(ENGLISH, 2), ...low(UNICODE, 2)], [])],
+    ),
+  ]);
+}
+
+/** A folder of the tree with these entries: a number, and where what it leads to begins. */
+function folder(entries: readonly [i64, i64][]): u8[] {
+  const head = [...low(0, 12), ...low(0, 2), ...low(entries.length as i64, 2)];
+  return [...head, ...entries.flatMap(([id, at]) => [...low(id, 4), ...low(at, 4)])];
+}
+
+/**
+ * The section of `all`, which are in the order of their kinds and numbers, that is loaded at `address`: a tree by kind, number and
+ * language, then where the bytes of each are, then the bytes.
+ */
+function section(address: i64, all: readonly Made[]): u8[] {
+  const kinds = all.map((one) => one.kind).filter((kind, i, of) => of.indexOf(kind) === i);
+  const [k, n] = [kinds.length as i64, all.length as i64];
+  const numbers: i64 = 16 + 8 * k; // the kinds' own folders begin here,
+  const languages: i64 = numbers + 16 * k + 8 * n; // those of each resource here,
+  const places: i64 = languages + 24 * n; // and here where its bytes are
+  const bytes: i64 = up(places + 16 * n, 8);
+  const top: [i64, i64][] = [];
+  const [middle, bottom, where, data]: u8[][] = [[], [], [], []];
+  let i: i64 = 0;
+  for (const kind of kinds) {
+    top.push([kind, FOLDER + numbers + (middle.length as i64)]);
+    const own: [i64, i64][] = [];
+    for (const one of all.filter((of) => of.kind === kind)) {
+      own.push([one.id, FOLDER + languages + 24 * i]);
+      bottom.push(...folder([[ENGLISH, places + 16 * i]]));
+      where.push(
+        ...low(address + bytes + (data.length as i64), 4),
+        ...low(one.bytes.length as i64, 4),
+        ...low(0, 8),
+      );
+      data.push(...one.bytes);
+      data.push(
+        ...new Array<u8>((up(data.length as i64, 8) - (data.length as i64)) as f64).fill(0),
+      );
+      i += 1;
+    }
+    middle.push(...folder(own));
+  }
+  const tree = [...folder(top), ...middle, ...bottom, ...where];
+  return [...tree, ...new Array<u8>((bytes - (tree.length as i64)) as f64).fill(0), ...data];
+}
+
+/** The icon's resources: each picture, and the list of them by their sides. */
+function icons(pictures: readonly u8[][]): Made[] {
+  const all: Made[] = [];
+  const list: u8[] = [];
+  pictures.forEach((picture, i) => {
+    const side = sideOf(picture);
+    if (side === 0) {
+      throw new Error("app: an icon for Windows is a square PNG of at most 256 pixels a side");
+    }
+    const id = (i as i64) + 1;
+    // (256 is written as 0.)
+    list.push(
+      ...low(side % 256, 1),
+      ...low(side % 256, 1),
+      0,
+      0,
+      ...low(1, 2),
+      ...low(32, 2),
+      ...low(picture.length as i64, 4),
+      ...low(id, 2),
+    );
+    all.push({ kind: ICON, id, bytes: picture });
+  });
+  if (all.length === 0) {
+    throw new Error("app: a program for Windows needs an icon");
+  }
+  all.push({
+    kind: GROUP,
+    id: 1,
+    bytes: [0, 0, ...low(1, 2), ...low(pictures.length as i64, 2), ...list],
+  });
+  return all;
+}
+
+/** Where the new section's line goes in the table of sections; throws when the program has no room for one more. */
+function roomIn(program: Bytes, headers: Headers): i64 {
+  const at = headers.table + 40 * (headers.sections.length as i64);
+  let first = program.number(headers.options + 60, 4);
+  for (const one of headers.sections) {
+    first = one.stored > 0 && one.place < first ? one.place : first;
+  }
+  if (at + 40 > first || program.part(at, 40).some((byte) => byte !== 0)) {
+    throw new Error("app: the program has no room for a section more");
+  }
+  return at;
+}
+
+/** A copy of `program` with no console window, the icon of `pictures` (a PNG for each size) and what Explorer tells of it. */
+export function dressed(bytes: u8[], pictures: readonly u8[][], told: Told): u8[] {
+  const program = new Bytes(bytes);
+  const headers = headersOf(program);
+  const options = headers.options;
+  if (program.number(options + TABLES + 8 * RESOURCES, 4) !== 0) {
+    throw new Error("app: the program has resources already");
+  }
+  if (program.number(options + TABLES + 8 * SIGNATURE, 4) !== 0) {
+    throw new Error("app: the program is signed: a change would break that");
+  }
+  const entry = roomIn(program, headers);
+  const [align, inFile] = [program.number(options + 32, 4), program.number(options + 36, 4)];
+  if (align === 0 || inFile === 0) {
+    throw new Error("app: that is no program for 64-bit Windows");
+  }
+  let address: i64 = 0;
+  for (const one of headers.sections) {
+    const end = up(one.address + (one.size > one.stored ? one.size : one.stored), align);
+    address = end > address ? end : address;
+  }
+  const own = section(address, [
+    ...icons(pictures),
+    { kind: VERSION, id: 1, bytes: versionBlock(told) },
+  ]);
+  const size = own.length as i64;
+  const stored = up(size, inFile);
+  const place = up(program.length, inFile);
+  const all = new Array<u8>((place + stored) as f64).fill(0);
+  write(all, 0, bytes);
+  write(all, place, own);
+  // (Read only, and data that is there from the start.)
+  const line = [
+    ...utf8Encode(".rsrc\0\0\0"),
+    ...[size, address, stored, place, 0, 0, 0, 0x40000040].flatMap((one) => low(one, 4)),
+  ];
+  write(all, entry, line);
+  write(all, headers.start + 6, low((headers.sections.length as i64) + 1, 2));
+  write(all, options + 8, low(program.number(options + 8, 4) + stored, 4));
+  write(all, options + 56, low(up(address + size, align), 4));
+  write(all, options + 64, low(0, 4)); // no sum: only drivers need one
+  write(all, options + KIND, low(WINDOWED, 2));
+  write(all, options + TABLES + 8 * RESOURCES, [...low(address, 4), ...low(size, 4)]);
+  return all;
+}

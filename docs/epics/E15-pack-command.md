@@ -162,9 +162,15 @@ program serves every copy.
    points 1 and 2 above ask: both spellings of the command, a stray file
    beside the program that must stay behind, a path from
    `import.meta.filename` that must be refused.
-5. Windows, then the Mac, by the same parts (`pe.velt` for `pe.pl`, a
-   zip written as the tar is). Web and phones after them, each a part
-   of its own.
+5. **Written, not run on Windows yet.** Windows: `pe.velt` reads a
+   program, `pe-dress.velt` gives it its icon, its words and no console,
+   `png.velt` makes the icon's sizes, `zip.velt` the archive, and
+   `windows.velt` lays out the folder. No Perl, no PowerShell and no
+   `tar.exe`, which [the other page](E15-pack.md) still asks for: so the
+   package is the same wherever its tests run. `scripts/package/win.sh`
+   goes when a real run gave what it gives.
+6. The Mac by the same parts, its `.icns` too. Web and phones after it,
+   each a part of its own.
 
 ## Decided
 

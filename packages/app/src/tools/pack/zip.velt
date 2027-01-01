@@ -1,0 +1,147 @@
+// app (internal): the archive a packed app for Windows is handed on in: a zip file written here, as the tar file is (tar.velt), so that
+// it is the same on every system and asks for no program of Windows'. Names are UTF-8 and said to be; one day for all. And its
+// reader, by which the packer compares what it made with its list. The format: https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT.
+
+import { gunzip, gzip } from "velt/compress";
+import { utf8Encode } from "velt/encoding";
+import { Bytes, low } from "./bytes";
+import { Entry } from "./tar";
+
+const [HEAD, LINE, END]: i64[] = [0x04034b50, 0x02014b50, 0x06054b50];
+/** Version 2.0 of the format reads it. */
+const READER: i64 = 20;
+/** The name is UTF-8. */
+const UTF8: i64 = 0x800;
+const DEFLATED: i64 = 8;
+/** 1 January 1980, the first day that a zip file knows. */
+const DAY: i64 = 0x21;
+/** What the small kind of zip file holds. */
+const [MOST_BYTES, MOST_ENTRIES]: i64[] = [0xfffffffe, 65534];
+
+/** What Velt's gzip puts before the packed bytes, and how much after them: their sum and their length, as a zip file wants them too. */
+const GZIP: u8[] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+const AFTER: i64 = 8;
+
+/** The entries in the order of their paths, as they stand in the archive. */
+const sorted = (entries: readonly Entry[]): Entry[] => entries.toSorted(
+  (a, b) => a.path < b.path ? -1 : 1,
+);
+
+/** A zip file of `entries`. Whether one may be started isn't said: Windows knows that by the name. */
+export function zipOf(entries: readonly Entry[]): u8[] {
+  const [body, list]: u8[][] = [[], []];
+  for (const entry of sorted(entries)) {
+    const name = utf8Encode(entry.path);
+    // (Packed by gzip, which reckons the sum as well: what stands around the packed bytes is cut off.)
+    const whole = new Bytes(gzip(entry.bytes), "what gzip made");
+    const bytes = whole.part(GZIP.length as i64, whole.length - (GZIP.length as i64) - AFTER);
+    // (What its head and its line in the list say alike.)
+    const says = [
+      ...low(READER, 2),
+      ...low(UTF8, 2),
+      ...low(DEFLATED, 2),
+      ...low(0, 2),
+      ...low(DAY, 2),
+      ...whole.part(whole.length - AFTER, 4),
+      ...low(bytes.length as i64, 4),
+      ...low(entry.bytes.length as i64, 4),
+      ...low(name.length as i64, 2),
+      ...low(0, 2),
+    ];
+    list.push(
+      ...low(LINE, 4),
+      ...low(READER, 2),
+      ...says,
+      ...low(0, 10),
+      ...low(body.length as i64, 4),
+      ...name,
+    );
+    body.push(...low(HEAD, 4), ...says, ...name);
+    for (const byte of bytes) {
+      body.push(byte);
+    }
+  }
+  const count = entries.length as i64;
+  const size = body.length as i64;
+  if (count > MOST_ENTRIES || size + (list.length as i64) > MOST_BYTES) {
+    throw new Error("app: the app is too large for a zip file");
+  }
+  for (const byte of list) {
+    body.push(byte);
+  }
+  body.push(
+    ...low(END, 4),
+    ...low(0, 4),
+    ...low(count, 2),
+    ...low(count, 2),
+    ...low(list.length as i64, 4),
+    ...low(size, 4),
+    0,
+    0,
+  );
+  return body;
+}
+
+/** What an archive holds under one name. */
+export type Zipped = { path: string; bytes: u8[] };
+
+/** The entries of the zip file `all`, in the order of its list; throws when it is none, or a broken one. */
+export function heldInZip(all: u8[]): Zipped[] {
+  const file = new Bytes(all, "the archive");
+  // (Ours have no note behind their end.)
+  const end = file.length - 22;
+  if (end < 0 || file.number(end, 4) !== END) {
+    throw new Error("app: the archive has no end");
+  }
+  const held: Zipped[] = [];
+  let at = file.number(end + 16, 4);
+  for (let i: i64 = 0; i < file.number(end + 10, 2); i += 1) {
+    const [name, place] = [file.number(at + 28, 2), file.number(at + 42, 4)];
+    const [packed, whole] = [file.number(at + 20, 4), file.number(at + 24, 4)];
+    const path = file.part(at + 46, name);
+    const same =
+      file.number(at, 4) === LINE &&
+      file.number(place, 4) === HEAD &&
+      file.part(at + 6, 26).every((byte, k) => byte === all[place + 4 + (k as i64)]) &&
+      path.every((byte, k) => byte === all[place + 30 + (k as i64)]);
+    if (!same) {
+      throw new Error("app: the archive says otherwise in its list than before an entry");
+    }
+    if (file.number(at + 10, 2) !== DEFLATED) {
+      throw new Error("app: an entry of the archive is packed in another way than ours are");
+    }
+    // (As a gzip file again: so its sum and its length are checked. It throws where they aren't the bytes'.)
+    const bytes = gunzip([
+      ...GZIP,
+      ...file.part(place + 30 + name, packed),
+      ...file.part(at + 16, 4),
+      ...low(whole, 4),
+    ]);
+    held.push({ path: new Bytes([...path, 0], "the archive").text(0), bytes });
+    at += 46 + name;
+  }
+  return held;
+}
+
+/** What `held` has otherwise than `entries`, a sentence each: one that is missing, one too many, one with other bytes. */
+export function unlikeEntries(held: readonly Zipped[], entries: readonly Entry[]): string[] {
+  const wrong: string[] = [];
+  const wanted = sorted(entries);
+  for (const one of wanted) {
+    const found = held.filter((other) => other.path === one.path);
+    if (found.length !== 1) {
+      wrong.push(`the archive has ${one.path} ${found.length} times`);
+    } else if (
+      found[0].bytes.length !== one.bytes.length ||
+      found[0].bytes.some((byte, i) => byte !== one.bytes[i])
+    ) {
+      wrong.push(`the archive has other bytes in ${one.path}`);
+    }
+  }
+  for (const other of held) {
+    if (!wanted.some((one) => one.path === other.path)) {
+      wrong.push(`the archive has ${other.path}, which isn't on the list`);
+    }
+  }
+  return wrong;
+}

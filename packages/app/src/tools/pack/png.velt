@@ -1,0 +1,240 @@
+// app (internal): an app's picture in the sizes that a system wants of it: reads a PNG, makes it smaller, writes PNGs. Here and not by a
+// system's own program, so that an icon is the same wherever it is packed, and its tests run anywhere. The format:
+// https://www.w3.org/TR/png-3/.
+
+import { deflate, gzip, inflate } from "velt/compress";
+import { utf8Encode } from "velt/encoding";
+import { Bytes } from "./bytes";
+
+/** A picture: red, green, blue and how solid it is, a byte each, row by row from the top. */
+export type Picture = { width: i64; height: i64; pixels: u8[] };
+
+const SIGNS: u8[] = [0x89, 80, 78, 71, 13, 10, 26, 10];
+/** More pixels a side than an icon has: a file that says so would fill the memory. */
+const MOST: i64 = 4096;
+/** How many numbers a pixel has, by the kind of picture: grey, colour, by a list, grey and solid, colour and solid. */
+const NUMBERS: Record<string, i64> = { "0": 1, "2": 3, "3": 1, "4": 2, "6": 4 };
+
+/** Four bytes, the highest first, as a PNG has them. */
+function high(file: Bytes, at: i64): i64 {
+  return file.part(at, 4).reduce((sum: i64, byte) => sum * 256 + (byte as i64), 0);
+}
+
+/** What a byte is guessed from, by the row's way: the one left of it, the one above, both, or the nearest of three. */
+function guess(way: i64, left: i64, above: i64, corner: i64): i64 {
+  if (way === 1) {
+    return left;
+  }
+  if (way === 2) {
+    return above;
+  }
+  if (way === 3) {
+    return (left + above) / 2;
+  }
+  if (way !== 4) {
+    return 0;
+  }
+  const near = left + above - corner;
+  const off = (one: i64): i64 => one > near ? one - near : near - one;
+  const [a, b, c] = [off(left), off(above), off(corner)];
+  return a <= b && a <= c ? left : b <= c ? above : corner;
+}
+
+/** The rows of a PNG without their ways of guessing. `step`: the bytes of a pixel, at least 1; `row`: of a row. */
+function plainRows(packed: u8[], row: i64, rows: i64, step: i64): u8[] {
+  if ((packed.length as i64) < (row + 1) * rows) {
+    throw new Error("app: the picture ends before its last row");
+  }
+  const all = new Array<u8>((row * rows) as f64).fill(0);
+  for (let y: i64 = 0; y < rows; y += 1) {
+    const way = packed[y * (row + 1)] as i64;
+    if (way > 4) {
+      throw new Error("app: the picture is broken");
+    }
+    for (let x: i64 = 0; x < row; x += 1) {
+      const at = y * row + x;
+      const left: i64 = x >= step ? (all[at - step] as i64) : 0;
+      const above: i64 = y > 0 ? (all[at - row] as i64) : 0;
+      const corner: i64 = x >= step && y > 0 ? (all[at - row - step] as i64) : 0;
+      all[at] =
+        (((packed[y * (row + 1) + 1 + x] as i64) + guess(way, left, above, corner)) & 255) as u8;
+    }
+  }
+  return all;
+}
+
+/** The picture of a PNG. Throws, with what is wrong, for what is none and for one that is laced (Adam7). */
+export function pictureOf(bytes: u8[]): Picture {
+  const file = new Bytes(bytes, "the picture");
+  if (file.length < 33 || SIGNS.some((sign, i) => bytes[i] !== sign)) {
+    throw new Error("app: the picture is no PNG");
+  }
+  const [width, height] = [high(file, 16), high(file, 20)];
+  const [depth, kind, laced] = [bytes[24] as i64, bytes[25] as i64, bytes[28] as i64];
+  const numbers = NUMBERS[`${kind}`];
+  if (
+    numbers === undefined || ![1, 2, 4, 8, 16].includes(depth as f64) || (depth < 8 && numbers > 1)
+  ) {
+    throw new Error("app: the picture is broken");
+  }
+  if (width < 1 || height < 1 || width > MOST || height > MOST) {
+    throw new Error(`app: the picture has ${width} x ${height} pixels: at most ${MOST} a side`);
+  }
+  if (laced !== 0) {
+    throw new Error("app: the picture is an interlaced PNG: save it without that");
+  }
+  const packed: u8[] = [];
+  let [colours, solid]: u8[][] = [[], []];
+  let name = "";
+  for (let at: i64 = 8; name !== "IEND";) {
+    const size = high(file, at);
+    name = String.fromCharCode(...file.part(at + 4, 4).map((byte) => byte as f64));
+    const part = file.part(at + 8, size);
+    if (name === "IDAT") {
+      for (const byte of part) {
+        packed.push(byte);
+      }
+    } else if (name === "PLTE") {
+      colours = part;
+    } else if (name === "tRNS") {
+      solid = part;
+    }
+    at += 12 + size;
+  }
+  const row = (width * numbers * depth + 7) / 8;
+  const step = numbers * depth < 8 ? 1 : numbers * depth / 8;
+  const rows = plainRows(inflate(packed), row, height, step);
+  // The number `i` of row `y`: its highest byte where it has two, and of 0 to 255 where it has less than one and is no place in a list.
+  const most = (1 << depth) - 1;
+  const number = (y: i64, i: i64): i64 => {
+    if (depth >= 8) {
+      return rows[y * row + i * depth / 8] as i64;
+    }
+    const bit = i * depth;
+    const value = ((rows[y * row + bit / 8] as i64) >> (8 - depth - bit % 8)) & most;
+    return kind === 3 ? value : value * 255 / most;
+  };
+  const pixels = new Array<u8>((width * height * 4) as f64).fill(255);
+  for (let y: i64 = 0; y < height; y += 1) {
+    for (let x: i64 = 0; x < width; x += 1) {
+      const to = (y * width + x) * 4;
+      const first = number(y, x * numbers);
+      if (kind === 3) {
+        if (first * 3 + 2 >= (colours.length as i64)) {
+          throw new Error("app: the picture is broken");
+        }
+        for (let c: i64 = 0; c < 3; c += 1) {
+          pixels[to + c] = colours[first * 3 + c];
+        }
+        pixels[to + 3] = first < (solid.length as i64) ? solid[first] : 255;
+      } else {
+        const coloured = numbers > 2;
+        for (let c: i64 = 0; c < 3; c += 1) {
+          pixels[to + c] = (coloured ? number(y, x * numbers + c) : first) as u8;
+        }
+        if (numbers === 2 || numbers === 4) {
+          pixels[to + 3] = number(y, x * numbers + numbers - 1) as u8;
+        }
+      }
+    }
+  }
+  return { width, height, pixels };
+}
+
+/** How much of each old pixel a new one holds along one side: `from`, and the shares from there on, which make 1. */
+type Share = { from: i64; parts: f64[] };
+
+function shares(old: i64, now: i64): Share[] {
+  const all: Share[] = [];
+  const ratio = (old as f64) / (now as f64);
+  for (let i: i64 = 0; i < now; i += 1) {
+    const [begin, end] = [(i as f64) * ratio, ((i as f64) + 1.0) * ratio];
+    const from = Math.floor(begin) as i64;
+    const parts: f64[] = [];
+    for (let at = from; (at as f64) < end - 1e-9 && at < old; at += 1) {
+      const [low, high] = [Math.max(begin, at as f64), Math.min(end, (at as f64) + 1.0)];
+      parts.push((high - low) / ratio);
+    }
+    all.push({ from, parts });
+  }
+  return all;
+}
+
+/**
+ * `picture` with `side` pixels a side: each new pixel is the mean of what it covers, where a pixel counts as much as it is solid, so
+ * that what is clear gives no dark rim.
+ */
+export function sized(picture: Picture, side: i64): Picture {
+  const { width, height, pixels } = picture;
+  const [across, down] = [shares(width, side), shares(height, side)];
+  // First each row, with its colours weighed by how solid they are.
+  const rows = new Array<f64>((side * height * 4) as f64).fill(0.0);
+  for (let y: i64 = 0; y < height; y += 1) {
+    for (let x: i64 = 0; x < side; x += 1) {
+      const share = across[x];
+      const to = (y * side + x) * 4;
+      for (let k: i64 = 0; k < (share.parts.length as i64); k += 1) {
+        const at = (y * width + share.from + k) * 4;
+        const solid = share.parts[k] * (pixels[at + 3] as f64);
+        rows[to] += (pixels[at] as f64) * solid;
+        rows[to + 1] += (pixels[at + 1] as f64) * solid;
+        rows[to + 2] += (pixels[at + 2] as f64) * solid;
+        rows[to + 3] += solid;
+      }
+    }
+  }
+  const all = new Array<u8>((side * side * 4) as f64).fill(0);
+  for (let y: i64 = 0; y < side; y += 1) {
+    const share = down[y];
+    for (let x: i64 = 0; x < side; x += 1) {
+      const sum: f64[] = [0.0, 0.0, 0.0, 0.0];
+      for (let k: i64 = 0; k < (share.parts.length as i64); k += 1) {
+        const at = ((share.from + k) * side + x) * 4;
+        for (let c: i64 = 0; c < 4; c += 1) {
+          sum[c] += rows[at + c] * share.parts[k];
+        }
+      }
+      const to = (y * side + x) * 4;
+      for (let c: i64 = 0; c < 3; c += 1) {
+        all[to + c] = (sum[3] > 0.0 ? Math.round(sum[c] / sum[3]) : 0.0) as u8;
+      }
+      all[to + 3] = Math.round(sum[3]) as u8;
+    }
+  }
+  return { width: side, height: side, pixels: all };
+}
+
+/** `value` as four bytes, the highest first. */
+const four = (value: i64): u8[] => [24, 16, 8, 0].map((by) => ((value >> (by as i64)) & 255) as u8);
+
+/** A part of a PNG: its length, its name, its bytes and their sum (gzip's, which is the same one). */
+function part(name: string, bytes: u8[]): u8[] {
+  const summed = [...utf8Encode(name), ...bytes];
+  const packed = gzip(summed);
+  const sum = packed.slice(packed.length - 8, packed.length - 4).toReversed();
+  return [...four(bytes.length as i64), ...summed, ...sum];
+}
+
+/** A PNG of `picture`: every row by the same way of guessing, the one that makes the file smallest. */
+export function pngOf(picture: Picture): u8[] {
+  const { width, height, pixels } = picture;
+  const row = width * 4;
+  let best: u8[] = [];
+  for (let way: i64 = 0; way <= 4; way += 1) {
+    const rows: u8[] = [];
+    for (let y: i64 = 0; y < height; y += 1) {
+      rows.push(way as u8);
+      for (let x: i64 = 0; x < row; x += 1) {
+        const at = y * row + x;
+        const left: i64 = x >= 4 ? (pixels[at - 4] as i64) : 0;
+        const above: i64 = y > 0 ? (pixels[at - row] as i64) : 0;
+        const corner: i64 = x >= 4 && y > 0 ? (pixels[at - row - 4] as i64) : 0;
+        rows.push((((pixels[at] as i64) - guess(way, left, above, corner)) & 255) as u8);
+      }
+    }
+    const packed = deflate(rows);
+    best = best.length === 0 || packed.length < best.length ? packed : best;
+  }
+  const head = [...four(width), ...four(height), 8, 6, 0, 0, 0];
+  return [...SIGNS, ...part("IHDR", head), ...part("IDAT", best), ...part("IEND", [])];
+}
