@@ -1,6 +1,6 @@
 // web: loads: their states, who asks, what is given up, and what a server sent.
 
-import { type AsyncState, type Child, type Context, hydrate, type Signal } from "velvet/core";
+import { type AsyncState, type Begun, type Child, type Context, hydrate, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
 import { html, Outside, press, same, settled, shown, test } from "./kit";
 
@@ -192,6 +192,59 @@ test("late content is taken over with all that is begun in it", async (root) => 
   same([outside.asked.length, root.querySelectorAll("b").length, root.querySelector("b") === b, root.textContent], [0, 1, true, "herebegun"]);
   delete page.wait;
   delete page.late;
+});
+
+test("what is begun waits for no load of a component that has failed in it, or gone", async (root) => {
+  const outside = new Outside();
+  const Two = component(({ useData }) => {
+    const first = useData("first", outside.ask), second = useData("second", outside.ask);
+    return () => <p>{first.match({ ready: (v): Child => { throw new Error(v); } })}{second.state}</p>;
+  });
+  const Holds = component(({ errorScope }) => {
+    errorScope({ fallback: (e) => <em>{e.message}</em> });
+    return () => <Two />;
+  });
+  const Goes = component(({ signal, useData }) => {
+    const on = signal(true), data = useData("third", async (signal) => {
+      const answer = await outside.ask(signal);
+      on.value = false;
+      return answer;
+    });
+    return () => <i>{on.value && <Two />}{data.value}</i>;
+  });
+  const begun: Begun[] = [];
+  await shown(component(({ out, signal }) => {
+    const begins = out.begins(), now = signal(false);
+    begun.push(begins(<Holds />), begins(<Goes />));
+    return () => <div><button onClick={() => { now.value = true; }} />{now.value && begun}</div>;
+  }), root);
+  await settled();
+  // Two's two in Holds, then Goes's own and Two's two in it.
+  same([begun.map((b) => b.ready), outside.asked.length], [[false, false], 5]);
+  outside.asked[0].answer("no");
+  outside.asked[2].answer("there");
+  await settled();
+  same([begun.map((b) => b.ready), outside.asked.map((a) => a.signal.aborted)], [[true, true], [false, true, false, true, true]]);
+  press(root);
+  await settled();
+  same(root.querySelector("div")!.textContent, "nothere");
+});
+
+test("what is given up before its data is there doesn't become ready by that", async (root) => {
+  const outside = new Outside();
+  const One = component(({ useData }) => {
+    const data = useData("a", outside.ask);
+    return () => <p>{data.state}</p>;
+  });
+  const begun: Begun[] = [], seen: boolean[] = [];
+  await shown(component(({ out, effect }) => {
+    begun.push(out.begins()(<One />));
+    effect(() => { seen.push(begun[0].ready); });
+    return () => <div />;
+  }), root);
+  begun[0].end();
+  await settled();
+  same([begun[0].ready, seen, outside.asked[0].signal.aborted], [false, [false], true]);
 });
 
 for (const whole of [false, true]) test(`late content beside a load that is there, the context ${whole ? "whole" : "taken apart"}`, async (root) => {
