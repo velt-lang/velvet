@@ -316,6 +316,9 @@ int main(void) {
   vui_host_front(0, VUI_HOST_FRONT);
   said[0] = 0;
 
+  vui_window_request_frame(win);
+  vui_host_turn();
+  said[0] = 0;
   // Another window is refused in words, and changes nothing.
   next = vui_host_front(1, VUI_HOST_BEHIND);
   OK(next.wants == (VUI_WANTS_BACK | VUI_WANTS_PICTURE) && vui_window_visible(win));
