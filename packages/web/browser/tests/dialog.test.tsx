@@ -38,6 +38,36 @@ test("a modal dialog is shown by `open`: the focus goes in, and comes back when 
   end();
 });
 
+test("a dialog that the program opens again before the browser has told of its closing stays open", async (root) => {
+  document.body.append(root);
+  const open = new Signal(true);
+  let told = 0;
+  const end = await shown(component(() => () => (
+    <p><dialog modal open={open.value} onClose={() => { told += 1; open.value = false; }}><input id="asked" /></dialog></p>
+  )), root);
+  const dialog = root.querySelector("dialog")!;
+  same(modal(root), true);
+  // Within one task: a browser tells of a closing a task after `close()`, and a press may come before that.
+  const turns = async (): Promise<void> => { for (let i = 0; i < 50; i++) await Promise.resolve(); };
+  // (Heard on the way down to the dialog, whatever the dialog's own listeners do with it.)
+  const closing = new Promise((done) => root.addEventListener("close", done, { capture: true, once: true }));
+  open.value = false;
+  await turns();
+  same([dialog.open, told], [false, 0]);
+  open.value = true;
+  await turns();
+  same([modal(root), told], [true, 0]);
+  await closing;
+  await settled();
+  same([open.peek(), modal(root), told], [true, true, 0]);
+  // What somebody closes afterwards is told as before.
+  dialog.close();
+  await new Promise((done) => root.addEventListener("close", done, { capture: true, once: true }));
+  await settled();
+  same([open.peek(), dialog.open, told], [false, false, 1]);
+  end();
+});
+
 test("a dialog that is open from the start is modal when the page has it, on a server's page too, and is the server's element", async (root) => {
   document.body.append(root);
   const end = await shown(component(() => () => <dialog modal open><input id="first" /></dialog>), root);
