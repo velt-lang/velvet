@@ -5,9 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../../packages/platform/native/link.h"
-#include "../../../packages/platform/native/phone.h"
-#include "../../../packages/platform/native/phone/windows.h"
+#include "../link.h"
+#include "../phone.h"
+#include "../phone/windows.h"
 
 // --- The loop. It is the system's, and never comes back: an app of iOS doesn't end itself.
 

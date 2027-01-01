@@ -8,7 +8,7 @@ native=$here/../../packages/gpu/native
 what=$1 wgpu=$2 app=$3/$1.app
 mkdir -p "$app"
 frameworks=(-framework UIKit -framework QuartzCore -framework Metal -framework Foundation -framework CoreGraphics)
-cc=(xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -O2 -g -Wall -Wextra -Wno-unused-parameter)
+cc=(xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.4-simulator -O2 -g -Wall -Wextra -Wno-unused-parameter)
 if [ "$what" = colour ]; then
   "${cc[@]}" -I"$wgpu/include" "$here/colour/main.m" "$wgpu/lib/libwgpu_native.a" "${frameworks[@]}" -o "$app/colour"
 else

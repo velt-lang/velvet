@@ -3,7 +3,7 @@
 
 #import <QuartzCore/QuartzCore.h>
 
-#include "../../../packages/platform/native/vui.h"
+#include "../vui.h"
 
 @implementation PhoneView {
   CADisplayLink *link;

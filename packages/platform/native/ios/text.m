@@ -8,7 +8,7 @@
 #include <objc/runtime.h>
 #include <stdlib.h>
 
-#include "../../../packages/platform/native/vui.h"
+#include "../vui.h"
 
 @interface PhoneAt : UITextPosition {
  @public

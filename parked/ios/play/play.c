@@ -12,7 +12,7 @@
 
 #include "../../../packages/gpu/native/gpu.h"
 #include "../../../packages/platform/native/vui.h"
-#include "../host/copy.h"
+#include "../../../packages/platform/native/ios/copy.h"
 
 play_state play = {.front = VUI_HOST_SEEN}; // what holds until it is told
 static copy text = {.composed = {-1, -1}}; // without what is being composed

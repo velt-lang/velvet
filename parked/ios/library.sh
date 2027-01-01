@@ -9,7 +9,7 @@ version=v29.0.1.1 commit=6aed50955d934ac36049ba8d002034841633ae02
 headers=673658bc2bd70ec39fc55ebe6bb0173cf6d0a603
 mkdir -p "$1"; out=$(cd "$1" && pwd)
 export RUSTUP_HOME=$out/rustup CARGO_HOME=$out/cargo CARGO_TARGET_DIR=$out/target
-export RUSTUP_TOOLCHAIN=1.93.1 WGPU_NATIVE_VERSION=$version IPHONEOS_DEPLOYMENT_TARGET=17.0
+export RUSTUP_TOOLCHAIN=1.93.1 WGPU_NATIVE_VERSION=$version IPHONEOS_DEPLOYMENT_TARGET=17.4
 unset RUSTFLAGS CARGO_BUILD_TARGET
 # What strips symbols may leave the table of their names at an odd multiple of 4, and iOS 27 refuses to load that. As linked, it is right,
 # and -S has the linker leave out where the object files lay.

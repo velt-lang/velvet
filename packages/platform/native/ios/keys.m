@@ -1,7 +1,7 @@
 // A keyboard's keys, by their places (USB's HID usages), as the codes of vui.h.
 #import "ios.h"
 
-#include "../../../packages/platform/native/vui.h"
+#include "../vui.h"
 
 static const short keys[] = {
     [0x28] = 257, [0x29] = 256, [0x2A] = 259, [0x2B] = 258, [0x2C] = 32,  [0x2D] = 45,  [0x2E] = 61,  [0x2F] = 91,  [0x30] = 93,

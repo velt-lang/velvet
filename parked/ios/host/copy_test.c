@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "copy.h"
+#include "../../../packages/platform/native/ios/copy.h"
 
 static int failed;
 static void is(const char *what, const copy *c, const char *text, int64_t from, int64_t to, int64_t composed_from, int64_t composed_to) {

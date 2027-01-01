@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# parked/ios/play.sh <folder of our wgpu-native for the simulator> <folder for the app>: host/ with the small program of play/ behind it, as an
+# parked/ios/play.sh <folder of our wgpu-native for the simulator> <folder for the app>: packages/platform/native/ios with the small program of play/ behind it, as an
 # .app for the simulator, by clang and codesign alone. The library is library.sh's libwgpu_native.a.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 gpu=$here/../../packages/gpu/native platform=$here/../../packages/platform/native library=$1/libwgpu_native.a app=$2/Play.app
 mkdir -p "$app" "$2/objects"
 frameworks=(-framework UIKit -framework QuartzCore -framework Metal -framework Foundation -framework CoreGraphics)
-cc=(xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.0-simulator -O2 -g -Wall -Wextra -Wno-unused-parameter)
+cc=(xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.4-simulator -O2 -g -Wall -Wextra -Wno-unused-parameter)
 objects=()
-for f in "$here"/host/{copy.c,app.m,system.m,view.m,text.m,keyboard.m,keys.m} "$here"/play/{play.c,tour.m} \
+for f in "$platform"/ios/{copy.c,app.m,system.m,view.m,text.m,keyboard.m,keys.m} "$here"/play/{play.c,tour.m} \
   "$gpu"/{wgpu,limits,layouts,states,passes,idle,reads,wgsl}.c "$gpu"/none/*.c "$gpu/mac/metal.m" "$gpu/phone/handle.c" \
   "$platform"/*.c "$platform"/common/*.c "$platform"/{phone/host.c,mac/file.c}; do
   o=$2/objects/$(basename "$(dirname "$f")")-$(basename "$f").o

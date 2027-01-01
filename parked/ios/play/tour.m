@@ -1,7 +1,7 @@
 // parked/ios/play: a tour through the host without a finger on the glass, with PLAY_TOUR=1. Each step does what the system would do, by the same methods, waits
 // until what must come of it is so, and fails after 10 seconds. Going behind and coming back the script
 // does from outside, when "WAITS for …" comes; at "SHOT …" it takes a picture.
-#import "../host/ios.h"
+#import "../../../packages/platform/native/ios/ios.h"
 
 #include "../../../packages/platform/native/vui.h"
 #include "play.h"

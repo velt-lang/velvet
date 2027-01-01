@@ -1,5 +1,5 @@
 // system.h on CoreText: the glyphs of a line. Compiled without ARC: every Create and Copy has its CFRelease.
-#import <Cocoa/Cocoa.h>
+#include "system_fonts.h"
 
 #include "../common.h"
 #include "fonts.h"

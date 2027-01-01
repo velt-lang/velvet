@@ -1,24 +1,25 @@
 # iPhone and iPad: a host of our own (towards step 3 of docs/epics/E24-phones.md)
 
 Not part of the product. The system's side of `packages/platform/native/host.h` in Objective-C, without an Xcode project. Behind it stand
-`packages/platform/native/phone/host.c` and `common/`, and a small program in C that uses `vui.h` as Velvet does, until Velt makes one for the simulator. Lowest: iOS 17. Tried in the simulator alone, never on a device.
+`packages/platform/native/phone/host.c` and `common/`, and a small program in C that uses `vui.h` as Velvet does, until Velt makes one for the simulator. Lowest: iOS 17.4. Tried in the simulator alone, never on a device.
 
 | | |
 |---|---|
 | `library.sh`, `build.sh`, `colour/`, `own/` | step 0: our wgpu-native for the simulator, and the first pictures |
-| `host/app.m` | `UIApplicationMain`, the scene, its life, links, little memory, `wake`, faults |
-| `host/view.m` | the one view: its layer, the display link, size and edges, fingers, keys |
-| `host/text.m`, `host/copy.c` | a first `UITextInput` over a copy of the text; the copy is plain C, for Android too |
-| `host/keyboard.m`, `host/keys.m` | how high the keyboard on the screen stands; a real keyboard's keys |
-| `host/field.h` | what the system asks of a field and can't wait for |
-| `host/system.m` | what `packages/platform/native/common` wants of a system: the loop, the user's wishes, clipboard, links, the settings' folder |
+| `native/ios/app.m` | `UIApplicationMain`, the scene, its life, links, little memory, `wake`, faults |
+| `native/ios/view.m` | the one view: its layer, the display link, size and edges, fingers, keys |
+| `native/ios/text.m`, `native/ios/copy.c` | a first `UITextInput` over a copy of the text; the copy is plain C, for Android too |
+| `native/ios/keyboard.m`, `native/ios/keys.m` | how high the keyboard on the screen stands; a real keyboard's keys |
+| `native/ios/field.h` | what the system asks of a field and can't wait for |
+| `native/ios/system.m` | what `packages/platform/native/common` wants of a system: the loop, the user's wishes, clipboard, links, the settings' folder |
 | `host/breaks.txt` | what of the host can be broken, and which step of the tour notices it: all 17 tried in the simulator |
 | `sound/device.m` | the sound device, as it would lie in `packages/sound/native/ios` |
 | `sound/try.sh <folder>`, `sound/try.m` | a silent trial of it behind `packages/sound`, as an app of its own. In the simulator: 48,000 frames a second, and a new device a tenth of a second after a call took the old one |
 | `play/` | the program behind it, and a tour that goes through all of it by itself |
 | `play.sh <library> <folder>` | makes `Play.app` with clang and codesign |
+| `app.sh <program> <Name.app> <identifier>` | makes an .app of a program that is built for the simulator already |
 
-`host/` is written to move to `packages/platform/native/ios` as it is. Of the gpu package iOS takes `native/mac/metal.m` unchanged, with
+`native/ios/` is `packages/platform/native/ios`: the host. What breaks it and the test of its copy stay here in `host/`. Of the gpu package iOS takes `native/mac/metal.m` unchanged, with
 `native/phone/handle.c` in place of `native/desktop.c`.
 
 ```
@@ -27,7 +28,7 @@ xcrun simctl install <device> <folder>/Play.app
 SIMCTL_CHILD_PLAY_TOUR=1 SIMCTL_CHILD_PLAY_SAYS=/tmp/says.txt xcrun simctl launch <device> dev.velvet.parked.play
 ```
 
-`host/copy_test.c` runs on the computer: `clang -fsanitize=address,undefined host/copy.c host/copy_test.c -o copy && ./copy`.
+`host/copy_test.c` runs on the computer: `clang -fsanitize=address,undefined ../../packages/platform/native/ios/copy.c host/copy_test.c -o copy && ./copy`.
 
 ## How the host is made
 
@@ -108,4 +109,4 @@ Each file by itself, for the simulator, with all warnings: 46 files of ours need
 | `text/native/mac` `fonts.m`, `marks.m`, `shape.m` | `Cocoa.h` alone. With UIKit, CoreText and eight names (`NSFont` is `UIFont`, `NSFontDescriptor` and its constants likewise) there is no fault and no changed line | one small header with the eight names, for both systems; the folder is called `apple` once both use it |
 | `sound/native/mac/device.c` | `CoreAudio.h` with its `AudioObject…`: the desktop's devices and how late each is | `sound/device.m` here: `kAudioUnitSubType_RemoteIO` with an `AVAudioSession`, and a new unit after a call or an alarm. The thread, the clock and the bell of `mac/device.c` are the same: they go to a file of their own for both. `file.c` stays. Open: whether an app may say that it plays music (then the phone's silent switch doesn't count) |
 | `media/native/mac/decode.m`, all of `gpu`, `files`, and the C of `text`, `sound` and `platform/native/common` | nothing | taken as they are |
-| `platform/native/mac/*.m` | AppKit's from end to end | new, in `native/ios`: this host, and what an app asks of the system. Of `folder.m` the body stays (`NSSearchPathForDirectoriesInDomains`), of `pads.m` all about `GameController`, once neither needs `mac.h`. `link.m` becomes `openURL:`; wishes, clipboard and the folder are there in `host/system.m`; dialogs (`UIDocumentPickerViewController`), gamepads and what a screen reader hears (`UIAccessibility`) are to be written |
+| `platform/native/mac/*.m` | AppKit's from end to end | new, in `native/ios`: this host, and what an app asks of the system. Of `folder.m` the body stays (`NSSearchPathForDirectoriesInDomains`), of `pads.m` all about `GameController`, once neither needs `mac.h`. `link.m` becomes `openURL:`; wishes, clipboard and the folder are there in `native/ios/system.m`; dialogs (`UIDocumentPickerViewController`), gamepads and what a screen reader hears (`UIAccessibility`) are to be written |

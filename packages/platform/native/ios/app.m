@@ -5,7 +5,7 @@
 #include <crt_externs.h>
 #include <os/log.h>
 
-#include "../../../packages/platform/native/vui.h"
+#include "../vui.h"
 
 PhoneView *host_view;
 static CFRunLoopSourceRef source; // made before the app begins, for good: `wake` needs it on any thread
