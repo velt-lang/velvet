@@ -478,7 +478,8 @@ beside.leave = (why) => { if (why === "outside") { return false; } told?.hide();
 
 - The [tooltip pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/tooltip/) (a draft, as it says itself): opened by
   the focus and by the pointer after a while, closed by Escape, by the focus' leaving and by the pointer's, open while the pointer is on
-  the thing or the words, never focused itself. **Taken:** all of it.
+  the thing or the words, never focused itself. **Taken:** all of it but one: one that the focus opened also closes here when the pointer was on
+  the thing and leaves, as the window's own does; there the focus' leaving alone closes it.
 - [MDN on the role `tooltip`](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/tooltip_role): the words describe the
   thing by `aria-describedby`, they don't name it, and nothing in them can be used. **Taken:** as the rule for what stands in the slots.
 - [Radix's Tooltip](https://www.radix-ui.com/primitives/docs/components/tooltip) waits 700 ms, and not at all within 300 ms after another, by a
