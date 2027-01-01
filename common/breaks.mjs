@@ -4,19 +4,22 @@
 // usage: node breaks.mjs <a folder to work in> [a part of the lines to try]. $COMMON_NODE and $BROWSER as for page/run.mjs.
 
 import { execFile } from "node:child_process";
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 const common = new URL("./", import.meta.url).pathname, root = new URL("../", import.meta.url).pathname, work = `${resolve(process.argv[2])}/breaks`;
 const lines = readFileSync(`${common}breaks.txt`, "utf8").split("\n").filter((l) => l !== "" && !l.startsWith("#") && l.includes(process.argv[3] ?? "")).map((l) => l.split(" | "));
 const run = (args, env = {}) => new Promise((done) => {
   execFile(process.execPath, args, { env: { ...process.env, ...env }, timeout: 60000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out: out + err }));
 });
+const HALF = ["packages/web/browser", "packages/core/src/page", "packages/reactive/src/page"];
 let bad = 0;
 async function one([file, text, instead, app], i) {
-  const folder = dirname(file), copy = `${work}/${i}/${folder}`, at = `${copy}/${basename(file)}`;
-  mkdirSync(copy, { recursive: true });
-  cpSync(`${root}${folder}`, copy, { recursive: true });
+  // The page's half is three folders once its signals and its core have moved: the copy holds those that are there, and the joiner takes all of it from the copy.
+  const copy = `${work}/${i}/${HALF[0]}`, at = `${work}/${i}/${file}`;
+  // (What an earlier run left there would be read as the copy's own.)
+  rmSync(`${work}/${i}`, { recursive: true, force: true });
+  for (const folder of HALF) if (existsSync(`${root}${folder}`)) cpSync(`${root}${folder}`, `${work}/${i}/${folder}`, { recursive: true });
   const was = readFileSync(at, "utf8");
   const tell = (word, why) => { if (word !== "ok  ") bad++; console.log(`${word} ${file}: ${text.slice(0, 70)} -> ${instead.slice(0, 40)}: ${why}`); };
   if (!was.includes(text)) return tell("STALE", "there is no such text");
