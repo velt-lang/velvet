@@ -12,7 +12,10 @@ export function inBase(base: string, path: string): string | null {
 
 /** As an app says it: "/shop/" and "shop/" are "/shop", "/" and "" nothing. */
 export function baseOf(said: string | undefined): string {
-  return (said ?? "").split("/").map((p) => (p === "" ? p : `/${p}`)).join("");
+  return (said ?? "")
+    .split("/")
+    .map((p) => (p === "" ? p : `/${p}`))
+    .join("");
 }
 
 /** An address from outside as the app's own: without `origin` and `base`. Null: it is somebody else's. */
