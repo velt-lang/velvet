@@ -47,7 +47,7 @@ async function walk(tab, at) {
   await fill("#name", "ann");
   await fill("#password", "not-her-secret");
   await press("#enter");
-  check("a wrong password: the page again with 403", statuses.at(-1) === 403 && (await url()).endsWith("/rpc/people/sign-in"));
+  check("a wrong password: the page again with 403", statuses.at(-1) === 403 && (await url()).endsWith("/rpc/people/sign-in?from=%2Fsign-in"));
   check("  with one sentence", (await shown("#sign-in-error")) === "The name or the password isn't right.");
   check("  the name is there again, the password isn't", (await value("#name")) === "ann" && (await value("#password")) === "");
   check("  nothing of the password in the page", !(await tab.evaluate("document.documentElement.outerHTML")).includes("not-her-secret"));
@@ -72,6 +72,11 @@ async function walk(tab, at) {
   check("a book that is wrong: the page again with 422", statuses.at(-1) === 422);
   check("  what is wrong stands beside each field", (await shown("#title-wrong")) === "A book has a title." && (await shown("#year-wrong")).trim().startsWith("A year from 1 to 2100."));
   check("  the year that was typed is there again", (await value("#year")) === "2500");
+  // Mended on the page that was written again, which stands at the function's address, and sent once more.
+  await fill("#title", "Mended");
+  await fill("#year", "2002");
+  await press("#add-book");
+  check("  mended and sent again from that page: back on the shelf, with the book", (await url()) === `${at}/` && (await shown("#books")).includes("Mended"));
 
   await go("/");
   await fill("#q", "%");
