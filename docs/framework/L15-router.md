@@ -32,7 +32,7 @@ Written twice are `pages.velt` (`browser/pages.ts`), as a page's types have no `
 5. (Done.) **The server:** the status, 303, 308, 404, the title; `beforeEnter` before anything is written. Two requests at once, each with a slow guard: neither sees the other's stores.
 6. (Done for a page and a server.) **`common/apps/visits`** has this router: a guard, a page that is missing, a question before leaving, a load that fails and is tried again, another param of the same page.
    `pages` keeps the small router of its own until a window has a `RouterProvider`: till then it is what a window is looked at with.
-7. **A window's stack** goes with the lane for the native target.
+7. (Done, but for what is named below.) **A window's stack:** `src/stack.velt`, and `packages/native-router/src/levels.velt` for how a window shows it.
 
 **Common apps:** `pages`; `late` and `faults` have to stay green inside of one.
 
@@ -57,7 +57,7 @@ A level is a small component of the router's own, without tags. `RouterView` sho
 - **On a page** the code for what is begun is behind a door of its own, `velvet/web/begun`. `velvet/web`'s half of the router (`browser/router.ts`, where `RouterProvider` is) imports it, so no app has to. `velvet/router` itself keeps to `velvet/core`.
 - **On a server** the guards are a load of `RouterView`'s (`Moves.ask`), so the page waits for them as for any other, and what they said is sent to the page's script with the other loads' values (`ASKED`). Status, place and title go through the `History` (`answer`, `named`), which knows the request.
 - **On a server** nothing is begun: a level shows its page plainly, `begins()` is only asked for.
-- **A window's stack:** pages below stay given in the level's render, each through a component without tags and in a view of the window's that shows nothing. What a render no longer gives has ended. `RouterProvider` of the window brings that view.
+- **A window's stack** (`stack.velt`, in Velt alone: a page's script has none of it): a seat of a target that keeps pages gives all its levels, the ones under and the one that is seen, and the target shows each in a view of its own, of which one is seen (`Stack.levels`). A level is kept by the entry of the history it was last seen at (`KeptItem`): a layout stays while its pages change, so that is not where it was first shown. Coming back to that entry shows it again in place of beginning something; what is ahead of where one is, is given no more, and so ends. `inject(router)` of a level that is under stands where the level stood (`KeptRouter`), with all in it. **Not there yet:** `beforeLeave` is still asked at a push, though the page stays (it needs a word in `moves.ts`, which a page's script pays for); loads of a page that is under are asked anew at once, not when it is seen again; nothing tells a page that it is under; a new page's beginning doesn't get the focus; and what is begun can't change its place in a window, which is why every level has a view around it, also the only one.
 
 ## Traps
 
