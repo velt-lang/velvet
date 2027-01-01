@@ -19,6 +19,8 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `begun` | a page begun before it is shown, given up, failed |
 | `samekey` | a key that is worked out again and is the same: its load goes on |
 | `anew` | what a change concerns is asked for anew, by its keys |
+| `parcel` | a load with dates, a Set, a Map, bytes and a big number in it |
+| `anykey` | loads under keys that are names of every object, or have quotes in them |
 | `halfway` | a page begun of which a part fails, or goes, before all its loads have answers |
 | `named` | the slot between the tags, given by name too |
 | `life` | an app is started, ended and started again |
