@@ -24,5 +24,5 @@ SHELF=http://localhost:3000 velt run      # with the shelf's server running ther
 ## Checks
 
 `scripts/shelf-window-walk.sh` in the repository builds the shelf's server and a walk through this window ([`tools/walk.velt`](tools/walk.velt)), and runs
-the one over the other, without a screen but with a graphics adapter (one in software will do): a wrong password and the right one, a book, lending it and taking it back, finding, somebody else who
-signs in, a server that was started anew, and at last none at all.
+the one over the other, without a screen but with a graphics adapter (one in software will do): a wrong password and the right one, a book, lending it
+and taking it back, finding, somebody else who signs in, a server that was started anew, and at last none at all.
