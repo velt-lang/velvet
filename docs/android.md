@@ -38,7 +38,7 @@ card there, and all but the pixels is tried.
 `tests/android/reader/reader.sh` is a screen reader for tries: with `apps/hello` in the emulator it presses and focuses the nodes themselves, as TalkBack
 does for its user, and no finger is in it.
 
-`tests/android/sound.sh` is for `apps/player` with the keyboard for tries, which takes the sound from it as a call or another app does.
+`tests/android/sound.sh` is for `apps/player`; the keyboard for tries has an app beside it that takes the sound from it as a call or another app does.
 
 Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault, turning, the keyboard, "back", away and back again.
 
@@ -52,6 +52,8 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
 - **`wake` from any thread** writes to an eventfd that the first thread's looper listens to. So no thread of the app's needs to be known to Java.
 - **The surface** goes with its size and edges in one call, so turning is one layout. What the system must have at once
   (`surfaceRedrawNeeded`) is drawn outside the `Choreographer`.
+- **The keyboard comes again by a tap.** Sent away by "back" it stays away until the person taps what they type into, also where that had the
+  focus all the while (`vui_window_ask_keyboard`), or the app goes on to another field.
 - **The keyboard's height** is told with its end and its length as it begins to move (Android 11 and later), or afterwards (Android 10).
 - **"Back"** is registered only while the app wants it: with a preview from Android 14 on, without one on 13; before that `onBackPressed`.
 - **The sound rests** (`Sound.java`, `sound.c`) behind another app, while a call or another app has the sound (the system's audio

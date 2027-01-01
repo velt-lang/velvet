@@ -1,7 +1,6 @@
 // platform (tests), Android: a keyboard for the screen that types what a broadcast tells it, for an emulator's system without one:
 // am broadcast -a velvet.keyboard.DO --es what commit|compose|finish|delete|points|select|key|action|hold [--es text …] [--ei a n] [--ei b n]
 // `hold` keeps the field's connection of that moment, and `--ez late true` says the next thing to that one, as a keyboard does that is slow.
-// `take` takes the sound from the app in front as another app does (a: 1 for good, 2 for a while, as a call), and `give` gives it back.
 // It writes into the log what kind of field it is given, in numbers, and never a text.
 package velvet.keyboard;
 
@@ -11,8 +10,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.graphics.Color;
 import android.inputmethodservice.InputMethodService;
-import android.media.AudioFocusRequest;
-import android.media.AudioManager;
 import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
@@ -23,7 +20,6 @@ public class Keyboard extends InputMethodService {
   private final BroadcastReceiver told = new BroadcastReceiver() {
     @Override
     public void onReceive(Context c, Intent i) {
-      if (sounds(i.getStringExtra("what"), i.getIntExtra("a", 0))) return;
       InputConnection to = i.getBooleanExtra("late", false) ? held : getCurrentInputConnection();
       if (to == null) {
         Log.i("velvet", "keyboard: nothing to type into");
@@ -51,20 +47,6 @@ public class Keyboard extends InputMethodService {
   };
 
   private InputConnection held;
-  private AudioFocusRequest sound;
-
-  private boolean sounds(String what, int how) {
-    AudioManager all = getSystemService(AudioManager.class);
-    if (what.equals("take")) {
-      sound = new AudioFocusRequest.Builder(how).setOnAudioFocusChangeListener(change -> {}).build();
-      Log.i("velvet", "keyboard: take " + (all.requestAudioFocus(sound) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED));
-      return true;
-    }
-    if (!what.equals("give") || sound == null) return false;
-    Log.i("velvet", "keyboard: give " + (all.abandonAudioFocusRequest(sound) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED));
-    sound = null;
-    return true;
-  }
 
   @Override
   public void onStartInput(android.view.inputmethod.EditorInfo info, boolean again) {

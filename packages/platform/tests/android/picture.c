@@ -153,6 +153,8 @@ static void finger(const vui_event *e) {
   if (e->b != VUI_TOUCH_MOVE) SAY("finger %d: %d at %.1f, %.1f", e->a, e->b, e->x, e->y);
   if (e->b == VUI_TOUCH_BEGIN && held < 0) held = e->a;
   else if (e->b == VUI_TOUCH_BEGIN) write_or_not();
+  // (Where something is typed the whole window is the field: a tap on it wants the keyboard, as an app's field does.)
+  if (e->b == VUI_TOUCH_END && e->a == held && writes) vui_window_ask_keyboard(window);
   if (e->a != held) return;
   x = e->x / width;
   y = e->y / height;

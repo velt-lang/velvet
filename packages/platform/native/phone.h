@@ -23,6 +23,7 @@ int vui_is_paused(const vui_window *w);
 // Whether `w` takes "back", and the field that is typed into: a VUI_KIND_…, `flags` its VUI_FIELD_…
 int32_t vui_takes_back(const vui_window *w);
 int32_t vui_text_kind(const vui_window *w, int32_t *flags);
+int32_t vui_asked_keyboard(vui_window *w); // `vui_window_ask_keyboard` was called since the last time
 void vui_phone_forget(vui_window *w); // the window is gone
 
 // Each OS's: `vui_is_paused` of `w` is another now.
