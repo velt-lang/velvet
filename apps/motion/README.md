@@ -11,6 +11,7 @@ seconds, how many came late); and **a run that plays itself**. Still to come, on
 ```sh
 velt run src/main.velt                 # the window
 velt run src/main.velt -- --run        # the same, playing its run by itself; its line of figures is written at the end
+                                       # (on a phone, and anywhere: "play the run" in the strip of glass below)
 velt run tools/picture.velt wall       # wall-upright.png and wall-wide.png, drawn without a window
 velt test                              # tests/window.test.velt opens a window that nobody sees: it needs a display
 ```
