@@ -146,6 +146,7 @@ static int answer(vui_window *w) {
     if (c->what == 0) vui_told_mark(w, c->text, c->selected, c->clause, c->replace);
     else if (c->what == 1) vui_told_insert(w, c->text, c->replace);
     else if (c->what == 2) vui_told_unmark(w);
+    else if (c->what == 4) vui_told_select(w, c->selected);
     else given_back = 1;
     free(c->text);
   }

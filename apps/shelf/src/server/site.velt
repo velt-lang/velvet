@@ -1,0 +1,89 @@
+// shelf (its server alone): what is answered to a request: a function's call, a form that a browser sent by itself, or one of the two pages. It knows no socket:
+// the main program listens, and a test asks here.
+
+import type { ServerApp } from "velvet/rpc/server";
+import { pageResponse, ServerOut } from "velvet/web/ssr";
+import type { Shell } from "velvet/web/ssr";
+import { ShelfPage, SignInPage } from "../pages";
+import { users } from "./users";
+
+const SHELL: Shell = {
+  html:
+    "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title></title><link rel=\"stylesheet\" href=\"/shelf.css\"></head><body><!--app--></body></html>",
+};
+
+/** What every page says of itself to the browser. (Not `no-referrer`: a form of this page needs to say where it comes from, or it is taken for a stranger's.) */
+function guarded(answer: Response): Response {
+  const headers = new Headers(answer.headers);
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("x-frame-options", "DENY");
+  headers.set("referrer-policy", "same-origin");
+  return new Response(answer.body, { status: answer.status, headers });
+}
+
+function plain(status: number, says: string): Response {
+  return new Response(says, {
+    status,
+    headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
+function to(path: string): Response {
+  return new Response(null, {
+    status: 303,
+    headers: { location: path, "cache-control": "no-store" },
+  });
+}
+
+/** The stylesheet as it is, to whoever asks: it says nothing about anybody, so a browser may keep it for a while. */
+export function sheet(text: string, request: Request): Response {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return plain(405, "Nothing here takes that.");
+  }
+  return new Response(request.method === "HEAD" ? null : text, {
+    headers: {
+      "content-type": "text/css; charset=utf-8",
+      "cache-control": "max-age=300",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+/** One of the two pages, for whoever asks: the shelf for who is signed in, signing in for everybody else. */
+export async function page(app: ServerApp, request: Request): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return plain(405, "Nothing here takes that.");
+  }
+  const { pathname, searchParams } = new URL(request.url);
+  if (pathname !== "/" && pathname !== "/sign-in") {
+    return plain(404, "There is no such page.");
+  }
+  // (The request's own sign: when the reader goes, what the page still waits for is given up.)
+  const out = new ServerOut(request, request.signal);
+  // (Asking who it is makes the page private by itself: no cache between keeps it for the next one.)
+  const user = await users.of(out);
+  if (user === null && pathname === "/") {
+    return to("/sign-in");
+  }
+  if (user !== null && pathname === "/sign-in") {
+    return to("/");
+  }
+  const filter = searchParams.get("q") ?? "";
+  const year = new Date().getFullYear();
+  return guarded(
+    await app.within(
+      out,
+      () => pageResponse(
+        (o) => user === null ? SignInPage({}, o) : ShelfPage({ who: user.name, filter, year }, o),
+        out,
+        SHELL,
+      ),
+    ),
+  );
+}
+
+/** `from`: the caller's address, as the server that listens has it. */
+export async function answer(app: ServerApp, request: Request, from: string): Promise<Response> {
+  const written = (asked: Request): Promise<Response> => page(app, asked);
+  return (await app.answer(request, { from, page: written })) ?? (await page(app, request));
+}

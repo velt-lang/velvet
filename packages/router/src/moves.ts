@@ -106,7 +106,7 @@ export class Moves {
   }
 
   /** The first page may be shown: who stands around the pages has been set up, and has said what it asks. True: now. */
-  open(): boolean {
+  shown(): boolean {
     if (this.isOpen) {
       return true;
     }
