@@ -75,6 +75,8 @@ plutil -lint -s "$app_folder/Info.plist"
 xattr -cr "$made/$title.app"
 how=(--force -s "${VELVET_SIGN:--}")
 if [ -n "${VELVET_SIGN:-}" ]; then how+=(--options runtime --timestamp); fi
+# (What it may ask a person for needs a right beside its sentence: the plan wrote both, or no file where there is none.)
+if [ -n "${written:-}" ] && [ -f "$written/app.entitlements" ]; then how+=(--entitlements "$written/app.entitlements"); fi
 codesign "${how[@]}" "$made/$title.app"
 codesign --verify --deep --strict "$made/$title.app"
 
