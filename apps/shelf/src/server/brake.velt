@@ -42,6 +42,9 @@ class Tries {
   held: Map<string, Try> = new Map<string, Try>();
   /** When those of `held` that nobody has seen for an hour were last taken out. */
   swept: number = 0;
+  /** When places were last looked through for networks to fold. */
+  looked: number = 0;
+  looks: number = 0;
 }
 
 /** The oldest of a half: its first, as each that is seen is put at its end. */
@@ -169,6 +172,15 @@ function fold(tries: Tries, now: number): boolean {
   return any;
 }
 
+/**
+ * By which line a place is counted: its network's when that was folded, its own otherwise. A browser that signed in before is always counted by its own
+ * place: sharing a block of addresses with a flood doesn't keep it out.
+ */
+function lineOf(tries: Tries, place: string, known: boolean): string {
+  const network = networkOf(place);
+  return !known && folded(tries, network) ? network : place;
+}
+
 /** A try from a place: counted by its network when that was folded, and folding when the table has room for nobody. */
 function countedFrom(
   tries: Tries,
@@ -177,12 +189,16 @@ function countedFrom(
   now: number,
   known: boolean,
 ): number {
-  const network = networkOf(place);
-  const wait = counted(tries, folded(tries, network) ? network : place, FREE, most, now, known);
-  if (wait !== NO_ROOM || !fold(tries, now)) {
+  const wait = counted(tries, lineOf(tries, place, known), FREE, most, now, known);
+  // (Folding goes through all that is held: once a minute at most, whoever asks and however often.)
+  if (wait !== NO_ROOM || tries.looked + NO_ROOM > now) {
     return wait;
   }
-  return counted(tries, folded(tries, network) ? network : place, FREE, most, now, known);
+  tries.looked = now;
+  tries.looks += 1;
+  return fold(tries, now)
+    ? counted(tries, lineOf(tries, place, known), FREE, most, now, known)
+    : wait;
 }
 
 /** The one try that went well is taken back, and the wait that it began: what was missed before it stays. */
@@ -236,12 +252,15 @@ export class Brake {
     refuse(this.#places.with((tries): number => countedFrom(tries, who, most, now, known)));
   }
   /** It went well from there: that one try is taken back, and no more. What a place missed before is never forgiven, it only ages. */
-  backFrom(address: string): void {
+  backFrom(address: string, known: boolean): void {
     const [now, who] = [this.#now(), placeOf(address)];
     this.#places.with((tries) => {
-      const network = networkOf(who);
-      takenBack(tries, folded(tries, network) ? network : who, FREE, now);
+      takenBack(tries, lineOf(tries, who, known), FREE, now);
     });
+  }
+  /** How often the places were looked through for networks to fold, for a test. */
+  get looks(): number {
+    return this.#places.with((tries): number => tries.looks);
   }
   /**
    * Counts a try for `name` from `address` before it is made. `device`: what a browser has from an earlier signing in as that name that went well, or null. A
@@ -306,11 +325,12 @@ export function brakeOn(
     if (call.name !== name) {
       return await go();
     }
-    brake.enterFrom(call.from, known(call.request));
+    const isKnown = known(call.request);
+    brake.enterFrom(call.from, isKnown);
     const went = await go();
     // (503: told to come again before any password was looked at. That was no try either.)
     if (went.status < 400 || went.status === 503) {
-      brake.backFrom(call.from);
+      brake.backFrom(call.from, isKnown);
     }
     return went;
   };
