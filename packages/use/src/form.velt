@@ -22,10 +22,22 @@ export type FormProps = {
   onSubmit: (event: Sent) => Promise<void>;
 };
 
+/** What stands in a field and can't be a value of the field's type: `18x5` in a field for a year. `says`: why, "" when whoever took the form says so among its issues. */
+export type Typed = { field: string; text: string; says: string };
+
+/**
+ * What a field's model has beside `Model<V>`, for the tag that binds it: called with what stands in the field when that can't be a value of the field's kind,
+ * `unread("18x5", "it should be a number")`, and with null when it can again. The form then says so as the field's issue, gives the text by `text(name)`, isn't
+ * valid, and sends nothing. Writing the model's value takes it away by itself.
+ */
+export interface Unread {
+  unread(text: string | null, says?: string): void;
+}
+
 /** All that a field's tag needs, in one spread: `<input {...adding.field("title")} />`. */
 export type FieldProps<V> = {
   name: string;
-  model: Model<V>;
+  model: FieldModel<V>;
   "aria-invalid": boolean;
   onBlur: () => void;
 };
@@ -46,16 +58,29 @@ export type Over = {
   /** What was wrong when a browser had sent it by itself and the page is written again for that: then sending was tried. */
   readonly issues: (readonly Issue[]) | null;
   readonly error: string | null;
+  /** What was sent in fields that may be filled in again and was no value of the field's type: it is shown beside its issue, until the field is changed. */
+  readonly texts: (readonly Typed[]) | null;
 };
 
-/** A field as a tag's `model`: reading follows the form's values, writing changes them. */
-class Cell<V> implements Model<V> {
+const NO_FIELDS = "this form has no fields: useForm was given no `first` values";
+
+/** A field as a tag's `model`: reading follows the form's values, writing changes them; and the tag can say that what stands in it is no value (`Unread`). */
+export class FieldModel<V> implements Model<V>, Unread {
   readonly #read: (follow: bool) => V;
   readonly #write: (next: V) => void;
+  readonly #unread: (text: string | null, says: string) => void;
 
-  constructor(read: (follow: bool) => V, write: (next: V) => void) {
+  constructor(
+    read: (follow: bool) => V,
+    write: (next: V) => void,
+    unread: (text: string | null, says: string) => void,
+  ) {
     this.#read = read;
     this.#write = write;
+    this.#unread = unread;
+  }
+  unread(text: string | null, says?: string): void {
+    this.#unread(text, says ?? "it isn't what this field takes");
   }
   get value(): V {
     return this.#read(true);
@@ -90,6 +115,8 @@ export class Form<I, O> {
   #checked: number = -1;
   /** What whoever took the form said of it: a server's function. Of a field until that field is changed. */
   readonly #told: SignalOf<Issue[]>;
+  /** Fields that hold what is no value of their type. */
+  readonly #typed: SignalOf<Typed[]>;
   readonly #touched: SignalOf<string[]>;
   readonly #tried: SignalOf<boolean>;
   readonly #dirty: SignalOf<boolean>;
@@ -98,6 +125,8 @@ export class Form<I, O> {
   /** None or one: an answer may be `undefined` itself. (No signal: the type of one for a list of any `O` isn't known here. `#answers` says when it is another.) */
   #result: O[] = [];
   readonly #answers: SignalOf<number>;
+  /** Counts the resets: an answer that comes after one belongs to a form that is no more, and is thrown away. */
+  #round: number = 0;
 
   /** `over`: for a package that sends the form somewhere of its own; an app says `useForm`. */
   constructor(options: FormOptions<I, O>, context: FormContext, over: Over | null = null) {
@@ -108,6 +137,7 @@ export class Form<I, O> {
     this.#values = first === undefined ? none<I>() : [first];
     this.#changes = signal<number>(0);
     this.#told = signal<Issue[]>(over?.issues === null || over === null ? [] : [...over.issues]);
+    this.#typed = signal<Typed[]>(over === null || over.texts === null ? [] : [...over.texts]);
     this.#touched = signal<string[]>([]);
     this.#tried = signal<boolean>(over !== null && (over.issues !== null || over.error !== null));
     this.#dirty = signal<boolean>(false);
@@ -123,15 +153,16 @@ export class Form<I, O> {
     return this.all();
   }
   /** For a tag's `model` alone, where a field isn't one tag: `model={adding.model("year")}`. */
-  model<K extends keyof I>(name: K): Model<I[K]> {
+  model<K extends keyof I>(name: K): FieldModel<I[K]> {
     // (Said where the field is asked for, and not when somebody types into it.)
     this.all();
-    return new Cell<I[K]>(
+    return new FieldModel<I[K]>(
       (follow) => {
         const _ = follow ? this.#changes.value : 0;
         return this.all()[name];
       },
       (next) => this.write(name, next),
+      (text, says) => this.unread(`${name}`, text, says),
     );
   }
   /** All that the field's tag needs: its name, its model, whether it is wrong, and that it was left. */
@@ -152,13 +183,18 @@ export class Form<I, O> {
   shown(name: (keyof I) & string): string | null {
     return this.seen(`${name}`);
   }
+  /** What stands in the field when that is no value of its type, to be shown beside the issue; null: it has a value. */
+  text(name: (keyof I) & string): string | null {
+    const field = `${name}`;
+    return this.#typed.value.find((typed) => typed.field === field)?.text ?? null;
+  }
   /** The field was left once. */
   touched(name: (keyof I) & string): boolean {
     return this.#touched.value.includes(`${name}`);
   }
   /** The rules find nothing. */
   get valid(): boolean {
-    return this.broken().length === 0;
+    return this.broken().length === 0 && this.#typed.value.length === 0;
   }
   /** A field was changed since the first values. */
   get dirty(): boolean {
@@ -197,7 +233,16 @@ export class Form<I, O> {
     if (this.#pending.value) {
       return Promise.resolve();
     }
-    const values = input === undefined ? this.all() : input;
+    if (input === undefined && this.#typed.value.length > 0) {
+      // (What would go out is the value from before, and not what stands there.)
+      return Promise.resolve();
+    }
+    if (input === undefined && this.#values.length === 0) {
+      // (Never rejects, and doesn't throw either: a form with fields that was given no first values has nothing to send.)
+      this.#error.value = new Error(NO_FIELDS);
+      return Promise.resolve();
+    }
+    const values = input === undefined ? this.#values[0] : input;
     const issues = new Issues<I>();
     this.#options.rules?.(values, issues);
     if (issues.all.length > 0) {
@@ -208,27 +253,31 @@ export class Form<I, O> {
     this.#pending.value = true;
     return this.sending(values);
   }
-  /** As at first, or with other first values. */
+  /** As at first, or with other first values. What was being sent is sent; its answer is thrown away when it comes. */
   reset(first?: I): void {
     const again = first === undefined ? this.#options.first : first;
     this.#values = again === undefined ? none<I>() : [again];
     this.#changes.value += 1;
     this.#told.value = [];
+    this.#typed.value = [];
     this.#touched.value = [];
     this.#tried.value = false;
     this.#dirty.value = false;
     this.#error.value = null;
+    this.#pending.value = false;
+    this.#round += 1;
     this.#result = [];
     this.#answers.value += 1;
   }
   private all(): I {
     if (this.#values.length === 0) {
-      throw new Error("this form has no fields: useForm was given no `first` values");
+      throw new Error(NO_FIELDS);
     }
     return this.#values[0];
   }
   private write<K extends keyof I>(name: K, next: I[K]): void {
     const values = this.all();
+    this.unread(`${name}`, null, "");
     if (Object.is(values[name], next)) {
       return;
     }
@@ -238,6 +287,14 @@ export class Form<I, O> {
     this.#dirty.value = true;
     if (this.#told.value.some((issue) => issue.field === text)) {
       this.#told.value = this.#told.value.filter((issue) => issue.field !== text);
+    }
+  }
+  private unread(name: string, text: string | null, says: string): void {
+    const others = this.#typed.value.filter((typed) => typed.field !== name);
+    if (text !== null) {
+      this.#typed.value = [...others, { field: name, text, says }];
+    } else if (others.length !== this.#typed.value.length) {
+      this.#typed.value = others;
     }
   }
   private leave(name: string): void {
@@ -258,6 +315,10 @@ export class Form<I, O> {
     return this.#found;
   }
   private said(name: string): string | null {
+    const typed = this.#typed.value.find((typed) => typed.field === name);
+    if (typed !== undefined && typed.says !== "") {
+      return typed.says;
+    }
     const found =
       this.broken().find((issue) => issue.field === name) ??
       this.#told.value.find((issue) => issue.field === name);
@@ -268,13 +329,20 @@ export class Form<I, O> {
   }
   /** What stood there before stays until the answer is here: then all of it is the answer's. */
   private async sending(values: I): Promise<void> {
+    const round = this.#round;
     try {
       const result = await this.#options.send(values);
+      if (round !== this.#round) {
+        return;
+      }
       this.#told.value = [];
       this.#error.value = null;
       this.#result = [result];
       this.#answers.value += 1;
     } catch (e) {
+      if (round !== this.#round) {
+        return;
+      }
       const issues = this.#over?.issuesOf(e) ?? null;
       const whole = issues?.find((issue) => issue.field === "");
       this.#told.value = issues ?? [];
@@ -283,7 +351,9 @@ export class Form<I, O> {
           ? (whole === undefined ? null : new Error(whole.says))
           : e instanceof Error ? e : new Error(`${e}`);
     } finally {
-      this.#pending.value = false;
+      if (round === this.#round) {
+        this.#pending.value = false;
+      }
     }
   }
 }
