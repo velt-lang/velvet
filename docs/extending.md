@@ -71,8 +71,8 @@ setup `props.model.value`, on the tag `model={chosen}` (a signal) or `model={() 
 
 **`scripts/outside/picker/src/lib.velt`**
 ```tsx
-type Props = { title: string; names: string[] } & Define.Model<string | null> & Define.Slot<"row", ChoiceRow> &
-  Define.Slot<"frame", ChoiceFrame> & Define.Slot<"default">;
+type Props = { title: string; names: string[]; clear: (press: () => void) => Child } & Define.Model<string | null> &
+  Define.Slot<"row", ChoiceRow> & Define.Slot<"frame", ChoiceFrame> & Define.Slot<"default">;
 
 export const Picker = component<Props>(({ props, slots }) => () => (
   <>
@@ -87,12 +87,17 @@ export const Picker = component<Props>(({ props, slots }) => () => (
         row: (r) => slots.row?.(r) ?? r.id,
       }}
     />
+    {props.clear(() => {
+      props.model.value = null;
+    })}
     {slots.default?.()}
   </>
 ));
 ```
 
 - A slot that isn't given is `undefined`: call it with `?.` and say what stands there instead.
+- **A function in a prop may be given values and functions**, as `clear` is given what a press is to do: it is called, in every program.
+  What needs care is only a function that is read out of one object and put into another, as a slot handed on is (next line).
 - **Hand a slot on by a function written in place**, as above. `slots={{ row: slots.row }}` compiled for a server and was refused for a
   window: the same file, two programs.
 - **So try a package without tags on every target before you publish it**, a server's program and a window's at least: it is one source, and
@@ -107,6 +112,7 @@ const Trips = component<{ chosen: Signal<string | null> }>(({ props }) => () => 
     title="Trip"
     names={["kite", "boat"]}
     model={props.chosen}
+    clear={(press) => <button onClick={press}>Clear</button>}
     slots={{
       frame: (f) => <ul role="listbox" aria-label="Trips">{f.rows}</ul>,
       row: (r) => <li role="option" aria-selected={r.chosen}>{r.id}</li>,
@@ -334,7 +340,36 @@ import { kite } from "icons/kite";
 A file's JSX is its package's (`jsx.importSource`), unless its first line says another: an app with a page and a window in one package writes
 `/** @jsxImportSource velvet/native */` at the top of the window's files.
 
+## Trying it before there is an app
+
+A component is a function of its props and of where it writes, so a few lines show what it gives. For a page and a server, its HTML as a text:
+
+**`scripts/outside/app/src/pick.velt`**
+```ts
+  const out = new ServerOut(new Request("http://localhost/"), new AbortController().signal);
+  return await pageText((to) => Trips({ chosen: new Signal<string | null>(chosen, false) }, to), out);
+```
+
+For a window, a stage that is never shown: `frame()` lays it out, `dump()` is the tree of its elements and `heard()` what assistive technology
+is told; keys and presses go in by `keyDown` and `act`:
+
+**`scripts/outside/app/src/pick-window.velt`**
+```tsx
+    stage.frame();
+    const first = stage.dump();
+    if (!first.includes("text(Trip: nothing)")) throw new Error(`Nothing is chosen, and it shows: ${first}`);
+    after(() => stage.keyDown(Key.Down, false, 0));
+    const boat = after(() => stage.keyDown(Key.Enter, false, 0));
+```
+
 ## Before you publish
+
+```sh
+velt install    # in the package's folder: what it names is fetched, by version
+velt check      # its types, its tests' too
+velt publish    # to the registry that $VELT_REGISTRY names; a folder will do for a trial
+```
+
 
 - Name each of Velvet's packages you import, by the lowest version you tested with (`^0.1.0`).
 - Check the refusals too: a file that must not compile, with the error you expect. `scripts/outside/app/wrong` has seven, each with the words
