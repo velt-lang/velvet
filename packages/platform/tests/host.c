@@ -23,6 +23,7 @@
 static double clock_now = 100;
 double vui_now(void) { return clock_now; }
 #include "phone_os.h"
+#include "heard_bytes.h"
 
 static int failed;
 static char said[1 << 14];
@@ -61,6 +62,8 @@ static void program(void *context) {
       case VUI_TOUCH: say("finger %d %d %g,%g at %g mods %d;", e.a, e.b, e.x, e.y, e.z, e.c); break;
       case VUI_BACK: say("back %d %g;", e.a, e.x); break;
       case VUI_LINK: say("link %s;", e.text); break;
+      case VUI_HEARD: say("heard %d;", e.a); break;
+      case VUI_ASK: say("ask %d %d of %d;", e.a, e.b, e.c); break;
       case VUI_SELECT: say("select %d %d;", e.c, e.d); break;
       case VUI_KEY: say("key %d %d;", e.a, e.b); break;
       case VUI_TEXT: say("text %c;", e.a); break;
@@ -171,6 +174,153 @@ static void plain_again(void) {
   vui_window_set_text_input(win, 1, 5, 0, 1, 20, "ax", 0, 1, 2);
 }
 static void stops(void) { vui_stop(); }
+
+// --- What a screen reader hears: a page with a heading, a button that is named by the text in it, and a dialog over them.
+typedef struct {
+  int64_t id;
+  uint32_t role, states;
+  int32_t can;
+  float box[4];
+  const char *label, *text;
+  const char *const *actions;
+  uint32_t many_actions;
+  const int64_t *in;
+  uint32_t many;
+} made;
+// (The parts in heard.h's order.)
+static void node(bytes *b, const made *m) {
+  size_t start = b->length;
+  heard_node n = {.id = m->id, .role = m->role, .states = m->states, .can = m->can,
+                  .x = m->box[0], .y = m->box[1], .width = m->box[2], .height = m->box[3]};
+  put(b, &n, sizeof n);
+  if (m->label) n.parts |= HEARD_LABEL, put_text(b, m->label);
+  if (m->many_actions) {
+    n.parts |= HEARD_ACTIONS, put(b, (uint32_t[]){m->many_actions, 0}, 8);
+    for (uint32_t i = 0; i < m->many_actions; i++) put_text(b, m->actions[i]);
+  }
+  if (m->many) n.parts |= HEARD_CHILDREN, put(b, (uint32_t[]){m->many, 0}, 8), put(b, m->in, 8 * m->many);
+  if (m->text) n.parts |= HEARD_TEXT, put_text(b, m->text);
+  n.size = (uint32_t)(b->length - start);
+  memcpy(b->all + start, &n, sizeof n);
+}
+enum { PAGE = 1, TITLE, SAVE, SAVE_TEXT, SURE, YES, YES_TEXT, DISK, GAP };
+static const char *const MORE[] = {"Rename", "Delete"};
+static bytes tree;
+static const char *save_name = "Save";
+// (With `actions` it has a picture in it too, which a reader would come to by itself anywhere else.)
+static void button(bytes *b, int64_t id, int64_t text, float y, const char *name, uint32_t actions) {
+  node(b, &(made){.id = id, .role = HEARD_ROLE_button, .can = HEARD_CAN_PRESS | HEARD_CAN_FOCUS, .box = {10, y, 100, 40},
+                  .actions = MORE, .many_actions = actions, .in = (int64_t[]){text, DISK}, .many = actions ? 2 : 1});
+  node(b, &(made){.id = text, .role = HEARD_ROLE_text, .box = {5, 5, 50, 20}, .text = name});
+  if (actions) node(b, &(made){.id = DISK, .role = HEARD_ROLE_img, .box = {70, 5, 20, 20}, .label = "A disk"});
+}
+// The page, with or without the dialog.
+static void gives(int dialog, int64_t focus) {
+  begin(&tree);
+  node(&tree, &(made){.id = PAGE, .role = HEARD_ROLE_application, .box = {0, 0, 400, 800}, .label = "Page",
+                      .in = (int64_t[]){TITLE, SAVE, GAP, SURE}, .many = dialog ? 4 : 3});
+  node(&tree, &(made){.id = GAP, .role = HEARD_ROLE_group, .box = {10, 600, 100, 40}}); // a box without a name
+  node(&tree, &(made){.id = TITLE, .role = HEARD_ROLE_heading, .box = {10, 10, 200, 30}, .text = "Notes"});
+  button(&tree, SAVE, SAVE_TEXT, 50, save_name, 2);
+  if (dialog) {
+    node(&tree, &(made){.id = SURE, .role = HEARD_ROLE_dialog, .states = 1u << HEARD_MODAL, .box = {50, 300, 300, 200},
+                        .label = "Sure?", .in = (int64_t[]){YES}, .many = 1});
+    button(&tree, YES, YES_TEXT, 100, "Yes", 0);
+  }
+  finish(&tree, dialog ? 9 : 6, PAGE, focus);
+  vui_window_heard(win, tree.all, (int64_t)tree.length);
+}
+static void gives_page(void) { gives(0, SAVE); }
+static void gives_dialog(void) { gives(1, SAVE); }
+// (A node that is gone is named in the update: the dialog and what was in it.)
+static void gives_page_again(void) {
+  begin(&tree);
+  node(&tree, &(made){.id = PAGE, .role = HEARD_ROLE_application, .box = {0, 0, 400, 800}, .label = "Page",
+                      .in = (int64_t[]){TITLE, SAVE, GAP}, .many = 3});
+  put(&tree, (int64_t[]){SURE, YES, YES_TEXT}, 24);
+  heard_update u = {.version = HEARD_VERSION, .nodes = 1, .gone = 3, .root = PAGE, .focus = SAVE};
+  memcpy(tree.all, &u, sizeof u);
+  vui_window_heard(win, tree.all, (int64_t)tree.length);
+}
+static void says_saved(void) { vui_window_announce(win, "Saved", 0); }
+
+static void reader(void) {
+  int64_t ids[8];
+  int32_t kinds, urgent = 7;
+  // Nobody listens: what the program gives is kept nowhere, and the view is told of nothing.
+  in_turn = gives_page;
+  OK(!(vui_host_turn().wants & VUI_WANTS_HEARD) && !vui_host_heard_node(0, 0) && !vui_host_heard_changed(0, ids, 8, &kinds) && !kinds);
+  // Somebody does: the program hears it, and its tree is a new screen to the view.
+  vui_host_heard(0, 1);
+  OK(!vui_host_heard_node(0, 0));
+  in_turn = gives_page;
+  OK(vui_host_turn().wants & VUI_WANTS_HEARD);
+  IS("[][heard 1;][]");
+  OK(vui_host_heard_changed(0, ids, 8, &kinds) == 6 && kinds == (VUI_CHANGE_SCREEN | VUI_CHANGE_NODES | VUI_CHANGE_FOCUS));
+  const vui_host_node *n = vui_host_heard_node(0, 0);
+  OK(n && n->id == PAGE && !n->parent && n->children == 3 && !strcmp(n->name, "Page") && n->width == 400 && !n->more);
+  OK(vui_host_heard_child(0, 0, 1) == SAVE && !vui_host_heard_child(0, PAGE, 3) && !vui_host_heard_child(0, PAGE, -1));
+  // A box without a name and with nothing in it is no stop: it is there for who walks the tree, and a touch on it is nobody's.
+  OK(vui_host_heard_child(0, PAGE, 2) == GAP && !vui_host_heard_node(0, GAP)->more && !vui_host_heard_at(0, 20, 610));
+  OK(vui_host_heard_node(0, TITLE)->more == (VUI_NODE_WHOLE | VUI_NODE_STOP));
+  // A button is read as one: named by the text in it, which is no node of its own here; where it is counts from the window.
+  n = vui_host_heard_node(0, SAVE);
+  OK(n && n->role == HEARD_ROLE_button && n->parent == PAGE && !strcmp(n->name, "Save A disk") && !n->children && !*n->value);
+  OK(n && n->more == (VUI_NODE_WHOLE | VUI_NODE_FOCUSED | VUI_NODE_STOP) && n->can == (HEARD_CAN_PRESS | HEARD_CAN_FOCUS) && n->x == 10 && n->y == 50);
+  OK(n && n->actions == 2 && isnan(n->now) && n->from == -1 && !n->level && n->index == -1 && !*n->states_said);
+  OK(!strcmp(vui_host_heard_action(0, SAVE, 1), "Delete") && !vui_host_heard_action(0, SAVE, 2) && !vui_host_heard_action(0, TITLE, 0));
+  OK(!vui_host_heard_child(0, SAVE, 0) && vui_host_heard_at(0, 20, 60) == SAVE && vui_host_heard_at(0, 20, 20) == TITLE);
+  OK(vui_host_heard_at(0, 85, 60) == SAVE); // on the picture in it
+  OK(!vui_host_heard_at(0, 300, 700) && vui_host_heard_focus(0) == SAVE && !vui_host_heard_node(0, 99) && !vui_host_heard_node(1, 0));
+  // What a listener asks is an event to the program, if the node can it.
+  vui_host_ask(0, SAVE, VUI_ASK_PRESS, 0, 0, 0, NULL);
+  vui_host_ask(0, TITLE, VUI_ASK_PRESS, 0, 0, 0, NULL);
+  vui_host_ask(0, SAVE, VUI_ASK_NAMED, 1, 0, 0, NULL);
+  vui_host_ask(0, SAVE, VUI_ASK_NAMED, 2, 0, 0, NULL);
+  IS("[ask 1 0 of 3;][][ask 4096 1 of 3;][]");
+  // A change right after the view was told waits a fifth of a second, and is told once until the view has asked.
+  save_name = "Saved";
+  in_turn = gives_page;
+  vui_next next = vui_host_turn();
+  OK(!(next.wants & VUI_WANTS_HEARD) && next.due > 0.19 && next.due < 0.21);
+  clock_now += 0.1;
+  OK(!(vui_host_turn().wants & VUI_WANTS_HEARD));
+  clock_now += 0.11;
+  OK(vui_host_turn().wants & VUI_WANTS_HEARD && !(vui_host_turn().wants & VUI_WANTS_HEARD));
+  clock_now += 0.5; // (nor later, for as long as the view hasn't asked)
+  OK(!(vui_host_turn().wants & VUI_WANTS_HEARD));
+  OK(vui_host_heard_changed(0, ids, 8, &kinds) == 2 && kinds == VUI_CHANGE_NODES && (ids[0] == SAVE || ids[1] == SAVE));
+  OK(!vui_host_heard_changed(0, ids, 8, &kinds) && !kinds && !strcmp(vui_host_heard_node(0, SAVE)->name, "Saved A disk"));
+  IS("[][][][][]");
+  // A dialog over the page is all that is read: the root has it alone, and nothing under it is reached, by no way.
+  clock_now += 1;
+  in_turn = gives_dialog;
+  OK(vui_host_turn().wants & VUI_WANTS_HEARD && vui_host_heard_changed(0, ids, 1, &kinds) == -1 && kinds & VUI_CHANGE_SCREEN);
+  n = vui_host_heard_node(0, 0);
+  OK(n && n->children == 1 && vui_host_heard_child(0, 0, 0) == SURE && !vui_host_heard_child(0, 0, 1));
+  n = vui_host_heard_node(0, SURE);
+  OK(n && n->parent == PAGE && n->children == 1 && n->x == 50 && vui_host_heard_node(0, YES)->y == 400);
+  OK(!vui_host_heard_node(0, SAVE) && !vui_host_heard_node(0, TITLE) && !vui_host_heard_at(0, 20, 60) && !vui_host_heard_focus(0));
+  OK(vui_host_heard_at(0, 70, 410) == YES && !vui_host_heard_action(0, SAVE, 0));
+  vui_host_ask(0, SAVE, VUI_ASK_PRESS, 0, 0, 0, NULL);
+  vui_host_ask(0, YES, VUI_ASK_PRESS, 0, 0, 0, NULL);
+  IS("[][][ask 1 0 of 6;]");
+  // The dialog goes: a new screen again. What is to be said though it is no node waits for the view, the oldest first.
+  clock_now += 1;
+  in_turn = gives_page_again;
+  OK(vui_host_turn().wants & VUI_WANTS_HEARD && vui_host_heard_changed(0, ids, 8, &kinds) >= 0 && kinds & VUI_CHANGE_SCREEN);
+  OK(vui_host_heard_node(0, SAVE) && !vui_host_heard_node(0, YES));
+  clock_now += 1;
+  in_turn = says_saved;
+  OK(vui_host_turn().wants & VUI_WANTS_HEARD && !vui_host_heard_changed(0, ids, 8, &kinds) && kinds == VUI_CHANGE_SAID);
+  OK(!strcmp(vui_host_heard_said(0, &urgent), "Saved") && !urgent && !vui_host_heard_said(0, &urgent));
+  IS("[][]");
+  // Nobody listens any more: the program hears it, nothing is kept, and the view is told of nothing.
+  vui_host_heard(0, 0);
+  in_turn = gives_page;
+  OK(!(vui_host_turn().wants & VUI_WANTS_HEARD) && !vui_host_heard_node(0, 0) && !vui_host_heard_said(0, &urgent));
+  IS("[heard 0;][]");
+}
 
 int main(void) {
   // Which copy was packed is told before the program begins, which finds it there.
@@ -308,6 +458,9 @@ int main(void) {
   OK(vui_host_turn().wants & VUI_WANTS_BACK);
   vui_host_back(0, VUI_TOUCH_END, 0, 0);
   IS("[][back 3 0;]");
+
+  reader();
+  clock_now = 110;
 
   // What is typed. The system hears of the text when the program changed it, and not of what it typed itself.
   in_turn = writes;

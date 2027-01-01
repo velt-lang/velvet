@@ -4,7 +4,8 @@ With the framework toolchain selected, use `bash scripts/outside-test.sh --packa
 Give it a new folder as a last argument to keep the registry, projects and logs.
 The ordinary checkout trial runs separately. This trial needs the tools for native
 publishing on the current host, a graphics device for the off-screen picture and
-Perl with JSON::PP. It starts no registry server.
+Perl with JSON::PP. It starts no registry server, and has a home of
+the compiler of its own in its folder: nothing it installs lies in the user's cache afterwards, which it checks.
 
 The script publishes copies of the Velvet dependencies to a fresh directory
 registry, using the workspace version, leaving out development dependencies
@@ -13,12 +14,24 @@ the caption, root label and three icon packages by version alone. The shared
 `icons` package has no target. Only `icons/native` needs the window's libraries.
 No path into the checkout is available to the app.
 
-* Check the page entry as TSX. This step does not run a browser.
+* Check the page entry, then run it in a browser without a window (`page.mjs`): its script is made of the app's files and the
+  packages as installed, the caption, the kite and the page's own label are read from it, and a press makes a second kite larger.
+  `$BROWSER` names the browser where it isn't found by itself.
 * Check the server's HTML and the window's pixels. Both marks use the same
-  five by five drawing. SVG and a general path reader belong to later steps.
+  five by five drawing.
+* Icons by their outlines, as a set of others' would come (`outlines`, `outlines/web`, `outlines/native`): five marks of our own
+  drawing as SVG path data, which between them use every command in both cases. Without a target, the reader gives the same lines for
+  both cases, and the pixels covered are each shape's area, the ring's hole left out (`outline.velt`). A server writes the path into
+  a picture of the page (`outline-server.velt`). A window's renderer shows it with no pixel between ink and paper at one and at two
+  pixels a point, holds one picture for two marks that are the same, draws none for another colour and holds none when the window
+  is gone (`outline-window.velt`). In the browser's page the ring is a real element of SVG, filled in the colour of the text
+  around it, and larger after the press. All of it by Velvet's public names.
 * Check each file in `app/wrong` separately. Its one `// refused:` line is
   a regular expression for the error message. Every error must match it
   and name that file. A successful check, timeout or unrelated failure is red.
 * Install again with only web entries and no permission for native libraries.
   The web app takes `icons` and `icons/web`. Its lock must be free of the window
   packages even when both entries are available in the registry.
+
+The guide for authors, `docs/extending.md`, shows the code of these packages. `perl scripts/outside/guide.pl`,
+which the trial runs first, fails when a block of code there is no longer in the file it names.
