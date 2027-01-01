@@ -1,0 +1,335 @@
+// shelf: the whole of it as a browser without a script meets it: pages, forms that the browser sends by itself, and where each leads. Every request is written
+// by hand here; tests/browser has the same steps in a real browser.
+
+import { describe, expect, it } from "velt/test";
+import { createServerApp, ServerApp } from "velvet/rpc/server";
+import { shelfAnswers } from "../src/server/answers";
+import { Brake, brakeOn } from "../src/server/brake";
+import { Gate } from "../src/server/gate";
+import { hashPassword } from "../src/server/passwords";
+import { answer } from "../src/server/site";
+import { openShelf, Store } from "../src/server/store";
+import { isKnown, openSessions } from "../src/server/users";
+
+const HOME = "https://shelf.example";
+const ROUNDS: i64 = 10;
+
+/** A browser without a script: it keeps its cookies, sends forms, and says where it comes from. */
+class Browser {
+  readonly app: ServerApp;
+  readonly store: Store;
+  cookie: string = "";
+  /** The page it is on. */
+  at: string = "/";
+
+  constructor(app: ServerApp, store: Store) {
+    this.app = app;
+    this.store = store;
+  }
+  static async make(): Promise<Browser> {
+    const store = await Store.open(ROUNDS);
+    store.addPerson("ann", await hashPassword("ann's secret", ROUNDS));
+    store.addPerson("ben", await hashPassword("ben's secret", ROUNDS));
+    store.addBook("Kindred", 1979, store.person("ann")!.id);
+    store.addBook("Dune", 1965, store.person("ben")!.id);
+    openSessions(["a key of at least thirty-two bytes, for tests alone"]);
+    openShelf(store);
+    const brake = new Brake();
+    const app = createServerApp({
+      functions: shelfAnswers(brake, new Gate()),
+      known: HOME,
+      middleware: [brakeOn("people/sign-in", brake, isKnown)],
+      onError: (_, _name, _id) => {},
+    });
+    return new Browser(app, store);
+  }
+  private keep(response: Response): void {
+    for (const given of response.headers.getSetCookie()) {
+      const pair = given.split(";")[0];
+      this.cookie = pair.endsWith("=") ? "" : pair;
+    }
+  }
+  /** Asks for a page; follows nothing. */
+  async get(path: string): Promise<Response> {
+    const headers = new Headers({ "sec-fetch-site": "none" });
+    if (this.cookie !== "") {
+      headers.set("cookie", this.cookie);
+    }
+    const response = await answer(
+      this.app,
+      new Request(`${HOME}${path}`, { headers }),
+      "203.0.113.1",
+    );
+    this.keep(response);
+    if (response.status === 200) {
+      this.at = path;
+    }
+    return response;
+  }
+  /** Sends a form of the page it is on, as a browser does; follows nothing. */
+  async send(action: string, fields: [string, string][]): Promise<Response> {
+    const headers = new Headers({
+      "content-type": "application/x-www-form-urlencoded",
+      origin: HOME,
+      "sec-fetch-site": "same-origin",
+      referer: `${HOME}${this.at}`,
+    });
+    if (this.cookie !== "") {
+      headers.set("cookie", this.cookie);
+    }
+    const body = fields
+      .map(([name, text]) => `${encodeURIComponent(name)}=${encodeURIComponent(text)}`)
+      .join("&");
+    const request = new Request(`${HOME}${action}`, { method: "POST", headers, body });
+    const response = await answer(this.app, request, "203.0.113.1");
+    this.keep(response);
+    return response;
+  }
+  /** The text of a page that is there. */
+  async text(path: string): Promise<string> {
+    const response = await this.get(path);
+    return `${response.status} ${await response.text()}`;
+  }
+  async signIn(name: string, password: string): Promise<Response> {
+    await this.get("/sign-in");
+    return await this.send("/rpc/people/sign-in", [
+      ["name", name],
+      ["password", password],
+    ]);
+  }
+}
+
+/** Its status and where it leads. */
+function led(response: Response): string {
+  return `${response.status} ${response.headers.get("location")}`;
+}
+
+describe("a stranger", () => {
+  it("is led to signing in, and sees no book", async () => {
+    const browser = await Browser.make();
+    expect(led(await browser.get("/"))).toBe("303 /sign-in");
+    expect(led(await browser.get("/?q=kin"))).toBe("303 /sign-in");
+    const page = await browser.text("/sign-in");
+    expect(page.startsWith("200 <!doctype html>")).toBe(true);
+    expect(page.includes("action=\"/rpc/people/sign-in\" method=\"post\"")).toBe(true);
+    expect(page.includes("Kindred") || page.includes("Dune")).toBe(false);
+    expect((await browser.get("/nothing")).status).toBe(404);
+    expect((await browser.send("/", [])).status).toBe(405);
+  });
+
+  it("sends the forms of the shelf for nothing: each asks who it is first", async () => {
+    const browser = await Browser.make();
+    const kindred = browser.store.books("kindred")[0].id;
+    for (const [action, fields] of [
+      [
+        "/rpc/books/add",
+        [
+          ["title", "Mine"],
+          ["year", "2000"],
+        ],
+      ],
+      [
+        "/rpc/books/lend",
+        [
+          ["book", `${kindred}`],
+          ["to", "ben"],
+        ],
+      ],
+      ["/rpc/books/back", [["book", `${kindred}`]]],
+      ["/rpc/people/sign-out", []],
+    ] as [string, [string, string][]][]) {
+      // (The page it says it comes from leads a stranger to signing in: the browser is led there too.)
+      expect(led(await browser.send(action, fields))).toBe("303 /sign-in");
+    }
+    expect(browser.store.books("").length).toBe(2);
+    expect(browser.store.book(kindred)?.holder).toBeNull();
+  });
+});
+
+describe("signing in without a script", () => {
+  it("shows the page again with one sentence, the name, and nothing of the password", async () => {
+    const browser = await Browser.make();
+    const wrong = await browser.signIn("ann", "hunter2-is-wrong");
+    const page = await wrong.text();
+    expect(wrong.status).toBe(403);
+    expect(page.includes("The name or the password isn't right.")).toBe(true);
+    expect(page.includes("value=\"ann\"")).toBe(true);
+    expect(page.includes("hunter2")).toBe(false);
+    expect([...wrong.headers].join().includes("hunter2")).toBe(false);
+    expect(wrong.headers.getSetCookie().length).toBe(0);
+    // Nobody of that name: the same page, to the letter, but for the name that was typed.
+    const unknown = await (await browser.signIn("carl", "hunter2-is-wrong")).text();
+    expect(unknown.replaceAll("carl", "ann")).toBe(page);
+  });
+
+  it("leads to the shelf, which is the signed one's alone, and out again", async () => {
+    const browser = await Browser.make();
+    const entered = await browser.signIn("ann", "ann's secret");
+    expect(led(entered)).toBe("303 /");
+    expect(entered.headers.getSetCookie().join().includes("HttpOnly; SameSite=Lax; Secure")).toBe(
+      true,
+    );
+    const shelf = await browser.get("/");
+    expect((shelf.headers.get("cache-control") ?? "").includes("private")).toBe(true);
+    expect(`${shelf.headers.get("x-frame-options")} ${shelf.headers.get("referrer-policy")}`).toBe(
+      "DENY same-origin",
+    );
+    const page = await shelf.text();
+    expect(page.includes("<span id=\"who\">ann</span>")).toBe(true);
+    expect(
+      page.includes("<b>Kindred</b> 1979, ann") && page.includes("<b>Dune</b> 1965, ben"),
+    ).toBe(true);
+    // Who is signed in has no business at signing in.
+    expect(led(await browser.get("/sign-in"))).toBe("303 /");
+    const kept = browser.cookie;
+    expect(led(await browser.send("/rpc/people/sign-out", []))).toBe("303 /");
+    expect(browser.cookie).toBe("");
+    expect(led(await browser.get("/"))).toBe("303 /sign-in");
+    // Also for whoever kept the cookie.
+    browser.cookie = kept;
+    expect(led(await browser.get("/"))).toBe("303 /sign-in");
+  });
+});
+
+describe("the shelf without a script", () => {
+  it(
+    "adds a book and comes back to the list; what was typed is a text wherever it is shown",
+    async () => {
+      const browser = await Browser.make();
+      await browser.signIn("ann", "ann's secret");
+      await browser.get("/");
+      const hostile = "\"><script>alert(1)</script><img src=x onerror=alert(2)>";
+      expect(
+        led(
+          await browser.send("/rpc/books/add", [
+            ["title", hostile],
+            ["year", "2001"],
+          ]),
+        ),
+      ).toBe("303 /");
+      const page = await browser.text("/");
+      expect(page.includes("<script>alert") || page.includes("<img src=x")).toBe(false);
+      expect(
+        page.includes(
+          "<b>&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(2)&gt;</b> 2001, ann",
+        ),
+      ).toBe(true);
+      // In the filter's field and in a form that comes back, too.
+      const found = await browser.text(`/?q=${encodeURIComponent(hostile)}`);
+      expect(found.includes("<script>alert") || found.includes("<img src=x")).toBe(false);
+      expect(found.includes("value=\"&quot;&gt;&lt;script&gt;alert(1)")).toBe(true);
+      const back = await (await browser.send("/rpc/books/add", [
+        ["title", hostile],
+        ["year", "9999"],
+      ])).text();
+      expect(back.includes("<script>alert") || back.includes("<img src=x")).toBe(false);
+    },
+  );
+
+  it("shows the form again with what was wrong beside its fields, and what was typed", async () => {
+    const browser = await Browser.make();
+    await browser.signIn("ann", "ann's secret");
+    await browser.get("/?q=dune");
+    const wrong = await browser.send("/rpc/books/add", [
+      ["title", "  "],
+      ["year", "18x5"],
+    ]);
+    const page = await wrong.text();
+    expect(wrong.status).toBe(422);
+    // (The page it was on, with its filter.)
+    expect(page.includes("<b>Dune</b>") && !page.includes("<b>Kindred</b>")).toBe(true);
+    expect(page.includes("<span id=\"title-wrong\">A book has a title.</span>")).toBe(true);
+    expect(page.includes("<span id=\"year-wrong\">it should be a number 18x5</span>")).toBe(true);
+    expect(page.includes("aria-invalid=\"true\"")).toBe(true);
+    // What the page's script will begin with, and nothing in it that the page doesn't show.
+    expect(page.includes("velvet/rpc form books/add")).toBe(true);
+    const late = await browser.send("/rpc/books/add", [
+      ["title", "Emma"],
+      ["year", "2500"],
+    ]);
+    expect(late.status).toBe(422);
+    expect(
+      (await late.text()).includes("<span id=\"year-wrong\">A year from 1 to 2100. </span>"),
+    ).toBe(true);
+    expect(browser.store.books("").length).toBe(2);
+  });
+
+  it("finds by a text in the title, which is a text and nothing else", async () => {
+    const browser = await Browser.make();
+    await browser.signIn("ann", "ann's secret");
+    const titles = async (q: string): Promise<string> => {
+      const page = await browser.text(`/?q=${encodeURIComponent(q)}`);
+      return page.split("<b>").slice(1).map((part) => part.split("</b>")[0]).join();
+    };
+    expect(await titles("")).toBe("Kindred,Dune");
+    expect(await titles("UN")).toBe("Dune");
+    expect(await titles("%")).toBe("");
+    expect(await titles("_")).toBe("");
+    expect(await titles("' OR '1'='1")).toBe("");
+  });
+
+  it(
+    "lends a book of one's own and takes it back; somebody else's by hand is refused on the page",
+    async () => {
+      const browser = await Browser.make();
+      await browser.signIn("ann", "ann's secret");
+      await browser.get("/");
+      const [kindred, dune] = [
+        browser.store.books("kindred")[0].id,
+        browser.store.books("dune")[0].id,
+      ];
+      expect(
+        led(
+          await browser.send("/rpc/books/lend", [
+            ["book", `${kindred}`],
+            ["to", "ben"],
+          ]),
+        ),
+      ).toBe("303 /");
+      expect((await browser.text("/")).includes("<b>Kindred</b> 1979, ann<i> (with ben)</i>")).toBe(
+        true,
+      );
+      expect(led(await browser.send("/rpc/books/back", [["book", `${kindred}`]]))).toBe("303 /");
+      // Nobody of that name: said on the page, with the name that was typed nowhere but there.
+      const nobody = await browser.send("/rpc/books/lend", [
+        ["book", `${kindred}`],
+        ["to", "carl"],
+      ]);
+      expect(nobody.status).toBe(422);
+      expect(
+        (await nobody.text()).includes("<p id=\"lend-error\">Nobody else here has that name.</p>"),
+      ).toBe(true);
+      // Ben's book, by hand: the page has no such form.
+      const others = await browser.send("/rpc/books/lend", [
+        ["book", `${dune}`],
+        ["to", "ann"],
+      ]);
+      expect(others.status).toBe(403);
+      expect(
+        (await others.text()).includes(
+          "<p id=\"lend-error\">This isn&#39;t allowed for whoever is signed in.</p>",
+        ),
+      ).toBe(true);
+      expect((await browser.send("/rpc/books/back", [["book", `${dune}`]])).status).toBe(403);
+      expect(browser.store.book(dune)?.holder).toBeNull();
+    },
+  );
+
+  it("takes no form from another site, also not the one that signs in", async () => {
+    const browser = await Browser.make();
+    const headers = {
+      "content-type": "application/x-www-form-urlencoded",
+      origin: "https://evil.example",
+      "sec-fetch-site": "cross-site",
+      referer: "https://evil.example/",
+    };
+    const request = new Request(`${HOME}/rpc/people/sign-in`, {
+      method: "POST",
+      headers,
+      body: "name=ann&password=ann%27s+secret",
+    });
+    const refused = await answer(browser.app, request, "203.0.113.9");
+    expect(refused.status).toBe(403);
+    expect(refused.headers.getSetCookie().length).toBe(0);
+  });
+});
