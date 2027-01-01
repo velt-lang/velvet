@@ -36,7 +36,8 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
 
 1. **Types that are true** (there): `browser/types` compares the code with `index.d.ts`, `browser/tests` are the page's own tests, in a browser. Every new name in both.
 2. **Takeover** where the page differs from the server's (there): what fits is kept, what is in between or left over goes, a text and an attribute are set, and one line in the
-   console says where it began. Left: the component's name in that line, which the page doesn't know yet.
+   console says where it began. Left: the component's name in that line, which the page doesn't
+   know yet; a `style` as an object and the attributes out of a spread, which aren't compared.
 3. **Speed:** `scripts/budgets.sh page`. Far from the version by hand are a signal that every row reads, every tenth row and a swap.
 4. **Development builds:** a list without keys, a signal written in a render, a prop that setup took out and that changed, a link that was left out.
 5. **Sleep and wake:** they are there, by `visibilitychange`; left is what a page is told before it is frozen.

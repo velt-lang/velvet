@@ -1,11 +1,16 @@
 // The props that a component sees, and the model among them.
 
-import { placeOf, readerNow, Signal, track, type Effect, type Place, type Readers } from "./signal";
+import { Computed, noted, placeOf, readerNow, Signal, track, type Effect, type Place, type Readers } from "./signal";
 
 export type Model = Place | (() => unknown);
 /** What `model` is given, `() => state.name` or a signal, as one place with a value: the same as long as its component or its input is there. */
 export class Bound implements Place {
   private of: Signal<Model>;
+  /** Worked out, so that who reads it hears only of another value: a function is written anew in each render, and mostly reads the same place. */
+  private now = new Computed(() => {
+    const of = this.of.value;
+    return typeof of === "function" ? of() : of.value;
+  });
   constructor(of: Model) {
     this.of = new Signal(of);
   }
@@ -14,8 +19,9 @@ export class Bound implements Place {
     this.of.value = of;
   }
   get value(): any {
-    const of = this.of.value;
-    return typeof of === "function" ? of() : of.value;
+    const now: any = this.now.value;
+    noted(() => this);
+    return now;
   }
   set value(v: any) {
     const of = this.of.peek(), place = typeof of === "function" ? placeOf(of) : of;

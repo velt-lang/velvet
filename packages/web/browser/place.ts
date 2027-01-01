@@ -20,6 +20,5 @@ export function setAttr(el: HTMLElement, name: string, value: unknown): void {
 
 /** Whether the server wrote what `setAttr` sets. (`open` may be another one since: somebody has opened it.) */
 export function isAttr(el: HTMLElement, name: string, value: unknown): boolean {
-  const there = el.getAttribute(name);
-  return there === value || name === "open" || there === textOf(el, name, value);
+  return name === "open" || el.getAttribute(name) === textOf(el, name, value);
 }

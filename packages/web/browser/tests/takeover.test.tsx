@@ -118,6 +118,54 @@ test("a model may be another one in the next render, on a component and on an in
   same([b.value, seen()], ["typed", ["typed", "typed", "typed"]]);
 });
 
+test("a parent that renders for another reason makes no component render that reads its model", async (root) => {
+  let renders = 0, state!: { name: string; other: string };
+  const Field = component<Define.Model<string>>(({ props }) => () => { renders++; return <input model={props.model} title={props.model.value} />; });
+  const Around = component<Define.Model<string>>(({ props }) => () => <Field model={() => props.model.value} />);
+  const Box = component(({ signal }) => {
+    const n = signal(0), first = signal(true);
+    state = signal({ name: "a", other: "a" });
+    return () => <p>{n.value}<Around model={first.value ? () => state.name : () => state.other} /><button onClick={() => { n.value += 1; }} /><b onClick={() => { first.value = false; }} /></p>;
+  });
+  await shown(Box, root);
+  const input = root.querySelector("input")!;
+  same([renders, input.value], [1, "a"]);
+  press(root);
+  await settled();
+  same([renders, root.textContent], [1, "1"]);
+  // Another place with the same value: nothing to show, but it is the one to hear of and to write to from now on.
+  press(root, "b");
+  await settled();
+  same(renders, 1);
+  state.other = "b";
+  await settled();
+  same([renders, input.value, input.title], [2, "b", "b"]);
+  state.name = "c";
+  await settled();
+  same([renders, input.value], [2, "b"]);
+  input.value = "typed";
+  input.dispatchEvent(new Event("input"));
+  await settled();
+  same([state.name, state.other], ["c", "typed"]);
+});
+
+test("takeover: an address that runs goes, however it is written, also when the app gives the same", async (root) => {
+  const all = ["javascript:window.bad=1", " JavaScript:window.bad=1", "\u0001javascript:window.bad=1", "java\nscr\tipt\r:window.bad=1", "VBSCRIPT:x", "data:text/html,x"];
+  const List = component(() => () => <p>{all.map((x) => <a key={x} href={x}>x</a>)}</p>);
+  root.replaceChildren(document.createElement("p"));
+  for (const x of all) {
+    const a = root.firstElementChild!.appendChild(document.createElement("a"));
+    a.setAttribute("href", x);
+    a.textContent = "x";
+  }
+  const { warn } = console;
+  console.warn = () => {};
+  hydrate(List, root);
+  console.warn = warn;
+  await settled();
+  same(html(root), `<p>${"<a>x</a>".repeat(all.length)}</p>`);
+});
+
 test("takeover: a model out of a spread is bound, and what was typed before counts", async (root) => {
   let text!: Signal<string>;
   const Box = component(({ signal }) => {

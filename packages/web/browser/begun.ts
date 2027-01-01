@@ -1,7 +1,7 @@
 // What is begun before it is shown: made beside the page, and moved into its place. The rules are in packages/core/src/begun.velt.
 
 import { begun } from "./cx";
-import { onError, told } from "./scopes";
+import { told } from "./scopes";
 import { owned, Owner, taking } from "./owner";
 import { Part, removeNodes, Self, type N } from "./part";
 import { part } from "./place-part";
@@ -30,7 +30,7 @@ export class Begun extends Self {
       look: () => this.look(),
     };
     this.own.onEnd(() => {});
-    onError(this.own, (e) => this.fail(e));
+    this.own.fails = (e) => this.fail(e);
     if (taking !== null) {
       // The server's elements are there: made when it is written, over them.
       this.is.value = true;
