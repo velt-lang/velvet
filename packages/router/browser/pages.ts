@@ -1,15 +1,14 @@
 // velvet/router in a page: `page`, `layout`, `moved` and `pages`, as src/pages.velt has them, where they are explained. A page has one target, so
 // no `Out` is in these types: that is why they are written twice, and nothing else of the table is.
 
-import type { Child, Define, Part, StoreContext, Tag } from "velvet/core";
+import type { Child, Define, Part, Tag } from "velvet/core";
 import { LayoutLine, Line, MovedLine, PageLine } from "../src/entry";
+import type { Guard } from "../src/guard";
 import { AnyRoute, atOf } from "../src/route";
 import type { At, Place, Route } from "../src/route";
 import { Table } from "../src/table";
 
 export type Shows<P> = (props: P) => Part;
-export type Answer = Place | "missing" | null;
-export type Guard<T> = (to: T, stores: StoreContext) => Answer | Promise<Answer>;
 export type Failed = (error: Error, retry: () => void) => Child;
 export type PageOptions<A, Q> = {
   title?: string | ((at: At<A, Q>) => string);

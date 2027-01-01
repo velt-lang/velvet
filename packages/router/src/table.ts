@@ -133,6 +133,11 @@ export class Table {
       : found;
   }
 
+  /** As if nobody had it, whoever has. */
+  lost(address: string): Found {
+    return this.#lost(readPath(address));
+  }
+
   #lost(read: Address | null): Found {
     const nobody: Found = {
       kind: "missing",
