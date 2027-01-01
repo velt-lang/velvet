@@ -23,7 +23,8 @@ enum {
   VUI_TICK = WM_APP + 1,   // a display is ready for a frame
   VUI_PADS_NEW = WM_APP + 2, // a gamepad came, went or changed
   VUI_CLIP = WM_APP + 3,     // what is on the clipboard
-  VUI_CHOICE = WM_APP + 4    // how a dialog for files ended
+  VUI_CHOICE = WM_APP + 4,   // how a dialog for files ended
+  VUI_WISHES = WM_APP + 5    // the user wants something else of all programs (text_size.c)
 };
 
 typedef struct vui_clock vui_clock; // a screen's, of frames.c
@@ -124,5 +125,9 @@ void vui_pads_look(void);
 void vui_clip_set(const char *text);
 void vui_clip_ask(vui_window *w);
 void vui_clip_told(char *text, DWORD change); // from malloc, or NULL; it frees it. `change`: the clipboard's number then
+// text_size.c
+// As if Windows had told that the user wants text so many times larger, on whatever thread: the first thread tells the windows.
+void vui_win_text_size_told(double times);
+int32_t vui_win_text_size_known(void); // Windows has answered for the size of text
 
 #endif

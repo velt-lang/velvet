@@ -45,6 +45,7 @@ static const char *all(void) {
       case VUI_MAXIMISED: add("maximised %d; ", e.a); break;
       case VUI_DARK: add("dark %d; ", e.a); break;
       case VUI_ACCENT: add("accent %x; ", (unsigned)e.a); break;
+      case VUI_TEXT_SCALE: add("text size %g; ", e.x); break;
       default: break;
     }
   }
@@ -422,6 +423,43 @@ static void the_wishes(void) {
   all();
 }
 
+// The size of text. Windows tells a change on a thread of its own: another thread plays it here, so the PC's setting stays.
+static DWORD WINAPI windows_tells(void *times) {
+  vui_win_text_size_told(*(double *)times);
+  return 0;
+}
+static void elsewhere(double times) {
+  HANDLE thread = CreateThread(NULL, 0, windows_tells, &times, 0, NULL);
+  WaitForSingleObject(thread, INFINITE);
+  CloseHandle(thread);
+}
+static void first_thread_hears(void) {
+  for (MSG m; PeekMessageW(&m, vui_hub, VUI_WISHES, VUI_WISHES, PM_REMOVE);) DispatchMessageW(&m);
+}
+static void the_text_size(void) {
+  double really = vui_text_scale();
+  HOLDS(vui_win_text_size_known()); // Windows itself answered, and not with nonsense
+  HOLDS(really >= 1 && really <= 2.25);
+  all();
+  double more = really == 1.5 ? 1.25 : 1.5;
+  char says[32];
+  snprintf(says, sizeof says, "text size %g; ", more);
+  elsewhere(more);
+  HOLDS(is("")); // no window is told from that thread
+  first_thread_hears();
+  HOLDS(vui_text_scale() == more);
+  HOLDS(is(says));
+  elsewhere(more); // the same again
+  first_thread_hears();
+  HOLDS(is(""));
+  elsewhere(9); // held, as every system's
+  first_thread_hears();
+  HOLDS(is("text size 3.5; "));
+  elsewhere(really);
+  first_thread_hears();
+  all();
+}
+
 // Only where nobody's clipboard is at stake: the window station of a service has one of its own.
 static int alone(void) {
   USEROBJECTFLAGS f = {0};
@@ -581,6 +619,7 @@ int main(void) {
   the_title_bar();
   the_text();
   the_wishes();
+  the_text_size();
   vui_after(20, NULL, too_long, 0);
   vui_run(turn, NULL);
   vui_window_close(w);

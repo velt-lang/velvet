@@ -36,6 +36,9 @@ static LRESULT CALLBACK hub(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     case VUI_CHOICE:
       vui_choose_ended((vui_choice *)lp);
       return 0;
+    case VUI_WISHES:
+      vui_told_wishes();
+      return 0;
     case WM_WTSSESSION_CHANGE:
     case WM_POWERBROADCAST:
       vui_unseen_message(m, wp, lp);
