@@ -134,6 +134,185 @@ Not needed: a way to tell `velt build` the variant. The packer writes
 the name beside the program and `appVariant()` reads it there; one
 program serves every copy.
 
+## The web, the next part
+
+**A plan, to be agreed before code.** `velt pack web` makes one of two
+things, as an app on the web is one of two things. Which, is read from
+the `dependencies` in its `package.velt`, and `--plan` says it first:
+
+| The app has | It is | One hands on |
+|---|---|---|
+| `velvet/native` | a window in a page: its program runs in the browser | the folder `target/web/<variant>/site/`, for any server of files |
+| `velvet/web/ssr` | pages that a server of its own writes | the archive `target/web/<variant>/<name>-<version>-web-linux-x86_64.tar.gz`, for a machine with Linux |
+
+With both it stops: `This package has a window and a server. Pack them
+from a package each.` With neither: `Web needs velvet/native or
+velvet/web/ssr.` Nothing is guessed from the files.
+
+What is built lies in `work/` beside the result; the result is written as
+`.new` and takes its place whole or not at all. The writer is
+`src/tools/pack/web.velt`: bytes in, entries and reasons out, as for the
+desktops. The only program it starts is `velt`.
+
+### A window in a page
+
+Made on any desktop, by `velt build --release --host velvet/wasm`.
+
+```text
+site/
+  index.html              the one file that changes its content under its name
+  app.webmanifest
+  icon-192.png  icon-512.png  icon-180.png
+  LICENCES.txt
+  app-3f9c01d2a4b8/       all that belongs to this build
+    page.mjs  velt_web.mjs  velt_modules.mjs  hosts/…
+    program.wasm
+    assets/…  assets.json
+    package-assets/<package>/…
+```
+
+- **Each build has a folder of its own,** named by a sum over the paths and
+  bytes of its entries in their order, so the same source gives the same
+  name on every system. `index.html` is made last, as it names the folder.
+  Two versions never mix: a page that somebody has open goes on loading
+  its own files as long as the old folder is there. So the new folder is
+  uploaded first, `index.html` last, and the old folder goes days later.
+  A browser may keep the folder for good and asks for `index.html` each
+  time. For this `page.mjs` and the list of files have to look beside
+  themselves (`import.meta.url`), and not beside the page as today.
+- **`index.html`** is the one of `velvet/wasm`, with the title, `lang`, the
+  icons, the manifest and the variant's name put in, each written as HTML
+  takes it. A place that isn't there exactly once stops the pack. An
+  author writes no HTML and no JavaScript.
+- **The address:** all paths are relative, so the folder may lie anywhere.
+  An app whose router has a `base` says it as `web.scope` too; the page
+  then gets `<base href>`, as `/shop/books/7` would else look for its files
+  under `/shop/books/`.
+- **The manifest** has what `app.config.velt` says under `web`; without a
+  word there it says `display: "browser"`, and no browser offers to install
+  the app. The icon's sizes are made from `icon` unless `web.icons` names
+  them, and then each picture's real size is checked. No service worker:
+  what works offline is the app's matter.
+- **`appVariant()`** reads the name from the page, by the word that a phone's
+  view has for it already. `velvet/platform`'s page half gives none today.
+- **Checked before it is done:** every module that `velt_modules.mjs`
+  imports is there; the program is one of WebAssembly; the unpacked size
+  stands in `page.mjs`; the list names each file with its size, those of
+  packages with a `/` before them as `velvet/files` reads it; no entry
+  holds a path of this machine. The gallery's program, built with today's
+  compiler, holds none.
+- **Said at the end:** the size, plain and with gzip, and what the server has
+  to send: https, `application/wasm`, `index.html` with `no-cache`, and for
+  an app with threads the two Cross-Origin headers. No file for one host's
+  own way of setting headers.
+
+### Pages with a server
+
+What is handed on is a program that listens, with its files beside it: the
+Linux archive without what belongs to a desktop (no `.desktop` file, no
+icon, no `install.sh`).
+
+```text
+<name>-<version>-web-linux-x86_64/
+  bin/<name>              the server
+  share/velvet-variant
+  share/LICENCES.txt
+  share/assets/…          the server's own files: no request reaches one by itself
+  share/package-assets/…
+  share/public/…          what anybody may fetch: the stylesheet, pictures, the page's script
+```
+
+- **A file in `public/` can be read by everybody.** That line stands in bold
+  in the guide too. It is a folder of its own, so that nobody has to
+  remember which file is private: what
+  the app has in `public/` beside its `package.velt` goes to `share/public/`,
+  `assets/` stays the program's. A name that begins with a point goes along
+  in neither, and a link that leads out stops the pack, as today: it is the
+  same walk as for `assets/`.
+- **Where the secrets are not.** Not in the archive, and not in the plan or in
+  a message. A key, a password or a database's address is read by the
+  server from its surroundings as it starts. The packer reads no such
+  variable and packs no `.env`. An entry that is a private key by its first
+  line stops the pack, with the file's name; that is looked for where every
+  entry is searched for a folder of this machine, so it holds for each
+  system. What somebody writes into the source is in the program: no packer can tell.
+- **The page's script** is made by `velt build --js`, which needs a coming
+  Velt, into `public/`, with a sum in its name. What is the server's alone
+  can't get into it: the build refuses such a file, and a test holds a
+  word of a server's file against the script. Until then an app is packed
+  without a script, and says so; the shop works that way.
+- **Linux first, and made on Linux:** the program is for the machine it is
+  built on, and that is where servers run. Its libraries and its glibc are
+  held against the same list as a desktop program's, without the window's.
+  The entries are a list of its own in `web.velt`; the archive and the
+  look at the program are `tar.velt` and `elf.velt` as they are.
+- **Licences** go along for each package that is in the server or in the
+  page's script.
+- **Said at the end:** how to start it, and that https and compression are
+  the business of the server before it. Which variables it reads, only its
+  author knows.
+
+It doesn't make a container, a service's file or a copy on somebody's
+machine: each is one line of somebody else's tool around this archive.
+
+### What it needs of others
+
+| What | Whose |
+|---|---|
+| `page.mjs` and the list of files look beside themselves | `velvet/wasm`, `velvet/files`: first, as the folder's shape hangs on it |
+| The variant's name on a page | `velvet/platform`'s page half |
+| One function that answers for `share/public/`: types, how long to keep, a name's sum; today the shelf and the shop each have their own, told by a variable where the folder is | `velvet/web/ssr` |
+| `velt build --js`, and where an app names the file its page begins with | Velt |
+
+### Order
+
+1. `web.velt` for a window: today's folder first, compared file by file with
+   what `scripts/web/page-folder.mjs` makes of Hello and the gallery. Then
+   the folder for each build, with the two changes it needs.
+2. Title, language, icons, manifest, `web.scope`, the variant.
+3. Hello from outside the repository: packed twice with the
+   same result, served by a plain server of
+   files from a folder below its root, pressed, typed into and scrolled in
+   a browser; then a second version laid over the first while the first is
+   open. Breaks: a file left out of the list, a stray file beside the
+   program, a title with `</title>` in it. `web-app.sh` and
+   `page-folder.mjs` go.
+4. Pages with a server, by the shop, without a script: the archive is
+   unpacked on a clean Linux, started from another folder, and walked
+   through with scripts off. Breaks: `assets/` handed out, an `.env` that
+   goes along, a key in `public/`.
+5. The script, with the shelf, when the compiler writes one.
+6. A small server of files for trying a folder on one's own machine, so that
+   nobody needs another program to look at their page. Proposed as a second
+   command of `velvet/app`; its name isn't decided.
+
+**Later, and not in 0.7.0:** pages that are written while packing and need no
+server.
+
+### How others do the web
+
+- [Flutter](https://docs.flutter.dev/deployment/web) makes one folder,
+  `build/web`, and leaves serving to others. Its newer way puts a sum of the
+  content into the names of files, keeps those for good and `index.html`
+  never, and advises to leave the last version's files beside the new ones.
+  **We take** all of that. **Otherwise:** the sum is the folder's and not each
+  file's, so names in the program stay as written. What it costs: a new
+  version loads unchanged files once more.
+- [Next.js](https://nextjs.org/docs/app/api-reference/config/next-config-js/output)
+  makes a `standalone` folder with a small server and only the files it
+  needs; `public` and the static files are left out, to be copied by hand or
+  given to a CDN, and a `.env` that the build read goes along. **We take** the
+  server with its files and nothing to install. **Otherwise:** what the
+  browser fetches is in the archive, as without it the page is bare, and
+  no `.env` ever is.
+- [SvelteKit's server](https://svelte.dev/docs/kit/adapter-node) is a folder
+  that is started with its settings from the surroundings: the port, the
+  address it is known by, how many proxies stand before it; `.env` files
+  aren't read there. **We take** the same line between what is packed and
+  what is said at the start. **Otherwise:** it writes packed copies (`.br`,
+  `.gz`) of each file; ours leaves that to the server in front until somebody
+  measures that it should be ours.
+
 ## How others do it
 
 - [.NET's `dotnet publish`](https://learn.microsoft.com/en-us/dotnet/core/tools/dotnet-publish)
