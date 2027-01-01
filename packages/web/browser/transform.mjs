@@ -8,8 +8,8 @@ const ts = createRequire(process.env.COMMON_NODE + "/")("typescript");
 /** What a hole is: the library needs no look at the value to know how to write it. */
 export const ANY = 0, TEXT = 1, ATTR = 2, HANDLER = 3, MODEL = 4, STYLE = 5, SPREAD = 6, REF = 8;
 /** What does the kinds above 3, by its name in jsx.ts: a template is given those that it has, so that a page has no more in its script. */
-// What a text is in a <script> or a <style>: the rule that a server has, read from the one file of it.
-const { rawKind, RUNS } = await import(`data:text/javascript,${encodeURIComponent(ts.transpileModule(readFileSync(new URL("../../web-html/src/raw.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText)}`);
+// What a text is in a <script> or a <style>: the rule that a server has, read from the one file of it. ($VELVET_ROOT: a copy with a break is tried from elsewhere.)
+const { rawKind, RUNS } = await import(`data:text/javascript,${encodeURIComponent(ts.transpileModule(readFileSync(process.env.VELVET_ROOT ? `${process.env.VELVET_ROOT}/packages/web-html/src/raw.ts` : new URL("../../web-html/src/raw.ts", import.meta.url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText)}`);
 const MORE = { [MODEL]: "_m", [STYLE]: "_st", [SPREAD]: "_sp", [REF]: "_r" };
 
 export const blocks = {
@@ -90,8 +90,8 @@ export function transform(path, text) {
     }
     if (spreads) holes[first] = `{ ${all.join(", ")} }`;
     const tag = parts(n).tagName.getText(file);
-    // (A type that a program works out, or a spread: nobody knows what a browser will read.)
-    const raw = rawKind(tag, fixed.type ?? null, !spreads && !live.some(([name]) => name === "type"));
+    // (A type that a program works out, and every attribute beside a spread, is not among the fixed: such a script has no type here, and counts as one that runs.)
+    const raw = rawKind(tag, fixed.type ?? null, true);
     return [tag, fixed, live, ts.isJsxSelfClosingElement(n) ? [] : children(n, holes, kinds, raw)];
   }
 
