@@ -1,5 +1,5 @@
 #!/usr/bin/env perl
-# scripts/any.pl [--count | --places | --write] [folder]: no `any` in the packages' own source, so that the types say what is meant. The places of
+# scripts/any.pl [--count | --places | --write | --since <commit>] [folder]: no `any` in the packages' own source, so that the types say what is meant. The places of
 # the day this came are in scripts/any-places.txt, a file and how many it has: that list only gets SHORTER. A file with more than its line says, or
 # one without a line, is red; so is a line that says more than the file has, so that nothing can come back where something went.
 # What is looked at: `.velt`, `.ts` and `.tsx` in each package's `src` and `browser`, without folders called `tests` and without `.d.ts`: so no test,
@@ -8,11 +8,15 @@
 # the list for good, with a word of why after its number: "<file> <number>: <why>". Nobody has to clear those, and a new one of that
 # kind is the one thing that may be added to the list, with its why.
 # --count: a table for each package. --places: every place with its line. --write: lowers the numbers of the list and takes out the lines
-# of files that have none, keeping each why; it never raises a number and adds no file. `folder`: another repository.
+# of files that have none, keeping each why; it never raises a number and adds no file, and writes nothing when a line is wrong or a
+# package of the list isn't here. --since <commit>: what the list allows MORE than at the commit HEAD shares with that one: red without
+# a why, named for the reader with one. (The check itself compares the source with the list as it is; only this sees a number that was
+# raised by hand.) `folder`: another repository.
 use strict; use warnings;
 use File::Basename 'dirname';
 use File::Find 'find';
-my $mode = @ARGV && $ARGV[0] =~ /^--(count|places|write)$/ ? substr(shift, 2) : 'check';
+my $mode = @ARGV && $ARGV[0] =~ /^--(count|places|write|since)$/ ? substr(shift, 2) : 'check';
+my $since = $mode eq 'since' ? (shift // die "any: --since <commit>\n") : '';
 my $root = @ARGV ? shift : dirname($0) . '/..';
 chdir $root or die "any: no folder $root\n";
 my $list = 'scripts/any-places.txt';
@@ -40,20 +44,32 @@ sub code {
 }
 
 # Every `any` that is a type: [line, kind]. A kind is `as` (a cast), `holds` (any[], Map<string, any>: what a container or a type
-# parameter is given) or `type` (all others). A name `any` (x.any, any(…), any: 1 in an object) is none. In a file with a variable of that
-# name (`let any = false`) only what follows `:` or `as`, and what holds, is taken for a type.
+# parameter is given) or `type` (all others). A name `any` (x.any, any(…), any: 1 in an object) is none. In a file with a variable or a
+# parameter of that name (`let any = false`) only what follows `:` or `as`, what holds, and what stands in a `type Name = …` is taken for a type.
 sub places {
   my ($t) = @_;
   my @found;
-  my $named = $t =~ /\b(?:let|const|var)\s+any\b/;
+  # The text after a tag of JSX, up to the next tag or `{`, is prose. (`<T>(x: T) => …` is no tag: what follows begins with a bracket.)
+  # Again until nothing changes: a tag that stands right behind a word of prose is known as one only when that word is gone.
+  for (my $was = ''; $was ne $t;) {
+    $was = $t;
+    $t =~ s{((?<![\w)\]])<[A-Za-z][\w.-]*(?:\s[^<>]*)?>|</[\w.-]*>|/>)(?!\s*\()([^<>{}]*)(?=<[A-Za-z/]|\{)}{ my ($tag, $text) = ($1, $2); $text =~ s/[^\n]/ /g; $tag . $text }ge;
+  }
+  my $named = $t =~ /\b(?:let|const|var)\s+any\b|[(,]\s*any\s*\??\s*:(?!:)/;
   while ($t =~ /(?<![\w.\$#])any\b(?!\s*[(.]|\s*:(?!:))/g) {
     my ($from, $to) = ($-[0], $+[0]);
-    my $before = substr($t, $from > 40 ? $from - 40 : 0, $from > 40 ? 40 : $from);
+    my $before = substr($t, $from > 300 ? $from - 300 : 0, $from > 300 ? 300 : $from);
     my $after = substr($t, $to, 40);
     my $kind = $after =~ /^\s*\[\s*\]/ || ($before =~ /[<,]\s*$/ && $after =~ /^\s*[>,]/) ? 'holds' : $before =~ /\bas\s+$/ ? 'as' : 'type';
-    # A type stands after one of these; a word of JSX's text, or a variable that is read, doesn't.
-    next if $kind eq 'type' && $before !~ /(?:[:<,|&\[=]|=>|\b(?:extends|keyof|readonly|is|typeof|new))\s*$/;
-    next if $named && $kind eq 'type' && $before !~ /:\s*$/;
+    # A word follows a word in prose alone: "one, any size".
+    next if $after =~ /^[ \t]+(?!(?:as|extends|is)\b)[A-Za-z_]/;
+    # In `type Name = …` everything is a type, also after `=` and `(`.
+    my $alias = ($before =~ /([^;]*)$/)[0] =~ /(?:^|\s)type\s+\w+\s*(?:<[^=;]*>)?\s*=[^;]*$/;
+    if ($kind eq 'type' && !$alias) {
+      # Elsewhere a type stands after one of these; a variable that is read doesn't. `=`: a type parameter's own, <T = any>.
+      next if $before !~ /(?:[:<,\[]|(?<!\|)\||(?<!&)&|=>|[<,]\s*\w+(?:\s+extends\s+[^=,<>;]+)?\s*=|\b(?:extends|keyof|readonly|is))\s*$/;
+      next if $named && $before !~ /:\s*$/;
+    }
     push @found, [1 + (substr($t, 0, $from) =~ tr/\n//), $kind];
   }
   @found;
@@ -99,7 +115,29 @@ if ($mode eq 'count') {
   printf "%-16s %5d %5d %5d %5d %7d\n", 'all', map { $sum{$_} // 0 } qw(type as holds all stays);
   exit 0;
 }
+if ($mode eq 'since') {
+  # What the list allows more than it did at `ref`: with a why it is for the reader to judge, without one it is refused.
+  my $base = `git merge-base HEAD $since 2>/dev/null`; chomp $base;
+  die "any: no commit $since here, or none that HEAD shares with it\n" if $base eq '';
+  my (%was, $more);
+  for (split /\n/, `git show $base:$list 2>/dev/null`) { $was{$1} = $2 if /^(\S+) (\d+)/ }
+  exit 0 if !%was;
+  for (sort keys %allowed) {
+    next if $allowed{$_} <= ($was{$_} // 0);
+    my $says = "$_: the list allows $allowed{$_}, and " . ($was{$_} // 'none') . " at $since";
+    if (defined $why{$_}) { print "for the reader: $says, because: $why{$_}\n" }
+    else { print "$says. The list only gets shorter; what an app hands in may come new with its why behind the number\n"; $more = 1 }
+  }
+  exit($more ? 1 : 0);
+}
 if ($mode eq 'write') {
+  # From a list that is wrong, or a checkout without a package the list names, nothing is written: the lines of what isn't here would go.
+  my @lacking = grep { !-d } map { m{^(packages/[^/]+)/} ? $1 : () } sort keys %allowed;
+  if (@wrong || @lacking) {
+    print "$_\n" for @wrong;
+    print "$lacking[0] isn't in this checkout: $list is written from a whole one only\n" if @lacking;
+    exit 2;
+  }
   open my $in, '<', $list; my @head = $in ? grep { /^#/ } <$in> : ();
   open my $out, '>', $list or die "any: can't write $list: $!\n";
   print $out @head;
