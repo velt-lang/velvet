@@ -22,6 +22,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `focus` | a ref to an element: the program puts the focus into a field, also one that has just come; an element that went isn't in its ref |
 | `portal` | content whose place in the page is elsewhere: it follows the state of where it is written, and goes with it |
 | `later` | a field whose value is written when it is left, or at Enter, and not at each key |
+| `fields` | a form of `useForm` with a field of every kind (a text, a number, several lines, one of two, one of a list, a tick, ticks that are a list): what is typed and ticked before the script is there is the form's; every rule speaks when sending is tried; the server says what it took of each field |
 | `kinds` | the inputs that are neither a text nor a tick: a day, a time, a colour, a range, several of a list whose options come later |
 | `begun` | a page begun before it is shown, given up, failed |
 | `samekey` | a key that is worked out again and is the same: its load goes on |
