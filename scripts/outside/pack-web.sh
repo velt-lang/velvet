@@ -61,5 +61,7 @@ cp -R "$top/first" "$top/server"
 if steps 0 "$top/server" > "$said/versions.txt" 2>&1; then grep '^ok' "$said/versions.txt"; else cat "$said/versions.txt"; bad=1; fi
 # Can this fail? Without the first one's own folder the open page has nothing to read.
 cp -R "$top/first" "$top/alone"
-if steps 1 "$top/alone" 10 > "$said/alone.txt" 2>&1; then echo "FAIL an open page read a file that was taken away"; bad=1; else echo "ok   without the first one's folder the open page can't read"; fi
+if steps 1 "$top/alone" 10 > "$said/alone.txt" 2>&1; then echo "FAIL an open page read a file that was taken away"; bad=1
+elif grep -q 'the page says: Error: files: assets/words.txt is no file that is there' "$said/alone.txt"; then echo "ok   without the first one's folder the open page says that its file isn't there"
+else echo "FAIL the steps without the first one's folder ended for another reason:"; tail -n 20 "$said/alone.txt"; bad=1; fi
 exit $bad
