@@ -9,7 +9,9 @@ Perl with JSON::PP. It starts no registry server.
 The script publishes copies of the Velvet dependencies to a fresh directory
 registry, using the workspace version, leaving out development dependencies
 and building native libraries just for this host. It then installs and publishes
-three packages by version alone. No path into the checkout is available to the app.
+the caption, root label and three icon packages by version alone. The shared
+`icons` package has no target. Only `icons/native` needs the window's libraries.
+No path into the checkout is available to the app.
 
 * Check the page entry as TSX. This step does not run a browser.
 * Check the server's HTML and the window's pixels. Both marks use the same
@@ -18,5 +20,5 @@ three packages by version alone. No path into the checkout is available to the a
   a regular expression for the error message. Every error must match it
   and name that file. A successful check, timeout or unrelated failure is red.
 * Install again with only web entries and no permission for native libraries.
-  If a dependency of the unused window entry prevents that, leave the failure
-  visible. The log names the dependency that needs separating.
+  The web app takes `icons` and `icons/web`. Its lock must be free of the window
+  packages even when both entries are available in the registry.

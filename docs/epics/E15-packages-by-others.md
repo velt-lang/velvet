@@ -85,14 +85,33 @@ the same fallback on server and page until the page mounts.
 
 ### C · One contract, two implementations
 
-Publish one shape per module. The two entries share props and keep their own component types.
+Publish three packages. Installation checks native permissions across the dependency graph,
+even for modules the app never imports. A web app takes only `icons` and `icons/web` for its marks.
+A window takes `icons` and `icons/native`. Both use the same shapes and props.
 
 ```ts
+// icons/package.velt
 import type { Package } from "velt/package";
+export const pkg: Package = { name: "icons", version: "1.0.0" };
+```
 
+```ts
+// icons-web/package.velt
+import type { Package } from "velt/package";
 export const pkg: Package = {
-  name: "icons", version: "1.0.0",
-  dependencies: { "velvet/web": "^0.7.0", "velvet/native": "^0.7.0" },
+  name: "icons/web", version: "1.0.0",
+  jsx: { importSource: "velvet/web" },
+  dependencies: { "icons": "^1.0.0", "velvet/web": "^0.7.0" },
+};
+```
+
+```ts
+// icons-native/package.velt
+import type { Package } from "velt/package";
+export const pkg: Package = {
+  name: "icons/native", version: "1.0.0",
+  allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"],
+  dependencies: { "icons": "^1.0.0", "velvet/native": "^0.7.0" },
 };
 ```
 
@@ -109,10 +128,9 @@ export const kite: Shape = { d: "M12 1 L21 9 L12 23 L3 9 Z" };
 ```
 
 ```tsx
-/** @jsxImportSource velvet/web */
-// icons/src/web.velt
+// icons-web/src/lib.velt
 import { component } from "velvet/web";
-import type { IconProps } from "./lib";
+import type { IconProps } from "icons";
 
 export const Icon = component<IconProps>(({ props }) => () => (
   <svg width={props.size} height={props.size} viewBox="0 0 24 24" aria-hidden="true">
@@ -122,9 +140,9 @@ export const Icon = component<IconProps>(({ props }) => () => (
 ```
 
 ```ts
-// icons/src/native.velt
+// icons-native/src/lib.velt
 import { component, customElement, Tag, type Place, type Style } from "velvet/native";
-import type { IconProps } from "./lib";
+import type { IconProps } from "icons";
 import { Mark } from "./mark";
 
 const tag = new Tag("icons-mark", (p: Place) => new Mark(p));
@@ -217,7 +235,7 @@ There is no general SVG path painter. The package can already rasterise a path i
 The package supplies `imageFor`, its rasteriser and cache.
 
 ```ts
-// icons/src/mark.velt
+// icons-native/src/mark.velt
 import { Custom, elements, type Painting, type Place } from "velvet/native";
 import { imageFor } from "./raster";
 
@@ -328,8 +346,9 @@ For the first proof use precomputed coverage at one size in `imageFor`. Repeat w
 
 1. Check all entries and reject core tags, a missing mark, wrong props and each misplaced component.
    Pass a foreign `Child` through a slot and check the diagnostic and empty output.
-2. Break the native entry's trial C dependency. The window must fail while page and server still
-   build without a window SDK. Inspect compile and link records. Treat unused C being built as a blocker.
+2. Install the web app without native permissions. Check its lock excludes the window packages.
+   Break the native package's trial C dependency. The window must fail while page and server still
+   build without a window SDK. Inspect compile and link records.
    When D follows, also check an unsupported target and an app missing its permission sentence.
 3. Compare window contours, colour and label with escaped server SVG, browser creation and takeover.
    Check node identity, namespace and live updates. At two scales count uploads and draws for thousands
@@ -348,7 +367,7 @@ Each row is at most a day. Start with a failing case and keep the proof outside 
 | Order | Piece | Needed |
 |---|---|---|
 | 1 | Publish A and B locally and check the consumers and refusals | 0.7.0 |
-| 2 | Publish C with two entries. Prove native isolation and show a fixed-size mark | 0.7.0 |
+| 2 | Publish C as three packages. Prove native isolation and show a fixed-size mark | 0.7.0 |
 | 3 | Type the SVG tags and check server markup, page creation and takeover | 0.7.0 |
 | 4 | Measure the one and fifty icon builds and prove unused shapes absent | 0.7.0 |
 | 5 | Expose inherited colour on `Custom` and test repaint | 0.7.0 |

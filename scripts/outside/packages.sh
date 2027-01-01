@@ -72,7 +72,7 @@ for name in reactive core web-html web-ssr web a11y layout threads wasm gpu plat
   )
 done
 
-for name in caption root-label icons app; do
+for name in caption root-label icons icons-web icons-native app; do
   copy_inputs "$root/scripts/outside/$name" "$top/$name" package.velt src wrong
   (
     cd "$top/$name"
@@ -109,14 +109,19 @@ for file in wrong/*.velt; do
   else echo "ok   outside: $file refused"; fi
 done
 
-# The same web entries without the window entry, its direct dependencies or
-# its permission to use native libraries. Refusal here is a finding.
+# The same web entries without the window's dependencies or native permissions.
+# Check the resolved graph too, in case an indirect dependency brings them back.
 mkdir -p "$top/web-only/src"
 cp src/{trip,page,server}.velt "$top/web-only/src/"
-sed -E '/^  allowNative:/d; /^    "velvet\/(gpu|scene|native)":/d' package.velt > "$top/web-only/package.velt"
+sed -E '/^  allowNative:/d; /^    "(icons\/native|velvet\/(gpu|scene|native))":/d' package.velt > "$top/web-only/package.velt"
 cd "$top/web-only"
-if grep -Eq 'allowNative|velvet/(gpu|scene|native)' package.velt; then exit 2; fi
+if grep -Eq 'allowNative|icons/native|velvet/(gpu|scene|native)' package.velt; then exit 2; fi
 step web-only-install install
+grep -Fq '"icons/web"' velt.lock.json || { echo "FAIL outside: icons/web missing from lock" >&2; exit 1; }
+if grep -En '"(icons/native|velvet/(gpu|scene|native|platform|text))"' velt.lock.json; then
+  echo "FAIL outside: a window dependency reached the web app" >&2
+  exit 1
+fi
 step web-only-page check src/page.velt
 step web-only-server run src/server.velt
 grep -F 'server: kite and escaped caption' "$top/said/web-only-server.txt"
