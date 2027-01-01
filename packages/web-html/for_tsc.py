@@ -2,7 +2,7 @@
 import os
 here = os.path.dirname(os.path.abspath(__file__))
 s = open(here + "/src/lib.velt").read()
-types = s[s.index("/** One of these stands"):]
+types = s[s.index("/**\n * One of these stands"):]
 out = here + "/../web/browser/jsx-runtime.d.ts"
 d = open(out).read()
 a, b = d.index("// from web-html/src/lib.velt\n"), d.index("export namespace JSX")
