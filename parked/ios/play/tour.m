@@ -78,6 +78,8 @@ static const step *steps(size_t *count) {
   const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
 #define STEP(name, does, holds) \
   all[n++] = (step){name, [^{ does; } copy], [^BOOL { return holds; } copy]}
+  // (A tour that was broken off may have left the phone on its side.)
+  if (!pad) STEP("upright", turn(UIInterfaceOrientationMaskPortrait), play.width > 0 && play.width < play.height);
   STEP("in front, with a size and edges, drawn", , play.front == 2 && play.width > 0 && play.edges[0] > 0 && play.pictures > 0);
   STEP("it rests: no picture for a second", , ({
     if (mark != play.pictures) mark = play.pictures, since = CACurrentMediaTime();
