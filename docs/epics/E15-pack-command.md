@@ -171,7 +171,9 @@ site/
     package-assets/<package>/…
 ```
 
-- **Each build has a folder of its own,** named by a sum of what is in it.
+- **Each build has a folder of its own,** named by a sum over the paths and
+  bytes of its entries in their order, so the same source gives the same
+  name on every system. `index.html` is made last, as it names the folder.
   Two versions never mix: a page that somebody has open goes on loading
   its own files as long as the old folder is there. So the new folder is
   uploaded first, `index.html` last, and the old folder goes days later.
@@ -195,7 +197,8 @@ site/
   view has for it already. `velvet/platform`'s page half gives none today.
 - **Checked before it is done:** every module that `velt_modules.mjs`
   imports is there; the program is one of WebAssembly; the unpacked size
-  stands in `page.mjs`; the list names each file with its size; no entry
+  stands in `page.mjs`; the list names each file with its size, those of
+  packages with a `/` before them as `velvet/files` reads it; no entry
   holds a path of this machine. The gallery's program, built with today's
   compiler, holds none.
 - **Said at the end:** the size, plain and with gzip, and what the server has
@@ -219,16 +222,20 @@ icon, no `install.sh`).
   share/public/…          what anybody may fetch: the stylesheet, pictures, the page's script
 ```
 
-- **Two folders, so that nobody has to remember which file is private.** What
+- **A file in `public/` can be read by everybody.** That line stands in bold
+  in the guide too. It is a folder of its own, so that nobody has to
+  remember which file is private: what
   the app has in `public/` beside its `package.velt` goes to `share/public/`,
   `assets/` stays the program's. A name that begins with a point goes along
-  in neither, and a link that leads out stops the pack, as today.
+  in neither, and a link that leads out stops the pack, as today: it is the
+  same walk as for `assets/`.
 - **Where the secrets are not.** Not in the archive, and not in the plan or in
   a message. A key, a password or a database's address is read by the
   server from its surroundings as it starts. The packer reads no such
-  variable and packs no `.env`. A file in `public/` or `assets/` that is a
-  private key by its first line stops the pack, with the file's name. What
-  somebody writes into the source is in the program: no packer can tell.
+  variable and packs no `.env`. An entry that is a private key by its first
+  line stops the pack, with the file's name; that is looked for where every
+  entry is searched for a folder of this machine, so it holds for each
+  system. What somebody writes into the source is in the program: no packer can tell.
 - **The page's script** is made by `velt build --js`, which needs a coming
   Velt, into `public/`, with a sum in its name. What is the server's alone
   can't get into it: the build refuses such a file, and a test holds a
@@ -237,6 +244,10 @@ icon, no `install.sh`).
 - **Linux first, and made on Linux:** the program is for the machine it is
   built on, and that is where servers run. Its libraries and its glibc are
   held against the same list as a desktop program's, without the window's.
+  The entries are a list of its own in `web.velt`; the archive and the
+  look at the program are `tar.velt` and `elf.velt` as they are.
+- **Licences** go along for each package that is in the server or in the
+  page's script.
 - **Said at the end:** how to start it, and that https and compression are
   the business of the server before it. Which variables it reads, only its
   author knows.
@@ -250,7 +261,6 @@ machine: each is one line of somebody else's tool around this archive.
 |---|---|
 | `page.mjs` and the list of files look beside themselves | `velvet/wasm`, `velvet/files`: first, as the folder's shape hangs on it |
 | The variant's name on a page | `velvet/platform`'s page half |
-| `packageAssets` on a page, by `package-assets/` in the same list | `velvet/files` |
 | One function that answers for `share/public/`: types, how long to keep, a name's sum; today the shelf and the shop each have their own, told by a variable where the folder is | `velvet/web/ssr` |
 | `velt build --js`, and where an app names the file its page begins with | Velt |
 
@@ -260,7 +270,8 @@ machine: each is one line of somebody else's tool around this archive.
    what `scripts/web/page-folder.mjs` makes of Hello and the gallery. Then
    the folder for each build, with the two changes it needs.
 2. Title, language, icons, manifest, `web.scope`, the variant.
-3. Hello from outside the repository: packed, served by a plain server of
+3. Hello from outside the repository: packed twice with the
+   same result, served by a plain server of
    files from a folder below its root, pressed, typed into and scrolled in
    a browser; then a second version laid over the first while the first is
    open. Breaks: a file left out of the list, a stray file beside the
@@ -274,6 +285,9 @@ machine: each is one line of somebody else's tool around this archive.
 6. A small server of files for trying a folder on one's own machine, so that
    nobody needs another program to look at their page. Proposed as a second
    command of `velvet/app`; its name isn't decided.
+
+**Later, and not in 0.7.0:** pages that are written while packing and need no
+server.
 
 ### How others do the web
 
