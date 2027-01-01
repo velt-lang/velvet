@@ -12,6 +12,8 @@ double vui_now(void) {
 }
 #include "phone_os.h"
 
+extern int played_refusal, played_turn, played_end, played_ends; // velt_played.c
+
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rung = PTHREAD_COND_INITIALIZER;
 static int asked;
@@ -38,7 +40,31 @@ static int wait_for(double due) {
   return came;
 }
 
-int main(void) {
+// What the host says once the app is over, each time in a process of its own: it begins once.
+static int refused(void) {
+  played_refusal = 1;
+  vui_next next = vui_host_begin(wake, NULL);
+  vui_host_end();
+  if (next.wants == VUI_WANTS_END && faults == 1 && !played_ends) return 0;
+  return printf("FAILED refused: wants %d, %d faults, %d ends\n", next.wants, faults, played_ends);
+}
+static int mistaken(void) {
+  played_turn = -2;
+  vui_next next = vui_host_begin(wake, NULL);
+  if (next.wants == VUI_WANTS_END && faults == 1 && played_ends == 1) return 0;
+  return printf("FAILED mistaken: wants %d, %d faults, %d ends\n", next.wants, faults, played_ends);
+}
+static int ends_badly(void) {
+  played_end = 3;
+  vui_host_begin(wake, NULL);
+  vui_host_end();
+  vui_host_end();
+  if (faults == 1 && played_ends == 1) return 0;
+  return printf("FAILED with an error: %d faults, %d ends\n", faults, played_ends);
+}
+
+int main(int count, char **words) {
+  if (count > 1) return words[1][0] == 'r' ? refused() : words[1][0] == 'm' ? mistaken() : ends_badly();
   vui_next next = vui_host_begin(wake, NULL);
   // The app waits for its timer first: nothing else may say so.
   if (!(next.due > 0 && next.due <= 0.02)) return printf("FAILED due in %g s, and its timer is one of 0.02\n", next.due);

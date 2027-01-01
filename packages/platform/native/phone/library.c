@@ -5,12 +5,19 @@
 #include "velt.h"
 #include "windows.h"
 
+static int started;
 static void fault(const char *message) { vui_host_fault(message); }
 
 static void turn(void *context) {
   (void)context;
   int32_t runs = velvet_hear();
   int64_t ms = velt_run_ready();
+  if (ms < -1) {
+    // Only a mistake in this file or in host.c comes to that. The app would stand still without a word.
+    vui_host_fault("velvet: the app was given a turn that it can't have");
+    vui_stop();
+    return;
+  }
   vui_program_due(ms < 0 ? -1 : (double)ms / 1000);
   if (runs && velvet_settle()) vui_stop();
 }
@@ -22,7 +29,13 @@ void vui_program_begin(void) {
     vui_stop();
     return;
   }
+  started = 1;
   vui_turn_begin(turn, NULL);
   vui_wake(NULL);
 }
-void vui_program_end(void) { velt_end(); }
+void vui_program_end(void) {
+  if (!started) return;
+  started = 0;
+  vui_turn_begin(NULL, NULL);
+  if (velt_end()) vui_host_fault("velvet: the app ended with an error");
+}

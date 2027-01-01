@@ -81,6 +81,7 @@ static void program(void *context) {
 }
 
 // --- Other threads that leave work for the program and wake it: the last of it must not lie there without a turn to come.
+#ifndef _WIN32
 static atomic_int left_there, view_asked;
 static int found;
 static void ask_view(void *context) { (void)context, atomic_store(&view_asked, 1); }
@@ -90,7 +91,6 @@ static void finds(void *context) {
   }
   found = atomic_load(&left_there);
 }
-#ifndef _WIN32
 static void *leaves(void *context) {
   for (int i = 0; i < 20000; i++) {
     atomic_fetch_add(&left_there, 1);
