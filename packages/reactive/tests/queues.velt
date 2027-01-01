@@ -11,6 +11,7 @@ import {
   signal,
   View,
 } from "../src/lib";
+import { viewsWait } from "../src/flush";
 import { describe, expect, it } from "velt/test";
 
 /** How often a flush is asked for when nothing changed: what is left in a queue asks. */
@@ -107,6 +108,46 @@ describe("the queues of a flush", () => {
     expect(liveNodes()).toBe(before);
   });
 
+  it("tell a view of those behind it that will run: not of one that ended while it waited", () => {
+    const before = liveNodes();
+    const s = scope();
+    s.run(() => {
+      const n = signal<i64>(0);
+      const seen: string[] = [];
+      for (let i = 0; i < 2; i++) {
+        const _ = view(() => {
+          seen.push(`${n.value}: ${viewsWait()} ${viewsWait(1)}`);
+        });
+      }
+      n.value = 1;
+      flush();
+      expect(seen.slice(2).join()).toBe("1: true false,1: false false");
+
+      const old = scope();
+      const gone: View[] = [];
+      old.run(() => {
+        gone.push(view(() => {}));
+      });
+      gone[0].invalidate();
+      old.dispose();
+      // The new one may have its number, and asks at its first run, and as long as it is told of another.
+      let runs: i64 = 0;
+      const asks: View[] = [];
+      const one = new View(() => {
+        runs += 1;
+        if (viewsWait() && runs < 9) {
+          asks[0].invalidate();
+        }
+      });
+      asks.push(one);
+      one.start();
+      flush();
+      expect(runs).toBe(1);
+    });
+    s.dispose();
+    expect(liveNodes()).toBe(before);
+  });
+
   it("go on past an error, which is thrown once", () => {
     const s = scope();
     const log: string[] = [];
@@ -141,36 +182,40 @@ describe("the queues of a flush", () => {
     s.dispose();
   });
 
-  it("keep what went in a circle until something changes, and then have it once", () => {
-    const s = scope();
-    const log: string[] = [];
-    s.run(() => {
-      const [a, b, stop] = [signal<i64>(0), signal<i64>(0), signal(true)];
-      effect(() => {
-        const next = b.value + 1;
-        if (!stop.value) {
-          a.value = next;
-        }
+  it(
+    "leave nothing of effects that went in a circle: they alone are stopped, and the view beside them runs",
+    () => {
+      const s = scope();
+      const log: string[] = [];
+      s.run(() => {
+        const [a, b, stop] = [signal<i64>(0), signal<i64>(0), signal(true)];
+        effect(() => {
+          const next = b.value + 1;
+          if (!stop.value) {
+            a.value = next;
+          }
+        });
+        effect(() => {
+          b.value = a.value;
+        });
+        view(() => {
+          log.push(`view ${stop.value}`);
+        });
+        log.splice(0);
+        stop.value = false;
+        expect(() => flush()).toThrow("change each other without end");
+        // The view beside it had its turn. None of it asks for a flush by itself.
+        expect(`${log.join()} ${left()}`).toBe("view false 0");
+        log.splice(0);
+        stop.value = true;
+        flush();
+        expect(`${log.join()} ${left()} ${flush()}`).toBe("view true 0 0");
+        // Nothing of the circle comes back with the next change.
+        const other: Signal<i64> = signal<i64>(0);
+        other.value = 1;
+        expect(`${left()} ${flush()}`).toBe("0 0");
       });
-      effect(() => {
-        b.value = a.value;
-      });
-      view(() => {
-        log.push(`view ${stop.value}`);
-      });
-      log.splice(0);
-      stop.value = false;
-      expect(() => flush()).toThrow("keep changing");
-      // The view waited beside it. None of it asks for a flush by itself.
-      expect(`${log.join()} ${left()}`).toBe(" 0");
-      stop.value = true;
-      flush();
-      expect(`${log.join()} ${left()} ${flush()}`).toBe("view true 0 0");
-      // Nothing of the circle comes back with the next change.
-      const other: Signal<i64> = signal<i64>(0);
-      other.value = 1;
-      expect(`${left()} ${flush()}`).toBe("0 0");
-    });
-    s.dispose();
-  });
+      s.dispose();
+    },
+  );
 });

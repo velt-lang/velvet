@@ -1,0 +1,536 @@
+// velvet/rpc: a form that a browser sends by itself, without the page's script: on to the next page, or its own page again with what was wrong. Every request here is
+// written by hand, as anybody on the network may write one.
+
+import { describe, expect, it } from "velt/test";
+import { Last } from "velvet/core";
+import type { Injectable } from "velvet/core";
+import { signalOf } from "velvet/core/target";
+import { everyone } from "velvet/session";
+import type { Asker } from "velvet/session";
+import { InputError, serverForm, ServerFnError, useForm } from "../src/lib";
+import { createServerApp, handleForm, handlers, ServerApp } from "../src/server";
+import type { ServerAppOptions } from "../src/server";
+import { faultOf } from "../src/unscripted";
+import { HOME, users } from "./asked";
+
+type NewBook = { title: string; year: number; secret: string; next?: string };
+type SignIn = { name: string; password: string };
+
+const forms = {
+  add: serverForm<NewBook, number>("books/add"),
+  signIn: serverForm<SignIn, void>("users/sign-in"),
+  mine: serverForm<{ title: string }, string>("books/mine"),
+  stays: serverForm<{ title: string }, string>("books/stays"),
+  lost: serverForm<{ title: string }, string>("books/lost"),
+};
+
+/** How often a function ran. */
+class Count {
+  ran: i64 = 0;
+}
+
+const count = new Count();
+
+const answers = handlers(forms, {
+  add: handleForm(forms.add, {
+    authorize: everyone,
+    check: (book, issues) => {
+      if (book.title.trim() === "") {
+        issues.wrong("title", "A book has a title.");
+      }
+      if (book.year > 2100) {
+        issues.whole("That is a while from now.");
+      }
+    },
+    handler: async ({ input }) => {
+      count.ran += 1;
+      if (input.title === "Kindred") {
+        throw new ServerFnError(409, "We have this one already.", "taken");
+      }
+      if (input.title === "Broken") {
+        throw new Error("no connection to /var/db");
+      }
+      return 7;
+    },
+    next: (id) => `/books/${id}`,
+    refill: ["title", "year"],
+  }),
+  signIn: handleForm(forms.signIn, {
+    authorize: everyone,
+    handler: async ({ input, response }) => {
+      if (input.password !== "right") {
+        throw new ServerFnError(403, "The name or the password isn't right.");
+      }
+      response.headers.append("set-cookie", `who=${input.name}; HttpOnly`);
+      response.headers.append("set-cookie", "seen=1");
+    },
+    next: () => "/",
+    refill: ["name"],
+  }),
+  mine: handleForm(forms.mine, {
+    authorize: users.signedIn,
+    handler: async ({ input }) => input.title,
+    // What was sent says where to go: the door that `ownPath` keeps.
+    next: (title) => title,
+    refill: ["title"],
+  }),
+  lost: handleForm(forms.lost, {
+    authorize: everyone,
+    handler: async ({ input, response }) => {
+      response.headers.append("set-cookie", "kept=1");
+      return input.title;
+    },
+    next: (title) => {
+      throw new Error(`no way on from ${title} in /var/db`);
+    },
+  }),
+  stays: handleForm(forms.stays, {
+    authorize: everyone,
+    handler: async ({ input }) => input.title,
+  }),
+});
+
+/** The app, for a page that is written inside of it. */
+class Holder {
+  app: ServerApp | null = null;
+  pages: i64 = 0;
+  /** What the page does in place of being written: "throws", "redirects". */
+  mode: string = "";
+  /** What went to the log: the function's name and the error's text. */
+  noted: string[] = [];
+  /** What the last page carried for its script: "key = text". */
+  carried: string[] = [];
+}
+
+const holder = new Holder();
+
+/** A page with the form in it, as a server writes one: all that `useForm` knows, as a text. */
+async function page(request: Request): Promise<Response> {
+  holder.pages += 1;
+  if (holder.mode === "throws") {
+    throw new Error("the page's own trouble with /var/pages");
+  }
+  if (holder.mode === "redirects") {
+    return new Response(null, {
+      status: 302,
+      headers: { location: "/sign-in?next=/shelf", "content-type": "text/plain" },
+    });
+  }
+  const last = new Last(null);
+  const asker: Asker = { request, last, gone: new AbortController().signal };
+  return await holder.app!.within(asker, async () => {
+    const context = {
+      signal: signalOf(last),
+      inject: <V>(what: Injectable<V>): V => last.inject(what),
+    };
+    const adding = useForm(forms.add, context, { first: { title: "", year: 2027, secret: "" } });
+    const signing = useForm(forms.signIn, context, { first: { name: "", password: "" } });
+    const { pathname, search } = new URL(request.url);
+    const text = [
+      `${request.method} ${pathname}${search} as ${request.headers.get("cookie") ?? "nobody"}`,
+      `typed: ${adding.text("title")} ${adding.text("year")}`,
+      `title=${adding.model("title").value} year=${adding.model("year").value} secret=${adding.model("secret").value}`,
+      `title: ${adding.issue("title")} year: ${adding.issue("year")} whole: ${adding.error?.message ?? "null"}`,
+      `name=${signing.model("name").value} password=${signing.model("password").value} whole: ${signing.error?.message ?? "null"} tried: ${adding.tried} ${signing.tried}`,
+    ].join("\n");
+    // (A second form over the same line, as a page may have one: the script is told once.)
+    const twice = useForm(forms.add, context);
+    holder.carried = (last.taken() ?? []).map((it) => `${it.key} = ${it.text} ${twice.tried}`);
+    return new Response(text, {
+      headers: { "content-type": "text/html; charset=utf-8", "x-page": "1" },
+    });
+  });
+}
+
+function appOf(more: (options: ServerAppOptions) => void = (_) => {}): ServerApp {
+  const options: ServerAppOptions = {
+    functions: answers,
+    known: HOME,
+    onError: (error, name, _id) => {
+      holder.noted.push(`${name}: ${error.message}`);
+    },
+  };
+  more(options);
+  const app = createServerApp(options);
+  holder.app = app;
+  return app;
+}
+
+/** As a browser sends a form from a page of ours; `more` is set or, with "", taken away. */
+function sends(name: string, body: string, more: Record<string, string> = {}): Request {
+  const headers = new Headers({
+    "content-type": "application/x-www-form-urlencoded",
+    origin: HOME,
+    "sec-fetch-site": "same-origin",
+    referer: `${HOME}/shelf?page=2`,
+  });
+  for (const [key, value] of Object.entries(more)) {
+    if (value === "") {
+      headers.delete(key);
+    } else {
+      headers.set(key, value);
+    }
+  }
+  return new Request(`${HOME}/rpc/${name}`, { method: "POST", headers, body });
+}
+
+/** The whole of an answer: its status, its headers and its text. */
+async function whole(app: ServerApp, request: Request): Promise<string> {
+  const answer = await app.answer(request, { page });
+  if (answer === null) {
+    return "nothing";
+  }
+  const headers: string[] = [];
+  for (const [name, value] of answer.headers) {
+    headers.push(`${name}: ${value}`);
+  }
+  return `${answer.status}\n${headers.toSorted().join("\n")}\n\n${await answer.text()}`;
+}
+
+const GOOD = "title=Emma&year=1815&secret=hunter2";
+
+describe("a form sent without a script", () => {
+  it("leads on to `next` when it went well, and nothing of it is kept", async () => {
+    const app = appOf();
+    const before = count.ran;
+    expect(await whole(app, sends("books/add", GOOD))).toBe(
+      "303\ncache-control: no-store\nlocation: /books/7\nx-content-type-options: nosniff\n\n",
+    );
+    expect(count.ran - before).toBe(1);
+    // (With what a browser adds to the kind.)
+    const kind = { "content-type": "application/x-www-form-urlencoded; charset=UTF-8" };
+    expect((await whole(app, sends("books/add", GOOD, kind))).startsWith("303\n")).toBe(true);
+  });
+
+  it(
+    "goes back to the page of the form when nothing says where to, and only to a page of ours",
+    async () => {
+      const app = appOf();
+      const to = async (more: Record<string, string>): Promise<string> => {
+        const answer = await app.answer(sends("books/stays", "title=a", more), { page });
+        return `${answer?.status} ${answer?.headers.get("location")}`;
+      };
+      expect(await to({})).toBe("303 /shelf?page=2");
+      expect(await to({ referer: "" })).toBe("303 /");
+      for (const referer of [
+        "https://evil.example/shelf",
+        `${HOME}.evil.example/shelf`,
+        `${HOME}:8443/shelf`,
+        "http://books.example/shelf",
+        "not an address",
+        `${HOME}//evil.example`,
+        `${HOME}/%2f%2fevil.example`,
+      ]) {
+        expect(await to({ referer })).toBe("303 /");
+      }
+    },
+  );
+
+  it("gives the browser what the function set for it: the cookies of signing in", async () => {
+    const answer = await appOf().answer(sends("users/sign-in", "name=ann&password=right"), {
+      page,
+    });
+    expect(answer?.status ?? 0).toBe(303);
+    expect(answer?.headers.get("location")).toBe("/");
+    expect(answer?.headers.getSetCookie().join("|")).toBe("who=ann; HttpOnly|seen=1");
+  });
+
+  it("never leads out of the app, whatever `next` says", async () => {
+    const app = appOf();
+    const ann = { cookie: "ann" };
+    for (const out of [
+      "//evil.example",
+      "https://evil.example/",
+      "/\\evil.example",
+      "/%2f%2fevil.example",
+      "javascript:alert(1)",
+      "/a\r\nset-cookie: who=ada",
+      "evil",
+    ]) {
+      const answer = await app.answer(
+        sends("books/mine", `title=${encodeURIComponent(out)}`, ann),
+        { page },
+      );
+      expect(
+        `${answer?.status} ${answer?.headers.get("location")} ${answer?.headers.get("set-cookie")}`,
+      ).toBe("500 null null");
+    }
+    const own = await app.answer(sends("books/mine", "title=%2Fbooks%3Fnext%3D%2Fshelf", ann), {
+      page,
+    });
+    expect(`${own?.status} ${own?.headers.get("location")}`).toBe("303 /books?next=/shelf");
+  });
+
+  it(
+    "writes the page of the form again with 422, what was wrong, and the fields that may be filled in",
+    async () => {
+      const app = appOf();
+      const [before, pages] = [count.ran, holder.pages];
+      const answer = await whole(
+        app,
+        sends("books/add", "title=+&year=1815&secret=hunter2", { cookie: "ann" }),
+      );
+      expect(answer).toBe(
+        [
+          "422",
+          "cache-control: no-store",
+          "content-type: text/html; charset=utf-8",
+          "x-page: 1",
+          "",
+          "GET /shelf?page=2 as ann",
+          "typed: null null",
+          "title=  year=1815 secret=",
+          "title: A book has a title. year: null whole: null",
+          "name= password= whole: null tried: true false",
+        ].join("\n"),
+      );
+      expect(count.ran - before).toBe(0);
+      expect(holder.pages - pages).toBe(1);
+      const late = await whole(app, sends("books/add", "title=Emma&year=3000&secret=hunter2"));
+      expect(late.includes("whole: That is a while from now.")).toBe(true);
+    },
+  );
+
+  it("never has a field in its answer that wasn't named, a password least of all", async () => {
+    const app = appOf();
+    for (const body of [
+      "title=&year=1815&secret=hunter2",
+      "title=Kindred&year=1815&secret=hunter2",
+      "title=Broken&year=1815&secret=hunter2",
+      "title=Emma&year=x&secret=hunter2",
+      "title=Emma&year=1815&secret=hunter2&secret=hunter2",
+      "title=Emma&year=1815&secret=hunter2&hunter2=hunter2",
+    ]) {
+      const answer = await whole(app, sends("books/add", body));
+      expect(answer.startsWith("303")).toBe(false);
+      expect(answer.includes("hunter2")).toBe(false);
+    }
+    const wrong = await whole(app, sends("users/sign-in", "name=ann&password=hunter2"));
+    expect(wrong.startsWith("403\n")).toBe(true);
+    expect(wrong.includes("name=ann password= whole: The name or the password isn't right.")).toBe(
+      true,
+    );
+    expect(wrong.includes("hunter2")).toBe(false);
+    expect(wrong.includes("set-cookie")).toBe(false);
+  });
+
+  it(
+    "takes fields by the type: a number that is none, one that is missing, a field the form doesn't have",
+    async () => {
+      const app = appOf();
+      const before = count.ran;
+      const told = async (body: string): Promise<string> => {
+        const answer = await whole(app, sends("books/add", body));
+        return `${answer.split("\n")[0]} ${answer.split("\n").at(-2)}`;
+      };
+      // What was typed and is no number stays readable, and the field has its first value.
+      const twelve = await whole(app, sends("books/add", "title=Emma&year=twelve&secret=s"));
+      expect(twelve.includes("typed: null twelve\ntitle=Emma year=2027 secret=\n")).toBe(true);
+      expect(await told("title=Emma&year=twelve&secret=s")).toBe(
+        "422 title: null year: it should be a number whole: null",
+      );
+      expect(await told("title=Emma&year=&secret=s")).toBe(
+        "422 title: null year: it is missing whole: null",
+      );
+      expect(await told("title=Emma&secret=s")).toBe(
+        "422 title: null year: it is missing whole: null",
+      );
+      expect((await told("title=Emma&year=1&secret=s&admin=true")).startsWith("422 ")).toBe(true);
+      expect((await told("title=Emma&year=1&secret=s&year=2")).startsWith("422 ")).toBe(true);
+      expect((await told("")).startsWith("422 ")).toBe(true);
+      expect(
+        (await told("{\"v\":{\"title\":\"Emma\",\"year\":1,\"secret\":\"s\"}}")).startsWith("422 "),
+      ).toBe(true);
+      expect(count.ran - before).toBe(0);
+    },
+  );
+
+  it(
+    "says what the function said for the caller, and of another error only its number",
+    async () => {
+      const app = appOf();
+      const taken = await whole(app, sends("books/add", "title=Kindred&year=1979&secret=s"));
+      expect(taken.startsWith("409\n")).toBe(true);
+      expect(taken.includes("title=Kindred year=1979 secret=\n")).toBe(true);
+      expect(taken.includes("whole: We have this one already.")).toBe(true);
+      const broken = await whole(app, sends("books/add", "title=Broken&year=1&secret=s"));
+      expect(broken.startsWith("500\n")).toBe(true);
+      expect(broken.includes("whole: Something went wrong here. It is noted as ")).toBe(true);
+      expect(broken.includes("/var/db")).toBe(false);
+    },
+  );
+
+  it("is refused from another site, and from nowhere: a form has no header of ours", async () => {
+    const app = appOf((options) => {
+      options.origins = ["https://admin.example"];
+    });
+    const [before, pages] = [count.ran, holder.pages];
+    for (const more of [
+      { origin: "https://evil.example", "sec-fetch-site": "cross-site" },
+      { origin: "https://evil.example", "sec-fetch-site": "" },
+      { origin: "null" },
+      { "sec-fetch-site": "same-site" },
+      { origin: `${HOME}.evil.example` },
+      { origin: "", "sec-fetch-site": "" },
+      // One that may call without cookies may not send forms: its page would be shown as ours.
+      { origin: "https://admin.example", "sec-fetch-site": "cross-site" },
+    ]) {
+      const answer = await app.answer(sends("books/add", GOOD, more), { page });
+      expect(answer?.status ?? 0).toBe(403);
+    }
+    expect(count.ran - before).toBe(0);
+    expect(holder.pages - pages).toBe(0);
+  });
+
+  it("asks who it is before anything that was sent is read", async () => {
+    const app = appOf();
+    const answer = await whole(app, sends("books/mine", "title=%2Fshelf&more=x"));
+    expect(answer.startsWith("401\n")).toBe(true);
+    expect(answer.includes("GET /shelf?page=2 as nobody")).toBe(true);
+    expect(answer.includes("name= password= whole: null")).toBe(true);
+  });
+
+  it("says it plainly where no page can be written", async () => {
+    const app = appOf();
+    const bare = await app.answer(sends("books/add", "title=&year=1&secret=hunter2"));
+    expect(`${bare?.status} ${bare?.headers.get("content-type")} ${await bare?.text()}`).toBe(
+      "422 text/plain; charset=utf-8 Something in it isn't right.",
+    );
+    const lost = await whole(
+      app,
+      sends("books/add", "title=Kindred&year=1&secret=hunter2", { referer: "" }),
+    );
+    expect(lost).toBe(
+      "409\ncache-control: no-store\ncontent-type: text/plain; charset=utf-8\nx-content-type-options: nosniff\n\nWe have this one already.",
+    );
+  });
+
+  it(
+    "is a form's way alone: files and other kinds are not read, and a function that is no form takes none",
+    async () => {
+      const app = appOf();
+      for (const kind of [
+        "multipart/form-data; boundary=x",
+        "text/plain",
+        "application/x-www-form-urlencodedx",
+      ]) {
+        const answer = await app.answer(sends("books/add", GOOD, { "content-type": kind }), {
+          page,
+        });
+        expect(answer?.status ?? 0).toBe(415);
+      }
+      // The same line still takes a call.
+      const call = sends(
+        "books/add",
+        "{\"v\":{\"title\":\"Emma\",\"year\":1815,\"secret\":\"s\"}}",
+        { "content-type": "application/json" },
+      );
+      const answer = await app.answer(call, { page });
+      expect(`${answer?.status} ${await answer?.text()}`).toBe("200 {\"v\":7}");
+    },
+  );
+
+  it(
+    "ends a `next` that throws as an error of the function: a number, the log, and nothing set for the browser",
+    async () => {
+      const app = appOf();
+      holder.noted = [];
+      const answer = await whole(app, sends("books/lost", "title=Emma"));
+      expect(
+        answer.startsWith(
+          "500\ncache-control: no-store\ncontent-type: text/plain; charset=utf-8\n",
+        ),
+      ).toBe(true);
+      expect(answer.includes("Something went wrong here. It is noted as ")).toBe(true);
+      expect(
+        answer.includes("location") || answer.includes("set-cookie") || answer.includes("/var/db"),
+      ).toBe(false);
+      expect(holder.noted.join()).toBe("books/lost: no way on from Emma in /var/db");
+      // A `next` that leads out goes the same way.
+      holder.noted = [];
+      const out = await whole(
+        app,
+        sends("books/mine", "title=%2F%2Fevil.example", { cookie: "ann" }),
+      );
+      expect(out.includes("It is noted as ")).toBe(true);
+      expect(holder.noted.length).toBe(1);
+    },
+  );
+
+  it(
+    "says what was wrong with the form when its page can't be written, and notes the page's error",
+    async () => {
+      const app = appOf();
+      holder.noted = [];
+      holder.mode = "throws";
+      const answer = await whole(app, sends("books/add", "title=&year=1&secret=hunter2"));
+      holder.mode = "";
+      expect(answer).toBe(
+        "422\ncache-control: no-store\ncontent-type: text/plain; charset=utf-8\nx-content-type-options: nosniff\n\nSomething in it isn't right.",
+      );
+      expect(holder.noted.join()).toBe("books/add: the page's own trouble with /var/pages");
+    },
+  );
+
+  it(
+    "follows the page of the form where that leads, with 303 and nothing of the form",
+    async () => {
+      const app = appOf();
+      holder.mode = "redirects";
+      const answer = await whole(app, sends("books/add", "title=Kindred&year=1&secret=hunter2"));
+      holder.mode = "";
+      expect(answer).toBe("303\ncache-control: no-store\nlocation: /sign-in?next=/shelf\n\n");
+    },
+  );
+
+  it(
+    "carries what was wrong for the page's script, once, and nothing that the page doesn't show",
+    async () => {
+      const app = appOf();
+      await whole(
+        app,
+        sends("books/add", "title=+&year=18x5&secret=hunter2&other=hunter2", { cookie: "ann" }),
+      );
+      expect(holder.carried.join("\n")).toBe(
+        "velvet/rpc form books/add = " +
+          "{\"issues\":[{\"field\":\"year\",\"says\":\"it should be a number\"},{\"field\":\"other\",\"says\":\"the form has no such field\"}]," +
+          "\"error\":null,\"refill\":[\"title\",\"year\"],\"fields\":[[\"title\",[\" \"]],[\"year\",[\"18x5\"]]]} true",
+      );
+      // A form that went well, and a page that is written for itself, carry nothing.
+      await whole(app, sends("users/sign-in", "name=ann&password=hunter2"));
+      expect(holder.carried.join().includes("hunter2")).toBe(false);
+      expect(
+        holder.carried
+          .join()
+          .startsWith("velvet/rpc form users/sign-in = {\"issues\":[],\"error\":\"The name"),
+      ).toBe(true);
+      await page(new Request(`${HOME}/shelf`));
+      expect(holder.carried.length).toBe(0);
+    },
+  );
+
+  it(
+    "hands the page's form the named fields alone, whatever was sent: a password isn't in it even unseen",
+    () => {
+      const add = answers.find((answer) => answer.route.name === "books/add")!;
+      const fault = faultOf(
+        add,
+        new InputError([{ field: "title", says: "x" }]),
+        "title=Emma&year=1&secret=hunter2&other=hunter2",
+      );
+      expect([...fault.fields.keys()].join()).toBe("title,year");
+      expect(JSON.stringify([...fault.fields.values()]).includes("hunter2")).toBe(false);
+      expect(fault.refill.join()).toBe("title,year");
+    },
+  );
+
+  it("names at the start a field to fill in again that the form doesn't have", () => {
+    expect(
+      () => handleForm(forms.stays, {
+        authorize: everyone,
+        handler: async ({ input }) => input.title,
+        refill: ["title", "titel"],
+      }),
+    ).toThrow("\"books/stays\" refills `titel`, and its fields are title");
+  });
+});
