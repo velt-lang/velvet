@@ -4,6 +4,7 @@
 # one without a line, is red; so is a line that says more than the file has, so that nothing can come back where something went.
 # What is looked at: `.velt`, `.ts` and `.tsx` in each package's `src` and `browser`, without folders called `tests` and without `.d.ts`: so no test,
 # no bench and no tool. A comment, a text, a word between JSX's tags and a variable or a method called `any` are no place; neither is `unknown`.
+# It reads the text, not the types: an `any` written in a way it doesn't know is missed, and a word of prose in JSX may be taken for one.
 # What it can NOT tell: whether an `any` is a package's own or what an app hands in (a prop, a context's value, JSON). Such a place stays in
 # the list for good, with a word of why after its number: "<file> <number>: <why>". Nobody has to clear those, and a new one of that
 # kind is the one thing that may be added to the list, with its why.
@@ -120,8 +121,10 @@ if ($mode eq 'since') {
   my $base = `git merge-base HEAD $since 2>/dev/null`; chomp $base;
   die "any: no commit $since here, or none that HEAD shares with it\n" if $base eq '';
   my (%was, $more);
-  for (split /\n/, `git show $base:$list 2>/dev/null`) { $was{$1} = $2 if /^(\S+) (\d+)/ }
-  exit 0 if !%was;
+  # (No list there: it comes with this change. An empty one is a list that allows nothing.)
+  my $then = `git show $base:$list 2>/dev/null`;
+  exit 0 if $? != 0;
+  for (split /\n/, $then) { $was{$1} = $2 if /^(\S+) (\d+)/ }
   for (sort keys %allowed) {
     next if $allowed{$_} <= ($was{$_} // 0);
     my $says = "$_: the list allows $allowed{$_}, and " . ($was{$_} // 'none') . " at $since";
@@ -133,6 +136,8 @@ if ($mode eq 'since') {
 if ($mode eq 'write') {
   # From a list that is wrong, or a checkout without a package the list names, nothing is written: the lines of what isn't here would go.
   my @lacking = grep { !-d } map { m{^(packages/[^/]+)/} ? $1 : () } sort keys %allowed;
+  # So would those of a file that git has and the folder hasn't.
+  push @lacking, grep { !-e && `git ls-files -- "$_" 2>/dev/null` ne '' } sort keys %allowed;
   if (@wrong || @lacking) {
     print "$_\n" for @wrong;
     print "$lacking[0] isn't in this checkout: $list is written from a whole one only\n" if @lacking;
