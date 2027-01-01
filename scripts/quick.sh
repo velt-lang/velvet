@@ -49,6 +49,11 @@ written() { SERVER=$1 MODES=written node common/page/run.mjs "$work/apps.js" ${A
 types() { tools && common/types/check.sh; }
 rpc_types() { tools && common/types/rpc/check.sh; }
 rpc_page() { tools && node --test --test-reporter=dot packages/rpc/tests/page.test.mjs; }
+# The common apps' functions behind Velt's own web server, asked by hand. That server is one of Velt's packages, which scripts/framework-toolchain.sh fetches.
+rpc_behind() {
+  [ -n "${VELT_PACKAGES:-}" ] || { echo "     left out: Velt's own packages aren't on this machine (scripts/framework-toolchain.sh fetches them)"; return 0; }
+  program listen server/listen.velt server && LISTEN=$work/listen.program node --test --test-reporter=dot common/run/listen.test.mjs
+}
 use_page() { tools && node --test --test-reporter=dot packages/use/tests/page.test.mjs; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 if [ "$1" = tools ]; then tools; exit; fi
@@ -65,7 +70,7 @@ for p in "$@"; do
       step "web: the page's own tests" page_tests
       step "web: the apps' script" script &&
         step "web: the server's program" program server server/main.velt server &&
-        step "web: the common apps" apps "fresh takeover early answered" "$work/server.program" ;;
+        step "web: the common apps" apps "fresh takeover early answered plain" "$work/server.program" ;;
     web-ssr)
       step "web-ssr: before the page's script is there" node packages/web-ssr/tests/early.test.mjs
       step "web-ssr: its program" program server server/main.velt server && step "web-ssr: the common apps" written "$work/server.program"
@@ -74,9 +79,11 @@ for p in "$@"; do
       # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
       step "native: the program of the common apps" program native native/main.velt native &&
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
+    app) step "app: files an app writes, right and wrong" packages/app/tests/files/check.sh ;;
     use) step "use: a page's form" use_page ;;
     rpc)
       step "rpc: a page's calls" rpc_page
+      step "rpc: the apps' functions behind Velt's own server" rpc_behind
       step "rpc: the types' promises" rpc_types ;;
     router)
       step "router: the page's half" routes

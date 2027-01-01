@@ -279,3 +279,19 @@ test("a call that is no form hears nothing of where anything leads", async () =>
   assert.deepEqual(went, []);
   delete globalThis.location;
 });
+
+test("a form says in its address on which page it stands, as the server wrote it", () => {
+  const actionAt = (pathname, search) => {
+    globalThis.location = { pathname, search };
+    return useForm(context, add, { first: FIRST }).form.action;
+  };
+  assert.equal(actionAt("/shelf", "?page=2"), "/rpc/books/add?from=%2Fshelf%3Fpage%3D2");
+  assert.equal(actionAt("/", ""), "/rpc/books/add?from=%2F");
+  // The page that was written again stands at the function's address, and says there where it stood.
+  assert.equal(actionAt("/rpc/books/add", "?from=%2Fshelf%3Fpage%3D2"), "/rpc/books/add?from=%2Fshelf%3Fpage%3D2");
+  for (const said of ["", "?from=%2F%2Fevil.example", "?from=https%3A%2F%2Fevil.example", "?from=%2Frpc%2Fbooks%2Fadd", "?other=1"]) {
+    assert.equal(actionAt("/rpc/books/add", said), "/rpc/books/add", said);
+  }
+  delete globalThis.location;
+  assert.equal(useForm(context, add, { first: FIRST }).form.action, "/rpc/books/add");
+});

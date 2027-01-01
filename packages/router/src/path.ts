@@ -3,8 +3,15 @@
 import { ownPath } from "velvet/core";
 import { DEV } from "velvet/core/target";
 
-/** `text`: what stands there, or the param's name. "rest": all that is left, one part at least. */
-export type Part = { readonly kind: "fixed" | "one" | "rest"; readonly text: string };
+/**
+ * `text`: what stands there, or the param's name. "rest": all that is left, one part at least. `written`: what is fixed as an address has it, with its "/", encoded once as
+ * it never changes; "" for a param.
+ */
+export type Part = {
+  readonly kind: "fixed" | "one" | "rest";
+  readonly text: string;
+  readonly written: string;
+};
 
 const PARAM = /^:([A-Za-z_][A-Za-z0-9_]*)(\*?)$/;
 
@@ -17,6 +24,8 @@ export class Form {
    * addresses.
    */
   readonly order: string;
+  /** Each part's kind and text with a "/" after it: one path begins as another does when its own begins with the other's. */
+  readonly #shape: string;
 
   /** Throws for what no route's path may be. */
   constructor(path: string) {
@@ -51,16 +60,17 @@ export class Form {
                 : "has a pattern that isn't known: \":name\" is a whole part, \":name*\" all the rest",
           );
         }
-        parts.push({ kind: "fixed", text: part });
+        parts.push({ kind: "fixed", text: part, written: `/${encodeURIComponent(part)}` });
         continue;
       }
       const name = param[1];
       if (parts.some((p) => p.kind !== "fixed" && p.text === name)) {
         throw why(DEV ? `has two params "${name}"` : "5");
       }
-      parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name });
+      parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name, written: "" });
     }
     this.parts = parts;
+    this.#shape = parts.map(({ kind, text }) => `${kind}${text}/`).join("");
     this.order = parts
       .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
       .join("/");
@@ -68,10 +78,7 @@ export class Form {
 
   /** Whether each part of `outer` stands here in the same place, a param under the same name. */
   begins(outer: Form): boolean {
-    return outer.parts.length <= this.parts.length &&
-      outer.parts.every(
-        ({ kind, text }, i) => this.parts[i].kind === kind && this.parts[i].text === text,
-      );
+    return this.#shape.startsWith(outer.#shape);
   }
 
   /**
@@ -105,31 +112,36 @@ export class Form {
 
   /** The path for these params, encoded. Throws where another address, or none, would come of it. */
   write(params: any): string {
-    const parts: string[] = [];
-    for (const { kind, text } of this.parts) {
-      if (kind === "fixed") {
-        parts.push(encodeURIComponent(text));
-        continue;
+    let path = "";
+    for (const { kind, text, written: fixed } of this.parts) {
+      if (fixed !== "") {
+        path += fixed;
+      } else {
+        // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
+        const value: any = params?.[text];
+        if (typeof value !== "string" || value === "") {
+          throw this.#wrong(DEV ? `its param "${text}" is empty` : "6");
+        }
+        // (One part is most params: no list is made for it.)
+        const written =
+          kind === "one"
+            ? encodeURIComponent(value as string)
+            : piecesOf(kind, value as string)?.map(encodeURIComponent).join("/");
+        if (written === undefined) {
+          throw this.#wrong(
+            DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "7",
+          );
+        }
+        path += `/${written}`;
+        // ("." and "..", a backslash, a control character: no browser leaves them as they are. Asked of the path as far as it is written: what is fixed in it
+        // was asked when the route was made. A param that the encoding left as it was, without a dot, is letters, digits and signs that nobody reads
+        // otherwise: most are so, and they aren't asked.)
+        if ((written !== value || written.includes(".")) && ownPath(path) === null) {
+          throw this.#wrong(DEV ? "no address can have these params" : "8");
+        }
       }
-      // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
-      const value: any = (params ?? {})[text];
-      if (typeof value !== "string" || value === "") {
-        throw this.#wrong(DEV ? `its param "${text}" is empty` : "6");
-      }
-      const pieces = piecesOf(kind, value as string);
-      if (pieces === null) {
-        throw this.#wrong(
-          DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "7",
-        );
-      }
-      parts.push(...pieces.map((p) => encodeURIComponent(p)));
     }
-    const path = `/${parts.join("/")}`;
-    // ("." and "..", a backslash, a control character: no browser leaves them as they are.)
-    if (ownPath(path) === null) {
-      throw this.#wrong(DEV ? "no address can have these params" : "8");
-    }
-    return path;
+    return path || "/";
   }
 
   #wrong(what: string): RangeError {
@@ -170,7 +182,7 @@ export function readPath(address: string): Address | null {
   const raw = given.split("/").filter((p) => p !== "");
   const path = `/${raw.join("/")}`;
   const to = path === given ? "" : path + ask + hash;
-  return { parts: raw.map((p) => decodeURIComponent(p)), to, search: ask.slice(1), hash };
+  return { parts: raw.map(decodeURIComponent), to, search: ask.slice(1), hash };
 }
 
 /** What stands before the first `sign`, and the rest with it. */
