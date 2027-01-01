@@ -4,19 +4,33 @@
 import { component } from "velvet";
 import { ServerFnError } from "velvet/rpc";
 import { calls } from "./lines";
+import { say } from "./said";
 
-/** What a caller knows of an error: of one that nobody meant for them the status alone, as its text has a number for the log in it. */
+/** What the server says of an error that nobody meant for the caller, up to the number it is noted under. */
+const NOTED = "Something went wrong here. It is noted as ";
+
+/** What a caller knows of an error. Of one that nobody meant for them that is a number for the log, which is another each time: only that it is one is shown. */
 function told(e: unknown): string {
   if (!(e instanceof ServerFnError)) {
     return "no answer";
   }
-  return e.status === 500 ? "500" : `${e.status} ${e.code === "" ? "-" : e.code}: ${e.message}`;
+  if (e.status === 500) {
+    return e.message.startsWith(NOTED) && e.code === "" ? "500, noted under a number" : `500 ${e.code}: ${e.message}`;
+  }
+  return `${e.status} ${e.code === "" ? "-" : e.code}: ${e.message}`;
 }
 
 export const App = component(({ signal, useData }) => {
-  const books = useData("books", () => calls.books());
+  // (Each says when it asks: a step sees who asked anew, and that nobody did who had no reason to.)
+  const books = useData("books", () => {
+    say("asks for the books");
+    return calls.books();
+  });
   // (Under another form of the same key: a change names one of them, and means both.)
-  const count = useData(["books"], async () => (await calls.books()).length);
+  const count = useData(["books"], async () => {
+    say("asks how many");
+    return (await calls.books()).length;
+  });
   const last = signal("nothing yet");
   const call = async (what: () => Promise<string>): Promise<void> => {
     try {

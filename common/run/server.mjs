@@ -31,13 +31,33 @@ export async function startServer(program) {
       p.done();
     }
   });
-  const tell = (line) => child.stdin.write(`${JSON.stringify(line)}\n`);
+  // A program that ends, or never began, answers nobody: whoever waits is told at once, and whoever asks afterwards too.
+  let ended = null;
+  const GONE = { status: 502, headers: [["content-type", "text/plain"]], text: "the server's program has ended" };
+  const tellAll = () => {
+    for (const done of calls.values()) done(GONE);
+    calls.clear();
+    for (const p of pages.values()) if (!p.ended) {
+      p.ended = true;
+      p.write(`<div id="app">the server's program has ended: ${ended}</div>`);
+      p.done();
+    }
+  };
+  const end = (why) => {
+    ended ??= why;
+    tellAll();
+  };
+  child.once("error", (e) => end(e.message));
+  child.once("exit", (code, signal) => end(signal ?? `it ended with ${code}`));
+  child.stdin.on("error", () => {});
+  const tell = (line) => { if (ended === null) child.stdin.write(`${JSON.stringify(line)}\n`); };
   return {
     /** Asks for the page of `app`: `write` gets its parts, `done` is called at its end. */
     page(app, write, done) {
       const id = ++next;
       pages.set(id, { write, done, said: [], open: new Set(), ended: false });
       newest.set(app, id);
+      if (ended !== null) return tellAll();
       tell({ do: "page", id, app });
     },
     /** What the newest page of `app` said since it was asked last. */
@@ -56,6 +76,7 @@ export async function startServer(program) {
     /** A request for one of the server's functions; the answer's `status`, `headers` (pairs) and `text`. */
     call(url, method, headers, text) {
       const id = ++next;
+      if (ended !== null) return Promise.resolve(GONE);
       return new Promise((done) => {
         calls.set(id, done);
         tell({ do: "call", id, url, method, headers, text });
