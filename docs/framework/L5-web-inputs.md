@@ -23,7 +23,8 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    and the field keeps the time. While typed text waits, the field is its writer's: what the program writes meanwhile is shown only if it is still the
    value afterwards. What waits is taken at Enter's key (before the key's own handlers), before a later render gives another model, and when the field
    goes, also when the whole page ends: an effect on that signal then runs once more. `debounce(x, 0)` is at each key, and what is no time throws.
-   Left: a common app for it, once the core has the two names on every target.
+   What was typed into such a field before the script came waits there too, and is taken when the field is left. The common app `later` has
+   `whenLeft` on every way; `debounce` is the page's own tests' alone, as the steps have no clock.
 3. **A form** is `velvet/use`'s `useForm` (L17), one for every target; it has what is wrong and since when it is said (touched, tried), the whole
    form's state, sending once, and what a server answers beside each field. A page's part (there, `browser/tests/form.test.tsx`): a field of
    `{...form.field("age")}` is bound by its `model` and marks itself touched by the `onBlur` that comes with it; a number's field tells the form's model
@@ -45,7 +46,7 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    tag itself, one out of a spread isn't taken). The common app `focus` has it on every way. Focus on the first field that is wrong: step 3.
 6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too (there: `nodes.ts` and the common app `icon`, fresh and takeover).
 
-**Common apps:** `form`, `model`, `kinds`, `portal`, `focus`, `dialog`; `icon` for SVG. A step the runners can't do yet goes into
+**Common apps:** `form`, `model`, `kinds`, `later`, `portal`, `focus`, `dialog`; `icon` for SVG. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
 **Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`: no other field is written, and one text changes.
