@@ -464,6 +464,7 @@ int main(void) {
   clock_now = 110;
 
   // "Back" is the program's as soon as it says so.
+  OK(vui_leads_back());
   OK(!(vui_host_back(0, VUI_TOUCH_END, 0, 0).wants & VUI_WANTS_BACK));
   IS("");
   vui_window_set_takes_back(win, 1);
