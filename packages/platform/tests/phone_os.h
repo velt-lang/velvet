@@ -20,5 +20,7 @@ int32_t vui_os_pad_rumble(int32_t pad, double strong, double weak, double second
 int32_t vui_link_out(const char *url) { return (void)url, 0; }
 static int faults;
 void vui_host_fault(const char *line) { (void)line, faults++; }
+static int failures; // (a test's process goes on, to say what it saw)
+void vui_host_failed(void) { failures++; }
 
 #endif

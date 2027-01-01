@@ -24,6 +24,7 @@ static int over; // VUI_WANTS_END was said: nothing more is called
 static int traced; // fingers are written into the log
 
 void vui_host_fault(const char *line) { __android_log_write(ANDROID_LOG_ERROR, "velvet", line); }
+void vui_host_failed(void) { abort(); }
 
 // The next turn in whole milliseconds, never earlier than wanted.
 static jlong packed(vui_next n) {

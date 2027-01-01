@@ -7,7 +7,12 @@
 
 enum { LAST_TURNS = 64 };
 static int started;
-static void fault(const char *message) { vui_host_fault(message); }
+// A fault ends the app, and here it does: with the first thread the system's own, a program that only left it, or stood still on
+// it, would leave a process without an app, which the system finds and ends much later and less kindly.
+static void fault(const char *message) {
+  vui_host_fault(message);
+  vui_host_failed();
+}
 
 static void turn(void *context) {
   (void)context;

@@ -74,6 +74,7 @@ int main(int count, char **words) {
     if (!wait_for(next.due)) return printf("FAILED nothing woke it after %d turns\n", turns);
     next = vui_host_turn();
   }
+  if (failures != played_throws) return printf("FAILED the process was ended %d times by a fault\n", failures);
   if (next.due >= 0 || faults != played_throws) return printf("FAILED it is over, and due in %g s, with %d faults\n", next.due, faults);
   if (played_last != 2 || played_ends != 1) return printf("FAILED %d turns after the app's end, %d ends\n", played_last, played_ends);
   return 0;
