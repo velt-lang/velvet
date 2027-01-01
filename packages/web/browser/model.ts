@@ -33,9 +33,12 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   };
   // An input method writes in steps, and between them the field isn't the program's to change.
   let composing = false;
+  // What was typed is taken at each key, or later where the model says so (view.ts): then at the latest when the field is left, or goes. While it
+  // waits the field is its writer's too: what the value becomes meanwhile is shown when the typed text has been taken, if it is still another.
+  let wait = (of as Later).wait, waits = false, timer = 0;
   const put = (): void => {
     const now = shown(), list = unread(() => model.value);
-    if (composing) return;
+    if (composing || waits) return;
     // While somebody types "1." into a number, the number is 1: what they typed stays.
     if (typeof list === "number" && Number(el.value) === Number(now) && el.value !== "") return;
     if (now !== is()) {
@@ -60,8 +63,6 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     el.addEventListener(name, run, true);
     by.onEnd(() => el.removeEventListener(name, run, true));
   };
-  // What was typed is taken at each key, or later where the model says so (view.ts): then at the latest when the field is left, or goes.
-  let wait = (of as Later).wait, waits = false, timer = 0;
   // (A timer that is still on its way finds nothing that waits.)
   const now = (): void => {
     if (waits) take();

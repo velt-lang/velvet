@@ -134,6 +134,41 @@ test("debounce: once, some time after the last key; at once when the field is le
   end();
 });
 
+test("a timer that is on its way when the field is left takes nothing of what is typed after", async (root) => {
+  const query = new Signal("");
+  const end = await shown(component(() => () => <input model={debounce(query, 60)} />), root);
+  const input = root.querySelector("input")!, after = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
+  // (In the order in which they are due: the first key's timer at 60, what is asked at 70, the later key's timer at 100.)
+  const second = after(40), between = after(70);
+  keyed(input, "a");
+  await second;
+  keyed(input, "ab");
+  left(input);
+  keyed(input, "abc");
+  same(query.peek(), "ab");
+  await between;
+  same(query.peek(), "ab");
+  await until(() => query.peek() === "abc", "the value after the last key");
+  end();
+});
+
+test("debounce: no time is at each key, and what is no time is refused", async (root) => {
+  const text = new Signal("");
+  const end = await shown(component(() => () => <input model={debounce(text, 0)} />), root);
+  keyed(root.querySelector("input")!, "a");
+  same(text.peek(), "a");
+  const refused = [-1, -0.5, NaN, Infinity, -Infinity].map((ms) => {
+    try {
+      debounce(text, ms);
+      return "taken";
+    } catch (e) {
+      return (e as Error).message.includes("is no time to wait");
+    }
+  });
+  same(refused, [true, true, true, true, true]);
+  end();
+});
+
 test("a model that a later render gives says anew when the field writes", async (root) => {
   const text = new Signal("a"), slow = new Signal(true);
   const end = await shown(component(() => () => <input model={slow.value ? whenLeft(text) : text} />), root);
