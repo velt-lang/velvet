@@ -24,7 +24,8 @@ export function patched(p: Part | null, v: unknown, at?: Place): Part {
   const { first } = p;
   // What goes ends before what comes begins.
   p.end();
-  const made = part(v, new Cursor(first.parentNode, first, false));
+  // (Something may have taken the old one out of the page: then nobody knows its place, and the new one is made beside the page, where nothing throws.)
+  const made = part(v, new Cursor(first.parentNode ?? document.createDocumentFragment(), first.parentNode && first, false));
   removeNodes(p);
   return made;
 }
