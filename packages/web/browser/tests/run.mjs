@@ -72,13 +72,14 @@ try {
       await tab.send("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/${page}` });
       await there;
     };
-    all.push(...(await said(tab, open)));
     for (const page of ["", "dev"]) {
       await open(page);
       const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `results(${JSON.stringify(process.argv[2] ?? "")})`, returnByValue: true, awaitPromise: true });
       if (e) throw new Error(e.exception?.description ?? e.text);
       all.push(...result.value);
     }
+    // (After the others: the tests of an address go back in the history, and their page is the first in it.)
+    all.push(...(await said(tab, open)));
   });
   server.close();
 } finally {
