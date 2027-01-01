@@ -477,3 +477,9 @@ The test is the one that matters most in an app where people have things: somebo
 More: `allows` in [`handleForm`](../packages/rpc/src/handle.velt); lending, and what only an owner may, in
 [`apps/shelf/src/server/answers.velt`](../apps/shelf/src/server/answers.velt).
 
+## What you can do now
+
+Write an app in which people sign in and each has things of their own: forms that work with the script and without, rules written once, a store
+that a test asks, and functions that say who may call them and for what. What it needs before a stranger gets its address, what the page's script
+may hold, and the same app written to the end: [the second part](full-stack-more.md).
+
