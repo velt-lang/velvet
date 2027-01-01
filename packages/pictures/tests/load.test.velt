@@ -1,0 +1,106 @@
+// pictures: a picture by its name: what it shows, what is said when there is none, and that it is back after the graphics card was lost.
+
+import { mkdirSync, removeSync, writeFileSync } from "velt/fs";
+import { tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { afterAll, describe, expect, it } from "velt/test";
+import { Folder } from "velvet/files";
+import { encodePng } from "velvet/golden";
+import { Format, loseGpuForTest, reopenGpu, Texture, TextureUse } from "velvet/gpu";
+import { effect, flush } from "velvet/reactive";
+import { Image, Renderer, Scene, WHITE } from "velvet/scene";
+import { loadImage } from "../src/lib";
+
+const root = `${tmpdir().replaceAll("\\", "/")}/velvet-pictures-${pid()}`;
+mkdirSync(`${root}/people`, { recursive: true });
+
+/** A picture of `side` by `side` pixels in one colour, as the file `name`. */
+function made(name: string, side: i64, red: u8): void {
+  const pixels: u8[] = [];
+  for (let i: i64 = 0; i < side * side; i++) {
+    pixels.push(red, 0, 0, 255);
+  }
+  writeFileSync(`${root}/${name}`, encodePng({ width: side, height: side, pixels }));
+}
+
+afterAll(() => {
+  removeSync(root, { recursive: true });
+});
+
+/** What a promise is rejected with; "" when it isn't. */
+async function why(asked: Promise<unknown>): Promise<string> {
+  try {
+    const _ = await asked;
+    return "";
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+describe("a picture by its name", () => {
+  const from = new Folder(root);
+
+  it("is as large as its file says, in points by its density", async () => {
+    made("people/anna.png", 30, 200);
+    const photo = await loadImage("people/anna.png", { from, density: 2.0 });
+    const { width, height, density } = photo.value;
+    expect([width as f64, height as f64, density]).toEqual([30.0, 30.0, 2.0]);
+    expect((await loadImage("people/anna.png", { from })).value.density).toBe(1.0);
+  });
+
+  it("is refused with its name when there is no such file, or it is no picture", async () => {
+    writeFileSync(`${root}/people/notes.png`, "only words");
+    expect(await why(loadImage("people/ben.png", { from }))).toContain(
+      'there is no "people/ben.png" in',
+    );
+    const no = await why(loadImage("people/notes.png", { from }));
+    expect(no).toContain('pictures: "people/notes.png" in ');
+    expect(no).toContain("neither a PNG nor a JPEG");
+  });
+
+  it("is read once more by itself after the graphics card was lost, and painted", async () => {
+    made("large.png", 300, 200);
+    const photo = await loadImage("large.png", { from });
+    const first = photo.value;
+    // (As a window does: who reads the signal is run again when it is another picture.)
+    const shows: Image[] = [];
+    effect(() => {
+      shows.push(photo.value);
+    });
+    /** The red and the green in the middle of what is shown. */
+    const middle = (): string => {
+      flush();
+      const [scene, renderer] = [new Scene(), new Renderer(Format.Rgba8)];
+      const use = TextureUse.Target | TextureUse.Read;
+      const target = Texture.create(40, 40, Format.Rgba8, use);
+      scene.begin(40.0, 40.0, 1.0);
+      scene.image(shows[shows.length - 1], 0.0, 0.0, 40.0, 40.0);
+      renderer.render(scene, target, WHITE);
+      const bytes = target.read();
+      target.dispose();
+      renderer.dispose();
+      scene.dispose();
+      const at = (40 * 20 + 20) * 4;
+      return `${bytes[at]} ${bytes[at + 1]}`;
+    };
+    const lose = (): void => {
+      loseGpuForTest();
+      reopenGpu();
+    };
+    const until = async (wanted: string): Promise<string> => {
+      const end = performance.now() + 10000.0;
+      while (middle() !== wanted && performance.now() < end) {
+        await sleep(5);
+      }
+      return middle();
+    };
+    expect(middle()).toBe("200 0");
+    lose();
+    expect(await until("200 0")).toBe("200 0");
+    expect([photo.value === first, shows.length]).toEqual([false, 2]);
+    // It is the file as it is now; and so after every loss.
+    made("large.png", 300, 100);
+    lose();
+    expect(await until("100 0")).toBe("100 0");
+  });
+});
