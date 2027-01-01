@@ -14,6 +14,9 @@ export const Right = component(({ signal }) => {
         <input id="name" type="email" model={name} required minlength={2} maxlength={40} size={20} autocomplete="email" enterkeyhint="next" />
         <input type="range" min={0} max={10} step="any" value={5} />
         <input type="date" min="2027-01-01" />
+        <input {...{ name: "title", model: name, "aria-invalid": open.value, value: "" }} />
+        {/* @ts-expect-error: a form's field in one spread: a date is nothing that an input holds */}
+        <input {...{ name: "due", model: signal(new Date(0)) }} />
         <textarea model={name} rows={3} cols={40} wrap="hard" spellcheck="false" />
         <select model={name} size={4}><optgroup label="a"><option value="1" selected>one</option></optgroup></select>
         <button type="submit" formmethod="get" formnovalidate popovertarget="tip" popovertargetaction="show">Send</button>

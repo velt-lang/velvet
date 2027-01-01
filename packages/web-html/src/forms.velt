@@ -61,7 +61,10 @@ export interface InputTag extends Sends<UiInput> {
    * `value`s that are ticked. A function that reads one field, `() => form.name`, is that field.
    */
   model?: Bound<string> | Bound<number> | Bound<boolean> | Bound<string[]>;
-  /** Of a radio button: the text that `model` has when it is chosen. Of a checkbox for a list: its entry. */
+  /**
+   * What a form sends for it, also without a script: a hidden field's and a button's too. Of a radio button: the text that `model` has when it is
+   * chosen. Of a checkbox for a list: its entry.
+   */
   value?: string | number;
   checked?: boolean;
   disabled?: boolean;
