@@ -493,7 +493,11 @@ What the test alone needs (`velvet/gpu`, `velvet/scene`) stands under `devDepend
 
 **`scripts/outside/outlines-native/package.velt`**
 ```ts
-  devDependencies: { "velvet/gpu": "^0.1.0", "velvet/reactive": "^0.1.0", "velvet/scene": "^0.1.0" },
+  devDependencies: {
+    "velvet/gpu": "^0.1.0",
+    "velvet/reactive": "^0.1.0",
+    "velvet/scene": "^0.1.0",
+  },
 ```
 
 ## Before you publish
