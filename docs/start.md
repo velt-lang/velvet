@@ -1,6 +1,6 @@
 # The first hour
 
-**`scripts/outside/start/src/count.velt`**
+**`scripts/outside/start/1/src/count.velt`**
 ```tsx
 import { component } from "velvet/web";
 ```
