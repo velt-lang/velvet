@@ -77,3 +77,21 @@ test("a list grows and changes its order in a page that was translated, and the 
   await settled();
   same([root.textContent, root.querySelectorAll("font").length], ["d is 2c is 22 in all, 2", 0]);
 });
+
+test("a text that is gone and not found gives way to an element without an error, and a text is emptied and filled again", async (root) => {
+  const open = new Signal(false), word = new Signal("word");
+  await shown(component(() => () => <main><p>{open.value ? <b>open</b> : "shut"}</p><i>{word.value}!</i></main>), root);
+  translate(root);
+  // Something else puts the translator's element into one of its own: the text's place holds nothing that is known.
+  const font = root.querySelector("p > font")!, span = document.createElement("span");
+  font.replaceWith(span);
+  span.append(font);
+  open.value = true;
+  word.value = "";
+  await settled();
+  same(root.textContent, "shut!");
+  word.value = "again";
+  open.value = false;
+  await settled();
+  same(root.textContent, "shutagain!");
+});
