@@ -1,0 +1,184 @@
+// valley (internal): what houses are made of, as one sees it: wood by rules, field stones, panes and the dark behind them.
+
+import { layers } from "velvet-materials";
+import { Material, Pixel, rgb, Shader, ShaderFunction, Surface } from "velvet-scene3d";
+import { gpu, gpuCode, vec3f, vec3i, vec4f } from "velt/gpu";
+import { Look } from "./shaped";
+import { FREE } from "./roof";
+import { RISE } from "./walls";
+
+/**
+ * 1 where a form of a house is there, 0 where the other one is, while one goes over into the other: `object` (`World.setCustom`) has how far
+ * that is, and a 1 if it is the one that comes. An object nobody told anything is there. A shadow is of pixel 0, 0: the coming form's.
+ */
+@gpu
+function shown(p: Pixel): f32 {
+  const any: f32 = p.pixel.x * 0.06711056 + p.pixel.y * 0.00583715;
+  const more: f32 = (any - Math.floor(any)) * 52.9829189;
+  const gone: bool = more - Math.floor(more) < p.object.x;
+  return gone === p.object.y > 0.5 ? 1.0 : 0.0;
+}
+
+/** How far apart the joints are that stand for logs, and for rows of shingles, in metres. */
+struct Joints {
+  readonly rise: f32;
+  readonly row: f32;
+}
+
+/**
+ * Wood: brown where it is dry, grey where rain and sun get to it, rings where it is cut. `p.uv` and `p.color`: as shaped.velt says. What
+ * stands for many logs or shingles has their joints as dark lines, which go over into their mean before they are smaller than a pixel.
+ */
+@gpu
+function timber(s: Surface, p: Pixel, my: Joints): Surface {
+  const pixel: f32 = p.distance * 0.0011;
+  const weather: f32 = p.color.x;
+  const end: f32 = p.color.y;
+  const pattern: f32 = p.color.z;
+  const own: f32 = p.color.w;
+  const grain = layers(
+    vec3f(p.uv.x * 2.0, p.uv.y * 34.0, own * 9.0),
+    3,
+    pixel * 34.0,
+    3,
+    vec3i(0, 0, 0),
+  );
+  const patch = layers(
+    vec3f(p.uv.x * 0.9, p.uv.y * 4.0, own * 5.0),
+    2,
+    pixel * 4.0,
+    4,
+    vec3i(0, 0, 0),
+  );
+  const brown = vec3f(0.115, 0.068, 0.036).mix(vec3f(0.300, 0.195, 0.110), 0.5 + grain.w * 1.0);
+  const grey = vec3f(0.115, 0.108, 0.098).mix(vec3f(0.300, 0.285, 0.258), 0.5 + grain.w * 1.0);
+  const old: f32 = Math.min(Math.max(weather * 1.1 - 0.1 + patch.w * 0.7, 0.0), 1.0);
+  // Each part is a little lighter or darker than the next one.
+  const side = brown.mix(grey, old) * (0.82 + 0.36 * own);
+  const out: f32 = Math.sqrt(p.uv.x * p.uv.x + p.uv.y * p.uv.y);
+  const ring: f32 = Math.sin((out + patch.w * 0.006) * 640.0) * 0.5 + 0.5;
+  const thin: f32 = Math.min(Math.max(1.0 - pixel * 220.0, 0.0), 1.0);
+  const cut = vec3f(0.190, 0.140, 0.092).mix(vec3f(0.250, 0.190, 0.130), 0.5 + (ring - 0.5) * thin);
+  const whole = side.mix(cut * (1.0 - 0.35 * weather), end);
+  // How far from a joint, 0 to 1, for many in one.
+  const each: f32 = pattern > 0.75 ? my.rise : my.row;
+  const step: f32 = p.uv.y / each;
+  const part: f32 = step - Math.floor(step);
+  const near: f32 = Math.min(Math.max(1.4 - pixel / each * 3.0, 0.0), 1.0);
+  const logs: f32 = 1.0 - Math.pow(Math.abs(part * 2.0 - 1.0), 6.0);
+  const rows: f32 = Math.min((1.0 - part) * 8.0, 1.0);
+  const lines: f32 = pattern > 0.75 ? 0.30 + 0.70 * logs : 0.45 + 0.55 * rows;
+  // (The mean of the line above: 6/7 of 0.7 and 0.3; 15/16 of 0.55 and 0.45.)
+  const mean: f32 = pattern > 0.75 ? 0.90 : 0.966;
+  const shade: f32 = pattern > 0.25 ? mean + (lines - mean) * near : 1.0;
+  // Of a roof seen flat from the side one sees more of the shingles' lower ends than of their upper sides, and those stand upright.
+  // (Squared: a roof one looks onto keeps its own light, also from a low sun behind it.)
+  const eye = p.toEye;
+  const flat: f32 = Math.max(p.normal.dot(eye), 0.0);
+  const ends: f32 = pattern > 0.25 && pattern < 0.75 ? ENDS / (ENDS + my.row * flat) : 0.0;
+  const toward = p.normal.mix(vec3f(eye.x, 0.0, eye.z), ends * ends);
+  const lean: f32 = pattern > 0.75 ? (part * 2.0 - 1.0) * 0.55 * near : 0.0;
+  return {
+    ...s,
+    color: vec4f(whole * shade, shown(p)),
+    roughness: 0.90,
+    normal: (toward + vec3f(0.0, lean, 0.0)).normalize(),
+    occlusion: Math.min(Math.max(0.9 + grain.w * 0.4, 0.0), 1.0),
+  };
+}
+
+/** How bright the room behind the panes is: 0 by day. */
+struct Room {
+  readonly lit: f32;
+}
+
+/**
+ * A pane with a room behind it, as far as one sees one in the evening: a lamp's light on the wall, dark furniture below, a curtain at each
+ * side. By day it is dark and mirrors the sky. Far away it is flat on the wall (`p.color.z`), and is seen as if it were as deep in it as near by:
+ * from the side its frame hides a part.
+ */
+@gpu
+function glazed(s: Surface, p: Pixel, my: Room): Surface {
+  const eye = p.toEye;
+  const deep: f32 = p.color.z * BEHIND / Math.max(p.normal.dot(eye), 0.1);
+  const x: f32 = p.uv.x - (eye.x * p.normal.z - eye.z * p.normal.x) * deep;
+  const y: f32 = p.uv.y - eye.y * deep;
+  const inside: f32 = Math.abs(x) < 0.5 && Math.abs(y) < 0.5 ? 1.0 : 0.0;
+  const own: f32 = p.color.w;
+  // Each room has its lamp somewhere else.
+  const a: f32 = x - (own - 0.5) * 0.5;
+  // (High up, and wide: a small bright spot over dark furniture looks like a ball in the window.)
+  const b: f32 = y - 0.34;
+  const lamp: f32 = 1.0 / (1.0 + (a * a + b * b) * 4.0);
+  const top: f32 = -0.24 + 0.10 * Math.sin(x * 5.0 + own * 6.0);
+  const above: f32 = Math.min(Math.max((y - top) * 5.0 + 0.5, 0.0), 1.0);
+  const open: f32 = 0.34 - 0.05 * (y + 0.5);
+  const curtain: f32 = Math.min(Math.max((Math.abs(x) - open) * 18.0, 0.0), 1.0);
+  const folds: f32 = 0.55 + 0.15 * Math.sin(x * 90.0);
+  const wall = vec3f(1.0, 0.56, 0.22) * lamp;
+  const room = (wall * (0.18 + 0.82 * above)).mix(vec3f(0.80, 0.36, 0.12) * folds, curtain);
+  const frame = vec3f(0.200, 0.130, 0.075);
+  return {
+    ...s,
+    color: vec4f(frame.mix(s.color.xyz, inside), shown(p)),
+    roughness: 0.9 + (s.roughness - 0.9) * inside,
+    emissive: room * my.lit * inside,
+  };
+}
+
+/** How high the lower end of a shingle stands above the next one. */
+const ENDS: f32 = 0.014;
+
+/** So far behind the wall's face a window is, in parts of its width. */
+const BEHIND: f32 = 0.26;
+
+const GLAZED: ShaderFunction = gpuCode(glazed);
+
+const TIMBER: ShaderFunction = gpuCode(timber);
+
+/** A lit room beside what the last sun lights: enough to glow a little, too little to be white. */
+const BRIGHT: f64 = 1.4;
+
+function timbered(alphaTest: f64): Material {
+  const values = { rise: RISE, row: FREE };
+  const shader = new Shader({ name: "valley/timber", surface: TIMBER, values });
+  return new Material({ color: rgb(0xffffff), alphaTest, shader });
+}
+
+function paned(alphaTest: f64): Material {
+  const shader = new Shader({ name: "valley/pane", surface: GLAZED, values: { lit: 0.0 } });
+  return new Material({ color: rgb(0x0c1014), roughness: 0.08, alphaTest, shader });
+}
+
+/** The materials all houses share. */
+export class Looked {
+  readonly #wood: Material = timbered(0.0);
+  readonly #stone: Material;
+  readonly #pane: Material = paned(0.0);
+  /** The same with holes, only while a house changes its form: the graphics card draws what may have holes more slowly. */
+  readonly #changingWood: Material = timbered(0.5);
+  readonly #changingPane: Material = paned(0.5);
+  readonly #dark: Material = new Material({ color: rgb(0x050403), roughness: 1.0 });
+
+  /** `stone`: the rocks' (`Grain.rock`). */
+  constructor(stone: Material) {
+    this.#stone = stone;
+  }
+
+  /** How much light is behind all panes: 0 by day, 1 in the evening. */
+  evening(part: f64): void {
+    this.#pane.setValue("lit", part * BRIGHT);
+    this.#changingPane.setValue("lit", part * BRIGHT);
+  }
+
+  /** What it wears while its house changes (`shown`), or null: so little is seen of stones and gaps that they change at once. */
+  changing(look: Look): Material | null {
+    return look === "wood" ? this.#changingWood : look === "pane" ? this.#changingPane : null;
+  }
+
+  of(look: Look): Material {
+    return look === "wood"
+      ? this.#wood
+      : look === "stone" ? this.#stone : look === "pane" ? this.#pane : this.#dark;
+  }
+}

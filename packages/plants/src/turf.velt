@@ -1,0 +1,280 @@
+// plants (internal): `Soils`, the ground around the eye for the graphics card, asked of the app a little at a time: a square of places that goes
+// along, where what leaves on one side makes room for what comes in on the other.
+
+import { Buffer, BufferUse } from "velvet-gpu";
+import { Vec3 } from "velvet-math";
+import { Color, linear } from "velvet-scene3d";
+import { APART, NUMBERS } from "./blade";
+
+/** The ground at a place, for grass. */
+export struct Turf {
+  readonly y: f64;
+  /** Which way the ground faces there, 1 long. */
+  readonly up: Vec3;
+  /** The ground's own: a blade begins with it, and from afar has nothing else. */
+  readonly color: Color;
+  /** How much grass there is: 0 none, 1 all of it. */
+  readonly thick: f64;
+}
+
+/** `null`: there is no ground, or nothing ever grows on it. */
+export type AskTurf = (x: f64, z: f64) => Turf | null;
+
+/** Places that one `work` looks at, whether it has to ask about them. */
+const LOOKS: i64 = 4000;
+/** So many rows are written each by itself. */
+const FEW: i64 = 6;
+
+/** `x` in a circle of `n`. */
+export function around(x: i64, n: i64): i64 {
+  return (x % n + n) % n;
+}
+
+function nameOf(i: i64, k: i64): u32 {
+  return (around(i, 65536) + around(k, 65536) * 65536) as u32;
+}
+
+export class Soils {
+  readonly side: i64;
+  readonly buffer: Buffer;
+  /** As in `soilAt`, which reads it. */
+  readonly data: u32[] = [];
+  /** The places that `work` asked about, for whoever wants to know: two numbers each. */
+  readonly news: i64[] = [];
+  readonly #ask: AskTurf;
+  /** Those that are to be asked about again, and stay until then as they are. */
+  readonly #old: u8[] = [];
+  /** Steps from the middle, two numbers each, the nearest first; and how far each is. */
+  readonly #order: i64[] = [];
+  readonly #far: f64[] = [];
+  /** All before this one is known: so what isn't is always the farthest, however fast somebody goes. */
+  #next: i64 = 0;
+  /** So much of it since the eye leapt, or began. */
+  #leapt: bool = true;
+  #i: i64 = 0;
+  #k: i64 = 0;
+  /** The first and last place of each row that the graphics card hasn't got yet; the last is -1 without one. */
+  readonly #from: i64[] = [];
+  readonly #to: i64[] = [];
+
+  /** For grass up to `far`. What `before` knows needn't be asked again. */
+  constructor(far: f64, ask: AskTurf, before: Soils | null) {
+    // (Room for what the eye goes between two places, and for the places beyond the last blade.)
+    this.side = Math.ceil((far + 1.5) * 2.0 / APART / 8.0) as i64 * 8;
+    this.#ask = ask;
+    this.buffer = new Buffer(this.side * this.side * NUMBERS * 4, BufferUse.Storage, "grass");
+    for (let n: i64 = 0; n < this.side * this.side; n++) {
+      // (The name of a place that isn't in this cell, so nobody takes it for known.)
+      this.data.push(0, 0, 0, nameOf(n % this.side + 1, 0));
+      this.#old.push(0);
+    }
+    for (let k: i64 = 0; k < this.side; k++) {
+      this.#from.push(0);
+      this.#to.push(this.side - 1);
+    }
+    const [half, most] = [this.side / 2, (far + 1.0) / APART];
+    const steps: [i64, i64][] = [];
+    for (let k = -half; k < half; k++) {
+      for (let i = -half; i < half; i++) {
+        if (i * i + k * k <= most * most) {
+          steps.push([i, k]);
+        }
+      }
+    }
+    steps.sort((a, b) => (a[0] * a[0] + a[1] * a[1] - b[0] * b[0] - b[1] * b[1]) as f64);
+    for (const [i, k] of steps) {
+      this.#order.push(i, k);
+      this.#far.push(Math.hypot(i as f64, k as f64));
+    }
+    if (before !== null) {
+      this.#i = before.#i;
+      this.#k = before.#k;
+      this.#take(before);
+    }
+  }
+
+  #take(before: Soils): void {
+    for (let n: i64 = 0; n < (this.#order.length as i64); n += 2) {
+      const [i, k] = [this.#i + this.#order[n], this.#k + this.#order[n + 1]];
+      if (before.knows(i, k)) {
+        const [to, from] = [this.#cell(i, k), before.#cell(i, k)];
+        for (let a: i64 = 0; a < NUMBERS; a++) {
+          this.data[to * NUMBERS + a] = before.data[from * NUMBERS + a];
+        }
+        this.#old[to] = before.#old[from];
+      }
+    }
+  }
+
+  #cell(i: i64, k: i64): i64 {
+    return around(k, this.side) * this.side + around(i, this.side);
+  }
+
+  knows(i: i64, k: i64): bool {
+    return this.data[this.#cell(i, k) * NUMBERS + 3] === nameOf(i, k);
+  }
+
+  /** How high the ground is at a place where grass grows; NaN where there is none, or nobody has said yet. */
+  heightAt(i: i64, k: i64): f64 {
+    const at = this.#cell(i, k) * NUMBERS;
+    if (this.data[at + 3] !== nameOf(i, k) || this.data[at + 2] >> 24 === 0) {
+      return NaN;
+    }
+    const high = this.data[at];
+    return (high as f64) / 65536.0 - 32768.0;
+  }
+
+  /** How thick the grass is at a place, 0 to 1. */
+  thickAt(i: i64, k: i64): f64 {
+    const at = this.#cell(i, k) * NUMBERS;
+    return this.data[at + 3] === nameOf(i, k) ? (this.data[at + 2] >> 24) as f64 / 255.0 : 0.0;
+  }
+
+  /** Whether all around the eye is known, and the graphics card has it. */
+  get done(): bool {
+    return this.#next === (this.#far.length as i64);
+  }
+
+  move(eye: Vec3): void {
+    const [i, k] = [Math.round(eye.x / APART) as i64, Math.round(eye.z / APART) as i64];
+    if (i === this.#i && k === this.#k) {
+      return;
+    }
+    // What was known around the old place is known around the new one, but for as many steps as it went.
+    const gone = Math.hypot((i - this.#i) as f64, (k - this.#k) as f64);
+    const sure =
+      (this.#next < (this.#far.length as i64) ? this.#far[this.#next] : this.#far.at(-1)!) - gone;
+    this.#next = this.#firstFrom(sure);
+    this.#leapt = this.#leapt || this.#next === 0;
+    this.#i = i;
+    this.#k = k;
+  }
+
+  /** The first of `#order` that is no nearer than `far`. */
+  #firstFrom(far: f64): i64 {
+    let [low, high]: [i64, i64] = [0, this.#far.length as i64];
+    while (low < high) {
+      const middle = (low + high) / 2;
+      if (this.#far[middle] < far) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
+
+  /** The ground between these corners isn't what it was. */
+  renew(x0: f64, z0: f64, x1: f64, z1: f64): void {
+    for (let n: i64 = 0; n < (this.#order.length as i64); n += 2) {
+      const [i, k] = [this.#i + this.#order[n], this.#k + this.#order[n + 1]];
+      const [x, z] = [i as f64 * APART, k as f64 * APART];
+      if (x >= x0 && x <= x1 && z >= z0 && z <= z1) {
+        this.#old[this.#cell(i, k)] = 1;
+      }
+    }
+    this.#next = 0;
+  }
+
+  /** Whether what is near isn't known yet: nobody wants to wait for that. */
+  get leapt(): bool {
+    return this.#leapt;
+  }
+
+  /** Asks about at most `most` places, and tells the graphics card. */
+  work(most: i64): void {
+    this.news.length = 0;
+    const all = this.#far.length as i64;
+    let asked: i64 = 0;
+    for (let n: i64 = 0; n < LOOKS && this.#next < all; n++) {
+      const [i, k] = [
+        this.#i + this.#order[this.#next * 2],
+        this.#k + this.#order[this.#next * 2 + 1],
+      ];
+      const cell = this.#cell(i, k);
+      if (this.data[cell * NUMBERS + 3] !== nameOf(i, k) || this.#old[cell] !== 0) {
+        if (asked === most) {
+          break;
+        }
+        this.#learn(cell, i, k);
+        asked += 1;
+      }
+      this.#next += 1;
+    }
+    this.#leapt = this.#leapt && this.#next < all;
+    this.#send();
+  }
+
+  /** What was learnt goes to the graphics card: a few rows by themselves, many with all that is between them, as each write has its price. */
+  #send(): void {
+    let [first, last, rows]: [i64, i64, i64] = [-1, -1, 0];
+    for (let row: i64 = 0; row < this.side; row++) {
+      if (this.#to[row] >= 0) {
+        first = first < 0 ? row : first;
+        last = row;
+        rows += 1;
+      }
+    }
+    if (rows > FEW) {
+      const width = this.side * NUMBERS;
+      this.buffer.writeU32Part(this.data, first * width, (last - first + 1) * width);
+      this.#to.fill(-1);
+      return;
+    }
+    for (let row = first; row >= 0 && row <= last; row++) {
+      const [from, to] = [this.#from[row], this.#to[row]];
+      if (to >= 0) {
+        this.buffer.writeU32Part(
+          this.data,
+          (row * this.side + from) * NUMBERS,
+          (to - from + 1) * NUMBERS,
+        );
+        this.#to[row] = -1;
+      }
+    }
+  }
+
+  #learn(cell: i64, i: i64, k: i64): void {
+    const [x, z] = [i as f64 * APART, k as f64 * APART];
+    const turf = this.#ask(x, z);
+    const at = cell * NUMBERS;
+    this.data[at + 3] = nameOf(i, k);
+    if (turf === null) {
+      for (let a: i64 = 0; a < 3; a++) {
+        this.data[at + a] = 0;
+      }
+    } else {
+      const { y, up, color, thick } = turf;
+      if (!(Math.abs(y) < 32767.0 && up.isFinite() && thick >= 0.0)) {
+        throw new RangeError(
+          `plants: the ground for grass at ${x}, ${z} is ${y} high, faces ${up.x}, ${up.y}, ${up.z} and is ${thick} thick`,
+        );
+      }
+      const high = Math.round((y + 32768.0) * 65536.0) as i64;
+      this.data[at] = high as u32;
+      this.data[at + 1] =
+        bits((up.x + 1.0) * 32767.0, 65535.0) | (bits((up.z + 1.0) * 32767.0, 65535.0) << 16);
+      this.data[at + 2] =
+        shade(color.r) |
+        (shade(color.g) << 8) |
+        (shade(color.b) << 16) |
+        (bits(thick * 255.0, 255.0) << 24);
+    }
+    this.#old[cell] = 0;
+    this.news.push(i, k);
+    const [row, column] = [cell / this.side, cell % this.side];
+    this.#from[row] = this.#to[row] < 0 || column < this.#from[row] ? column : this.#from[row];
+    if (column > this.#to[row]) {
+      this.#to[row] = column;
+    }
+  }
+}
+
+function bits(x: f64, most: f64): u32 {
+  return Math.round(Math.min(Math.max(x, 0.0), most)) as u32;
+}
+
+/** A part of a colour as `soilAt` reads it: the root of how much light it is, which takes no table on the graphics card. */
+function shade(part: f64): u32 {
+  return bits(Math.sqrt(linear(part)) * 255.0, 255.0);
+}
