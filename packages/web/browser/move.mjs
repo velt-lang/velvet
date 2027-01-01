@@ -5,9 +5,10 @@
 // expected. usage: node move.mjs, in a clean checkout; then scripts/quick.sh web router web-router rpc.
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { CORE, REACTIVE } from "./sides.mjs";
 
-const here = new URL("./", import.meta.url).pathname.replace(/\/$/, ""), root = new URL("../../../", import.meta.url).pathname;
+const here = fileURLToPath(new URL("./", import.meta.url)).replace(/[\\/]$/, ""), root = fileURLToPath(new URL("../../../", import.meta.url));
 const WEB = "packages/web/browser";
 const home = (name) => (REACTIVE.includes(name) ? "reactive" : CORE.includes(name) ? "core" : "web");
 const folderOf = (side) => (side === "web" ? WEB : `packages/${side}/src/page`);

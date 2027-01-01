@@ -31,7 +31,7 @@ async function plain() {
   return ["a page that asks for none of them has nothing of a model, a style, a view, a portal, a modal dialog or of what loads in its script", files.length < 5 ? `only ${files.length} sources were found in it` : there.length > 0 ? `it has ${there.join(", ")}` : null];
 }
 /** Pages of their own (takes/), so that what one writes brings nothing into another: what loads is in a page where a file of it writes `useData`, whose file ever that is. */
-const TAKES = { library: "a package's component that loads, in an app that loads nothing itself", "hands-on": "a context handed on to another file, which loads through it", wraps: "a package's own function around useData, in an app that never writes the word", script: "a package that comes built, a script that loads through the context it is handed" };
+const TAKES = { library: "a package's component that loads, in an app that loads nothing itself", "hands-on": "a context handed on to another file, which loads through it", "in-page": "the same where the other file lies in a folder `src/page` of the app's own", wraps: "a package's own function around useData, in an app that never writes the word", script: "a package that comes built, a script that loads through the context it is handed" };
 const SENTENCE = "useData: write its name out, so that the page takes in what loads";
 const takes = {};
 async function taking() {
@@ -112,7 +112,7 @@ try {
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   // (Without its guard against a page that writes its history without an end: after some 200 entries it would take no more, and the router's tests need them.)
-  await withBrowser(work, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox", "--disable-ipc-flooding-protection"] : [] }, async (tab) => {
+  await withBrowser(work, { path: process.env.BROWSER, flags: [...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-ipc-flooding-protection"] }, async (tab) => {
     await tab.send("Page.enable");
     let loaded = () => {};
     tab.on("Page.loadEventFired", () => loaded());

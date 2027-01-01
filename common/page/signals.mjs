@@ -5,9 +5,10 @@ import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
 
 const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const ui = resolve(process.argv[2]), packages = new URL("../../packages/", import.meta.url).pathname;
+const ui = resolve(process.argv[2]), packages = fileURLToPath(new URL("../../packages/", import.meta.url));
 const read = (file) => readFileSync(`${packages}${file}`, "utf8");
 // The page's signals and its core, in their packages beside `ui` once they have moved; before, files of `ui`.
 const pages = (name) => resolve(ui, `../../${name}/src/page`), at = (name, file) => (existsSync(`${pages(name)}/${file}.ts`) ? `${pages(name)}/${file}` : `${ui}/${file}`);

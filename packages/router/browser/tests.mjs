@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
-const here = new URL("./", import.meta.url).pathname, tests = resolve(here, "../tests"), core = resolve(here, "../../web/browser/lib.ts");
+const here = fileURLToPath(new URL("./", import.meta.url)), tests = resolve(here, "../tests"), core = resolve(here, "../../web/browser/lib.ts");
 const all = [];
 let around = "";
 const told = (seen, wanted) => ({ message: `seen ${JSON.stringify(seen)}, wanted ${JSON.stringify(wanted)}` });
@@ -36,8 +37,10 @@ const files = {
     b.onLoad({ filter: /.*/, namespace: "page" }, () => ({ contents: "export const storesOf = () => null;" }));
   },
 };
+/** Of what a page's script has none of: a target of Velt's, and a table's paths as texts. */
+const VELT_ONLY = ["view.test.velt", "listed.test.velt"];
 let red = 0;
-for (const file of readdirSync(tests).filter((f) => f.endsWith(".test.velt") && f !== "view.test.velt").sort()) {
+for (const file of readdirSync(tests).filter((f) => f.endsWith(".test.velt") && !VELT_ONLY.includes(f)).sort()) {
   const { outputFiles } = await build({
     stdin: { contents: readFileSync(`${tests}/${file}`, "utf8"), resolveDir: tests, loader: "ts" },
     bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning", define: { __DEV__: "true" }, resolveExtensions: [".ts", ".velt"], loader: { ".velt": "ts" }, external: ["velt/test"], plugins: [files],

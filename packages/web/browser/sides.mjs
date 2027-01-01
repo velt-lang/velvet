@@ -4,8 +4,9 @@
 // usage: node sides.mjs [this folder]; prints what crosses, and exits 1 if anything does, or if a file of the lists is nowhere.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const folder = resolve(process.argv[2] ?? new URL("./", import.meta.url).pathname), packages = resolve(folder, "../..");
+const folder = resolve(process.argv[2] ?? fileURLToPath(new URL("./", import.meta.url))), packages = resolve(folder, "../..");
 /** `velvet/reactive`'s half for a page. */
 export const REACTIVE = ["signal", "state", "frame", "view", "scopes", "owner", "replace"];
 /** `velvet/core`'s: what knows no element. All other files are `velvet/web`'s, or its router's. */
@@ -52,4 +53,4 @@ function check() {
   console.log(crossed === 0 ? `the page's half: none of ${REACTIVE.length + CORE.length} files takes from a package above its own` : `the page's half: ${crossed} that cross`);
   return crossed === 0;
 }
-if (process.argv[1] === new URL(import.meta.url).pathname) process.exit(check() ? 0 : 1);
+if (resolve(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(check() ? 0 : 1);
