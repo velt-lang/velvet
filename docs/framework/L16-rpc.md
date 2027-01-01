@@ -28,8 +28,9 @@ those that say `lane forms` are L17's.
    version comes from the server that wrote it (`__ui.version`, a `Shell`'s `version` in `velvet/web/ssr`).
 6. **`TestAsker`: done** (`testing.velt`). Left: a page in the README for whoever writes functions.
 
-**Common apps:** a new one, `calls`: a list, a change that has it asked for again, an error that was meant for the caller and one that wasn't, a stranger who may not. The same steps for a page
-and a window, against the same small server.
+**Common apps:** `calls`: a list, a change that has it asked for again, an error that was meant for the caller and one that wasn't, a stranger who may not. Its lines are
+`common/apps/lines.ts`, the answers `common/server/answers.velt`; another app's functions go into the same two. A page has it in every way it runs: `common/page/run.mjs` gives each request for `/rpc/…` to the
+server's program, which answers it with `app.answer` and writes its pages inside of `app.within`. **Left:** the same steps in a window, whose server has to be reached over the network.
 
 **Budget:** a page that calls pays for `call`, the reader and the errors: 2 KB. A call without anything to do on the server costs less than a small page. Both go into `common/budgets.txt` when they are first measured. Reading what was sent is the largest single part of a small call (`packages/rpc/bench/answer.velt`), a third of it: it makes a tree of the whole JSON and
 then the things out of the tree, and a list's or an object's names are looked up in it one by one. To be looked at when the lane is through: reading straight into the things needs a reader of JSON that std doesn't give outside yet.
