@@ -1,0 +1,218 @@
+// native: components of the core, without tags, by their tag in a window: they take the window's elements as children and from slots.
+
+import { describe, expect, it } from "velt/test";
+import { flush, signal } from "velvet/reactive";
+import { component as shared, defineInjectable, Define, Out, Part, Signal } from "velvet/core";
+import { NONE } from "velvet/layout";
+import { endApp } from "../src/out";
+import { Child, component, elements, Stage } from "../src/lib";
+
+const List = shared<{ upTo: f64 } & Define.Slot<"row", f64> & Define.Slot<"default">>(
+  ({ props, slots }) => (out) => {
+    for (let i = 0.0; i < props.upTo; i += 1.0) {
+      out.child(slots.row?.(i));
+    }
+    out.child(slots.default?.());
+  },
+);
+const Word = component<{ word: string }>(({ props }) => () => <text>{props.word}</text>);
+
+function Plain(props: { word: string }) {
+  return <text>{props.word}</text>;
+}
+
+/** A part that says what it is told to: of every target, or of one. */
+class Says extends Part {
+  readonly #word: string;
+  readonly #of: string | null;
+
+  constructor(word: string, of: string | null) {
+    super();
+    this.#word = word;
+    this.#of = of;
+  }
+  override get target(): string | null {
+    return this.#of;
+  }
+  override get called(): string {
+    return `<${this.#word}>`;
+  }
+  write(out: Out): void {
+    out.text(this.#word);
+    List({ upTo: 1.0, slots: { row: (i) => `!${i}` } }, out);
+  }
+}
+
+describe("a component without tags in a window", () => {
+  it("shows the window's elements, the newest", () => {
+    const n = signal<i64>(1);
+    const s = new Stage(300.0, 300.0, 1.0, () => (
+      <view>
+        <List
+          upTo={2.0}
+          slots={{
+            row: (i) => (
+              <text>
+                row {i} of {n.value}
+              </text>
+            ),
+          }}
+        >
+          <Word word="last" />
+        </List>
+        <Plain word="plain" />
+      </view>
+    ));
+    s.frame();
+    expect(said(s)).toEqual(["row 0 of 1", "row 1 of 1", "last", "plain"]);
+    n.value = 2;
+    flush();
+    s.frame();
+    expect(said(s)).toEqual(["row 0 of 2", "row 1 of 2", "last", "plain"]);
+    s.dispose();
+  });
+});
+
+describe("a part of the core between a window's tags", () => {
+  it("is shown where it stands, and what is beside it stays", () => {
+    const word = signal("one");
+    let made = 0;
+    const Beside = component(() => {
+      made += 1;
+      return () => <text>beside</text>;
+    });
+    const s = new Stage(300.0, 300.0, 1.0, () => (
+      <view>
+        {new Says(word.value, null)}
+        <Beside />
+      </view>
+    ));
+    s.frame();
+    expect(said(s)).toEqual(["one", "!0", "beside"]);
+    word.value = "two";
+    flush();
+    s.frame();
+    expect(said(s)).toEqual(["two", "!0", "beside"]);
+    expect(made).toBe(1);
+    s.dispose();
+  });
+
+  it("is refused by name when only another target can show it", () => {
+    const heard: string[] = [];
+    const Around = component(({ errorScope }) => {
+      errorScope({ onError: (e) => heard.push(e.message) });
+      return () => <view>{new Says("p", "velvet/web")}</view>;
+    });
+    const s = new Stage(300.0, 300.0, 1.0, () => <Around />);
+    s.frame();
+    expect(heard).toEqual(["<p> of velvet/web can't be shown by velvet/native"]);
+    s.dispose();
+  });
+});
+
+describe("what a window's component provides", () => {
+  it("is found by those in it, with tags or without, and the nearest counts", () => {
+    const word = defineInjectable<string>("word", () => "last");
+    const mark = defineInjectable<string>("mark", () => "");
+    const Reads = shared(({ inject }) => {
+      const it = inject(word);
+      return (out) => out.text(it);
+    });
+    const Own = component(({ inject }) => {
+      const it = inject(word) + inject(mark);
+      return () => <text>{it}</text>;
+    });
+    const Gives = component<{ words: string[]; children?: Child }>(({ props, provide, slots }) => {
+      if (props.words.length > 1) {
+        provide(mark, "!");
+      }
+      for (const w of props.words) {
+        provide(word, w);
+      }
+      return () => <view>{slots.default?.()}</view>;
+    });
+    const Both = component(
+      () => () => (
+        <>
+          <Reads />
+          <Own />
+        </>
+      ),
+    );
+    const s = new Stage(300.0, 300.0, 1.0, () => (
+      <view>
+        <Both />
+        <Gives words={["a", "b"]}>
+          <Both />
+          <Gives words={["c"]}>
+            <Both />
+          </Gives>
+        </Gives>
+      </view>
+    ));
+    s.frame();
+    expect(said(s).join(" ")).toBe("last last b b! c c!");
+    s.dispose();
+  });
+});
+
+describe("a store in a window", () => {
+  it("is one for all windows, outlives who asked first, and ends with the app", () => {
+    const log: string[] = [];
+    const counts = defineInjectable<Signal<f64>>("counts", ({ signal, effect }) => {
+      const n = signal(0.0);
+      effect((onCleanup) => {
+        const now = n.value;
+        log.push(`is ${now}`);
+        onCleanup(() => log.push(`was ${now}`));
+      });
+      return n;
+    });
+    const Adds = shared(({ inject, onUnmounted }) => {
+      const n = inject(counts);
+      onUnmounted(() => log.push("gone"));
+      return (out) => out.text(`${n.value}`);
+    });
+    let store: Signal<f64> | null = null;
+    const Own = component(({ inject }) => {
+      const n = inject(counts);
+      store = n;
+      return () => <text>{n.value}</text>;
+    });
+    const first = new Stage(100.0, 100.0, 1.0, () => <Adds />);
+    const second = new Stage(100.0, 100.0, 1.0, () => <Own />);
+    first.dispose();
+    if (store !== null) {
+      store.value = 1.0;
+    }
+    flush();
+    second.frame();
+    expect(said(second)).toEqual(["1"]);
+    second.dispose();
+    endApp();
+    expect(log.join("; ")).toBe("is 0; gone; was 0; is 1; was 1");
+    const again = new Stage(100.0, 100.0, 1.0, () => <Own />);
+    again.frame();
+    expect(said(again)).toEqual(["0"]);
+    // Its effects live as long as it, as the first app's did.
+    expect(log[log.length - 1]).toBe("is 0");
+    again.dispose();
+    endApp();
+  });
+});
+
+/** The texts in it, in their order. */
+function said(s: Stage): string[] {
+  const all: string[] = [];
+  const t = elements.tree;
+  const walk = (parent: i32): void => {
+    for (let c = t.first[parent]; c !== NONE; c = t.next[c]) {
+      if (elements.isText[c]) {
+        all.push(elements.text(c));
+      }
+      walk(c);
+    }
+  };
+  walk(s.root);
+  return all;
+}

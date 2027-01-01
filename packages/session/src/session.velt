@@ -1,5 +1,10 @@
 // session: `Session`, something small about somebody that their browser or app keeps in a cookie which nobody else can write.
 
+import { read, write } from "velvet/core/wire";
+import { checkKeys, LARGEST, signed, unsigned } from "./signed";
+
+const TWO_WEEKS = 1209600;
+
 /** For `defineSession`. */
 export type SessionOptions = {
   /**
@@ -26,21 +31,89 @@ export type SessionOptions = {
  */
 export class Session<T> {
   readonly options: SessionOptions;
+  /** As the browser has it. */
+  readonly cookie: string;
+  private readonly lasts: number;
 
+  /** Throws for a name that no cookie can have, and for a time that is none. */
   constructor(options: SessionOptions) {
+    const { name = "session", lasts = TWO_WEEKS, secure = true } = options;
+    // (A browser has rules of its own for names that begin with two underscores.)
+    if (!/^[A-Za-z0-9_-]+$/.test(name) || name.startsWith("__")) {
+      throw new Error(
+        `session: "${name}" can't be a cookie's name here: letters, digits, "-" and "_"`,
+      );
+    }
+    if (!Number.isSafeInteger(lasts) || lasts < 1) {
+      throw new Error(`session: "${name}" can't last ${lasts}: say whole seconds, 1 or more`);
+    }
     this.options = options;
+    this.cookie = secure ? `__Host-${name}` : name;
+    this.lasts = lasts;
   }
-  /** What the asker's cookie holds. Null: there is none, it is too old, it was changed, or no key of ours signed it. */
+  /**
+   * What the asker's cookie holds. Null: there is none, it is too old, it was changed, no key of ours signed it, or it holds another type, as the app did before
+   * it was changed. It is the cookie that came with the request: what `write` has put into the answer counts from the next one on.
+   */
   read(request: Request): T | null {
-    throw new Error("stub: lane session");
+    const keys = this.keys();
+    const begin = `${this.cookie}=`;
+    for (const part of (request.headers.get("cookie") ?? "").split(";")) {
+      const pair = part.trim();
+      if (!pair.startsWith(begin)) {
+        continue;
+      }
+      const text = unsigned(
+        this.cookie,
+        keys,
+        pair.slice(begin.length),
+        Date.now() / 1000,
+        this.lasts,
+      );
+      if (text !== null) {
+        try {
+          return read<T>(text);
+        } catch {
+          // (Of another type. Nobody can have written it but ourselves.)
+        }
+      }
+    }
+    return null;
   }
   /** Puts it into an answer's headers: `HttpOnly; Secure; SameSite=Lax; Path=/`. A new one at each signing in, whatever was there. */
   write(headers: Headers, value: T): void {
-    throw new Error("stub: lane session");
+    const [key] = this.keys();
+    const ends = Math.floor(Date.now() / 1000) + this.lasts;
+    const text = signed(this.cookie, key, ends as i64, write<T>(value));
+    const size = this.cookie.length + text.length + 1;
+    if (size > LARGEST) {
+      throw new Error(
+        `session: \`${this.cookie}\` would have ${size} bytes, and a browser keeps ${LARGEST}: put an id in it`,
+      );
+    }
+    this.put(headers, text, this.lasts);
   }
-  /** Has the browser or the app forget it. */
+  /**
+   * Has the browser or the app forget it. Whoever has a copy of the cookie is still that one until its time is over: to put somebody out at once takes a list on the server, and
+   * an entry's id in the session.
+   */
   end(headers: Headers): void {
-    throw new Error("stub: lane session");
+    this.put(headers, "", 0);
+  }
+
+  private keys(): string[] {
+    const keys = this.options.keys();
+    checkKeys(this.cookie, keys);
+    return keys;
+  }
+  private put(headers: Headers, text: string, age: number): void {
+    const secure = this.options.secure === false ? "" : "; Secure";
+    // Whatever was said before: a cache between would give the cookie to whoever asks next.
+    headers.set("Cache-Control", "no-store");
+    headers.append(
+      "Set-Cookie",
+      `${this.cookie}=${text}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Lax${secure}`,
+    );
   }
 }
 
