@@ -1,10 +1,12 @@
 // native/router (internal): `Moving`, which of a router's levels move just now, and how: one that came goes to its place, the one it came over makes
 // room and is taken out of sight when it is covered. It waits for something only from a change to the end of its movement.
 
-import { motions, signal, untrack, useLater } from "velvet/native";
-import type { AppWindow, PageMoves, Style } from "velvet/native";
+import { motions, ref, signal, UiElement, untrack, useLater } from "velvet/native";
+import type { AppWindow, PageMoves, Ref, Style, Transition } from "velvet/native";
 import type { Kept } from "velvet/router/stack";
 import { SLIDE } from "./slide";
+import { Swipe } from "./swipe";
+import type { Pair } from "./swipe";
 
 /** A level as the window shows it. */
 export type Shown = {
@@ -19,6 +21,10 @@ export type Shown = {
 class Seated {
   /** Which of them was seen last. */
   top: number | null = null;
+  /** The one right under it, and which entry of the history that is. */
+  below: { readonly key: number; readonly entry: number } | null = null;
+  /** What they all stand in. */
+  readonly room: Ref<UiElement> = ref<UiElement>();
   /** Those under another that isn't at its place yet, each with what says when it is. */
   readonly covering: Map<number, i64> = new Map<number, i64>();
   /** Those that came over another, until they were shown once. */
@@ -35,6 +41,8 @@ export class Moving {
   readonly #seats: Map<number, Seated> = new Map<number, Seated>();
   /** Counts up when one is covered: what shows them follows it. */
   readonly #turn = signal<i64>(0);
+  /** A finger on its way back. */
+  readonly swipe: Swipe = new Swipe();
 
   /** (In a setup.) */
   constructor(given: PageMoves | null, window: AppWindow) {
@@ -42,10 +50,14 @@ export class Moving {
     this.#window = window;
   }
 
-  /** How pages move now; null: they don't, as on a desk, and where the user wants less motion. (Followed.) */
+  /** How pages go along with a finger here; null: they don't, as on a desk. (Followed.) */
+  get follows(): PageMoves | null {
+    return this.#given ?? (this.#window.touch ? SLIDE : null);
+  }
+  /** How they move by themselves: as they follow a finger, and not at all where the user wants less motion. */
   get moves(): PageMoves | null {
-    const moves = this.#given ?? (this.#window.touch ? SLIDE : null);
-    return motions.calm ? null : moves;
+    const { follows } = this;
+    return motions.calm ? null : follows;
   }
 
   /** The levels of `seat` as they are from now on: what has changed since it was asked last moves. */
@@ -55,6 +67,10 @@ export class Moving {
     const top = all[all.length - 1].key;
     const was = its.top;
     its.top = top;
+    its.below = all.length > 1 ? all[all.length - 2] : null;
+    if (was !== null && was !== top) {
+      this.swipe.changed(was);
+    }
     const moves = untrack(() => this.moves);
     if (was !== null && was !== top && moves !== null) {
       if (all.some((l) => l.key === was)) {
@@ -72,9 +88,6 @@ export class Moving {
     // (Of what has ended nothing is kept.)
     for (const key of [...its.leaves.keys()]) {
       if (!all.some((l) => l.key === key)) {
-        if (moves === null) {
-          becomes(its.leaves.get(key), {});
-        }
         this.#uncovers(its, key);
         const _ = its.came.delete(key);
         const _l = its.leaves.delete(key);
@@ -84,6 +97,7 @@ export class Moving {
       const { key } = level;
       const leaves: Style = its.leaves.get(key) ?? {};
       becomes(leaves, moves?.comes ?? {});
+      leaves.transition = moves === null ? undefined : transitionOf(moves);
       its.leaves.set(key, leaves);
       return { level, came: its.came.has(key), leaves };
     });
@@ -100,6 +114,25 @@ export class Moving {
   /** (In a render.) It was shown as one that came. */
   began(seat: number, key: number): void {
     const _ = this.#seats.get(seat)?.came.delete(key);
+  }
+
+  /** What the levels of `seat` stand in. */
+  room(seat: number): Ref<UiElement> | undefined {
+    return this.#seats.get(seat)?.room;
+  }
+  /**
+   * The page that is seen and the one that the history has at `entry` under it, for a finger that leads back there. Null: that one isn't kept, or pages
+   * don't move here.
+   */
+  pair(entry: number): Pair | null {
+    const moves = this.follows;
+    for (const { top, below, room } of this.#seats.values()) {
+      const box = room.current?.box() ?? null;
+      if (moves !== null && top !== null && below?.entry === entry && box !== null) {
+        return { over: top, under: below.key, width: box.width, height: box.height, moves };
+      }
+    }
+    return null;
   }
 
   #covers(its: Seated, key: number, duration: f64): void {
@@ -130,6 +163,9 @@ export class Moving {
       for (const id of its.covering.values()) {
         this.#later.cancel(id);
       }
+      if (its.top !== null) {
+        this.swipe.changed(its.top);
+      }
       const _ = this.#seats.delete(seat);
     }
   }
@@ -139,6 +175,11 @@ export class Moving {
       this.ended(seat);
     }
   }
+}
+
+/** How long a page takes, and how it goes on its way. */
+export function transitionOf(moves: PageMoves): Transition {
+  return { duration: moves.duration, curve: moves.curve ?? "ease-out" };
 }
 
 /** `style` says from now on what `other` says of how something is shown. (In place: see `Seated.leaves`.) */
