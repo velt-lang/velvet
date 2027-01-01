@@ -1,7 +1,7 @@
 # E42: screens: how one page follows another, and what stands around them (a plan)
 
 **Folder:** `packages/native-router` (how a window shows the router's levels), one file of `packages/native` (following a finger), later
-`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** a plan; nothing is built. **Stands on:** the router in a window and its
+`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** decided on 1 January 2027, as it stands here; nothing is built. Pieces 1 to 5 of part 1 in their order, then parts 2 to 4, each with a plan of its own. **Stands on:** the router in a window and its
 kept pages ([E38](E38-router.md)), and the looks that adapt to where an app runs ([E9](E9-adapt.md)).
 
 **The question:** a phone has screens that slide, a swipe that leads back, a bar with a title, tabs. Is that something the phone's target has, or
@@ -198,12 +198,12 @@ From their documentation, not their source.
 | [.NET MAUI Shell](https://learn.microsoft.com/dotnet/maui/fundamentals/shell/navigation) | `PresentationMode` on a page: animated or not, modal or not | take: that it is the page's own fact |
 | [The web](https://developer.mozilla.org/en-US/docs/Web/API/View_Transition_API) | view transitions between two states of a page, by CSS | later, for the web target, under the same wish |
 
-## To decide
+## Decided
 
-1. **`comes` in the table, or at the provider?** Proposed: the table, beside `title`: it belongs to a page, every target reads the same table, and
-   it is a type alone for those that don't move.
-2. **The movement's values.** Settled: the router has its own (a slide under a finger, none on a desk); the kit's `Adapt` (`pages`) replaces them,
-   through `pageMoves` of `velvet/native`.
-3. **Who builds following a finger?** Proposed: the router's lane with piece 1, read by the kit's lane, which builds the drawer on it.
-4. **A page under that was dropped beyond `keep`:** begun at the swipe's begin (proposed), or no swipe for it?
-5. **Tabs as several histories in one router** (proposed), or several providers as E38 wrote?
+1. **`comes` stands in the table**, beside `title`: it belongs to a page, every target reads the same table, and it is a type alone for those that
+   don't move.
+2. **The movement's values:** the router has its own (a slide under a finger, none on a desk); the kit's `Adapt` (`pages`) replaces them, through
+   `pageMoves` of `velvet/native`.
+3. **Following a finger** is built by the router's lane with piece 1 and read by the kit's lane, which builds the drawer on it.
+4. **A page under that was dropped beyond `keep`** is begun at the swipe's begin, and nothing of it is seen before it is ready.
+5. **Tabs are several histories in one router**, not several providers as E38 wrote under "Later".
