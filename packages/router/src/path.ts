@@ -27,9 +27,6 @@ export class Form {
   readonly path: string;
   /** Its parts in their order; null: the path is "/". */
   readonly first: Part | null;
-  /** How many they are, and whether the last takes all the rest. */
-  readonly count: number;
-  readonly open: boolean;
   /**
    * The order of a table: in the same place what is fixed comes before a param, and a param before the rest. Two with the same one have the same
    * addresses.
@@ -78,13 +75,7 @@ export class Form {
       }
       parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name });
     }
-    let first: Part | null = null;
-    for (let i = parts.length - 1; i >= 0; i--) {
-      first = new Part(parts[i].kind, parts[i].text, first);
-    }
-    this.first = first;
-    this.count = parts.length;
-    this.open = parts.at(-1)?.kind === "rest";
+    this.first = parts.reduceRight<Part | null>((next, p) => new Part(p.kind, p.text, next), null);
     this.order = parts
       .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
       .join("/");
@@ -93,7 +84,7 @@ export class Form {
   /** Whether each part of `outer` stands here in the same place, a param under the same name. */
   begins(outer: Form): boolean {
     let own = this.first;
-    for (let part = outer.first; part !== null; part = part.next) {
+    for (let part = outer.first; part; part = part.next) {
       if (own === null || own.kind !== part.kind || own.text !== part.text) {
         return false;
       }
@@ -107,19 +98,21 @@ export class Form {
    * some after it.
    */
   read(of: readonly string[], more: boolean): Record<string, string> | null {
-    if (!more && of.length > this.count && !this.open) {
-      return null;
-    }
     // (A loop of its own, without an object: a server asks many lines of the table that don't fit.)
     let i: number = 0;
-    for (let part = this.first; part !== null; part = part.next, i++) {
+    let last = "";
+    for (let part = this.first; part; part = part.next, i++) {
       if (i >= of.length || part.kind === "fixed" && part.text !== of[i]) {
         return null;
       }
+      last = part.kind;
+    }
+    if (!more && of.length > i && last !== "rest") {
+      return null;
     }
     const found: Record<string, string> = {};
     i = 0;
-    for (let part = this.first; part !== null; part = part.next, i++) {
+    for (let part = this.first; part; part = part.next, i++) {
       const { kind, text } = part;
       if (kind !== "fixed") {
         const value = kind === "rest" ? of.slice(i).join("/") : of[i];
@@ -135,7 +128,7 @@ export class Form {
   /** The path for these params, encoded. Throws where another address, or none, would come of it. */
   write(params: any): string {
     const parts: string[] = [];
-    for (let part = this.first; part !== null; part = part.next) {
+    for (let part = this.first; part; part = part.next) {
       const { kind, text } = part;
       if (kind === "fixed") {
         parts.push(encodeURIComponent(text));
