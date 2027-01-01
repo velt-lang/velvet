@@ -5,8 +5,8 @@ import { component } from "velvet";
 import { useForm } from "velvet/rpc";
 import { bookRules, forms } from "./lines";
 
-export const App = component(({ signal, inject }) => {
-  const adding = useForm(forms.add, { signal, inject }, { first: { title: "", year: 2027 }, rules: bookRules });
+export const App = component((c) => {
+  const adding = useForm(c, forms.add, { first: { title: "", year: 2027 }, rules: bookRules });
   // What is wrong stands beside its field, in the same line, and is there from the start: one that came and went below a field would move the button away from
   // under the mouse that is pressing it, as leaving the field is what shows it.
   return () => (
