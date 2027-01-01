@@ -29,19 +29,22 @@ built=${VELVET_BUILT:-$HOME/.cache/velvet/toolchains}
 mkdir -p "$built"
 # The folder that the name leads to, wherever it was built; nothing: there is none.
 linked() { cat "${VELT_HOME:-$HOME/.velt}/links/$name" 2> /dev/null || true; }
-# Velt's packages/ of the commit into the compiler's folder $1, out of a clone that has nothing else.
+# Velt's packages/ of the commit into the compiler's folder $1, out of a clone that has nothing else. They are taken out beside their place and put there
+# whole: what was begun and not ended is never taken for them.
 fetch_packages() {
-  local at=$built/$name.packages
-  rm -rf "$at"; git init -q "$at"
-  git -C "$at" fetch -q --depth 1 "$source_of" "$commit" || { rm -rf "$at"; stop "Velt's source at ${commit:0:10} can't be fetched from $source_of"; }
+  local at=$built/$name.packages part=$1/packages.part
+  rm -rf "$at" "$part"; git init -q "$at"; mkdir "$part"
+  git -C "$at" fetch -q --depth 1 "$source_of" "$commit" || { rm -rf "$at" "$part"; stop "Velt's source at ${commit:0:10} can't be fetched from $source_of"; }
+  git -C "$at" archive FETCH_HEAD packages | tar -x -C "$part" || { rm -rf "$at" "$part"; stop "Velt's packages couldn't be taken out into $1"; }
+  [ -d "$part/packages/http-server" ] || { rm -rf "$at" "$part"; stop "Velt at ${commit:0:10} has no packages/http-server"; }
   rm -rf "${1:?}/packages"
-  git -C "$at" archive FETCH_HEAD packages | tar -x -C "$1" || { rm -rf "$at"; stop "Velt's packages couldn't be put into $1"; }
-  rm -rf "$at"
+  mv "$part/packages" "$1/packages"
+  rm -rf "$at" "$part"
 }
 if [ -z "$again" ] && command -v velt > /dev/null && right; then
   say "$name is there: $(version)"
   where=$(linked)
-  if [ -n "$where" ] && [ ! -d "$where/packages" ]; then
+  if [ -n "$where" ] && [ ! -d "$where/packages/http-server" ]; then
     command -v git > /dev/null || stop "there is no git, which fetches Velt's packages"
     fetch_packages "$where"; say "Velt's packages of that commit are beside it now"
   fi
@@ -85,7 +88,9 @@ done_with "its programs and std"
 
 rm -rf "${built:?}/$name"
 mv dist/velt-*-*/ "$built/$name"
-cp -R packages "$built/$name/packages"
+# (Whole or not at all, as above.)
+cp -R packages "$built/$name/packages.part"
+mv "$built/$name/packages.part" "$built/$name/packages"
 cd "$root"
 if ! command -v velt > /dev/null; then
   mkdir -p "$HOME/.velt/bin"; cp "$built/$name/bin/velt-launcher" "$HOME/.velt/bin/velt"
