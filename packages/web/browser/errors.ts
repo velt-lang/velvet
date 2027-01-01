@@ -6,7 +6,6 @@ import { Child, child, Part, removeNodes, type N } from "./part";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
 import { put } from "./nodes";
-import { gone, late } from "./sent";
 import { build } from "./signal";
 
 export interface ErrorScope {
@@ -18,7 +17,6 @@ export class ErrorPart extends Part {
   private own: Owner;
   private inner!: Part;
   private failed = false;
-  private mark: string | null = null;
 
   constructor(private v: Child, at: Cursor) {
     super();
@@ -31,13 +29,7 @@ export class ErrorPart extends Part {
   private take(at: Cursor): Part {
     const id = at.mark;
     if (id === null || !id.startsWith("e")) return this.place(at);
-    const mark = at.skip();
-    this.mark = id;
-    late.set(id, () => {
-      this.inner.end();
-      this.own.end();
-      this.inner = build(() => this.place(new Cursor(mark.parentNode, mark.nextSibling, true)));
-    });
+    at.skip();
     const made = this.place(at);
     if (at.mark === `/${id}`) at.skip();
     return made;
@@ -137,7 +129,6 @@ export class ErrorPart extends Part {
     return true;
   }
   end(): void {
-    gone(this.mark);
     this.inner.end();
     this.own.end();
   }

@@ -146,12 +146,11 @@ function piecesOf(kind: string, value: string): string[] | null {
 /** What may stand nowhere in an address, after the "?" neither: it is sent on in a header, `Location`. */
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
-/** An address in its pieces. `parts`: decoded. `path`: in its one form, with the signs encoded as they came. */
+/** An address in its pieces. `parts`: decoded. */
 export type Address = {
   readonly parts: readonly string[];
-  readonly path: string;
-  /** Whether it had other slashes than its one form. */
-  readonly bent: boolean;
+  /** Its one form, when it had other slashes than that, with the signs encoded as they came; else "". */
+  readonly to: string;
   /** Without its "?". */
   readonly search: string;
   /** With its "#". */
@@ -170,13 +169,8 @@ export function readPath(address: string): Address | null {
   }
   const raw = given.split("/").filter((p) => p !== "");
   const path = `/${raw.join("/")}`;
-  return {
-    parts: raw.map((p) => decodeURIComponent(p)),
-    path,
-    bent: path !== given,
-    search: ask.slice(1),
-    hash,
-  };
+  const to = path === given ? "" : path + ask + hash;
+  return { parts: raw.map((p) => decodeURIComponent(p)), to, search: ask.slice(1), hash };
 }
 
 /** What stands before the first `sign`, and the rest with it. */
