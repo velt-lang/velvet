@@ -30,5 +30,7 @@ is "so is what is only given on" 'packages/reactive/src/object.velt' $'export {\
 is "so is the comparing" 'packages/reactive/src/contents.velt' 'import { look } from "velvet/reactive/contents";'
 is "a type alone is let be" '' 'import type { Live } from "velvet/reactive/object";'
 is "one of Velt's own is let be" '' 'import { spawn } from "velt/task";'
+echo 'import { live } from "velvet/reactive/object";' > packages/core/src/shared.ts
+is "the way goes on through a .ts file" 'core/src/lib.velt -> packages/core/src/shared.ts -> packages/reactive/src/object.velt' 'import "./shared";'
 is "a file that isn't there is no silence" 'there is no' 'import "./gone";'
 exit $bad

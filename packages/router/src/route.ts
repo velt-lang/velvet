@@ -26,6 +26,8 @@ export type Params<P extends string> = { readonly [K in Names<P>]: string };
  * `href` begins with one "/", and what a param or a query says is encoded.
  */
 export class Place {
+  /** So that nothing that only looks like one is one, for tsc too. */
+  private readonly made: boolean = true;
   /** As it stands in the address, without what the app lies under (`base`): "/books/7?page=2#notes". */
   readonly href: string;
 
@@ -62,6 +64,8 @@ export abstract class AnyRoute {
 
 /** `A`: its params, `Q`: the fields of its query. What `route` gives has `to` beside it. */
 export abstract class Route<A, Q> extends AnyRoute {
+  /** It says the type of its params, and is never read. */
+  protected readonly said: A | null = null;
   readonly query: Q;
 
   constructor(path: string, query: Q) {
