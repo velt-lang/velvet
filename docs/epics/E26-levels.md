@@ -26,7 +26,7 @@ Linux, a shared machine of 2.1 GHz, release by Cranelift. 100,000 things, each w
 | Five numbers for each, as bytes | 1.9 MB, copied out in 7 ms |
 | A kind's own values, each checked by itself as `persist` does | 3 µs a thing with one such value |
 | 100,000 places and names, made on another thread and handed over | 3.4 to 7.5 ms |
-| Objects of `scene3d` made of them | 0.67 µs each, 224 bytes each; the first update 5 ms; taken out 0.26 µs each |
+| Objects of `velvet/3d` made of them | 0.67 µs each, 224 bytes each; the first update 5 ms; taken out 0.26 µs each |
 | Bodies of `physics` that stand still | 3 to 3.5 µs each, 0.5 to 0.8 µs to take out; at rest a step costs 0.002 ms, with 100,000 too |
 | Lamplight's whole level today, by code | 43 ms: 171 objects, 11 machines, shapes worked out from numbers |
 
@@ -280,7 +280,7 @@ program of five lines that calls it without a window. `list`, `join` and `update
   ground that belongs under a place is there. Where it isn't the game makes a body `fixed` until it is, and then `dynamic` again: it
   waits instead of falling. `level.ready(x, z, radius)` says whether all is there: before a jump ends, or a curtain goes up.
 - **A `many` with `swap` stands once for all cells.** So a forest grows its few forms once, and numbers that are free are used again:
-  there are never more than things stood at once. Nothing is lost by it in drawing, as `scene3d` looks at each object's sphere by itself,
+  there are never more than things stood at once. Nothing is lost by it in drawing, as `velvet/3d` looks at each object's sphere by itself,
   whatever its number: of 100,000 the same 14,405 are seen, in one call and 0.5 ms, with numbers mixed or cell by cell. A kind that
   melts many into one shape has no `swap`, and stands once for each cell.
 - **When a kind throws or refuses:** what it has in common for all cells is let go and made anew in one picture, with the new ones,

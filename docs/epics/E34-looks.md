@@ -2,7 +2,7 @@
 
 **Goal:** someone with a good card sees the valley (E28) and doesn't think of its age. Five steps, the one that shows most for least first.
 
-**Status:** a plan; nothing is built, and no figure here was measured for it. **Folders:** `packages/plants`, `scene3d`, `water`, `materials`, `gpu`; the
+**Status:** a plan; nothing is built, and no figure here was measured for it. **Folders:** `packages/plants`, `velvet/3d`, `water`, `materials`, `gpu`; the
 valley is the first user. **Beside it:** E29 (graphics settings) decides how much of this a card is given; its pieces 8 to 10 are smoothing over time.
 
 ## What was looked at, and what wasn't
@@ -269,4 +269,4 @@ The same four views of the valley are drawn before and after each step from the 
 ## Open
 
 - At dusk: pictures.
-- Whether the grid of step 3 is the valley's own or `scene3d`'s. (By E28's second rule: a second game would need it, so `scene3d`'s, but not until the valley has proved it.)
+- Whether the grid of step 3 is the valley's own or `velvet/3d`'s. (By E28's second rule: a second game would need it, so `velvet/3d`'s, but not until the valley has proved it.)

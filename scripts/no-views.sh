@@ -19,10 +19,10 @@ printf 'const held: any[] = [[1.0 as f32] as f32[]];\nconst n = held[0] as f32[]
 cast=$(views cast . "$work/cast.velt") || exit 1
 if ! grep -q '_T3f32$' <<< "$cast"; then echo "a program with the cast shows no view: Velt names them otherwise now, so this tells nothing"; exit 1; fi
 # Any at all, where there are no components.
-found=$(views objects . packages/scene3d/bench/objects.velt) || exit 1
-if [ -n "$found" ]; then echo "gpu and scene3d (bench/objects.velt): an any is cast to one of these, or to an object with one:"; echo "$found"; bad=1; fi
+found=$(views objects . packages/3d/bench/objects.velt) || exit 1
+if [ -n "$found" ]; then echo "gpu and velvet/3d (bench/objects.velt): an any is cast to one of these, or to an object with one:"; echo "$found"; bad=1; fi
 # A game: water, plants, stones and sound, a `GpuFunction` over arrays, and figures over it, which are components. A field with an `f32[]` that isn't
-# private in a class of ours is enough, or an object handed on as another type (packages/scene3d/src/tables.velt).
+# private in a class of ours is enough, or an object handed on as another type (packages/3d/src/tables.velt).
 found=$(views valley apps/valley src/main.velt) || exit 1
 found=$(grep '_T3f32$' <<< "$found")
 if [ -n "$found" ]; then echo "a game (apps/valley/src/main.velt):"; echo "$found"; bad=1; fi
