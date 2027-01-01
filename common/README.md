@@ -31,6 +31,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `gone` | what a cleanup reads of a computed value whose source is gone |
 | `attributes` | a spread and a style that change: what is no longer given goes, and nothing in them runs |
 | `visits` | pages by their address: a layout that stays, a page that loads, a load that fails, a guard, a question before leaving, and back |
+| `icon` | pictures in SVG: each element is one of SVG, also out of a component of its own |
 | `foreign` | text that others wrote, in every place it can stand |
 | `inlate` | data that comes later inside of what came late: asked for once |
 | `comments` | a component that uses itself, three deep and deeper; one comes in between two others |
