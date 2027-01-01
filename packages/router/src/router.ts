@@ -186,7 +186,5 @@ function added<T>(all: Signal<readonly T[]>, one: T, stays: boolean): () => void
 /** Without what stands after the path. */
 function pathOf({ href }: Place): string {
   // (No regular expression: each link on a server asks it, and Velt compiles one anew each time.)
-  const [at, id] = [href.indexOf("?"), href.indexOf("#")];
-  const end = at < 0 || id >= 0 && id < at ? id : at;
-  return end < 0 ? href : href.slice(0, end);
+  return href.split("#")[0].split("?")[0];
 }
