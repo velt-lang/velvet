@@ -17,7 +17,7 @@ export function setStyle(el: HTMLElement, value: unknown, was?: unknown): void {
   // All of them anew, in their order: `padding` takes `paddingLeft` with it, also when that is the same as before.
   for (const name of Object.keys(old)) style.removeProperty(cssName(name));
   for (const name in now) {
-    const text = String(now[name] ?? ""), plain = text.replace(/\s*!\s*important$/i, "");
+    const text = String(now[name] ?? ""), plain = text.replace(/\s*!\s*important\s*$/i, "");
     if (isProperty(name) && isWhole(text)) style.setProperty(cssName(name), plain, plain === text ? "" : "important");
   }
 }

@@ -58,7 +58,13 @@ export function transform(path, text) {
   const value = (a) => (a.initializer === undefined ? "true" : ts.isJsxExpression(a.initializer) ? source(a.initializer.expression) : JSON.stringify(decode(a.initializer.text)));
 
   function host(n, holes, kinds) {
-    const fixed = {}, live = [], all = [], spreads = attributes(n).some((a) => ts.isJsxSpreadAttribute(a));
+    const fixed = {}, live = [], all = [], spreads = attributes(n).some((a) => ts.isJsxSpreadAttribute(a)), first = holes.length;
+    // The first of its holes: a `type` or a `value` out of a spread is there before a `model` is bound to the input.
+    if (spreads) {
+      live.push(["...", first]);
+      kinds.push(SPREAD);
+      holes.push("");
+    }
     for (const a of attributes(n)) {
       if (ts.isJsxSpreadAttribute(a)) {
         all.push(`..._s(${source(a.expression)})`);
@@ -79,11 +85,7 @@ export function transform(path, text) {
         holes.push(value(a));
       }
     }
-    if (spreads) {
-      live.push(["...", holes.length]);
-      kinds.push(SPREAD);
-      holes.push(`{ ${all.join(", ")} }`);
-    }
+    if (spreads) holes[first] = `{ ${all.join(", ")} }`;
     return [parts(n).tagName.getText(file), fixed, live, ts.isJsxSelfClosingElement(n) ? [] : children(n, holes, kinds)];
   }
 

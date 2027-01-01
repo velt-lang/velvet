@@ -8,6 +8,9 @@ const first: Any = { title: "one", hidden: true, onclick: "window.bad=1", ONMOUS
 const second: Any = { title: "two", HREF: "/books", OnClick: "window.bad=5" };
 
 const none: Any = {};
+/** What an input is comes out of a spread: its `model` has to know it. */
+const box: Any = { type: "checkbox" };
+const radio: Any = { type: "radio", value: "a" };
 
 /** A property that is a part of another, before and after one of them has changed. */
 const parts: Record<string, string>[][] = [
@@ -15,7 +18,7 @@ const parts: Record<string, string>[][] = [
   [{ padding: "1px", paddingLeft: "9px" }, { paddingLeft: "9px" }],
   [{ padding: "1px", paddingLeft: "9px" }, { padding: "1px" }],
   [{ borderColor: "red" }, { border: "1px solid blue", borderColor: "red" }],
-  [{ color: "red" }, { color: "blue ! IMPORTANT" }],
+  [{ color: "red" }, { color: "blue ! IMPORTANT " }],
 ];
 
 /** Hands on all that it is given. */
@@ -28,8 +31,13 @@ export const App = component(({ signal }) => {
     { color: "blue !important", "--gapX": "4px", opacity: 0.5 },
     { color: "no colour", "--gapX": "1px;} body { display:none", "--gap-x": "{a}", width: "calc(1px", background: "url(a.png" },
   ];
+  const ticked = signal(true);
+  const chosen = signal("b");
   return () => (
     <main>
+      <input id="ticked" {...box} model={ticked} />
+      <input id="chosen" model={chosen} {...radio} />
+      <i id="seen">{String(ticked.value)} {chosen.value}</i>
       <a id="spread" {...(turn.value === 0 ? first : second)}>spread</a>
       <a id="after" {...(turn.value === 0 ? first : second)} title="mine" lang={turn.value === 0 ? "en" : "sv"}>after</a>
       <a id="before" title="mine" {...(turn.value === 2 ? none : second)}>before</a>
