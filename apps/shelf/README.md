@@ -8,7 +8,7 @@ same page again and what was wrong (422).
 
 ```
 velt install
-velt test                                   # 40 tests, none needs a network
+velt test                                   # 43 tests, none needs a network
 SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 ```
 
@@ -37,7 +37,8 @@ Every step works without a script, and is pleasanter with one: what is wrong is 
 loaded anew, and the list is asked for again by itself. The same components do both: `src/lines.ts` and `src/pages.tsx` are one source for the
 server and for the script, which begins in `page/start.ts` and makes alive what the server wrote.
 
-The server hands out `shelf.js` when the folder of files has one, and writes its tag into the pages then. Making that file is the one thing this
+The server hands out `shelf.js` when the folder of files has one, and writes its tag into the pages then. The tag names the script with a sum
+of its content, so a browser keeps it for good and never runs an old one over a newer server's page. Making that file is the one thing this
 folder can't do by itself yet: the compiler that this repository is pinned to builds no script for a browser, so the repository has a stand-in
 (`scripts/web/shelf-script.mjs` fills a folder with the stylesheet and the script; `SHELF_FILES` names it).
 
@@ -74,7 +75,8 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
 - **Guessing.** A try is counted before the password is looked at, three ways: by where it comes from (an address of IPv6 by its first 64 bits), by
   the name from that place, and, far later, by the name alone. Three misses are free, then each doubles a wait, five minutes at most. Who signs in
   rightly takes back that one try, never what the place missed before: that only ages. Who misses in somebody's name from many places can still make
-  that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it. That is
+  that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it. When a table of the brake holds nothing but places that wait, those of one network (an IPv4 /24, an IPv6 /48) become
+  one line: a flood from one block of addresses is braked as one caller. That is
   as far as it goes: the cookie opens nothing, and a person in a new browser waits with the strangers until they stop.
 - **Work.** A password costs a core for a moment. Four are compared at one time and no more; who comes then is told to come again, and the rest of
   the shelf goes on answering. One of the four is kept for browsers that signed in before.

@@ -43,7 +43,42 @@ struct vsnd_output {
   int started;
   int64_t since; // when it was opened or last took something
   int64_t last; // when the mixer's time was last known to go on
+  int rested; // how many looks the system's rest has lasted
 };
+// The system wants silence (`vsnd_rest`), of all outputs, as it is the whole app's: the reasons that hold.
+static atomic_int resting;
+void vsnd_rest(int32_t why, int32_t on) {
+  if (on) {
+    atomic_fetch_or(&resting, why);
+  } else {
+    atomic_fetch_and(&resting, ~why);
+  }
+}
+// How many outputs there are, and who hears of the first and the last (`vsnd_wanted_by`).
+static atomic_int outputs;
+static void (*_Atomic wanted_by)(void);
+int32_t vsnd_wanted(void) { return atomic_load(&outputs) > 0; }
+static void wanted(int more) {
+  const int were = atomic_fetch_add(&outputs, more);
+  void (*tell)(void) = atomic_load(&wanted_by);
+  if (tell && (were == 0 || were + more == 0)) {
+    tell();
+  }
+}
+void vsnd_wanted_by(void (*tell)(void)) {
+  atomic_store(&wanted_by, tell);
+  if (tell && vsnd_wanted()) {
+    tell();
+  }
+}
+static atomic_int told;
+static void count_told(void) { atomic_fetch_add(&told, 1); }
+int32_t vsnd_test_told(void) {
+  if (atomic_load(&wanted_by) != count_told) {
+    vsnd_wanted_by(count_told);
+  }
+  return atomic_load(&told);
+}
 static int there(const vsnd_output *o) { return o->device || o->pretend; }
 
 // A device for tests: takes 10 ms each 10 ms, and sees whether it ends in the middle of a wave.
@@ -55,6 +90,8 @@ struct pretended {
 };
 static atomic_int cuts;
 int32_t vsnd_test_cuts(void) { return atomic_load(&cuts); }
+static atomic_int open_now;
+int32_t vsnd_test_devices(void) { return atomic_load(&open_now); }
 
 static void pretend_drop(pretended *p) {
   if (atomic_fetch_sub(&p->users, 1) == 1) {
@@ -93,6 +130,7 @@ static pretended *pretend_open(vsnd_output *o) {
   p->output = o;
   p->stop = stop;
   p->stopped = stopped;
+  atomic_fetch_add(&open_now, 1);
   return p;
 }
 static int pretend_start(pretended *p) {
@@ -109,12 +147,15 @@ static void pretend_close(pretended *p, int started) {
   while (started && !atomic_load(&p->done)) {
     vsnd_bell_wait(p->stopped, 1000);
   }
+  atomic_fetch_sub(&open_now, 1);
   pretend_drop(p);
 }
 
 // The device's thread.
 void vsnd_output_take(vsnd_output *o, float *out, int64_t frames) {
-  int32_t sounds = vsnd_mix_out(o->mixer, o->turn, o->seam, out, frames);
+  // A turn that is over is nobody's: at rest the wave goes down to silence at once, and the mixer's time stands.
+  const int32_t turn = atomic_load_explicit(&resting, memory_order_relaxed) ? o->turn - 1 : o->turn;
+  int32_t sounds = vsnd_mix_out(o->mixer, turn, o->seam, out, frames);
   if (o->how == VSND_SILENT) {
     memset(out, 0, sizeof *out * 2 * (size_t)frames);
   }
@@ -170,9 +211,33 @@ static void open_device(vsnd_output *o) {
   }
 }
 
+// At rest: the device is closed once it has the end of the wave, at the second look at the latest, and none is opened.
+static void rest(vsnd_output *o, int64_t now) {
+  if (there(o) && (!o->started || atomic_load(&o->quiet) || o->rested > 0)) {
+    shut(o);
+  }
+  atomic_store(&o->heard, 0);
+  o->seen = atomic_load(&o->taken);
+  o->last = now;
+  o->rested++;
+}
+
 static void look(vsnd_output *o) {
   const int64_t now = vsnd_now();
   vsnd_mixer_tidy(o->mixer);
+  if (atomic_load(&resting)) {
+    rest(o, now);
+    return;
+  }
+  if (o->rested) {
+    // Over: as at the beginning, with a device that comes up from silence.
+    o->rested = o->failed = 0;
+    if (!there(o)) {
+      open_device(o);
+    }
+    o->last = vsnd_now();
+    return;
+  }
   if (atomic_exchange(&o->broken, 0)) {
     // It takes no more, and nobody was told.
     shut(o);
@@ -228,7 +293,11 @@ static void drop(vsnd_output *o) {
 static void run(void *context) {
   vsnd_output *o = context;
   o->last = vsnd_now();
-  open_device(o);
+  if (atomic_load(&resting)) {
+    o->rested = 1;
+  } else {
+    open_device(o);
+  }
   while (!atomic_load(&o->over)) {
     vsnd_bell_wait(o->bell, TICK_MS);
     if (!atomic_load(&o->over)) {
@@ -262,10 +331,12 @@ vsnd_output *vsnd_output_open(vsnd_mixer *m, int32_t turn, int32_t how, double o
     free(o);
     return NULL;
   }
+  wanted(1);
   return o;
 }
 // The thread may be waiting for a device: it is not waited for, and does the rest when it can.
 void vsnd_output_close(vsnd_output *o) {
+  wanted(-1);
   atomic_store(&o->over, 1);
   vsnd_bell_ring(o->bell);
   drop(o);
