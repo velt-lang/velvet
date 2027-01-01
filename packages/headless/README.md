@@ -239,3 +239,51 @@ over.leave = (why) => (why === "escape" ? asked?.escape() ?? false : why === "ou
   the only state; `onClose` also says why.
 - [React Aria's `useOverlayTriggerState`](https://react-spectrum.adobe.com/react-stately/useOverlayTriggerState.html) keeps open, `open()` and
   `close()` apart from what is shown. **Taken:** `DialogState` is that, and can be used without the component.
+
+## Disclosure
+
+A button that shows and hides what belongs to it.
+
+```tsx
+// In a page and in a server's HTML (velvet/web). A button presses itself at Enter and a space.
+<Disclosure model={more} slots={{
+  button: (d) => <button aria-expanded={d.open} aria-controls="said" onClick={() => d.toggle()}>What readers said</button>,
+  panel: (d) => <div id="said" hidden={!d.open}>…</div>,
+}} />
+```
+
+```tsx
+// In a window (velvet/native). A view with a role of button is pressed by Enter and a space too.
+<Disclosure model={more} slots={{
+  button: (d) => (
+    <view role="button" label="What readers said" expanded={d.open} focusable onPress={() => d.toggle()}>
+      <text>What readers said</text>
+    </view>
+  ),
+  panel: (d) => d.open && <view>…</view>,
+}} />
+```
+
+| | |
+|---|---|
+| `model` | whether it is open: a signal, or a function that reads one field |
+| `off` | it can't be opened or closed by its own ways now (`toggle`, `show`, `hide`, the keys). A model that is set from outside still opens and closes it |
+| slots `button`, `panel` | both are given the disclosure: `open`, `off`, `toggle()`, `show()`, `hide()`, `press(name)` |
+
+- Both slots are shown whether it is open or not, and told which: a panel that is to keep what is in it is hidden, one that isn't is left out.
+- `press(name)` is for an element that is no button: Enter or a space toggle, and it is true for those two also while the disclosure is off.
+- `toggle()`, `show()` and `hide()` read the model without following it: an effect that calls one of them is not run again because the
+  disclosure opened or closed.
+- **What it leaves to the target:** the button's element, `aria-expanded` and `aria-controls` (or `expanded`), hiding the panel, and saying
+  that it is off: `disabled={d.off}` on a page's button, `disabled` on a window's.
+
+### How others do it
+
+- The [disclosure pattern of the ARIA Authoring Practices](https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/): a button with
+  `aria-expanded`, Enter and a space toggle, the focus stays on the button. **Taken:** all of it.
+- [The browser's `<details>`](https://developer.mozilla.org/en-US/docs/Web/HTML/Element/details) does it without a script for a page alone.
+  **Otherwise here:** one state for a page and a window, that the app can read and set; a page may still write `<details open={d.open}>`.
+- [Headless UI's Disclosure](https://headlessui.com/react/disclosure) gives its button and panel `open` to draw by, and a `close()`.
+  **Taken:** the two slots and their value.
+- [Radix's Collapsible](https://www.radix-ui.com/primitives/docs/components/collapsible) has Root, Trigger and Content, with `disabled`.
+  **Taken:** `off`.
