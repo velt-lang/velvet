@@ -37,7 +37,7 @@ steps are written for a phone of 393 points' width at 2.75 pixels a point (1080 
 `ANDROID_I_WANT_MY_TCG=yes` and `-accel off` in some five minutes, and ends with the first device on Vulkan: `NO_CARD=1` for `library.sh` makes the app without a
 card there, and all but the pixels is tried.
 `tests/android/reader/reader.sh` is a screen reader for tries: with `apps/hello` in the emulator it presses and focuses the nodes themselves, as TalkBack
-does for its user, and no finger is in it.
+does for its user, and no finger is in it. With the picture of `host.sh` installed it also goes to what is scrolled out of sight, which the app must then show.
 
 `tests/android/sound.sh` is for `apps/player`; the keyboard for tries has an app beside it that takes the sound from it as a call or another app does.
 

@@ -81,6 +81,7 @@ public class Reader extends UiAutomatorTestCase {
       // A press shows as other words on the screen; none within the deadline is an answer too.
       while (screen(reader).equals(before) && System.currentTimeMillis() < until) Thread.sleep(50);
     }
+    if (android.os.Build.VERSION.SDK_INT >= 30) System.out.println("READER state: " + node.getStateDescription());
     System.out.println("READER before: " + before);
     System.out.println("READER after: " + screen(reader));
   }
