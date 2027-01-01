@@ -3,9 +3,10 @@
 import { readdirSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import { bundle } from "./bundle.mjs";
+import { fileURLToPath } from "node:url";
 
 const [ui, outfile] = process.argv.slice(2).map((p) => resolve(p));
-const folder = new URL("../apps/", import.meta.url).pathname;
+const folder = fileURLToPath(new URL("../apps/", import.meta.url));
 const names = readdirSync(folder).filter((f) => f.endsWith(".tsx")).map((f) => basename(f, ".tsx"));
 const contents = [
   ...names.map((n) => `import { App as ${n} } from "./${n}.tsx";`),

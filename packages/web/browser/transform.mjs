@@ -3,6 +3,8 @@
 // parser; esbuild calls it for .tsx. The library's side is block.ts.
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 const ts = createRequire(process.env.COMMON_NODE + "/")("typescript");
 
 /** What a hole is: the library needs no look at the value to know how to write it. */
@@ -19,16 +21,17 @@ export const blocks = {
     // A file of an app or of a package that is no `.tsx` may still hand a context on and load through it: a `.ts`, or a script as a package that comes built has it.
     build.onLoad({ filter: /\.(?:ts|[cm]?jsx?)$/ }, (args) => {
       // (The page's half itself, the files beside this one, takes it in by its own imports.)
-      if (args.path.slice(0, args.path.lastIndexOf("/") + 1) === HERE) return undefined;
+      if (dirname(args.path) === HERE) return undefined;
       const text = readFileSync(args.path, "utf8");
       // (Nor is the framework's own file of a style's rules a script that writes the word: it comes with the code it would ask for.)
-      const contents = /\/web-html\/src\/(?:style|raw)\.ts$/.test(args.path) ? text : withStyle(text, withData(text));
+      const contents = /[\\/]web-html[\\/]src[\\/](?:style|raw)\.ts$/.test(args.path) ? text : withStyle(text, withData(text));
       return contents !== text ? { contents, loader: args.path.endsWith(".ts") ? "ts" : args.path.endsWith("x") ? "jsx" : "js" } : undefined;
     });
   },
 };
 
-const HERE = new URL(".", import.meta.url).pathname;
+/** (A path of this system, as esbuild's are: with \ on Windows.) */
+const HERE = dirname(fileURLToPath(import.meta.url));
 /** A file that writes `useData` anywhere takes in what loads; no other does, so a page without data has none of its code. */
 export const withData = (text) => (text.includes("useData") ? `import "ui/data";\n${text}` : text);
 /**

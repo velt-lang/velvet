@@ -2,8 +2,9 @@
 // page's signals nothing but each other, the core's files nothing of what makes or finds elements, neither a name of the DOM. The files move when this holds.
 // usage: node sides.mjs [folder]; prints what crosses, and exits 1 if anything does.
 import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const folder = process.argv[2] ?? new URL("./", import.meta.url).pathname;
+const folder = process.argv[2] ?? fileURLToPath(new URL("./", import.meta.url));
 /** `velvet/reactive`'s half for a page. */
 const REACTIVE = ["signal", "state", "frame", "view", "scopes", "owner", "replace"];
 /** `velvet/core`'s: what knows no element. All other files are `velvet/web`'s, or its router's. */
