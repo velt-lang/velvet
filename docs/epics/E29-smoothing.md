@@ -57,7 +57,9 @@ last ones kept.
 **Where the old rows are.** Each view saves its own rows on the card after drawing. Two cameras can draw at different rates. A short list says which groups of 64 objects and which skins changed since this view last drew.
 The card copies their rows behind the draw indices in the same buffer. It moves the saved rows when that buffer grows. A surface with bones and two buffers of a game's own still needs only eight storage buffers.
 In the ordinary draw list two bits per object distinguish unchanged rows, moved rows and no previous pose. A still object can sway with the wind, so its shader runs again at the previous time.
-A new object, one returning after it was hidden, or one given another shape or material has no old place to read. Its shader runs only at the current time.
+Changing the same object's shape, material or shadow setting keeps that previous time and uses the current rows.
+A new object, one returning after it was hidden or one taking another's slot runs its shader only at the current time.
+Fine pieces chosen on the graphics card have their own list without these bits. Their timed shaders still replay the previous time when they return.
 The first picture saves all rows. After that, if the same group keeps moving, even the list of groups stays on the card.
 With smoothing and a visible sky, the buffer takes 52.5 bytes per object and 48 per bone, with a quarter to grow. In a very large world that can exceed the size a card allows for one binding.
 
