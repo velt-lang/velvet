@@ -60,6 +60,11 @@ trials can proceed even if the wall falls slowly. A replay is labelled as such.
 
 ### A. Will a wall stand, and what wakes at the first hit?
 
+We may need **four to five times the throughput** to reach 16.67 ms a step with
+10,000 awake stones, by sharing contacts, solving colours on four lanes and trying
+`f32x4` in the solver. That is a rough extrapolation from 35.80 ms at 5,000.
+Even perfect sharing on four lanes would leave little time to draw.
+
 Start with a connected 10,000-box fixture. Check the contact graph after settling. Count
 how many bodies belong to its largest component, ignoring the fixed ground. Keep a second
 layout of separate stacks with the same count as the control. Start awake under gravity.
@@ -98,6 +103,18 @@ between colours for each pass. Use the same colours on **one** thread too. This 
 the old order, so keep it experimental and compare stability, energy, cost and sleep with
 the ordinary solver. Never quietly change the order for other games. Give each experiment
 one day and keep only a measured win. A faster fall that changes with thread count fails.
+
+Try two further controls separately. First, wake only the stones that take a significant
+push. Test the accumulated change in speed against a threshold, and wake dependants on
+loss of support even with no blow. Compare with full waking. A glancing shot should
+leave the far wall asleep. Repeated small taps must still add up, removing a course
+must drop everything unsupported, and the wall must neither creep nor float.
+Second, try four independent constraints at once with `f32x4`. Compare with scalar
+`f32` for exact replay across lane counts and with the current precision for stability
+and penetration. Charge gathering, scattering and partially filled groups to the trial.
+
+As soon as a ball knocks the wall down in a browser, share a playable link, even if
+it runs slowly. Show the real stone count on the page even for the first smaller wall.
 
 ### B. Can two rays per lighting texel show a moving breach?
 
@@ -139,6 +156,8 @@ then verify transferred bytes with the cache empty. Repeat for the finished scen
 
 Use the direct drawing path in both trials to isolate the price of the window and controls.
 If the finished app uses more of scene3d, account for it in the final totals.
+Report both totals together. Use the small page for comparisons with small demos and
+the usual one to answer what a Velvet app downloads.
 
 **Can the page start the workers itself?** The numerical loop can be separated. The present
 `World` cannot be exported that way unchanged. [Lane.tryRun](../../packages/physics/src/lane.velt)
