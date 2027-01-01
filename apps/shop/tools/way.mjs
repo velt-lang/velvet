@@ -1,12 +1,14 @@
 // shop: the way through it in a browser, as somebody goes who has no script: come in, search, put two books into the basket. It starts the shop's
-// program, which `velt build -o <program>` makes in apps/shop, on a port of its own. usage: node tools/way.mjs <program>. $BROWSER: the Chromium to use.
+// program on a port of its own. In the shop's folder: velt build -o ./shop-server, then node tools/way.mjs ./shop-server.
+// $BROWSER: the Chromium to use. $BROWSER_FLAGS: what it needs besides, where it needs something ("--no-sandbox" in a container that can't have one).
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
+import { resolve } from "node:path";
 import { until, withBrowser } from "../../../scripts/web/browser.mjs";
 
 const [program] = process.argv.slice(2);
-if (!program) throw new Error("usage: node tools/way.mjs <the shop's program>");
+if (!program) throw new Error("usage: node tools/way.mjs ./shop-server");
 
 /** A port that nobody has now. */
 const free = () => new Promise((done) => {
@@ -16,7 +18,8 @@ const free = () => new Promise((done) => {
   });
 });
 const port = await free(), shop = `http://127.0.0.1:${port}`;
-const server = spawn(program, [], { env: { ...process.env, PORT: String(port) }, stdio: ["ignore", "ignore", "inherit"] });
+// (By its path: a bare name would be looked for among the system's programs, and not be the one that was just built.)
+const server = spawn(resolve(program), [], { env: { ...process.env, PORT: String(port) }, stdio: ["ignore", "ignore", "inherit"] });
 let ended = false, red = 0;
 server.on("exit", () => { ended = true; });
 
@@ -31,7 +34,7 @@ try {
     if (ended) throw new Error("the shop's program has ended");
     return (await fetch(shop)).ok;
   }, 10000);
-  await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
+  await withBrowser(".", { path: process.env.BROWSER, flags: (process.env.BROWSER_FLAGS ?? "").split(" ").filter((f) => f !== "") }, async (tab) => {
     // No script of any kind runs in the page, but where it says so: what works here works for everybody.
     await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
     await tab.send("Page.enable");
@@ -46,6 +49,8 @@ try {
     await tab.send("Page.navigate", { url: `${shop}/` });
     await at("/");
     must([(await rows("#books li")).length, await basket()], [5, "Basket (0)"], "come in: five books, and an empty basket");
+    // What only the stylesheet does: had the shell lost its link, or the server its file, the frame's head would be a block.
+    must(await ask(`getComputedStyle(document.querySelector(".shop > header")).display`), "flex", "the stylesheet has come, and is at work");
 
     await ask(`document.querySelector("input[name=q]").value = "butler"`);
     await press("form[role=search] button");
@@ -80,6 +85,14 @@ try {
     await press("#lines li:nth-child(2) form button[value='-1']");
     await until("the second line to go", async () => (await rows("#lines li")).length === 1, 5000);
     must([await basket(), await rows("#total")], ["Basket (2)", ["Total 25.80"]], "fewer of the second: its line goes with its last");
+
+    // On a narrow screen, with the longest title and its two buttons in one line: the line wraps, and nothing is wider than the screen.
+    await tab.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: true });
+    await tab.send("Page.navigate", { url: `${shop}/books/the-dispossessed` });
+    await at("/books/the-dispossessed");
+    await press("article form button");
+    await at("/basket");
+    must(await ask(`[innerWidth, document.documentElement.scrollWidth <= innerWidth, [...document.querySelectorAll("#lines li")].every((li) => li.getBoundingClientRect().right <= innerWidth)]`), [320, true, true], "a narrow screen: the basket's lines wrap, and nothing reaches past it");
   });
 } finally {
   if (server.pid > 1 && !ended) server.kill();
