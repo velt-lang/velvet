@@ -57,6 +57,7 @@ static void change(const char *space, const char *key, value v) {
 #define NUMBER(n) (value){.type = 'u', .number = n}
 #define YES_NO(n) (value){.type = 'b', .number = n}
 #define TEXT(t) (value){.type = 's', .text = t}
+#define MUCH(d) (value){.type = 'd', .much = d}
 
 // A bus that came late: what is asked of it.
 static int sent;
@@ -148,6 +149,15 @@ int main(void) {
     take(&m);
     HOLDS(vui_os_accent() == colors[i].is);
   }
+  // How large the user wants text: a number, and nothing else under that name.
+  HOLDS(vui_os_text_scale() == 1);
+  answer(TEXT_SCALE, MUCH(1.25));
+  HOLDS(vui_os_text_scale() == 1.25);
+  change("org.gnome.desktop.interface", "text-scaling-factor", MUCH(2));
+  HOLDS(vui_os_text_scale() == 2);
+  change("org.gnome.desktop.interface", "text-scaling-factor", TEXT("3"));
+  change("org.freedesktop.appearance", "text-scaling-factor", MUCH(3));
+  HOLDS(vui_os_text_scale() == 2);
   // The loop takes a bus that opened after nobody waited for it any more, once.
   x_dbus_bus_add_match = add_match;
   x_dbus_message_new_method_call = call;

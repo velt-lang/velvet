@@ -16,11 +16,16 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 mode=checkout
 if [ "${1:-}" = --packages ]; then mode=packages; shift; fi
+if [ "${1:-}" = --start ]; then mode=start; shift; fi
 if [ $# = 0 ]; then top=$(mktemp -d); trap 'rm -rf "$top"' EXIT; else mkdir "$1"; top=$(cd "$1" && pwd); fi
 case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
+if [ "$mode" = start ]; then
+  bash "$root/scripts/outside/start.sh" "$root" "$top"
+  exit 0
+fi
 if [ "$mode" = packages ]; then
   bash "$root/scripts/outside/packages.sh" "$root" "$top"
   exit 0
