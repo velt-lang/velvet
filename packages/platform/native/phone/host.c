@@ -56,6 +56,10 @@ static void fingers(const given *g) {
 }
 // packages/gpu sends what it has and waits until the card is done with it.
 static void rest(void) { if (handle.going) handle.going(handle.of); }
+static void let_go(void) {
+  rest();
+  handle.surface = NULL;
+}
 static void frame(const given *g) {
   window->frame_asked = 0;
   vui_event e = vui_event_of(window, VUI_FRAME);
@@ -66,10 +70,7 @@ static void frame(const given *g) {
 // Gives whether the program is to have a turn.
 static int carry_out(const vui_step *s, const given *g) {
   switch (s->what) {
-    case VUI_DO_LET_GO:
-      rest();
-      handle.surface = NULL;
-      break;
+    case VUI_DO_LET_GO: let_go(); break;
     case VUI_DO_TAKE:
       handle.surface = g->surface;
       handle.number++;
@@ -123,7 +124,11 @@ static vui_next call(const vui_life_event *e, const given *g) {
   tell(e, g, 1);
   hear_program();
   atomic_store(&inside, 0);
-  if (over) return (vui_next){-1, VUI_WANTS_END};
+  if (over) {
+    // No call after this one does anything, and the system may take the surface at any moment.
+    if (handle.surface) let_go();
+    return (vui_next){-1, VUI_WANTS_END};
+  }
   int soon = atomic_load(&asked);
   // (Behind another app the view does nothing for a `due`.)
   if (soon && life.how == VUI_HOST_BEHIND && wake_view) wake_view(wake_context);

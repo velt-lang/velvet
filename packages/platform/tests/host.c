@@ -149,6 +149,11 @@ static void calls_back(void) {
   vui_next n = vui_host_keyboard(0, 300, 0);
   OK(n.due == 0 && !n.wants);
 }
+static void takes_surface(void) {
+  // And as one that takes the surface away meanwhile: it is let go of at once, as nothing may use it once the call is back.
+  vui_next n = vui_host_surface(0, NULL, 0, 0, 1, EDGES);
+  OK(n.due == 0 && !on->surface);
+}
 static void wakes_itself(void) { vui_wake(NULL); }
 static void writes(void) { vui_window_set_text_input(win, 1, 0, 0, 1, 20, "ab", 0, 2, 2); }
 static void writes_same(void) { vui_window_set_text_input(win, 1, 5, 0, 1, 20, "abc", 0, 3, 3); }
@@ -244,6 +249,13 @@ int main(void) {
   vui_host_keyboard(0, 0, 0);
   IS("[covered 50 0 30 0 0;]");
 
+  in_turn = takes_surface;
+  vui_host_turn();
+  IS("[going;]");
+  OK(!(vui_host_turn().wants & VUI_WANTS_PICTURE));
+  vui_host_surface(0, &first, 400, 800, 3, EDGES);
+  IS("[][draws;]");
+
   // "Back" is the program's as soon as it says so.
   OK(!(vui_host_back(0, VUI_TOUCH_END, 0, 0).wants & VUI_WANTS_BACK));
   IS("");
@@ -300,10 +312,10 @@ int main(void) {
   // It closes its window and leaves its loop: the view hears that it is over, and of nothing else after that.
   in_turn = stops;
   next = vui_host_turn();
-  OK(next.wants == VUI_WANTS_END && next.due < 0);
+  OK(next.wants == VUI_WANTS_END && next.due < 0 && !on->surface);
   next = vui_host_front(0, VUI_HOST_BEHIND);
   OK(next.wants == VUI_WANTS_END && vui_host_picture(0, 0, 0).wants == VUI_WANTS_END);
-  IS("[]");
+  IS("[]going;"); // and once
   vui_window_close(win);
   vui_end();
   OK(faults == 2);
