@@ -29,6 +29,8 @@ tools() {
 }
 # The tests of velvet/reactive/frame, on the page's signals.
 signals() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/signals.mjs "$folder"; }
+# The router's tests, on the page's half of it.
+routes() { tools && node packages/router/browser/tests.mjs; }
 # The page's code against the types that apps are checked with, and its own tests, where it has them.
 page_types() { local folder t; read -r _ folder <<< "$(target web)"; tools && for t in "$folder/types" "$folder/tests"; do [ ! -d "$t" ] || "$COMMON_NODE/node_modules/.bin/tsc" -p "$t" || return 1; done; }
 page_tests() { local folder; read -r _ folder <<< "$(target web)"; tools && { [ ! -d "$folder/tests" ] || node "$folder/tests/run.mjs"; }; }
@@ -67,6 +69,8 @@ for p in "$@"; do
       step "native: the program of the common apps" program native native/main.velt native &&
         step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
     rpc) step "rpc: the types' promises" rpc_types ;;
+    router)
+      step "router: the page's half" routes ;;
     core)
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: a component in itself" velt run packages/core/tests/self.velt

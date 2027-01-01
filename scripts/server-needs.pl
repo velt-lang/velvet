@@ -33,12 +33,12 @@ sub file {
     $path = "$folder{$name}/src" . ($rest eq '' ? '/lib' : $rest);
   }
   1 while $path =~ s{/\./}{/} || $path =~ s{/[^/.][^/]*/\.\./}{/};
-  for ($path, "$path.velt", "$path.tsx", "$path/index.velt", "$path/index.tsx") { return $_ if -f }
+  for ($path, map { ("$path.$_", "$path/index.$_") } qw(velt tsx ts)) { return $_ if -f }
   die "server-needs: $from imports $what, and there is no $path\n";
 }
 
 my (%by, @next);
-for my $p (@begins) { my ($lib) = grep { -f } map { "packages/$p/src/lib.$_" } qw(velt tsx) or next; $by{$lib} = ''; push @next, $lib }
+for my $p (@begins) { my ($lib) = grep { -f } map { "packages/$p/src/lib.$_" } qw(velt tsx ts) or next; $by{$lib} = ''; push @next, $lib }
 my $bad = 0;
 while (defined(my $at = shift @next)) {
   my $code = code($at);
