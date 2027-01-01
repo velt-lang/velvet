@@ -6,6 +6,7 @@ import { List } from "./list";
 const Field = component<Define.Model<string>>(({ props }) => () => <input model={props.model} title={props.model.value} />);
 // A choice of nothing is null, in one model; a model of a text takes none.
 const Pick = component<Define.Model<string | null>>(({ props }) => () => <b>{props.model.value ?? "nothing"}</b>);
+const Open = component<Define.Model<boolean>>(({ props }) => () => <b>{props.model.value ? "open" : "closed"}</b>);
 const Count = component<Define.Model<number | null | undefined>>(({ props }) => () => <b>{props.model.value ?? 0}</b>);
 
 export const App = component(({ signal, root, onMounted, useData }) => {
@@ -40,7 +41,7 @@ export const App = component(({ signal, root, onMounted, useData }) => {
       {/* @ts-expect-error: an empty field could mean null or nothing: numberOrNull says it */}
       <input model={maybe} />
       <input type="checkbox" model={() => form.news} />
-      <Pick model={chosen} /><Pick model={() => chosen.value} /><Count model={maybe} />
+      <Pick model={chosen} /><Pick model={() => chosen.value} /><Count model={maybe} /><Open model={() => form.news} />
       {/* @ts-expect-error: a model of a text takes no null */}
       <Field model={chosen} />
       {/* @ts-expect-error: absent is no value of a model */}
