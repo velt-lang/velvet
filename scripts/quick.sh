@@ -34,6 +34,8 @@ routes() { tools && node packages/router/browser/tests.mjs; }
 # The page's code against the types that apps are checked with, and its own tests, where it has them.
 page_types() { local folder t; read -r _ folder <<< "$(target web)"; tools && for t in "$folder/types" "$folder/tests"; do [ ! -d "$t" ] || "$COMMON_NODE/node_modules/.bin/tsc" -p "$t" || return 1; done; }
 page_tests() { local folder; read -r _ folder <<< "$(target web)"; tools && { [ ! -d "$folder/tests" ] || node "$folder/tests/run.mjs"; }; }
+# Random values of a style, as a server writes them.
+styles() { tools && node common/page/styles.mjs; }
 script() { local folder; read -r _ folder <<< "$(target web)"; tools && node common/page/build.mjs "$folder" "$work/apps.js"; }
 # A program of the common apps: $1 its folder under target/common, $2 its main file in common/, $3 its target.
 program() {
@@ -54,6 +56,7 @@ for p in "$@"; do
     ! ls "packages/$p"/tests/*.test.velt > /dev/null 2>&1 || step "$p: tests" velt_in test "$p"
   fi
   case $p in
+    web-html) step "web-html: styles in a browser" styles ;;
     web)
       step "web: the page's types" page_types
       step "web: its signals" signals
@@ -72,6 +75,7 @@ for p in "$@"; do
     router)
       step "router: the page's half" routes ;;
     core)
+      step "core: a page reads what a server wrote" node --test --test-reporter=dot packages/core/tests/wire-page.test.mjs
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: a component in itself" velt run packages/core/tests/self.velt
       step "core: the types' promises" types ;;
