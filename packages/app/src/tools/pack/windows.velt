@@ -1,0 +1,171 @@
+// app (internal): the folder of a packed app on Windows, as the entries of its archive: the program with its icon and no console
+// window, the libraries of ours that it asks for, which copy it is, its own files and the licences. Every entry is named here. All
+// is read already, but for those libraries: which ones they are is only known by reading the program.
+
+import { utf8Encode } from "velt/encoding";
+import { PackedFile } from "../../command";
+import { VARIANT_FILE } from "../../variant";
+import { Archive, onePart } from "./linux";
+import { machinePath, Place } from "./paths-inside";
+import { goesAlong, saidBy, strangeIn } from "./pe";
+import { dressed, numbersOf, shownOf, Told } from "./pe-dress";
+import { pictureOf, pngOf, sized } from "./png";
+import { Entry, unfit } from "./tar";
+import { heldInZip, unlikeEntries, zipOf } from "./zip";
+
+/**
+ * What goes into the folder. `name`: the program's, as the built file is called without its `.exe`; `beside`: a file that lies beside
+ * the built program, or null; `files`: what the plan wrote (`packedFiles`); `assets`: the app's own files, from `assets/` on.
+ */
+export type WindowsParts = {
+  name: string;
+  title: string;
+  about: string;
+  version: string;
+  program: u8[];
+  icon: u8[];
+  beside: (name: string) => u8[] | null;
+  files: readonly PackedFile[];
+  assets: readonly Entry[];
+  licences: string;
+};
+
+/** The sides that Windows shows an icon in, from its lists to the desktop, and the largest, of which the others are made. */
+const SIDES: readonly i64[] = [16, 20, 24, 32, 40, 48, 64, 256];
+const LARGEST: i64 = 256;
+
+/** The folder's name, which is the archive's too, before its `.zip`. */
+export function windowsFolder(title: string, version: string): string {
+  return `${onePart(title)}-${onePart(version)}-windows-x64`;
+}
+
+/** Names that stand for a device in any folder of Windows, whatever comes after a point. */
+const DEVICES: readonly string[] = ["con", "prn", "aux", "nul"];
+const NUMBERED: readonly string[] = ["com", "lpt"];
+
+/** Whether `name` means a device to Windows: a file called so can't be unpacked there. */
+function isDevice(name: string): bool {
+  const first = name.toLowerCase().split(".")[0].trim();
+  const last = first.slice(3);
+  return DEVICES.includes(first) ||
+    (NUMBERED.includes(first.slice(0, 3)) && last.length === 1 && "0123456789¹²³".includes(last));
+}
+
+/** The program's file, called as the app is, but for a device's name; and one that Windows takes ends in no point and no blank. */
+export function windowsProgram(title: string): string {
+  const part = onePart(title);
+  const name = isDevice(part) ? `-${part}` : part;
+  return `${name.endsWith(".") || name.endsWith(" ") ? `${name.slice(0, -1)}-` : name}.exe`;
+}
+
+/** The app's picture in each of `SIDES`, a PNG each. */
+function pictures(icon: u8[]): u8[][] {
+  const whole = pictureOf(icon);
+  if (whole.width !== whole.height || whole.width < LARGEST) {
+    throw new Error(
+      `app: the icon has ${whole.width} x ${whole.height} pixels: a square of at least ${LARGEST} is wanted`,
+    );
+  }
+  const largest = sized(whole, LARGEST);
+  return SIDES.map((side) => pngOf(side === LARGEST ? largest : sized(largest, side)));
+}
+
+/**
+ * The libraries of ours that `program` asks for, and those that these ask for, each once. On Windows Velt links the C of packages as
+ * libraries, in a release too, and lays them beside the program. What can't go along or won't start is said in `wrong`.
+ */
+function libraries(name: string, parts: WindowsParts, wrong: string[]): Entry[] {
+  const all: Entry[] = [];
+  const seen: string[] = [];
+  const take = (file: string, bytes: u8[]): void => {
+    const asked = saidBy(bytes).libraries;
+    wrong.push(...strangeIn(asked, file));
+    for (const one of asked) {
+      if (!goesAlong(one) || seen.includes(one)) {
+        continue;
+      }
+      seen.push(one);
+      const found = parts.beside(one);
+      if (found === null) {
+        wrong.push(`${file} needs ${one} beside it, and velt build made none. Build the app anew.`);
+      } else {
+        all.push({ path: one, starts: false, bytes: found });
+        take(one, found);
+      }
+    }
+  };
+  take(name, parts.program);
+  return all;
+}
+
+/**
+ * The archive of the app's folder `folder`, checked before and after: nothing it asks for may be missing on a Windows, no file in it
+ * may name one of `places`, every path must fit, the program must say of itself what it was given, and what was written is read back
+ * and compared with its list. Nothing is given when anything is wrong.
+ */
+export function windowsArchive(
+  parts: WindowsParts,
+  folder: string,
+  places: readonly Place[],
+): Archive {
+  const made = new Archive();
+  const program = windowsProgram(parts.title);
+  if (numbersOf(parts.version) === null) {
+    made.wrong.push(
+      `Windows needs a version like 1.2.3, each number at most 65535: ${parts.version}`,
+    );
+    return made;
+  }
+  const variant = parts.files.find((one) => one.path === VARIANT_FILE);
+  if (variant === undefined) {
+    made.wrong.push(`the plan wrote no ${VARIANT_FILE}: nothing is packed`);
+    return made;
+  }
+  const entries: Entry[] = [];
+  try {
+    const told: Told = {
+      title: parts.title,
+      about: parts.about,
+      version: parts.version,
+      name: parts.name,
+      file: program,
+    };
+    const bytes = dressed(parts.program, pictures(parts.icon), told);
+    const says = saidBy(bytes);
+    if (
+      !says.windowed ||
+      says.icons.join() !== SIDES.join() ||
+      says.shown.join("\n") !== shownOf(told).join("\n")
+    ) {
+      made.wrong.push(`${program} does not say what was written into it`);
+    }
+    entries.push({ path: program, starts: true, bytes }, ...libraries(program, parts, made.wrong));
+  } catch (e) {
+    made.wrong.push(`${program}: ${(e as Error).message.replace("app: ", "")}`);
+    return made;
+  }
+  entries.push(
+    { path: "LICENCES.txt", starts: false, bytes: utf8Encode(parts.licences) },
+    { path: VARIANT_FILE, starts: false, bytes: utf8Encode(variant.text) },
+    ...parts.assets.map(
+      (one): Entry => ({ path: `assets/${one.path}`, starts: false, bytes: one.bytes }),
+    ),
+  );
+  for (const entry of entries) {
+    const names = machinePath(entry.path, entry.bytes, places);
+    if (names !== "") {
+      made.wrong.push(names);
+    }
+  }
+  const list = entries.map((one): Entry => ({ ...one, path: `${folder}/${one.path}` }));
+  made.wrong.push(...list.map((entry) => unfit(entry.path)).filter((why) => why !== ""));
+  if (made.wrong.length > 0) {
+    return made;
+  }
+  const packed = zipOf(list);
+  made.wrong.push(...unlikeEntries(heldInZip(packed), list));
+  if (made.wrong.length === 0) {
+    made.bytes = packed;
+  }
+  return made;
+}

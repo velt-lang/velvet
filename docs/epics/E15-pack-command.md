@@ -113,15 +113,21 @@ goes along: a package has no way to say
 
 ## What it needs of Velt
 
-Asked and answered; one thing is still to come.
+Asked and answered.
 
-1. **A package's commands** (`tools` in `package.velt`, run only when
-   typed, arguments and exit code passed through): needs a coming Velt.
-   Until then the program is started by `velt run`.
+1. **A package's commands** (`tools` in `package.velt`): needs a coming
+   Velt. `velvet/app` names `pack`, so a project that has the package has
+   `velt pack`, and `velt tool velvet/app pack` where another package has
+   a command of that name too. Only who types it runs it. Arguments and
+   exit code pass through. Until then the program is started by
+   `velt run`.
 2. **What a tool is told:** `VELT_TOOL_INFO` names a file with the Velt
-   that runs, the project and its packages with their folders. It comes
-   with the commands. Until then `project.velt` finds a workspace's
-   packages beside the lock, which is enough inside this repository.
+   that runs, the project and its packages with their folders
+   (`src/installed.velt`). Then the lock isn't asked: a package from a
+   registry is read in its own folder, the packages of the app's tests
+   alone are left out, and the build is done by the Velt that was typed.
+   A file of another make stops the pack: nothing is guessed. Without it
+   `project.velt` finds a workspace's packages beside the lock.
 3. **The linker:** the program asks for Velt's own for its build.
 
 Not needed: a way to tell `velt build` the variant. The packer writes
@@ -163,13 +169,19 @@ program serves every copy.
    `try-linux.sh` on a clean system. `package.sh` calls it; `linux.sh`
    goes.
 3. **Done.** The notices from packages.
-4. An app in an empty folder outside the checkout, when Velt has what
-   points 1 and 2 above ask: both spellings of the command, a stray file
-   beside the program that must stay behind, a path from
-   `import.meta.filename` that must be refused.
-5. Windows, then the Mac, by the same parts (`pe.velt` for `pe.pl`, a
-   zip written as the tar is). Web and phones after them, each a part
-   of its own.
+4. An app in an empty folder outside the checkout, by
+   `scripts/outside/pack.sh`: both spellings of the command, a stray file
+   beside the program that stays behind, a path from
+   `import.meta.filename` that is refused. It needs the coming Velt.
+5. **Written, not run on Windows yet.** Windows: `pe.velt` reads a
+   program, `pe-dress.velt` gives it its icon, its words and no console,
+   `png.velt` makes the icon's sizes, `zip.velt` the archive, and
+   `windows.velt` lays out the folder. No Perl, no PowerShell and no
+   `tar.exe`, which [the other page](E15-pack.md) still asks for: so the
+   package is the same wherever its tests run. `scripts/package/win.sh`
+   goes when a real run gave what it gives.
+6. The Mac by the same parts, its `.icns` too. Web and phones after it,
+   each a part of its own.
 
 ## Decided
 
