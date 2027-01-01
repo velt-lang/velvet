@@ -188,6 +188,19 @@ static int64_t *inside(const reader *r, int64_t id, uint32_t *many) {
   }
   return heard_shown(r->tree, id, many);
 }
+// Whether a reader stops at it: what is read as one, or has nothing in it and something to say or to do.
+static int stop(const reader *r, int64_t id) {
+  const heard_node *n = heard_get(r->tree, id);
+  uint32_t many;
+  if (!n) return 0;
+  if (whole(n->role)) return 1;
+  free(inside(r, id, &many));
+  if (many) return 0;
+  char *name = heard_name(r->tree, id), *description = heard_description(r->tree, id), *field = heard_field(r->tree, id);
+  int says = (name && *name) || (description && *description) || (field && *field) || heard_shows(r->tree, id) || n->can;
+  free(name), free(description), free(field);
+  return says;
+}
 static double number(const heard_node *n, uint32_t part) {
   const char *at = heard_part(n, part);
   double d = NAN;
@@ -228,7 +241,8 @@ const vui_host_node *vui_host_heard_node(int32_t window, int64_t id) {
   heard_list(n, HEARD_ACTIONS, &bytes);
   node = (vui_host_node){
       .id = id, .parent = id == heard_root(r->tree) ? 0 : up, .role = (int32_t)n->role, .states = n->states, .can = n->can,
-      .more = (whole(n->role) ? VUI_NODE_WHOLE : 0) | (id == heard_focus(r->tree) ? VUI_NODE_FOCUSED : 0),
+      .more = (whole(n->role) ? VUI_NODE_WHOLE : 0) | (id == heard_focus(r->tree) ? VUI_NODE_FOCUSED : 0) |
+              (stop(r, id) ? VUI_NODE_STOP : 0),
       .x = box[0], .y = box[1], .width = box[2], .height = box[3],
       .name = name ? name : "", .description = description ? description : "", .value = value ? value : shows ? shows : "",
       .placeholder = placeholder ? placeholder : "", .said = said ? said : "", .states_said = "",
@@ -263,7 +277,9 @@ int64_t vui_host_heard_at(int32_t window, double x, double y) {
   // What is read as one answers for all that is in it.
   for (int64_t up = id; up && r; up = heard_parent(r->tree, up))
     if (whole(heard_get(r->tree, up)->role)) id = up;
-  return id && read_now(r, id) && id != heard_root(r->tree) ? id : 0;
+  // A box without a name is nothing to touch: what it is in answers, if that is something.
+  while (id && r && !stop(r, id)) id = heard_parent(r->tree, id);
+  return id && read_now(r, id) ? id : 0;
 }
 int64_t vui_host_heard_focus(int32_t window) {
   const reader *r = asked_of(window);

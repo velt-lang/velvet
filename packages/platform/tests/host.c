@@ -199,7 +199,7 @@ static void node(bytes *b, const made *m) {
   n.size = (uint32_t)(b->length - start);
   memcpy(b->all + start, &n, sizeof n);
 }
-enum { PAGE = 1, TITLE, SAVE, SAVE_TEXT, SURE, YES, YES_TEXT, DISK };
+enum { PAGE = 1, TITLE, SAVE, SAVE_TEXT, SURE, YES, YES_TEXT, DISK, GAP };
 static const char *const MORE[] = {"Rename", "Delete"};
 static bytes tree;
 static const char *save_name = "Save";
@@ -214,7 +214,8 @@ static void button(bytes *b, int64_t id, int64_t text, float y, const char *name
 static void gives(int dialog, int64_t focus) {
   begin(&tree);
   node(&tree, &(made){.id = PAGE, .role = HEARD_ROLE_application, .box = {0, 0, 400, 800}, .label = "Page",
-                      .in = (int64_t[]){TITLE, SAVE, SURE}, .many = dialog ? 3 : 2});
+                      .in = (int64_t[]){TITLE, SAVE, GAP, SURE}, .many = dialog ? 4 : 3});
+  node(&tree, &(made){.id = GAP, .role = HEARD_ROLE_group, .box = {10, 600, 100, 40}}); // a box without a name
   node(&tree, &(made){.id = TITLE, .role = HEARD_ROLE_heading, .box = {10, 10, 200, 30}, .text = "Notes"});
   button(&tree, SAVE, SAVE_TEXT, 50, save_name, 2);
   if (dialog) {
@@ -222,7 +223,7 @@ static void gives(int dialog, int64_t focus) {
                         .label = "Sure?", .in = (int64_t[]){YES}, .many = 1});
     button(&tree, YES, YES_TEXT, 100, "Yes", 0);
   }
-  finish(&tree, dialog ? 8 : 5, PAGE, focus);
+  finish(&tree, dialog ? 9 : 6, PAGE, focus);
   vui_window_heard(win, tree.all, (int64_t)tree.length);
 }
 static void gives_page(void) { gives(0, SAVE); }
@@ -231,7 +232,7 @@ static void gives_dialog(void) { gives(1, SAVE); }
 static void gives_page_again(void) {
   begin(&tree);
   node(&tree, &(made){.id = PAGE, .role = HEARD_ROLE_application, .box = {0, 0, 400, 800}, .label = "Page",
-                      .in = (int64_t[]){TITLE, SAVE}, .many = 2});
+                      .in = (int64_t[]){TITLE, SAVE, GAP}, .many = 3});
   put(&tree, (int64_t[]){SURE, YES, YES_TEXT}, 24);
   heard_update u = {.version = HEARD_VERSION, .nodes = 1, .gone = 3, .root = PAGE, .focus = SAVE};
   memcpy(tree.all, &u, sizeof u);
@@ -251,14 +252,17 @@ static void reader(void) {
   in_turn = gives_page;
   OK(vui_host_turn().wants & VUI_WANTS_HEARD);
   IS("[][heard 1;][]");
-  OK(vui_host_heard_changed(0, ids, 8, &kinds) == 5 && kinds == (VUI_CHANGE_SCREEN | VUI_CHANGE_NODES | VUI_CHANGE_FOCUS));
+  OK(vui_host_heard_changed(0, ids, 8, &kinds) == 6 && kinds == (VUI_CHANGE_SCREEN | VUI_CHANGE_NODES | VUI_CHANGE_FOCUS));
   const vui_host_node *n = vui_host_heard_node(0, 0);
-  OK(n && n->id == PAGE && !n->parent && n->children == 2 && !strcmp(n->name, "Page") && n->width == 400 && !n->more);
-  OK(vui_host_heard_child(0, 0, 1) == SAVE && !vui_host_heard_child(0, PAGE, 2) && !vui_host_heard_child(0, PAGE, -1));
+  OK(n && n->id == PAGE && !n->parent && n->children == 3 && !strcmp(n->name, "Page") && n->width == 400 && !n->more);
+  OK(vui_host_heard_child(0, 0, 1) == SAVE && !vui_host_heard_child(0, PAGE, 3) && !vui_host_heard_child(0, PAGE, -1));
+  // A box without a name and with nothing in it is no stop: it is there for who walks the tree, and a touch on it is nobody's.
+  OK(vui_host_heard_child(0, PAGE, 2) == GAP && !vui_host_heard_node(0, GAP)->more && !vui_host_heard_at(0, 20, 610));
+  OK(vui_host_heard_node(0, TITLE)->more == (VUI_NODE_WHOLE | VUI_NODE_STOP));
   // A button is read as one: named by the text in it, which is no node of its own here; where it is counts from the window.
   n = vui_host_heard_node(0, SAVE);
   OK(n && n->role == HEARD_ROLE_button && n->parent == PAGE && !strcmp(n->name, "Save A disk") && !n->children && !*n->value);
-  OK(n && n->more == (VUI_NODE_WHOLE | VUI_NODE_FOCUSED) && n->can == (HEARD_CAN_PRESS | HEARD_CAN_FOCUS) && n->x == 10 && n->y == 50);
+  OK(n && n->more == (VUI_NODE_WHOLE | VUI_NODE_FOCUSED | VUI_NODE_STOP) && n->can == (HEARD_CAN_PRESS | HEARD_CAN_FOCUS) && n->x == 10 && n->y == 50);
   OK(n && n->actions == 2 && isnan(n->now) && n->from == -1 && !n->level && n->index == -1 && !*n->states_said);
   OK(!strcmp(vui_host_heard_action(0, SAVE, 1), "Delete") && !vui_host_heard_action(0, SAVE, 2) && !vui_host_heard_action(0, TITLE, 0));
   OK(!vui_host_heard_child(0, SAVE, 0) && vui_host_heard_at(0, 20, 60) == SAVE && vui_host_heard_at(0, 20, 20) == TITLE);
