@@ -1,0 +1,145 @@
+// kit (internal): `Hand`, a drawer that follows a finger: a sheet up and down, a panel to its own side. Let go far enough or thrown that way it
+// closes, and a sheet with stops goes to one of them.
+
+import { DialogCloseReason, Pull, Ref, ref, Spring, UiElement, UiEvent } from "velvet/native";
+
+/** So much further than its own size a drawer goes to be out of sight, shadow and all. */
+const BELOW: f64 = 48.0;
+/** (A pull asks whose finger it is: one drawer is taken by one at a time.) */
+const HAND: i64 = 1;
+
+/** `down`: of a sheet; else a panel, at the right or not. `high`: how high the window is above the keyboard. */
+export type Way = { readonly down: bool; readonly right: bool; readonly high: f64 };
+
+/** What a hand asks and tells. */
+export type HandOptions = {
+  closes: (reason: DialogCloseReason) => bool;
+  /** How much of what is free it may take, each a share, rising. None: it is open or it isn't. */
+  stops?: readonly f64[];
+  /** Where it rests when it is open: one of `stops`. */
+  at?: () => f64;
+  /** A finger has left it at that one. */
+  rested?: (stop: f64) => void;
+};
+
+export class Hand {
+  readonly pull: Pull;
+  /** Where it is, in points from where it rests open: aside, or down. */
+  readonly way: Spring;
+  /** How much of the shade over the page is there: all of it from the lowest stop on. */
+  readonly shade: Spring;
+  readonly box: Ref<UiElement>;
+  readonly #does: HandOptions;
+  readonly #least: f64;
+  readonly #most: f64;
+  /** So far it may still be opened by the finger that has it: no further than open. */
+  #room: f64 = 0.0;
+  /** It has begun and not moved yet; and whether by the bar. */
+  #fresh: bool = false;
+  #bar: bool = false;
+
+  constructor(box: Ref<UiElement>, does: HandOptions) {
+    [this.box, this.#does] = [box, does];
+    const stops = does.stops ?? [1.0];
+    [this.#least, this.#most] = [stops[0], stops[stops.length - 1]];
+    // (Any length: it is the drawer's own once a finger takes it, or `sized` says it.)
+    this.pull = new Pull({ length: 400.0, stops: [0.0, ...stops] }, this.#open());
+    this.way = this.pull.along(400.0, 0.0);
+    this.shade = this.pull.along(0.0, 1.0 / stops[0]);
+  }
+
+  #open(): f64 {
+    return this.#does.at?.() ?? 1.0;
+  }
+
+  /** It has opened, and is where an open one rests. */
+  rests(): void {
+    // (A finger may still have it when it was closed by another way: nobody told the pull that it is gone.)
+    const _was = this.pull.cancel(HAND);
+    const _ = this.pull.to(this.#open(), false);
+  }
+
+  /** Of one with stops: so high is what is free, of which each is a share. */
+  sized(free: f64): void {
+    if (free > 0.0) {
+      this.pull.length = free;
+      this.pull.ends(this.way, this.#most * free, (this.#most - 1.0) * free);
+    }
+  }
+
+  /** It goes to where it is to rest, unless a finger has it. */
+  goes(): void {
+    const to = this.#open();
+    if (!this.pull.held && this.pull.far.target !== to) {
+      const _ = this.pull.to(to);
+    }
+  }
+
+  /** How far the finger is the way that opens it. */
+  #along(e: UiEvent, way: Way): f64 {
+    const by = way.down ? -e.deltaY : way.right ? -e.deltaX : e.deltaX;
+    return Math.min(by, this.#room);
+  }
+
+  /** A finger has begun to drag. `bar`: by the bar, which is for nothing else, so it has the drawer whichever way it goes. */
+  start(bar: bool): void {
+    [this.#fresh, this.#bar] = [true, bar];
+  }
+
+  /**
+   * Anywhere but on the bar the first move says what the finger is about, and that holds to its end: one that goes more across the drawer's
+   * way than along it takes nothing, as a thumb that flicks up never goes quite straight.
+   */
+  move(e: UiEvent, way: Way): void {
+    if (this.#fresh) {
+      this.#fresh = false;
+      const [along, across] = way.down ? [e.deltaY, e.deltaX] : [e.deltaX, e.deltaY];
+      if (this.#bar || Math.abs(across) <= Math.abs(along)) {
+        this.#takes(e, way);
+      }
+      return;
+    }
+    this.pull.move(HAND, this.#along(e, way));
+  }
+
+  #takes(e: UiEvent, way: Way): void {
+    const at = this.box.current?.box() ?? null;
+    if (at !== null && this.#does.stops === undefined) {
+      // (It may be caught on its way: its edge is where it would be at rest.)
+      const long = (way.down ? way.high - at.y + this.way.peek() : at.width) + BELOW;
+      this.pull.length = long;
+      this.pull.ends(this.way, way.down || way.right ? long : -long, 0.0);
+    }
+    this.#room = (this.#most - this.pull.far.peek()) * this.pull.length;
+    const _ = this.pull.begin(HAND, this.#along(e, way));
+  }
+
+  /** `goes`: it may be sent away. */
+  drop(e: UiEvent, goes: bool): void {
+    if (!this.pull.held) {
+      return;
+    }
+    const from = this.pull.far.peek();
+    let to = e.cancelled ? this.pull.cancel(HAND) : this.pull.end(HAND);
+    if (to <= 0.0 && (from >= this.#least || !goes)) {
+      // (A quick throw would carry it past the lowest stop: it closes only from below that, and where it may.)
+      to = this.#least;
+      const _ = this.pull.to(to);
+    }
+    if (to > 0.0) {
+      // (Left where it is anyway, it has chosen nothing: while the keyboard is there it is higher than it was told to be.)
+      if (to !== this.#open()) {
+        this.#does.rested?.(to);
+      }
+    } else if (this.#does.closes("swipe")) {
+      return;
+    }
+    // (Kept open by the app, which may want to ask something first, it is back in its place.)
+    this.goes();
+  }
+
+  /** What a finger could take is another now, and nobody hears of its end any more: back to its place. */
+  lets(): void {
+    const _ = this.pull.cancel(HAND);
+  }
+}
