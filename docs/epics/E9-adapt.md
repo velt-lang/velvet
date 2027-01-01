@@ -15,7 +15,7 @@ Three things, in this order of worth. Most of what is called "platform" is the f
 | Key | When it holds | Changes while the app runs |
 |---|---|---|
 | `touch` | the pointer that pressed last was a finger | yes: an iPad with a mouse, a laptop with a touch screen |
-| `narrow` | the window, without what is covered, is less than 600 points wide | yes: the window is resized, the phone turned |
+| `narrow` | the window, without what is covered, is less than 600 points wide, or so many more as the person wants text larger (twice at most) | yes: the window is resized, the phone turned, the system's text size changed |
 | `ios`, `android`, `mac`, `windows`, `linux`, `web` | the system the app was built for | no |
 
 `touch` follows presses, not moves: a mouse that is only pushed aside doesn't turn a tablet's look over. 600 is where the gallery already goes from
