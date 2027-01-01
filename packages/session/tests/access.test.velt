@@ -1,0 +1,127 @@
+// velvet/session: who may, and who it is.
+
+import { Last } from "velvet/core";
+import { describe, expect, it } from "velt/test";
+import { Access, defineAccess, everyone } from "../src/lib";
+import type { Asker, Let } from "../src/lib";
+
+type User = { name: string; admin: boolean };
+
+/** A page's `out` as a server has it: its signal is made for the first who asks. */
+class Page implements Asker {
+  readonly request: Request;
+  readonly last: Last = new Last(null);
+  signals = 0;
+
+  constructor(name: string) {
+    this.request = new Request("https://a.example/", { headers: { "x-name": name } });
+  }
+  get gone(): AbortSignal {
+    this.signals += 1;
+    return new AbortController().signal;
+  }
+}
+
+/** How often somebody was looked for. */
+class Counted {
+  asked = 0;
+}
+
+const USERS = defineAccess<User>(async ({ request }) => {
+  const name = request.headers.get("x-name") ?? "";
+  return name === "" ? null : { name, admin: name === "ada" };
+});
+
+async function says<W>(access: Access<W>, asker: Asker): Promise<string> {
+  const found: Let<W> = await access.ask(asker);
+  return found.ok ? "yes" : `${found.status}`;
+}
+
+describe("people", () => {
+  it("are looked for once in a request, however many ask, also at the same time", async () => {
+    const counted = new Counted();
+    const users = defineAccess<string>(async ({ request }) => {
+      counted.asked += 1;
+      await Promise.resolve();
+      return request.headers.get("x-name");
+    });
+    const page = new Page("ann");
+    const all = await Promise.all([users.of(page), users.of(page), users.of(page)]);
+    expect(all.join()).toBe("ann,ann,ann");
+    expect(await says(users.signedIn, page)).toBe("yes");
+    expect(counted.asked).toBe(1);
+  });
+
+  it("who are strangers are looked for once, too", async () => {
+    const counted = new Counted();
+    const users = defineAccess<string>(async (_) => {
+      counted.asked += 1;
+      return null;
+    });
+    const page = new Page("");
+    expect(await users.of(page)).toBe(null);
+    expect(await users.of(page)).toBe(null);
+    expect(counted.asked).toBe(1);
+  });
+
+  it("of two requests at once are never each other's", async () => {
+    const [ann, bo] = [new Page("ann"), new Page("bo")];
+    const found = await Promise.all([USERS.of(ann), USERS.of(bo), USERS.of(ann)]);
+    expect(found.map((u) => u?.name ?? "nobody").join()).toBe("ann,bo,ann");
+  });
+
+  it("of two kinds in one request are two", async () => {
+    const guests = defineAccess<string>(async (_) => "guest");
+    const page = new Page("ann");
+    expect((await USERS.of(page))?.name).toBe("ann");
+    expect(await guests.of(page)).toBe("guest");
+  });
+
+  it("are found without a signal being made, unless whoever looks asks for it", async () => {
+    const page = new Page("ann");
+    await USERS.of(page);
+    await says(USERS.signedIn, page);
+    await says(everyone, page);
+    expect(page.signals).toBe(0);
+    await defineAccess<string>(async ({ gone }) => (gone.aborted ? null : "a")).of(page);
+    expect(page.signals).toBe(1);
+  });
+
+  it(
+    "who can't be found because of an error are nobody, and everybody who asks hears of it",
+    async () => {
+      const users = defineAccess<string>(async (_): Promise<string | null> => {
+        throw new Error("no database");
+      });
+      const page = new Page("ann");
+      for (let i = 0; i < 2; i++) {
+        await expect(users.signedIn.ask(page)).rejects.toThrow("no database");
+      }
+    },
+  );
+});
+
+describe("who may", () => {
+  it("is everyone, whoever is signed in, or some of them", async () => {
+    const [ada, ann, stranger] = [new Page("ada"), new Page("ann"), new Page("")];
+    const admins = USERS.signedIn.only((user) => user.admin);
+    const said: string[] = [];
+    for (const page of [ada, ann, stranger]) {
+      said.push(
+        [
+          await says(everyone, page),
+          await says(USERS.anyone, page),
+          await says(USERS.signedIn, page),
+          await says(admins, page),
+        ].join(" "),
+      );
+    }
+    expect(said.join(", ")).toBe("yes yes yes yes, yes yes yes 403, yes yes 401 401");
+  });
+
+  it("may be a plain object with the three", async () => {
+    const { request, last } = new Page("ann");
+    const asker: Asker = { request, last, gone: new AbortController().signal };
+    expect((await USERS.of(asker))?.name).toBe("ann");
+  });
+});

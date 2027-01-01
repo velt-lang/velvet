@@ -29,13 +29,15 @@ export function state<T extends object>(it: T): T {
 
 export const raw = <T>(v: T): T => (typeof v === "object" && v !== null ? ((v as any)[RAW] ?? v) : v);
 
-class Followed implements ProxyHandler<any> {
-  private readers = new Map<PropertyKey, Readers | null>();
+/** Notes who reads `key`. */
+function heard(readers: Map<unknown, Readers | null>, key: unknown): void {
+  const had = readers.get(key) ?? null, now = track(had);
+  if (now !== had) readers.set(key, now);
+}
 
-  private read(key: PropertyKey): void {
-    const had = this.readers.get(key) ?? null, now = track(had);
-    if (now !== had) this.readers.set(key, now);
-  }
+class Followed implements ProxyHandler<any> {
+  private readers = new Map<unknown, Readers | null>();
+
 
   get(it: any, key: PropertyKey, self: any): unknown {
     if (key === RAW) return it;
@@ -45,7 +47,7 @@ class Followed implements ProxyHandler<any> {
       return v;
     }
     if (typeof key === "symbol") return v;
-    this.read(key);
+    heard(this.readers, key);
     noted(() => ({ get value() { return self[key]; }, set value(v) { self[key] = v; } }));
     return followed(v);
   }
@@ -73,12 +75,12 @@ class Followed implements ProxyHandler<any> {
   }
 
   has(it: any, key: PropertyKey): boolean {
-    if (typeof key === "string") this.read(key);
+    if (typeof key === "string") heard(this.readers, key);
     return key in it;
   }
 
   ownKeys(it: any): (string | symbol)[] {
-    this.read(KEYS);
+    heard(this.readers, KEYS);
     return Reflect.ownKeys(it);
   }
 }
@@ -86,10 +88,6 @@ class Followed implements ProxyHandler<any> {
 /** A Map or a Set: who asks for one key hears of that one, who walks it or asks its size of all. */
 class FollowedKeys implements ProxyHandler<any> {
   private readers = new Map<unknown, Readers | null>();
-  private read(key: unknown): void {
-    const had = this.readers.get(key) ?? null, now = track(had);
-    if (now !== had) this.readers.set(key, now);
-  }
   private told(...keys: unknown[]): void {
     for (const k of keys) tell(this.readers.get(k) ?? null);
   }
@@ -97,9 +95,9 @@ class FollowedKeys implements ProxyHandler<any> {
   get(it: Map<any, any> & Set<any>, name: PropertyKey): unknown {
     switch (name) {
       case RAW: return it;
-      case "size": this.read(KEYS); return it.size;
-      case "has": return (k: unknown) => { this.read(raw(k)); return it.has(raw(k)); };
-      case "get": return (k: unknown) => { this.read(raw(k)); return followed(it.get(raw(k))); };
+      case "size": heard(this.readers, KEYS); return it.size;
+      case "has": return (k: unknown) => { heard(this.readers, raw(k)); return it.has(raw(k)); };
+      case "get": return (k: unknown) => { heard(this.readers, raw(k)); return followed(it.get(raw(k))); };
       case "set": return (k: unknown, v: unknown) => {
         const key = raw(k), now = raw(v), had = it.has(key);
         if (!had || !Object.is(it.get(key), now)) { it.set(key, now); this.told(key, KEYS); }
@@ -121,13 +119,13 @@ class FollowedKeys implements ProxyHandler<any> {
         it.clear();
         this.told(...keys, KEYS);
       };
-      case "forEach": return (f: (v: unknown, k: unknown, all: unknown) => void) => { this.read(KEYS); it.forEach((v: unknown, k: unknown) => f(followed(v), followed(k), state(it))); };
+      case "forEach": return (f: (v: unknown, k: unknown, all: unknown) => void) => { heard(this.readers, KEYS); it.forEach((v: unknown, k: unknown) => f(followed(v), followed(k), state(it))); };
       default: {
         const v = Reflect.get(it, name, it);
         if (typeof v !== "function") return v;
         // `keys`, `values`, `entries`, `for (… of …)`.
         return (...args: unknown[]) => {
-          this.read(KEYS);
+          heard(this.readers, KEYS);
           return v.apply(it, args).map((x: unknown) => (Array.isArray(x) && name !== "values" && name !== "keys" ? x.map(followed) : followed(x)));
         };
       }
