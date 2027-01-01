@@ -82,6 +82,11 @@ export interface WebContext<P> extends Context<P> { readonly root: HTMLElement }
 
 export declare function component<P = {}>(setup: (context: Context<P>) => () => Child): (props: Tag<P>) => Part;
 export declare function webComponent<P = {}>(setup: (context: WebContext<P>) => () => Child): (props: Tag<P>) => Part;
+/**
+ * `<Portal to="#layer">…</Portal>`: what is between the tags stands at the end of the element that `to` finds, a selector; without one, at the end of
+ * the body. It lives and ends with the place where it is written, and its errors go to the scope around that. A server writes nothing for it.
+ */
+export declare function Portal(props: { to?: string; children?: Child }): Part;
 /** `address` itself when it is a path of this app, else null: for a `next`, a link, a Referer that somebody else wrote. */
 export declare function ownPath(address: string): string | null;
 export declare function untrack<T>(read: () => T): T;

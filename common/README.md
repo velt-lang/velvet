@@ -18,6 +18,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `beforehand` | fields in late places that are filled in before a page's script is there: a select, a password, a late place in a late one |
 | `faults` | errors in a setup, a render, a computed value, an effect and a handler |
 | `form` | every kind of input, and what is wrong with it |
+| `portal` | content whose place in the page is elsewhere: it follows the state of where it is written, and goes with it |
 | `kinds` | the inputs that are neither a text nor a tick: a day, a time, a colour, a range, several of a list whose options come later |
 | `begun` | a page begun before it is shown, given up, failed |
 | `samekey` | a key that is worked out again and is the same: its load goes on |
