@@ -113,6 +113,9 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
       n.setEditable((can & CAN_SET_TEXT) != 0);
       n.setPassword((states >> 14 & 1) != 0);
       if (numbers[FROM] >= 0 && !n.isPassword()) n.setTextSelection((int) numbers[FROM], (int) numbers[TO]);
+    } else if (texts[CLASS].equals("android.widget.TextView")) {
+      // What is a text is one to the reader too: it reads it, and spells it when asked, which a description isn't for.
+      n.setText(texts[NAME].isEmpty() ? value : texts[NAME]);
     } else {
       n.setContentDescription(texts[NAME].isEmpty() ? value : texts[NAME]);
       if (!texts[NAME].isEmpty() && !value.isEmpty()) n.setStateDescription(value);
