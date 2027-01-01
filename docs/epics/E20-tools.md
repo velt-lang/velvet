@@ -217,6 +217,9 @@ quiet Mac).
   once saving a game exists.
 - **Views of the picture itself** (normals, overdraw, shadow maps): they belong into `velvet/scene3d`'s shaders.
 - **From another machine.** Nothing here prevents it: a panel in another process would use the same functions.
+- **Two who listen to `meter`.** It has one listener, and a second takes the first one's place: an app that measures itself
+  (`apps/motion` shows its own figures) and the tools can't both hear the pictures. Wanted, not built: a list of listeners, with the
+  cost of none while nobody listens kept as it is.
 
 ## Open question
 
