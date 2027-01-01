@@ -11,7 +11,7 @@ import { texts } from "./texts.mjs";
 // (A copy with a break in it is tried from the repository's folder.)
 const root = process.env.VELVET_ROOT ?? fileURLToPath(new URL("../../", import.meta.url));
 const { withBrowser } = await import(pathToFileURL(`${root}/scripts/web/browser.mjs`));
-const [program, seed = "7", many = "1500"]= process.argv.slice(2);
+const [program, seed = "7", many = "1500"] = process.argv.slice(2);
 if (!program) {
   console.error("usage: node run.mjs <the program of main.velt> [seed] [so many random texts]");
   process.exit(2);
