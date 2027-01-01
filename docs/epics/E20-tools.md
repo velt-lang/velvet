@@ -112,6 +112,7 @@ export class Lines {
 }
 
 class Wind extends Part {
+  override title(): string { return "Wind"; } // its name in an error and in the tools
   override inspect(by: Inspector): void {
     by.number("speed", () => this.#speed, (to) => { this.#speed = to; });
     by.lines((into) => into.line(this.#at, this.#at + this.#way * this.#speed, 0x40a0ff));
