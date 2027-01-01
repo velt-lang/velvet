@@ -55,14 +55,17 @@ in one turn; ours does too.
 Not before the window shows components of the core and the two changes of `useData` are in: they touch the same lines.
 
 1. **Tests first.** Common apps, on the server, the page and the window: `record` (a `Record` as state: a name comes, changes, goes; its keys walked) and `shared` (a store's
-   signal and a component's own, each given to a prop and a `model` of another component). Today they are red on a window and in the framework's Velt half.
+   signal and a component's own, each given to a prop and a `model` of another component). Today `shared` doesn't compile in a
+   window, and `record` not in the framework's Velt half.
 2. **`signal(record)`** gives the record itself in the framework's half: its type and `isLiteral` in `frame/cells.velt`; the types' promises in `common/types`.
 3. **One `Signal`:** the hook hands out what is held, `src/signal.velt` keeps `signal()` alone. `Dep` stays for the fields of objects.
-4. **One `Computed`,** with the window's promise, if it costs a window nothing; else there stay two, and this page says why.
+4. **One `Computed`,** with the window's promise. Tried: cheaper to read and to keep up to date, a little dearer to make, as the hook for objects puts a second function around the
+   first. The step takes that away (the hook runs the function and doesn't wrap it); if a window still pays in sum, there stay two, and this page says why.
 5. **`replace`,** when 1 above is decided, and then the old names as thin functions: `src/frame` is the package's form (step 3 of L2's page).
 
 **What it may cost:** a window nothing in sum, in instructions, in what is taken from memory and in what stays there: 10,000 rows as plain tags and as components, and `heapcount`.
-Lists that are changed in place get a little dearer by the hook. To try there: to ask for the list's own comparer only when the list is new to the graph, not at each read.
+`heapcount` has limits that are to be lowered with step 3, as controls take less. Lists that are changed in place get a little dearer by the hook. To try there: to ask for
+the list's own comparer only when the list is new to the graph, not at each read.
 
 **How we know it is done:** the two common apps are green on all three; a window's program has one class of that name; `velvet/native`, `velvet/kit` and the apps build without a
 changed line.
