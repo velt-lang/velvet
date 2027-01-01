@@ -98,7 +98,7 @@ event, and a link that opened the app. A desktop answers "never" and "none" but 
 
 **Which of our C a phone takes.** Seven packages have some; all the others are Velt alone and need nothing. iPhone and iPad take the Mac's file
 only where the table says so: the rest of `native/mac` is AppKit's or the desktop's CoreAudio, and must never come along by itself. Each row was compiled and
-linked for the simulator with the frameworks named; only `platform` and `gpu` have drawn there.
+linked for the simulator with the frameworks named; only `gpu` and the view of `platform` have drawn there.
 
 | Package | iPhone and iPad | Frameworks there |
 |---|---|---|
