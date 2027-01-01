@@ -113,7 +113,7 @@ test("over something of its own it has the address, and the issues of whoever to
   class Refused extends Error {}
   const issuesOf = (e) => (e instanceof Refused ? e.issues : null);
   const it = taker();
-  const adding = made(it, { action: "/rpc/books/add", issuesOf, issues: null, error: null });
+  const adding = made(it, { action: "/rpc/books/add", issuesOf, issues: null, error: null, texts: null });
   assert.deepEqual([adding.form.action, adding.form.method, adding.tried], ["/rpc/books/add", "post", false]);
   assert.deepEqual(Object.keys(made(taker()).form), ["onSubmit"]);
   adding.model("title").value = "Kindred";
@@ -126,6 +126,29 @@ test("over something of its own it has the address, and the issues of whoever to
   assert.equal(adding.issue("title"), "We have this one already.");
   adding.model("title").value = "Kindred, again";
   assert.equal(adding.issue("title"), null);
-  const begun = made(taker(), { action: "/a", issuesOf, issues: [{ field: "year", says: "it should be a number" }], error: "Not now." });
+  const begun = made(taker(), { action: "/a", issuesOf, issues: [{ field: "year", says: "it should be a number" }], error: "Not now.", texts: [{ field: "year", text: "18x5", says: "" }] });
   assert.deepEqual([begun.tried, begun.shown("year"), begun.error.message, begun.shown("title")], [true, "it should be a number", "Not now.", "A book has a title."]);
+  assert.deepEqual([begun.text("year"), begun.text("title")], ["18x5", null]);
+  begun.model("year").value = 1815;
+  assert.deepEqual([begun.text("year"), begun.shown("year")], [null, null]);
+});
+
+test("a field that holds no value of its type says so, keeps the text, and nothing is sent", async () => {
+  const it = taker();
+  const adding = made(it);
+  adding.model("title").value = "Emma";
+  const year = adding.field("year").model;
+  year.unread("18x5", "it should be a number");
+  assert.deepEqual([adding.valid, adding.issue("year"), adding.shown("year"), adding.text("year")], [false, "it should be a number", null, "18x5"]);
+  await adding.send();
+  assert.deepEqual([it.calls, adding.pending, adding.shown("year")], [0, false, "it should be a number"]);
+  year.unread(null);
+  assert.deepEqual([adding.valid, adding.issue("year"), adding.text("year")], [true, null, null]);
+  year.unread("x");
+  assert.equal(adding.issue("year"), "it isn't what this field takes");
+  year.value = 2027;
+  assert.deepEqual([adding.valid, adding.dirty], [true, true]);
+  year.unread("y");
+  adding.reset();
+  assert.equal(adding.text("year"), null);
 });

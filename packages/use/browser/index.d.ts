@@ -11,20 +11,24 @@ export type Rules<I> = (values: I, issues: Issues<I>) => void;
 
 export interface FormContext { signal: <V>(value: V) => SignalOf<V>; inject: <V>(what: Injectable<V>) => V }
 export interface FormProps { action?: string; method?: string; onSubmit: (event: { preventDefault(): void }) => Promise<void> }
-export interface FieldProps<V> { name: string; model: Model<V>; "aria-invalid": boolean; onBlur: () => void }
+export interface FieldProps<V> { name: string; model: Model<V> & Unread; "aria-invalid": boolean; onBlur: () => void }
 export interface FormOptions<I, O> { first?: I; rules?: Rules<I>; send: (values: I) => Promise<O> }
 export interface Over {
   readonly action: string;
   readonly issuesOf: (error: unknown) => Issue[] | null;
   readonly issues: readonly Issue[] | null;
   readonly error: string | null;
+  readonly texts: readonly Typed[] | null;
 }
+export interface Typed { field: string; text: string; says: string }
+export interface Unread { unread(text: string | null, says?: string): void }
 export interface Form<I, O> {
   readonly values: I;
-  model<K extends keyof I>(name: K): Model<I[K]>;
+  model<K extends keyof I>(name: K): Model<I[K]> & Unread;
   field<K extends keyof I>(name: K): FieldProps<I[K]>;
   issue(name: keyof I & string): string | null;
   shown(name: keyof I & string): string | null;
+  text(name: keyof I & string): string | null;
   touched(name: keyof I & string): boolean;
   readonly valid: boolean;
   readonly dirty: boolean;
