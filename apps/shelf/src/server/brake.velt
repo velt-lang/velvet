@@ -1,5 +1,6 @@
 // shelf (its server alone): the brake on signing in. Whoever tries passwords is slowed three ways, each with a table of its own: by where they call from,
-// by the name they try from there, and, far later, by the name alone. The first few tries are free, then each miss doubles a wait.
+// by the name they try from there, and, far later, by the name alone. The first few tries are free, then each miss doubles a wait. A browser that signed in
+// before, as the name it tries now, is counted by itself instead, in a fourth table, wherever it calls from.
 
 import { ServerFnError } from "velvet/rpc";
 import type { Middleware } from "velvet/rpc/server";
@@ -29,6 +30,8 @@ class Try {
 
 /** How long a new one waits when a table has room for nobody, in milliseconds. */
 const NO_ROOM = 60000;
+/** So many browsers of one name have a line of their own: with one more, the one not seen for the longest time goes, of those that don't wait first. */
+export const DEVICES_FOR_ONE = 10;
 /** So many places of one network that wait, in a table that holds nothing else, are folded into one line for the network. */
 export const FOLDS = 8;
 
@@ -173,32 +176,23 @@ function fold(tries: Tries, now: number): boolean {
 }
 
 /**
- * By which line a place is counted: its network's when that was folded, its own otherwise. A browser that signed in before is always counted by its own
- * place: sharing a block of addresses with a flood doesn't keep it out.
+ * By which line a place is counted: its network's when that was folded, its own otherwise.
  */
-function lineOf(tries: Tries, place: string, known: boolean): string {
+function lineOf(tries: Tries, place: string): string {
   const network = networkOf(place);
-  return !known && folded(tries, network) ? network : place;
+  return folded(tries, network) ? network : place;
 }
 
 /** A try from a place: counted by its network when that was folded, and folding when the table has room for nobody. */
-function countedFrom(
-  tries: Tries,
-  place: string,
-  most: number,
-  now: number,
-  known: boolean,
-): number {
-  const wait = counted(tries, lineOf(tries, place, known), FREE, most, now, known);
+function countedFrom(tries: Tries, place: string, most: number, now: number): number {
+  const wait = counted(tries, lineOf(tries, place), FREE, most, now, false);
   // (Folding goes through all that is held: once a minute at most, whoever asks and however often.)
   if (wait !== NO_ROOM || tries.looked + NO_ROOM > now) {
     return wait;
   }
   tries.looked = now;
   tries.looks += 1;
-  return fold(tries, now)
-    ? counted(tries, lineOf(tries, place, known), FREE, most, now, known)
-    : wait;
+  return fold(tries, now) ? counted(tries, lineOf(tries, place), FREE, most, now, false) : wait;
 }
 
 /** The one try that went well is taken back, and the wait that it began: what was missed before it stays. */
@@ -225,14 +219,54 @@ function table(): shared<Mutex<Tries>> {
   return shared(new Mutex<Tries>(new Tries()));
 }
 
-/** Which tries of a name were counted, so that the same ones are taken back. `name` null: the name alone wasn't. */
-export type Entered = { pair: string; name: string | null };
+/**
+ * The browsers that signed in before, a small table for each name: whoever collects signs by signing in again and again fills their own and no other. The name
+ * that was seen last stands at the end; past `most` names the first goes.
+ */
+class Devices {
+  names: Map<string, Tries> = new Map<string, Tries>();
+}
+
+/** The name that was not seen for the longest time. */
+function seenFirst(all: Devices): string | null {
+  for (const name of all.names.keys()) {
+    return name;
+  }
+  return null;
+}
+
+/** A browser's try for its name: how long to wait, in milliseconds, or 0 with the try counted. */
+function countedOf(all: Devices, name: string, device: string, most: number, now: number): number {
+  const own = all.names.get(name) ?? new Tries();
+  all.names.delete(name);
+  if (all.names.size >= most) {
+    const first = seenFirst(all);
+    if (first !== null) {
+      all.names.delete(first);
+    }
+  }
+  all.names.set(name, own);
+  return counted(own, device, FREE, DEVICES_FOR_ONE, now, true);
+}
+
+/** Which lines a try for `name` was counted in, so that the same ones are taken back. */
+export type Entered = {
+  name: string;
+  /** Where it came from. */
+  address: string;
+  /** Counted by this browser alone; null: by the name, and by the name from that place. */
+  device: string | null;
+  /** Its place was counted with it, as `brakeOn` hadn't. */
+  place: boolean;
+};
 
 export class Brake {
   /** (Requests come from several threads; and a hundred at the same moment must be counted one by one. Each table behind its own lock.) */
   readonly #places: shared<Mutex<Tries>> = table();
   readonly #pairs: shared<Mutex<Tries>> = table();
   readonly #names: shared<Mutex<Tries>> = table();
+  /** Only who signed in gets a line here: no flood of strangers fills it. */
+  readonly #devices: shared<Mutex<Devices>> = shared(new Mutex<Devices>(new Devices()));
   /** The time, in milliseconds: a test has its own. */
   readonly #now: () => number;
   readonly #most: number;
@@ -245,17 +279,16 @@ export class Brake {
   /**
    * Counts a try from `address` BEFORE it is made, as a miss: of a hundred that come at the same moment only the free ones get through, where counting afterwards
    * would let all of them try. Throws 429 with how long to wait when it is too soon; a try that is refused so isn't counted, or the wait would never end.
-   * `known`: the browser has what an earlier signing in that went well gave it.
    */
-  enterFrom(address: string, known: boolean): void {
+  enterFrom(address: string): void {
     const [now, most, who] = [this.#now(), this.#most, placeOf(address)];
-    refuse(this.#places.with((tries): number => countedFrom(tries, who, most, now, known)));
+    refuse(this.#places.with((tries): number => countedFrom(tries, who, most, now)));
   }
   /** It went well from there: that one try is taken back, and no more. What a place missed before is never forgiven, it only ages. */
-  backFrom(address: string, known: boolean): void {
+  backFrom(address: string): void {
     const [now, who] = [this.#now(), placeOf(address)];
     this.#places.with((tries) => {
-      takenBack(tries, lineOf(tries, who, known), FREE, now);
+      takenBack(tries, lineOf(tries, who), FREE, now);
     });
   }
   /** How often the places were looked through for networks to fold, for a test. */
@@ -263,18 +296,25 @@ export class Brake {
     return this.#places.with((tries): number => tries.looks);
   }
   /**
-   * Counts a try for `name` from `address` before it is made. `device`: what a browser has from an earlier signing in as that name that went well, or null. A
-   * browser that has it is counted by it and not by the name alone: so who misses in somebody's name from everywhere doesn't keep that one's own browser out.
+   * Counts a try for `name` from `address` before it is made. `device`: what a browser has from an earlier signing in as THAT name that went well, or null.
+   *
+   * A browser that has it is counted by it and by nothing else: who misses in its name from everywhere doesn't keep it out, nor does whoever shares its address;
+   * and what it misses itself keeps out nobody there. A copy of it shares its one line, from however many places.
+   *
+   * `passed`: `brakeOn` let this browser by without counting its place, as it has such a sign. When that is for another name it is worth nothing here, so its
+   * place is counted now: or somebody with an account could collect signs, and have the free tries anew with each.
    */
-  enterName(name: string, address: string, device: string | null): Entered {
+  enterName(name: string, address: string, device: string | null, passed: boolean): Entered {
     const [now, most] = [this.#now(), this.#most];
-    const pair = device === null ? `${name}\n${placeOf(address)}` : `${name}\ndevice ${device}`;
-    refuse(
-      this.#pairs.with((tries): number => counted(tries, pair, FREE, most, now, device !== null)),
-    );
     if (device !== null) {
-      return { pair, name: null };
+      refuse(this.#devices.with((all): number => countedOf(all, name, device, most, now)));
+      return { name, address, device, place: false };
     }
+    if (passed) {
+      this.enterFrom(address);
+    }
+    const pair = `${name}\n${placeOf(address)}`;
+    refuse(this.#pairs.with((tries): number => counted(tries, pair, FREE, most, now, false)));
     const wait = this.#names.with(
       (tries): number => counted(tries, name, FREE_FOR_A_NAME, most, now, false),
     );
@@ -285,7 +325,18 @@ export class Brake {
       });
     }
     refuse(wait);
-    return { pair, name };
+    return { name, address, device, place: passed };
+  }
+  /** How many browsers have a line of their own, for a test. */
+  get devices(): number {
+    return this.#devices.with((all): number => {
+      let sum = 0;
+      for (const name of all.names.keys()) {
+        const own = all.names.get(name);
+        sum += own === undefined ? 0 : own.light.size + own.held.size;
+      }
+      return sum;
+    });
   }
   /** How many places are remembered, for a test. */
   get places(): number {
@@ -298,15 +349,26 @@ export class Brake {
   /** The password was right: what `enterName` counted is taken back. */
   backName(entered: Entered): void {
     const now = this.#now();
-    const { pair, name } = entered;
+    const { name, address, device, place } = entered;
+    if (device !== null) {
+      this.#devices.with((all) => {
+        const own = all.names.get(name);
+        if (own !== undefined) {
+          takenBack(own, device, FREE, now);
+        }
+      });
+      return;
+    }
+    if (place) {
+      this.backFrom(address);
+    }
+    const pair = `${name}\n${placeOf(address)}`;
     this.#pairs.with((tries) => {
       takenBack(tries, pair, FREE, now);
     });
-    if (name !== null) {
-      this.#names.with((tries) => {
-        takenBack(tries, name, FREE_FOR_A_NAME, now);
-      });
-    }
+    this.#names.with((tries) => {
+      takenBack(tries, name, FREE_FOR_A_NAME, now);
+    });
   }
 }
 
@@ -314,7 +376,8 @@ export class Brake {
  * The brake by where a call comes from, around the function called `name`: counted before anybody has looked at what was sent; when it went well, that one try
  * is taken back. (The brake by the name that is tried can't stand here: a middleware has not read what was sent. It is the function's first line, which is told
  * the same address as `from`.)
- * `known`: whether the request's browser has what an earlier signing in that went well gave it; only a signature is looked at.
+ * `known`: whether the request's browser has what an earlier signing in that went well gave it; only a signature is looked at. Such a one isn't counted here:
+ * as whom it signs in isn't known yet, and the function's first line counts it, by itself or by its place.
  */
 export function brakeOn(
   name: string,
@@ -325,12 +388,14 @@ export function brakeOn(
     if (call.name !== name) {
       return await go();
     }
-    const isKnown = known(call.request);
-    brake.enterFrom(call.from, isKnown);
+    if (known(call.request)) {
+      return await go();
+    }
+    brake.enterFrom(call.from);
     const went = await go();
     // (503: told to come again before any password was looked at. That was no try either.)
     if (went.status < 400 || went.status === 503) {
-      brake.backFrom(call.from, isKnown);
+      brake.backFrom(call.from);
     }
     return went;
   };

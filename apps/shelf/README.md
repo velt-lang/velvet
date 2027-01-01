@@ -75,7 +75,9 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
 - **Guessing.** A try is counted before the password is looked at, three ways: by where it comes from (an address of IPv6 by its first 64 bits), by
   the name from that place, and, far later, by the name alone. Three misses are free, then each doubles a wait, five minutes at most. Who signs in
   rightly takes back that one try, never what the place missed before: that only ages. Who misses in somebody's name from many places can still make
-  that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it. When a table of the brake holds nothing but places that wait, those of one network (an IPv4 /24, an IPv6 /48) become
+  that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it, nor by what others at its address miss: it is
+  counted by itself alone, three free misses and then the same waits, and ten browsers for each name are remembered. For another name than its own
+  the cookie is worth nothing, so collecting them gives nobody more tries; with a new password the old ones are worth nothing either. When a table of the brake holds nothing but places that wait, those of one network (an IPv4 /24, an IPv6 /48) become
   one line: a flood from one block of addresses is braked as one caller. That is
   as far as it goes: the cookie opens nothing, and a person in a new browser waits with the strangers until they stop.
 - **Work.** A password costs a core for a moment. Four are compared at one time and no more; who comes then is told to come again, and the rest of
