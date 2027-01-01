@@ -5,8 +5,8 @@ A demo that moves much while a finger drags, and says itself how evenly its pict
 What stands so far: **the wall**, ten thousand cards in as many columns as the width takes (two upright on a phone, six at most), each
 made of its number alone, its picture drawn on another thread as it comes into view; **small things** that rise over it; a switch for
 **heavy work beside it**; **the strip of figures** in the lower right corner (pictures a second, the longest gap of the last ten
-seconds, how many came late); and **a run that plays itself**. Still to come, on the one class that follows a finger
-(`velvet/native`, E42): a card that grows into a page, and the sheet from below.
+seconds, how many came late); **a run that plays itself**; and, on the one class that follows a finger (`Pull` of `velvet/native`,
+E42), **a card that grows into a page** and **the sheet from below**.
 
 ```sh
 velt run src/main.velt                 # the window
@@ -30,6 +30,11 @@ velt test                              # tests/window.test.velt opens a window t
 - `src/figures.velt`, `src/strip.velt`: the measure. It listens to the window's pictures (`meter`) and writes four times a second, so
   that its own cost is one short text and not a render for each picture. A stage without a window tells nobody of its pictures: there
   the strip says "no pictures yet".
+- `src/sheet.velt`: the sheet from below, frosted glass over the moving wall. It follows a finger or the mouse, goes on to one of three
+  heights as fast as it was let go, and is caught on its way. One `Pull` of `velvet/native` moves it and the shade over the wall.
+- `src/page.velt`, `src/opened.velt`: a pressed card grows into a page, from where its picture was on the wall. Dragged down the page
+  shrinks under the finger, and let go it goes on as a page or as a card. It is moved and scaled as a whole by one `Pull`, and shows
+  its own content from a third of its way; at its end it stands at 1, so it is sharp.
 - `src/edges.velt`: where the two strips of glass stand. They keep clear of what a phone covers at its edges (`AppWindow.covered`),
   as the title does above, and stand one over the other where the window is narrower than 620 points.
 
