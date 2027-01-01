@@ -2,14 +2,16 @@
 // makes the elements. Nodes are rows of one table, used again from render to render.
 
 import { View } from "velvet/reactive";
+import { Held, Part, Placed } from "../element";
 import { Definition } from "./component";
 import { Child, Children, Many } from "./jsx";
 
 /** Frees a node when nothing holds it any more. */
-class Keeper {
+class Keeper extends Held {
   readonly #id: i32;
 
   constructor(id: i32) {
+    super();
     this.#id = id;
   }
 
@@ -21,15 +23,9 @@ class Keeper {
 /**
  * What a tag or a component in JSX gives. Made in a render it lasts until its component has rendered
  * again, or as long as a component inside has it as its children (`hold`). Made anywhere else, in a
- * setup, a handler, a module, it lasts as long as something holds it.
+ * setup, a handler, a module, it lasts as long as something holds it: only then it has a `held`.
  */
-export struct Node {
-  readonly id: i32;
-  /** Tells it from a later node in the same row. */
-  readonly turn: i32;
-  /** Of those not made in a render. */
-  readonly keeper: Keeper | null;
-}
+export type Node = Placed;
 
 /** What a node or an element is; from `COMPONENTS` on, each component has a number of its own. */
 export const VIEW: i32 = 0;
@@ -44,20 +40,19 @@ const MOST: i64 = 2147483647;
 
 export class Nodes {
   // Of components, which have it all in `props` and `inside`.
-  readonly #noNames: string[] = [];
-  readonly #noChildren: Child[] = [];
+  readonly #noNames: readonly string[] = [];
+  readonly #noChildren: readonly Child[] = [];
   type: i32[] = [];
   key: (string | null)[] = [];
-  names: string[][] = [];
-  /** The target's own; null for a component. */
+  names: (readonly string[])[] = [];
+  /** What stands on its tag: a component's props, as one object, or the target's own list of values for `names`. */
   values: any[] = [];
-  children: Child[][] = [];
+  children: (readonly Child[])[] = [];
   /** What stands between a component's tags; `undefined` when nothing does. */
   inside: Children[] = [];
   /** A component's tag has `slots` or a `ref`: most have neither. */
   more: bool[] = [];
   definition: (Definition | null)[] = [];
-  props: any[] = [];
   turn: i32[] = [];
   /** The `turn` in which it was shown with a style that something follows: see `followsStyle`. */
   #follows: i32[] = [];
@@ -72,8 +67,20 @@ export class Nodes {
   #first: i32 = NONE;
   /** In use: back to what it was once a stage is gone (tests). */
   live: i64 = 0;
+  readonly #most: i64;
 
-  element(type: i32, names: string[], values: any, children: Child[], key: string | null): Node {
+  /** `most` rows at once (tests: fewer than an `i32` can count). */
+  constructor(most: i64 = MOST) {
+    this.#most = most;
+  }
+
+  element(
+    type: i32,
+    names: readonly string[],
+    values: any,
+    children: readonly Child[],
+    key: string | null,
+  ): Node {
     const id = this.#row(type);
     this.names[id] = names;
     this.values[id] = values;
@@ -87,7 +94,7 @@ export class Nodes {
   component(definition: Definition, props: any, inside: Children, more: bool): Node {
     const id = this.#row(definition.type);
     this.definition[id] = definition;
-    this.props[id] = props;
+    this.values[id] = props;
     this.inside[id] = inside;
     this.more[id] = more;
     return this.#made(id);
@@ -95,15 +102,16 @@ export class Nodes {
 
   /** A row with nothing in it but `type`: a free one is as `release` left it. */
   #row(type: i32): i32 {
-    this.live += 1;
     const reused = this.#free.pop();
     if (reused !== undefined) {
+      this.live += 1;
       this.type[reused] = type;
       return reused;
     }
-    if (this.type.length >= MOST) {
+    if (this.type.length >= this.#most) {
       throw new Error("JSX: too many elements at once");
     }
+    this.live += 1;
     this.type.push(type);
     this.key.push(null);
     this.names.push(this.#noNames);
@@ -112,7 +120,6 @@ export class Nodes {
     this.inside.push(undefined);
     this.more.push(false);
     this.definition.push(null);
-    this.props.push(null);
     this.turn.push(0);
     this.#follows.push(-1);
     this.#held.push(0);
@@ -126,9 +133,14 @@ export class Nodes {
     if (view !== null && view.running) {
       this.#next[id] = this.#first;
       this.#first = id;
-      return { id, turn: this.turn[id], keeper: null };
+      return { id, turn: this.turn[id], held: null };
     }
-    return { id, turn: this.turn[id], keeper: new Keeper(id) };
+    return { id, turn: this.turn[id], held: new Keeper(id) };
+  }
+
+  /** A component's render runs. */
+  get rendering(): bool {
+    return this.#view?.running ?? false;
   }
 
   /** Runs `render`, `view`'s, and gives the nodes it made: the first of a list for `free`. */
@@ -166,9 +178,9 @@ export class Nodes {
   hold(children: Child, held: i32[]): void {
     if (Array.isArray(children)) {
       this.#holdAll(children, held);
-    } else if (typeof children === "object" && children !== null) {
+    } else if (typeof children === "object" && children !== null && !(children instanceof Part)) {
       // One with a `Keeper` is held by who has it.
-      if (children.keeper === null && this.alive(children)) {
+      if (children.held === null && this.alive(children)) {
         const [id, inside, inner] = [
           children.id,
           this.inside[children.id],
@@ -203,15 +215,14 @@ export class Nodes {
     this.#left[id] = false;
     this.#next[id] = NONE;
     this.key[id] = null;
+    this.values[id] = null;
     // What the other kind has was never written.
     if (this.type[id] < COMPONENTS) {
       this.names[id] = this.#noNames;
-      this.values[id] = null;
       this.children[id] = this.#noChildren;
     } else {
       this.inside[id] = undefined;
       this.definition[id] = null;
-      this.props[id] = null;
     }
     this.#free.push(id);
     this.live -= 1;
@@ -226,6 +237,7 @@ export class Nodes {
     return this.#follows[id] === this.turn[id];
   }
 
+  /** (Where a render compares each node, it is written out: as a call it isn't copied in there.) */
   alive(e: Node): bool {
     return this.turn[e.id] === e.turn;
   }

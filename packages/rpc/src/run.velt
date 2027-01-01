@@ -25,7 +25,7 @@ export type Call = {
 };
 
 /** How it ended: with a text, or with an error that may go outside. */
-export type Ended = { text: string; anew: DataKey[]; error: ServerFnError | null };
+export type Ended = { text: string; anew: DataKey[]; status: number; error: ServerFnError | null };
 
 /** An answer of these has no body. */
 export const BARE: readonly number[] = [204, 205];
@@ -68,7 +68,7 @@ export async function runCall(
 }
 
 function failed(error: ServerFnError): Ended {
-  return { text: "", anew: [], error };
+  return { text: "", anew: [], status: error.status, error };
 }
 
 /** The way through the middleware to the function, and what its end left: a middleware sees only the status. */
@@ -78,6 +78,7 @@ class Steps {
   readonly #called: Called;
   #begun: boolean = false;
   ran: Ran | null = null;
+  status: number = 200;
   error: unknown = null;
 
   constructor(options: ServerAppOptions, call: Call) {
@@ -100,9 +101,11 @@ class Steps {
     const { handled, asker, response, sent, shaped } = this.#call;
     try {
       const ran = await handled.run(asker, response, sent, shaped);
-      checkStatus(response.status, ran.text);
+      // (Read once: something that the function has begun may set it later.)
+      const status = statusOf(response.status, ran);
       this.ran = ran;
-      return Went.with(response.status);
+      this.status = status;
+      return Went.with(status);
     } catch (e) {
       this.error = e;
       return Went.with(outside(this.#options, this.#call, e, false).status);
@@ -123,7 +126,7 @@ async function around(options: ServerAppOptions, call: Call): Promise<Ended> {
     const error = steps.error ?? new Error("a middleware gave another call's end");
     return failed(outside(options, call, error, true));
   }
-  return { text: ran.text, anew: ran.anew, error: null };
+  return { text: ran.text, anew: ran.anew, status: steps.status, error: null };
 }
 
 /** The error as the caller has it. What wasn't meant for them stays here, under a number that they are told; `told`: say it in the log. */
@@ -153,8 +156,11 @@ function outside(options: ServerAppOptions, call: Call, e: unknown, told: bool):
   return new ServerFnError(500, `Something went wrong here. It is noted as ${id}.`);
 }
 
-/** What the function has set: an answer can't have any. An error is thrown and isn't set, and where else to go is said by the page. */
-function checkStatus(status: number, text: string): void {
+/**
+ * What the function has set, when an answer can have it: an error is thrown and isn't set, and where else to go is said by the page. What is another now needs a body to stand
+ * in, so 204 is 200 then: the function has done its work, and the keys mustn't be lost.
+ */
+function statusOf(status: number, { text, anew }: Ran): number {
   if (!Number.isInteger(status) || status < 200 || status > 299) {
     throw new Error(
       `the function set the status ${status}: say one from 200 to 299, and throw a ServerFnError for another`,
@@ -163,6 +169,7 @@ function checkStatus(status: number, text: string): void {
   if (BARE.includes(status) && text !== "{}") {
     throw new Error(`the function set the status ${status}, which has no body, and gave something`);
   }
+  return BARE.includes(status) && anew.length > 0 ? 200 : status;
 }
 
 /** Both say one, and not the same. */
