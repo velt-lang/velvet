@@ -1,0 +1,183 @@
+// app (internal): what a value of a file of settings may be, and the check of what was read against it. The file is closed: a field
+// that isn't named here is refused, in every system's part and every variant, also where this machine can pack none of them.
+
+import { Data, Fault, FLAG, LIST, NUMBER, RECORD, TEXT } from "./data";
+
+/** A text. */
+const A_TEXT: u8 = 0;
+/** A whole number above 0. */
+const A_COUNT: u8 = 1;
+const A_FLAG: u8 = 2;
+/** A list of `inner`. */
+const A_LIST: u8 = 3;
+/** A record of the fields `names`, and no others. */
+const A_RECORD: u8 = 4;
+/** A record of any names, each an `inner`. */
+const A_TABLE: u8 = 5;
+/** One of the texts `names`. */
+const ONE_OF: u8 = 6;
+/** A text, or false. */
+const TEXT_OR_NOT: u8 = 7;
+/** Nested data of a native dictionary: texts, numbers, booleans, lists and records of them. */
+const NATIVE: u8 = 8;
+
+export class Shape {
+  readonly kind: u8;
+  readonly inner: Shape | null;
+  readonly names: readonly string[];
+  readonly shapes: readonly Shape[];
+  /** A record's fields that must be there. */
+  readonly needed: readonly string[];
+  /** Said behind "is unknown" of a field of this record. */
+  readonly hint: string;
+
+  constructor(
+    kind: u8,
+    inner: Shape | null = null,
+    names: readonly string[] = [],
+    shapes: readonly Shape[] = [],
+    needed: readonly string[] = [],
+    hint: string = "",
+  ) {
+    this.kind = kind;
+    this.inner = inner;
+    this.names = names;
+    this.shapes = shapes;
+    this.needed = needed;
+    this.hint = hint;
+  }
+}
+
+export const text = (): Shape => new Shape(A_TEXT);
+export const count = (): Shape => new Shape(A_COUNT);
+export const flag = (): Shape => new Shape(A_FLAG);
+export const textOrNot = (): Shape => new Shape(TEXT_OR_NOT);
+export const native = (): Shape => new Shape(NATIVE);
+export const listOf = (inner: Shape): Shape => new Shape(A_LIST, inner);
+export const tableOf = (inner: Shape): Shape => new Shape(A_TABLE, inner);
+export const oneOf = (names: readonly string[]): Shape => new Shape(ONE_OF, null, names);
+
+/** One field of a record. */
+export struct Field {
+  readonly name: string;
+  readonly shape: Shape;
+}
+
+export const field = (name: string, shape: Shape): Field => ({ name, shape });
+
+/** A record of these fields and no others. `needed`: those that must be there. `hint`: said of an unknown one. */
+export function record(
+  fields: readonly Field[],
+  needed: readonly string[] = [],
+  hint: string = "",
+): Shape {
+  return new Shape(
+    A_RECORD,
+    null,
+    fields.map((f) => f.name),
+    fields.map((f) => f.shape),
+    needed,
+    hint,
+  );
+}
+
+const UNKNOWN = "is unknown. Check the spelling or update velvet/app and the packer together.";
+
+function called(data: Data): string {
+  const kinds = ["a text", "a number", data.flag ? "true" : "false", "a list", "a record"];
+  return kinds[data.kind as i64];
+}
+
+class Check {
+  readonly faults: Fault[] = [];
+  readonly #file: string;
+
+  constructor(file: string) {
+    this.#file = file;
+  }
+
+  #wrong(data: Data, at: string, says: string): void {
+    this.faults.push(new Fault(this.#file, data.line, at, says));
+  }
+
+  #expected(data: Data, at: string, what: string): void {
+    this.#wrong(data, at, `expected ${what}, found ${called(data)}`);
+  }
+
+  value(data: Data, shape: Shape, at: string): void {
+    const kind = shape.kind;
+    if (kind === A_TEXT) {
+      if (data.kind !== TEXT) {
+        this.#expected(data, at, "a text");
+      }
+    } else if (kind === A_COUNT) {
+      if (data.kind !== NUMBER || data.number < 1.0 || data.number !== Math.floor(data.number)) {
+        this.#expected(data, at, "a whole number above 0");
+      }
+    } else if (kind === A_FLAG) {
+      if (data.kind !== FLAG) {
+        this.#expected(data, at, "true or false");
+      }
+    } else if (kind === TEXT_OR_NOT) {
+      if (data.kind !== TEXT && !(data.kind === FLAG && !data.flag)) {
+        this.#expected(data, at, "a text, or false");
+      }
+    } else if (kind === ONE_OF) {
+      if (data.kind !== TEXT) {
+        this.#expected(data, at, `one of ${shape.names.join(", ")}`);
+      } else if (!shape.names.includes(data.text)) {
+        this.#wrong(data, at, `"${data.text}" is none of: ${shape.names.join(", ")}`);
+      }
+    } else if (kind === A_LIST) {
+      if (data.kind !== LIST) {
+        this.#expected(data, at, "a list");
+      } else {
+        data.items.forEach((item, i) => this.value(item, shape.inner!, `${at}[${i}]`));
+      }
+    } else if (kind === NATIVE) {
+      this.#native(data, at);
+    } else if (data.kind !== RECORD) {
+      this.#expected(data, at, "a record");
+    } else if (kind === A_TABLE) {
+      data.names.forEach(
+        (name, i) => this.value(data.values[i], shape.inner!, at === "" ? name : `${at}.${name}`),
+      );
+    } else {
+      this.#record(data, shape, at);
+    }
+  }
+
+  #record(data: Data, shape: Shape, at: string): void {
+    data.names.forEach((name, i) => {
+      const inside = at === "" ? name : `${at}.${name}`;
+      const known = shape.names.indexOf(name);
+      if (known < 0) {
+        this.#wrong(
+          data.values[i],
+          inside,
+          shape.hint === "" ? UNKNOWN : `${UNKNOWN} ${shape.hint}`,
+        );
+      } else {
+        this.value(data.values[i], shape.shapes[known], inside);
+      }
+    });
+    for (const name of shape.needed) {
+      if (!data.names.includes(name)) {
+        this.#wrong(data, at === "" ? name : `${at}.${name}`, "is missing");
+      }
+    }
+  }
+
+  /** (Its lists and records were read within the reader's depth.) */
+  #native(data: Data, at: string): void {
+    data.items.forEach((item, i) => this.#native(item, `${at}[${i}]`));
+    data.values.forEach((value, i) => this.#native(value, `${at}.${data.names[i]}`));
+  }
+}
+
+/** All that is wrong with `data`, read from `file`, as a `shape`. */
+export function check(data: Data, shape: Shape, file: string): Fault[] {
+  const all = new Check(file);
+  all.value(data, shape, "");
+  return all.faults;
+}

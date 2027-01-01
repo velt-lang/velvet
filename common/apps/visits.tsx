@@ -13,6 +13,7 @@ const book = route("/visits/books/:id");
 const secret = route("/visits/secret");
 const note = route("/visits/note");
 const old = route("/visits/old");
+const root = route("/");
 const lost = route("/:elsewhere/:at");
 
 const Shell = component<LayoutProps>(({ slots, signal, inject, onUnmounted }) => {
@@ -47,7 +48,7 @@ const Home = component(({ onMounted, onUnmounted }) => {
 const Book = component<PageProps<typeof book>>(({ props, useData, inject, onMounted, onUnmounted }) => {
   const r = inject(router);
   const { id } = props.params;
-  const found = useData(`book-${id}`, () => ask(`book-${id}`));
+  const found = useData(() => `book-${id}`, () => ask(`book-${id}`));
   say(`book ${id}`);
   onMounted(() => say(`book ${id} mounted`));
   onUnmounted(() => say(`book ${id} gone`));
@@ -65,7 +66,7 @@ const Note = component(({ signal, inject }) => {
   const r = inject(router);
   const text = signal("");
   r.beforeLeave(() => text.value !== "", async () => (await ask("leave")) === "yes");
-  return () => <label id="page">Note<input id="text" model={text} /></label>;
+  return () => <label id="page">Note<input id="text" model={() => text.value} /></label>;
 });
 
 const all = pages([
@@ -83,6 +84,8 @@ const all = pages([
       },
     }),
     moved(old, () => home.to()),
+    // (A window begins at "/": there nobody is under "/visits" by an address.)
+    moved(root, () => home.to()),
   ]),
 ], { missing: component(() => () => <i>nobody has it</i>) });
 

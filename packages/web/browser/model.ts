@@ -24,6 +24,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   /** A model as the list that a select of several shows: a list is itself, one text is a list of it. (Never asked whether a text has a part.) */
   const listed = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
   const is = (): unknown => (box || one ? el.checked : many ? `${options((o) => o.selected)}` : el.value);
+  // What `model` was given last, and whether what stands in the field is no value of its kind.
+  let given = of, unreadable = false;
   const take = (): void => {
     const now = unread(() => model.value);
     if (one) {
@@ -37,7 +39,13 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     }
     // (The tag says of how many a select is, as a browser reads it: of one, a list is its first entry, and stays a list.)
     else if (typeof now !== "number") model.value = Array.isArray(now) ? [el.value] : el.value;
-    else model.value = decimal(el.value) ?? now;
+    else {
+      const n = decimal(el.value);
+      // A form's model (velvet/use) is told when what stands in the field is no number, in the browser's words where it has some, and when it is one again.
+      if (n === null || unreadable) (given as { unread?(text: string | null, says?: string): void }).unread?.(n === null ? el.value : null, el.validationMessage || undefined);
+      unreadable = n === null;
+      if (n !== null) model.value = n;
+    }
   };
   // An input method writes in steps, and between them the field isn't the program's to change.
   let composing = false;
@@ -65,7 +73,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   };
   // All that was typed and ticked is taken before any is shown: showing one radio button unticks another.
   // (The taking comes before any render that could take the field away: it was asked for first. The showing may find it gone.)
-  if (found) queueMicrotask(() => { if (unread(shown) !== is()) take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
+  // (What was typed into a field that writes later waits there, as it would have with the script: it is taken when the field is left.)
+  if (found) queueMicrotask(() => { if (unread(shown) !== is()) wait ? (waits = true) : take(); queueMicrotask(() => { if (by.active) owned(by, show); }); });
   else owned(by, show);
   const on = (name: string, run: (e: Event) => void): void => {
     // (Before the handlers, wherever they stand in the tag: they find the new value in the model.)
@@ -105,7 +114,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
       // (What was typed for the model that was there is its own: taken before another one comes.)
       if (waits) now();
       wait = (next as Later).wait;
-      Bound.prototype.give.call(model, next);
+      Bound.prototype.give.call(model, (given = next));
     },
   });
 }
