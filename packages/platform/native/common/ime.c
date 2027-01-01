@@ -11,7 +11,7 @@ typedef struct {
   int64_t n;
 } units;
 struct vui_ime {
-  int on;
+  int on, wrote; // `wrote`: the program said something else than what is here
   // The program's text around the caret, from `start` in the whole of it; `knows` 0: it told nothing of it.
   int knows;
   units context;
@@ -186,6 +186,11 @@ static void mark(vui_ime *m, units s, vui_span selected) {
 // --- What an input method says.
 
 int vui_ime_on(vui_window *w) { return w->ime && w->ime->on; }
+int vui_ime_wrote(vui_window *w) {
+  int wrote = w->ime && w->ime->wrote;
+  if (wrote) w->ime->wrote = 0;
+  return wrote;
+}
 int vui_ime_composes(vui_window *w) { return w->ime && w->ime->marked.n > 0; }
 vui_span vui_ime_selection(vui_window *w) { return of(w)->selection; }
 
@@ -292,15 +297,20 @@ void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, do
     mark(m, (units){0}, NONE);
     vui_forget_text(w);
   }
+  int was = m->on;
   m->on = on != 0;
   w->caret[0] = x;
   w->caret[1] = y;
   w->caret[2] = width;
   w->caret[3] = height;
-  free(m->context.at);
+  vui_ime old = *m;
   m->knows = on && start >= 0;
   m->context = m->knows ? units_of(text) : (units){0};
   m->start = m->knows ? start : 0;
   m->selection = m->knows ? clip((vui_span){from, to}, start, start + m->context.n) : (vui_span){0, 0};
+  m->wrote |= was != m->on || old.knows != m->knows || old.start != m->start || old.context.n != m->context.n ||
+              memcmp(&old.selection, &m->selection, sizeof old.selection) ||
+              (m->context.n && memcmp(old.context.at, m->context.at, (size_t)m->context.n * 2));
+  free(old.context.at);
   w->on->text(w);
 }
