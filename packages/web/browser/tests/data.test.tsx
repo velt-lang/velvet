@@ -230,6 +230,23 @@ test("what is begun waits for no load of a component that has failed in it, or g
   same(root.querySelector("div")!.textContent, "nothere");
 });
 
+test("what is given up before its data is there doesn't become ready by that", async (root) => {
+  const outside = new Outside();
+  const One = component(({ useData }) => {
+    const data = useData("a", outside.ask);
+    return () => <p>{data.state}</p>;
+  });
+  const begun: Begun[] = [], seen: boolean[] = [];
+  await shown(component(({ out, effect }) => {
+    begun.push(out.begins()(<One />));
+    effect(() => { seen.push(begun[0].ready); });
+    return () => <div />;
+  }), root);
+  begun[0].end();
+  await settled();
+  same([begun[0].ready, seen, outside.asked[0].signal.aborted], [false, [false], true]);
+});
+
 for (const whole of [false, true]) test(`late content beside a load that is there, the context ${whole ? "whole" : "taken apart"}`, async (root) => {
   const outside = new Outside();
   let clicks = 0;
