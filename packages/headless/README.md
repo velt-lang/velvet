@@ -29,7 +29,7 @@ A list one chooses from with the keys.
       role="listbox"
       aria-label="Books"
       aria-activedescendant={f.list.active === null ? undefined : `book-${f.list.active}`}
-      tabIndex={0}
+      tabindex={0}
       onKeyDown={(e) => { if (f.list.press(e.key)) e.preventDefault(); }}
     >
       {f.rows}
