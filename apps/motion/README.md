@@ -30,6 +30,8 @@ velt test                              # tests/window.test.velt opens a window t
 - `src/figures.velt`, `src/strip.velt`: the measure. It listens to the window's pictures (`meter`) and writes four times a second, so
   that its own cost is one short text and not a render for each picture. A stage without a window tells nobody of its pictures: there
   the strip says "no pictures yet".
+- `src/edges.velt`: where the two strips of glass stand. They keep clear of what a phone covers at its edges (`AppWindow.covered`),
+  as the title does above, and stand one over the other where the window is narrower than 620 points.
 
 What the three figures say, exactly:
 - **a second**: the pictures that were shown in the second before the newest one. A turn of the display in which nothing was shown
