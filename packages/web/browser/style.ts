@@ -2,7 +2,10 @@
 // this in its script, as with model.ts.
 
 import { isProperty, isWhole } from "velvet/web/html/style";
+import { bindModel } from "./model";
+import { owned, Owner, owner } from "./owner";
 import { LINKS, setAttr } from "./place";
+import type { Bound, Model } from "./props";
 
 type Fields = Record<string, unknown>;
 const fields = (v: unknown): Fields => (typeof v === "object" && v !== null ? (v as Fields) : {});
@@ -31,10 +34,28 @@ function safe(name: string): string {
   return !/^[^\s"'<>/=\u0000-\u001f]+$/.test(name) || small.startsWith("on") || small === "srcdoc" ? "" : LINKS.has(small) ? small : name;
 }
 
-export function setAll(el: HTMLElement, value: unknown, was?: unknown): void {
+/** The inputs whose `model` came out of a spread. `type`: what the input was then. `own` ends the two ways between them. */
+const bounds = new WeakMap<HTMLElement, { bound: Bound; type: string; own: Owner }>();
+
+function setModel(el: HTMLInputElement, model: unknown, found: boolean): void {
+  const is = model !== null && (typeof model === "object" || typeof model === "function"), { type } = el, was = bounds.get(el);
+  if (was !== undefined) {
+    if (is && was.type === type) return was.bound.give(model as Model);
+    was.own.end();
+    bounds.delete(el);
+  }
+  if (!is) return;
+  const own = new Owner(owner);
+  bounds.set(el, { bound: owned(own, () => bindModel(el, model as Model, found)), type, own });
+}
+
+/** `found`: a server wrote all of it, and only a `model` is still to be bound. */
+export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = false): void {
   const now = fields(value), old = fields(was);
-  for (const key in { ...old, ...now }) {
+  if (!found) for (const key in { ...old, ...now }) {
     const name = safe(key);
     if (now[key] !== old[key] && name !== "") (name === "style" ? setStyle(el, now[key], old[key]) : setAttr(el, name, now[key]));
   }
+  // (After the others: what an input is, its `type` says.)
+  setModel(el as HTMLInputElement, now.model, found);
 }

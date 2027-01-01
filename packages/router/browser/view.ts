@@ -38,7 +38,7 @@ const Around = component<{ item: Item }>(({ props, provide, errorScope, onMounte
   provide(router, item.router);
   provide(holder, item);
   if (fallback !== undefined) errorScope({ fallback });
-  onMounted(() => moves.tell());
+  onMounted(() => moves.tell(item));
   onUpdated(() => moves.tell());
   return () => item.shown();
 });

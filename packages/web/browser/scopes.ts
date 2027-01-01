@@ -2,15 +2,11 @@
 
 import type { Owner } from "./owner";
 
-const scopes = new WeakMap<Owner, (e: unknown) => void>();
-export const onError = (own: Owner, tell: (e: unknown) => void): void => { scopes.set(own, tell); };
-
 /** Tells the nearest scope around `by`; false: there is none. */
 export function told(by: Owner, e: unknown): boolean {
   for (let o: Owner | null = by; o !== null; o = o.outer) {
-    const tell = scopes.get(o);
-    if (tell !== undefined) {
-      tell(e);
+    if (o.fails !== null) {
+      o.fails(e);
       return true;
     }
   }
