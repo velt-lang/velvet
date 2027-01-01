@@ -29,8 +29,11 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     else if (typeof now !== "number") model.value = el.value;
     else model.value = decimal(el.value) ?? now;
   };
+  // An input method writes in steps, and between them the field isn't the program's to change.
+  let composing = false;
   const put = (): void => {
     const now = shown(), list = unread(() => model.value);
+    if (composing) return;
     // While somebody types "1." into a number, the number is 1: what they typed stays.
     if (typeof list === "number" && Number(el.value) === Number(now) && el.value !== "") return;
     if (now !== is()) {
@@ -56,6 +59,9 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     by.onEnd(() => el.removeEventListener(name, run, true));
   };
   on(box || one || select ? "change" : "input", take);
+  on("compositionstart", () => { composing = true; });
+  // (What was composed is what somebody wrote last: it counts, and then it is shown as the program sees it.)
+  on("compositionend", () => { composing = false; take(); put(); });
   // What is no number is forgotten when the field is left.
   on("blur", () => {
     const now = unread(() => model.value);
