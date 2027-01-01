@@ -121,7 +121,8 @@ class FollowedKeys implements ProxyHandler<any> {
           heard(this.readers, KEYS);
           const all = v.apply(it, args);
           // `keys`, `values`, `entries`, `for (… of …)`; what else there is gives no iterator: `isSubsetOf`, `union`.
-          return typeof all?.next !== "function" ? all : all.map((x: unknown) => (Array.isArray(x) && name !== "values" && name !== "keys" ? x.map(followed) : followed(x)));
+          // (A Map's own iterator is its `entries`, a Set's its `values`. Only what `entries` gives is a pair, and no value of the app's.)
+          return typeof all?.next !== "function" ? all : all.map((x: unknown) => (v === it.entries ? (x as unknown[]).map(followed) : followed(x)));
         };
       }
     }
