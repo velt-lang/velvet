@@ -329,8 +329,11 @@ int main(void) {
   vui_host_variant("store");
   OK(!strcmp(vui_app_variant(), "007") && !vui_app_variant_wrong());
   // What the system tells before the program is there is kept.
+  OK(!vui_types_on_screen());
   vui_host_begin(wake, NULL);
   OK(begun == 1);
+  // A phone's host: one types on the screen here.
+  OK(vui_types_on_screen() == 1);
   vui_host_surface(0, &first, 400, 800, 3, EDGES);
   vui_host_link(0, "app://a");
   vui_host_front(0, VUI_HOST_SEEN);
