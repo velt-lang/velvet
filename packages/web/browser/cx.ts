@@ -120,7 +120,11 @@ export class Context {
     const data = new AsyncState<T>(key, load, () => unseen?.look());
     if (!options.late) unseen?.load(() => data.there);
     if (data.state !== "idle") this.late.push(data);
-    this.own.onEnd(() => data.end());
+    this.own.onEnd(() => {
+      data.end();
+      // (What is begun waits for it no longer: its component has failed, or went.)
+      unseen?.look();
+    });
     if (typeof key === "function") this.effect(() => data.follow());
     return data;
   };
