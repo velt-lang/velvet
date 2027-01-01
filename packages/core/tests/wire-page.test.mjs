@@ -39,6 +39,8 @@ test("what can't be written names its field", () => {
   refused(new Set([NaN]), `\`0\`: ${no}`);
   refused(new Date(NaN), "this Date is no date");
   refused(10n ** 4000n, "it has more than 4000 digits");
+  refused(-(10n ** 4000n), "it has more than 4000 digits");
+  assert.equal(write(1n - 10n ** 4000n), `{"v":"-${"9".repeat(4000)}"}`);
   refused({ of: new (class Account {})() }, "`of`: `Account` is a class");
   refused({ run: () => {} }, "`run`: a function can't travel");
   const ring = {};
