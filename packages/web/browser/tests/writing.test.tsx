@@ -240,3 +240,17 @@ test("another model in a later render: what was typed for the one before is its 
   same([a.peek(), b.peek(), input.value], ["typed for a", "b", "b"]);
   end();
 });
+
+test("what was typed before the script into a field that writes when it is left waits there, and is taken when it is left", async (root) => {
+  const name = new Signal("Ada"), city = new Signal("London");
+  root.innerHTML = '<p><input value="Ada"><input value="London"></p>';
+  const [first, second] = root.querySelectorAll("input");
+  first.value = "Alan";
+  second.value = "Paris";
+  hydrate(component(() => () => <p><input model={whenLeft(name)} /><input model={city} /></p>), root);
+  await settled();
+  // The one that writes at each key has what was typed; the other keeps it in the field.
+  same([name.peek(), first.value, city.peek()], ["Ada", "Alan", "Paris"]);
+  left(first);
+  same(name.peek(), "Alan");
+});
