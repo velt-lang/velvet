@@ -65,6 +65,9 @@ function setModel(el: HTMLInputElement, model: unknown, found: boolean): void {
   bounds.set(el, { bound: owned(own, () => bindModel(el, model as Model, found)), type, own });
 }
 
+type Made = { into(el: HTMLElement, now: unknown, found: boolean): void };
+const into = (v: unknown): boolean => typeof v === "object" && v !== null && typeof (v as Made).into === "function";
+
 /** `found`: a server wrote all of it, and only handlers and a `model` are still to be bound. */
 export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = false): void {
   const now = fields(value), old = fields(was);
@@ -73,6 +76,10 @@ export function setAll(el: HTMLElement, value: unknown, was?: unknown, found = f
     const name = safe(key);
     if (now[key] !== old[key] && name !== "") (name === "style" ? setStyle(el, now[key], old[key]) : setAttr(el, name, now[key]));
   }
+  // An `html` out of a spread: only what `trustedHtml` made is one, and that brings what writes it (trusted.ts); a text is an attribute as any, above.
+  const made = into(now.html) ? now.html : old.html;
+  if (into(made)) (made as Made).into(el, now.html, found);
+  else if (__DEV__ && typeof now.html === "object" && now.html !== null) throw new Error("html: only what trustedHtml(…) made is written as HTML, and this is another object");
   setHandlers(el, now);
   // (After the others: what an input is, its `type` says.)
   setModel(el as HTMLInputElement, now.model, found);

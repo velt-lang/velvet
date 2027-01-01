@@ -1,5 +1,5 @@
 // A page's tags, for tsc, of the JSX sources velvet/web and velvet/web/page: made from web-html/src/lib.velt by html/for_tsc.py; how the script itself is written is the writer's.
-import type { Bound, Child, Key, Part, Ref } from "./index";
+import type { Bound, Child, Key, Part, Ref, TrustedHtml } from "./index";
 
 export interface UiEvent { readonly currentTarget: { value: string; checked: boolean }; readonly key: string; preventDefault(): void; stopPropagation(): void }
 export type Handler = (e: UiEvent) => void | Promise<void>;
@@ -175,69 +175,69 @@ export interface DrawnText extends Drawn {
 export interface Tags<C> {
   html: Attributes<UiElement> & { children?: C };
   head: Attributes<UiElement> & { children?: C };
-  body: Attributes<UiElement> & { children?: C };
+  body: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
   title: Attributes<UiElement> & { children?: C };
-  article: Attributes<UiElement> & { children?: C };
-  section: Attributes<UiElement> & { children?: C };
-  nav: Attributes<UiElement> & { children?: C };
-  aside: Attributes<UiElement> & { children?: C };
-  h1: Attributes<UiElement> & { children?: C };
-  h2: Attributes<UiElement> & { children?: C };
-  h3: Attributes<UiElement> & { children?: C };
-  h4: Attributes<UiElement> & { children?: C };
-  h5: Attributes<UiElement> & { children?: C };
-  h6: Attributes<UiElement> & { children?: C };
-  hgroup: Attributes<UiElement> & { children?: C };
-  header: Attributes<UiElement> & { children?: C };
-  footer: Attributes<UiElement> & { children?: C };
-  address: Attributes<UiElement> & { children?: C };
-  main: Attributes<UiElement> & { children?: C };
-  search: Attributes<UiElement> & { children?: C };
-  p: Attributes<UiElement> & { children?: C };
-  pre: Attributes<UiElement> & { children?: C };
-  figure: Attributes<UiElement> & { children?: C };
-  figcaption: Attributes<UiElement> & { children?: C };
-  div: Attributes<UiElement> & { children?: C };
-  dl: Attributes<UiElement> & { children?: C };
-  dt: Attributes<UiElement> & { children?: C };
-  dd: Attributes<UiElement> & { children?: C };
-  ul: Attributes<UiElement> & { children?: C };
-  menu: Attributes<UiElement> & { children?: C };
-  em: Attributes<UiElement> & { children?: C };
-  strong: Attributes<UiElement> & { children?: C };
-  small: Attributes<UiElement> & { children?: C };
-  s: Attributes<UiElement> & { children?: C };
-  cite: Attributes<UiElement> & { children?: C };
-  dfn: Attributes<UiElement> & { children?: C };
-  abbr: Attributes<UiElement> & { children?: C };
-  ruby: Attributes<UiElement> & { children?: C };
-  rt: Attributes<UiElement> & { children?: C };
-  rp: Attributes<UiElement> & { children?: C };
-  code: Attributes<UiElement> & { children?: C };
-  var: Attributes<UiElement> & { children?: C };
-  samp: Attributes<UiElement> & { children?: C };
-  kbd: Attributes<UiElement> & { children?: C };
-  sub: Attributes<UiElement> & { children?: C };
-  sup: Attributes<UiElement> & { children?: C };
-  i: Attributes<UiElement> & { children?: C };
-  b: Attributes<UiElement> & { children?: C };
-  u: Attributes<UiElement> & { children?: C };
-  mark: Attributes<UiElement> & { children?: C };
-  bdi: Attributes<UiElement> & { children?: C };
-  bdo: Attributes<UiElement> & { children?: C };
-  span: Attributes<UiElement> & { children?: C };
+  article: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  section: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  nav: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  aside: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  h1: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  h2: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  h3: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  h4: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  h5: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  h6: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  hgroup: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  header: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  footer: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  address: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  main: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  search: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  p: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  pre: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  figure: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  figcaption: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  div: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  dl: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  dt: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  dd: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  ul: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  menu: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  em: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  strong: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  small: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  s: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  cite: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  dfn: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  abbr: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  ruby: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  rt: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  rp: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  code: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  var: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  samp: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  kbd: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  sub: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  sup: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  i: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  b: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  u: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  mark: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  bdi: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  bdo: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  span: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
   picture: Attributes<UiElement> & { children?: C };
   noscript: Attributes<UiElement> & { children?: C };
-  table: Attributes<UiElement> & { children?: C };
-  caption: Attributes<UiElement> & { children?: C };
-  colgroup: Attributes<UiElement> & { children?: C };
-  tbody: Attributes<UiElement> & { children?: C };
-  thead: Attributes<UiElement> & { children?: C };
-  tfoot: Attributes<UiElement> & { children?: C };
-  tr: Attributes<UiElement> & { children?: C };
-  legend: Attributes<UiElement> & { children?: C };
+  table: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  caption: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  colgroup: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  tbody: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  thead: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  tfoot: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  tr: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
+  legend: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
   datalist: Attributes<UiElement> & { children?: C };
-  summary: Attributes<UiElement> & { children?: C };
+  summary: Attributes<UiElement> & { children?: C; html?: TrustedHtml };
   template: Attributes<UiElement> & { children?: C };
   a: Attributes<UiElement> & {
     href?: string;
@@ -245,16 +245,16 @@ export interface Tags<C> {
     rel?: string;
     download?: string | boolean;
     hreflang?: string;
-    children?: C;
+    children?: C; html?: TrustedHtml;
   };
-  blockquote: Attributes<UiElement> & { cite?: string; children?: C };
-  q: Attributes<UiElement> & { cite?: string; children?: C };
-  del: Attributes<UiElement> & { cite?: string; datetime?: string; children?: C };
-  ins: Attributes<UiElement> & { cite?: string; datetime?: string; children?: C };
-  ol: Attributes<UiElement> & { start?: number; reversed?: boolean; type?: string; children?: C };
-  li: Attributes<UiElement> & { value?: number; children?: C };
-  data: Attributes<UiElement> & { value: string; children?: C };
-  time: Attributes<UiElement> & { datetime?: string; children?: C };
+  blockquote: Attributes<UiElement> & { cite?: string; children?: C; html?: TrustedHtml };
+  q: Attributes<UiElement> & { cite?: string; children?: C; html?: TrustedHtml };
+  del: Attributes<UiElement> & { cite?: string; datetime?: string; children?: C; html?: TrustedHtml };
+  ins: Attributes<UiElement> & { cite?: string; datetime?: string; children?: C; html?: TrustedHtml };
+  ol: Attributes<UiElement> & { start?: number; reversed?: boolean; type?: string; children?: C; html?: TrustedHtml };
+  li: Attributes<UiElement> & { value?: number; children?: C; html?: TrustedHtml };
+  data: Attributes<UiElement> & { value: string; children?: C; html?: TrustedHtml };
+  time: Attributes<UiElement> & { datetime?: string; children?: C; html?: TrustedHtml };
   iframe: Attributes<UiElement> & {
     src?: string;
     name?: string;
@@ -304,7 +304,7 @@ export interface Tags<C> {
     colspan?: number;
     rowspan?: number;
     headers?: string;
-    children?: C;
+    children?: C; html?: TrustedHtml;
   };
   th: Attributes<UiElement> & {
     colspan?: number;
@@ -312,7 +312,7 @@ export interface Tags<C> {
     scope?: string;
     headers?: string;
     abbr?: string;
-    children?: C;
+    children?: C; html?: TrustedHtml;
   };
   form: Attributes<UiForm> & {
     action?: string;
@@ -324,9 +324,9 @@ export interface Tags<C> {
     name?: string;
     onSubmit?: Handler;
     onReset?: Handler;
-    children?: C;
+    children?: C; html?: TrustedHtml;
   };
-  label: Attributes<UiElement> & { for?: string; children?: C };
+  label: Attributes<UiElement> & { for?: string; children?: C; html?: TrustedHtml };
   button: Attributes<UiElement> & {
     type?: "button" | "submit" | "reset";
     disabled?: boolean;
@@ -335,7 +335,7 @@ export interface Tags<C> {
     form?: string;
     formaction?: string;
     popovertarget?: string;
-    children?: C;
+    children?: C; html?: TrustedHtml;
   };
   optgroup: Attributes<UiElement> & { label?: string; disabled?: boolean; children?: C };
   option: Attributes<UiElement> & {
@@ -345,8 +345,8 @@ export interface Tags<C> {
     selected?: boolean;
     children?: C;
   };
-  output: Attributes<UiElement> & { for?: string; name?: string; form?: string; children?: C };
-  progress: Attributes<UiElement> & { value?: number; max?: number; children?: C };
+  output: Attributes<UiElement> & { for?: string; name?: string; form?: string; children?: C; html?: TrustedHtml };
+  progress: Attributes<UiElement> & { value?: number; max?: number; children?: C; html?: TrustedHtml };
   meter: Attributes<UiElement> & {
     value?: number;
     min?: number;
@@ -354,19 +354,19 @@ export interface Tags<C> {
     low?: number;
     high?: number;
     optimum?: number;
-    children?: C;
+    children?: C; html?: TrustedHtml;
   };
   fieldset: Attributes<UiElement> & {
     disabled?: boolean;
     name?: string;
     form?: string;
-    children?: C;
+    children?: C; html?: TrustedHtml;
   };
   details: Attributes<UiElement> & {
     open?: boolean;
     name?: string;
     onToggle?: Handler;
-    children?: C;
+    children?: C; html?: TrustedHtml;
   };
   /** `modal`: no attribute of HTML. A page opens such a dialog with `showModal()`, above all else, where it would show one that is `open`. */
   dialog: Attributes<UiDialog> & {
@@ -374,7 +374,7 @@ export interface Tags<C> {
     modal?: boolean;
     onClose?: Handler;
     onCancel?: Handler;
-    children?: C;
+    children?: C; html?: TrustedHtml;
   };
   script: Attributes<UiElement> & {
     src?: string;
