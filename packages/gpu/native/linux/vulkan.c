@@ -28,6 +28,7 @@ WGPUSurface vgpu_os_surface(const vgpu_functions *w, WGPUInstance instance, void
   return w->InstanceCreateSurface(instance, &d);
 }
 
+int32_t vgpu_os_window_format(void) { return VGPU_FORMAT_BGRA8; }
 // A Wayland surface that is drawn to before it has its place on the screen ends the connection. A ghost never has.
 int32_t vgpu_os_visible(void *handle) { return ((linux_handle *)handle)->shown; }
 

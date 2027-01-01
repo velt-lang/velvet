@@ -3,6 +3,7 @@
 //   takeover: a server wrote the page ($SERVER, a program: ../run/server.mjs), and the script makes it alive.
 //   written:  only what the server wrote is looked at, without any script.
 //   early:    the same as takeover, but what the first steps type, choose and tick is done before the script is there.
+//   answered: the same as early, and what the outside answers to the server next comes before the script too.
 // $MODES: some of them ("fresh,early"). $BROWSER: the browser. No network: everything comes from this program, at 127.0.0.1.
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -16,10 +17,12 @@ const DEADLINE = 1500;
 const [script, ...named] = process.argv.slice(2);
 const folder = new URL("../apps/", import.meta.url);
 const apps = named.length > 0 ? named : readdirSync(folder).filter((f) => f.endsWith(".steps")).map((f) => basename(f, ".steps"));
-const modes = (process.env.MODES ?? (process.env.SERVER ? "fresh,takeover,early" : "fresh")).split(",");
+const modes = (process.env.MODES ?? (process.env.SERVER ? "fresh,takeover,early,answered" : "fresh")).split(",");
 const look = readFileSync(new URL("look.js", import.meta.url)), code = modes.join() === "written" ? "" : readFileSync(script);
 const server = modes.some((m) => m !== "fresh") ? await startServer(process.env.SERVER) : null;
 
+/** Ends a page that waits for its script. */
+let held = null;
 const page = createServer((request, response) => {
   // (An app lies at the same address whichever way it runs, as its links say where they lead.)
   const [, app, mode] = /^\/([^/?]*)\??(.*)$/.exec(request.url) ?? [];
@@ -29,11 +32,13 @@ const page = createServer((request, response) => {
   response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
   if (mode === "fresh") return response.end(`${head}<body><div id="app"></div>`);
   response.write(`${head}<body>`);
-  server.page(app, (part) => response.write(part), () => response.end());
+  // (A page has loaded when it has ended and its scripts have run: a script that is on its way keeps that back.)
+  server.page(app, (part) => response.write(part), () => (mode === "held" ? (held = () => response.end()) : response.end()));
 });
 await new Promise((done) => page.listen(0, "127.0.0.1", done));
 const origin = `http://127.0.0.1:${page.address().port}`;
 
+const answers = ({ verb }) => verb === "answer" || verb === "refuse";
 let red = 0, green = 0;
 await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
   const heard = [];
@@ -65,10 +70,10 @@ server?.stop();
 console.log(`page: ${green} green, ${red} red`);
 process.exit(red === 0 ? 0 : 1);
 
-/** Whether a step can be done in a page without its script, and is still there when that comes. */
-function early(step, tree) {
+/** Whether a step can be done in a page without its script, and is still there when that comes. `answered`: with what only the server hears. */
+function early(step, tree, answered = false) {
   const ticks = (id) => tree.some((l) => l.trimStart().startsWith(`input#${id} `) && /type="(checkbox|radio)"/.test(l));
-  return step.deeds.every(({ verb, id }) => verb === "type" || verb === "pick" || (verb === "press" && ticks(id)));
+  return step.deeds.every((d) => d.verb === "type" || d.verb === "pick" || (d.verb === "press" && ticks(d.id)) || (answered && (answers(d) || d.verb === "mark")));
 }
 
 /** Runs one app; the lines that say what is wrong, null when this mode has nothing to do. */
@@ -78,7 +83,13 @@ async function one(tab, ask, app, mode, all, heard, file) {
     while (from < all.length && early(all[from], all[0].tree)) from++;
     if (from === 1) return null;
   }
-  await tab.send("Page.navigate", { url: `${origin}/${app}?${mode === "fresh" ? "fresh" : "server"}` });
+  // (Without an answer among them it would be `early` once more.)
+  if (mode === "answered") {
+    while (from < all.length && early(all[from], all[0].tree, true)) from++;
+    if (!all.slice(1, from).some((step) => step.deeds.some(answers))) return null;
+  }
+  held = null;
+  await tab.send("Page.navigate", { url: `${origin}/${app}?${mode === "fresh" ? "fresh" : mode === "answered" ? "held" : "server"}` });
   await until(() => ask(`location.pathname.endsWith("/${app}") && globalThis.common !== undefined && document.getElementById("app") !== null ? 1 : 0`));
   const wrong = [], tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
   if (mode !== "fresh") {
@@ -90,15 +101,21 @@ async function one(tab, ask, app, mode, all, heard, file) {
     }
     if (wrong.length > 0) return ["  what the server wrote:", ...wrong];
     if (mode === "written") return wrong;
+    for (const step of all.slice(1, from)) for (const deed of step.deeds) {
+      if (deed.verb === "mark") await ask(`common.mark(${JSON.stringify(deed.id)}); 0`);
+      else if (!answers(deed)) await act(tab, ask, deed);
+      else await arrives(ask, () => { if (!server.answer(app, deed)) throw new Error(`nobody waits for ${deed.id}`); });
+    }
     await ask("common.note()");
-    for (const step of all.slice(1, from)) for (const deed of step.deeds) await act(tab, ask, deed);
   }
   for (const [i, step] of all.entries()) {
     if (i > 0 && i < from) continue;
     await perform(tab, ask, step, app);
+    if (i === 0) held?.();
     if (step.tree !== null) {
       const want = i === 0 ? all[from - 1] : step;
-      const signs = mode !== "fresh" && i === 0 ? ">+~" : ">+?~";
+      // (What a server began it asks for itself, also later: for what is late in something that came late.)
+      const signs = mode !== "fresh" ? ">+~" : ">+?~";
       // The condition, then once more after everything that was asked for has run: nothing may follow.
       await until(async () => (await ask("common.look()")).join("\n") === want.tree.join("\n"), false);
       await ask("new Promise((done) => setTimeout(done, 0))");
@@ -116,6 +133,13 @@ async function one(tab, ask, app, mode, all, heard, file) {
   if (await ask("globalThis.bad !== undefined")) wrong.push(`${file}: somebody else's text ran as a script`);
   if (heard.length > 0) wrong.push("  the page said:", ...heard.slice(0, 5).map((l) => `    ${l}`));
   return wrong;
+}
+
+/** Until the page has read what the server writes after `answer`. */
+async function arrives(ask, answer) {
+  const scripts = await ask("document.scripts.length");
+  answer();
+  await until(() => ask(`document.scripts.length > ${scripts}`));
 }
 
 async function perform(tab, ask, step, app) {
