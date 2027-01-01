@@ -276,6 +276,20 @@ Print the choice and final id before doing anything.
 | Local run or build | `dev` if declared, otherwise the base. Stop before installing if the id would replace the store copy. Require an explicit choice then. |
 | Packing or inspecting a package | `store`, the base with any `store` changes. Pass that same choice to the build. |
 
+**Every copy but `dev` is held to what a store asks**: a build's number on
+a phone, Apple's words on data. A store can't be told from a name, and a
+copy called `release` is uploaded as easily as the one called `store`. A
+variant that never goes to a store says so itself:
+
+```ts
+variants: { staging: { store: false, idSuffix: ".staging" } },
+```
+
+The plan then says `not for a store` in one line. The word is the
+variant's own: one that extends `staging` says it again or is held. The
+copy called `store` can't say it, and nothing of it is written into a file
+of the packed app.
+
 This keeps a forgotten option from replacing somebody's installed app.
 An unknown name lists the choices and stops. A debug build can use the store
 identity. A release build can carry the test badge. Neither chooses a
