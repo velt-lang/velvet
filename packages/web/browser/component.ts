@@ -46,7 +46,7 @@ export class ChildPart extends Part {
   }
 
   private show(v: unknown): void {
-    this.inner = this.inner === null ? target.part(v, this.at) : target.patched(this.inner, v);
+    this.inner = target.shown(this.inner, v, this.at);
   }
 
   get first(): N {

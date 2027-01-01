@@ -49,7 +49,7 @@ export class Begun extends Self {
   }
 
   private make(at: Place): Part {
-    return build(() => owned(this.own, () => target.part(this.child, at)));
+    return build(() => owned(this.own, () => target.shown(null, this.child, at)));
   }
   private look(): void {
     // (Given up, its loads end and look again: it isn't ready by that.)
@@ -68,7 +68,7 @@ export class Begun extends Self {
   place(at: Place): Part {
     if (this.failed !== null) throw this.failed.error;
     // It lives once, in one place.
-    if (this.shown || !this.own.active) return target.part(null, at);
+    if (this.shown || !this.own.active) return target.shown(null, null, at);
     this.shown = true;
     if (this.aside === null) this.inner = this.make(at);
     else at.put(this.aside.parent);

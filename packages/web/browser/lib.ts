@@ -2,7 +2,7 @@
 
 import type { Context } from "./cx";
 import { owned, Owner, owner, takeover } from "./owner";
-import { child, target } from "./part";
+import { child, target, type Part } from "./part";
 import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
@@ -26,8 +26,7 @@ export { debounce, numberOrNull, numeric, trimmed, view, whenLeft } from "./view
 
 // What the files that know no element take from a page (part.ts).
 Object.assign(target, {
-  part,
-  patched,
+  shown: (was: Part | null, v: unknown, at: Cursor) => (was === null ? part(v, at) : patched(was, v)),
   seen: onSeen,
   loading: () => document.readyState === "loading",
   gone,

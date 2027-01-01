@@ -41,8 +41,8 @@ export const child = (c: any, props: Record<string, unknown>, key?: Key): Child 
  * in later). `seen`: `f` when the page is hidden, or shown again.
  */
 export interface Target {
-  part(v: unknown, at: Place): Part;
-  patched(p: Part, v: unknown): Part;
+  /** What shows `v`: `was` itself when it can take the new value, else a new part in its place; at `at` where nothing was. */
+  shown(was: Part | null, v: unknown, at: Place): Part;
   beside(): Place;
   seen(own: unknown, hidden: boolean, f: () => unknown): void;
   /** Whether the server's answer is still on its way. */
