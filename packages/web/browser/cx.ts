@@ -1,40 +1,39 @@
-// What a component's setup is given in a page.
+// What a component's setup is given in a page. Each name is a getter, so that a component costs only what it takes out.
 
-import { Computed, Effect, Signal, unread } from "./signal";
-import { guarded } from "./scopes";
+import type { Begun } from "./begun";
+import { Loads, type AsyncState, type Keyed, type Load } from "./data";
+import { errorScope, type ErrorScope } from "./errors";
 import { owned, Owner } from "./owner";
-import { AsyncState, type Keyed } from "./data";
-import type { Ref } from "./ref";
+import { expose } from "./ref";
+import { guarded } from "./scopes";
+import { Computed, Effect, Signal, unread } from "./signal";
+import { onSeen } from "./sleep";
 import { state } from "./state";
+import { inject, provide, type Injectable } from "./stores";
+import { watch } from "./watch";
 
-/** Names something that components find through those around them. `make`: the value when none around provides one, made once for the app. */
-export class Injectable<T> {
-  constructor(readonly name: string, readonly make: ((cx: Context) => T) | null) {}
-}
-export const defineInjectable = <T>(name: string, make?: (cx: Context) => T): Injectable<T> => new Injectable(name, make ?? null);
-export interface ErrorScope {
-  fallback?: (error: Error, retry: () => void) => unknown;
-  onError?: (error: Error) => void;
-}
 type Hook = () => unknown;
+type Cleanups = (onCleanup: (end: () => void) => void) => void;
 
-/** The values that no component provides, one of each for the page. */
-const defaults = new Map<unknown, unknown>();
 /** What begun.ts puts here when a page imports it, so that no other page has its code. */
-export const begun: { begin: ((own: Owner, child: unknown) => any) | null } = { begin: null };
-/** The stores that are being made now. */
-const making: string[] = [];
+export const begun: { begin: ((own: Owner, child: unknown) => Begun) | null } = { begin: null };
+
+const signal = (value: any): any => (typeof value === "object" && value !== null && Object.getPrototypeOf(value) === Object.prototype ? state(value) : new Signal(value));
+const computed = <T>(make: () => T): Computed<T> => new Computed(make);
 
 export class Context {
-  /** What `errorScope` was told, for `component`. */
-  scope: ErrorScope | null = null;
+  /** What stands around what it shows: an error scope. */
+  around: ((render: () => unknown) => () => unknown) | null = null;
+  /** What it loads; for a component that loads nothing null. */
+  loads: Loads | null = null;
   created: Hook[] = [];
   updated: Hook[] = [];
-  late: AsyncState<any>[] = [];
-  readonly slots: any;
 
-  constructor(readonly props: any, readonly own: Owner) {
-    this.slots = new Proxy({}, {
+  constructor(readonly props: any, readonly own: Owner) {}
+
+  get slots(): any {
+    const { props } = this;
+    return new Proxy({}, {
       get(_, name) {
         const named = props.slots?.[name];
         if (named !== undefined) return named;
@@ -42,89 +41,75 @@ export class Context {
       },
     });
   }
-
-  signal = <T>(value: T): any => (typeof value === "object" && value !== null && (Object.getPrototypeOf(value) === Object.prototype) ? state(value) : new Signal(value));
-  computed = <T>(make: () => T): Computed<T> => new Computed(make);
-  effect = (run: (onCleanup: (f: () => void) => void) => void): void => {
-    let ends: (() => void)[] = [];
-    const clean = () => { const now = ends; ends = []; for (const f of now) unread(f); };
-    const { own } = this;
-    const go = guarded(own, () => { clean(); owned(own, () => run((f) => ends.push(f))); });
-    const e = new Effect(go, own.depth);
-    own.onEffectEnd(() => { e.end(); clean(); });
-  };
-  watch = <T>(source: () => T, call: (now: T, before: T) => void): void => {
-    let old: T, first = true;
-    this.effect(() => {
-      const now = source();
-      if (!first && !Object.is(now, old)) unread(() => call(now, old));
-      old = now;
-      first = false;
-    });
-  };
-  onCreated = (f: Hook): void => { this.created.push(f); };
-  onUpdated = (f: Hook): void => { this.updated.push(f); };
-  onMounted = (f: Hook): void => {
-    const { own } = this, run = guarded(own, () => { if (own.active) unread(() => owned(own, f)); }, false), unseen = own.within;
-    if (unseen === null) queueMicrotask(run);
-    else unseen.mounted(run);
-  };
-  /** For a package such as a router. */
-  get out() {
-    // (Asked for in vain it does no harm.)
-    return { begins: () => (child: unknown) => {
-      if (begun.begin === null) throw new Error('begins: import "velvet/web/begun" where the page starts');
-      return begun.begin(this.own, child);
-    } };
+  get signal(): <T>(value: T) => any {
+    return signal;
   }
-  onUnmounted = (f: () => void): void => { this.own.onEnd(() => unread(f)); };
-  onSleep = (f: Hook): void => this.seen(true, f);
-  onWake = (f: Hook): void => this.seen(false, f);
-  /** A page that is left is hidden first, so one event says it all. */
-  private seen(hidden: boolean, f: Hook): void {
-    const { own } = this, run = guarded(own, () => { unread(() => owned(own, f)); }, false);
-    const turn = () => { if (document.hidden === hidden) run(); };
-    document.addEventListener("visibilitychange", turn);
-    own.onEnd(() => document.removeEventListener("visibilitychange", turn));
+  get computed(): <T>(make: () => T) => Computed<T> {
+    return computed;
+  }
+  get effect(): (run: Cleanups) => void {
+    const { own } = this;
+    return (run) => {
+      let ends: (() => void)[] = [];
+      const clean = () => { const now = ends; ends = []; for (const f of now) unread(f); };
+      const e = new Effect(guarded(own, () => { clean(); owned(own, () => run((f) => ends.push(f))); }), own.depth);
+      own.onEffectEnd(() => { e.end(); clean(); });
+    };
+  }
+  get onCreated(): (run: Hook) => void {
+    return (f) => { this.created.push(f); };
+  }
+  get onUpdated(): (run: Hook) => void {
+    return (f) => { this.updated.push(f); };
+  }
+  get onMounted(): (run: Hook) => void {
+    const { own } = this;
+    return (f) => {
+      const run = later(own, f), unseen = own.within;
+      if (unseen === null) queueMicrotask(run);
+      else unseen.mounted(run);
+    };
+  }
+  get onUnmounted(): (run: () => void) => void {
+    return (f) => this.own.onEnd(() => unread(f));
+  }
+  get onSleep(): (run: Hook) => void {
+    return (f) => onSeen(this.own, true, f);
+  }
+  get onWake(): (run: Hook) => void {
+    return (f) => onSeen(this.own, false, f);
+  }
+  get watch(): <T>(source: () => T, run: (now: T, before: T) => void) => void {
+    return watch(this);
+  }
+  get provide(): <T>(what: Injectable<T>, value: T) => void {
+    return provide(this.own);
+  }
+  get inject(): <T>(what: Injectable<T>) => T {
+    return inject(this.own);
+  }
+  get errorScope(): (options: ErrorScope) => void {
+    return errorScope(this);
+  }
+  get useData(): <T>(key: Keyed, load: Load<T>, options?: { late?: boolean }) => AsyncState<T> {
+    return (key, load, options) => (this.loads ??= new Loads(this)).add(key, load, options?.late);
+  }
+  get expose(): (api: any) => void {
+    return expose(this);
   }
   /** The element the page was started in. */
   get root(): HTMLElement {
     return this.own.app.root!;
   }
-  expose = (api: any): void => {
-    const ref: Ref<any> | undefined = this.props.ref;
-    if (ref === undefined) return;
-    ref.current = api;
-    this.own.onEnd(() => { if (ref.current === api) ref.current = null; });
-  };
-  provide = <T>(what: Injectable<T>, value: T): void => { (this.own.provided ??= new Map()).set(what, value); };
-  inject = <T>(what: Injectable<T>): T => {
-    for (let o: Owner | null = this.own; o !== null; o = o.outer) if (o.provided?.has(what)) return o.provided.get(what) as T;
-    if (!defaults.has(what)) {
-      // It is the whole app's: owned by it, and it sees what is provided there alone.
-      const { app } = this.own, { make } = what;
-      if (make === null) throw new Error(`inject: nothing around this component provides "${what.name}"`);
-      if (making.includes(what.name)) throw new Error(`inject: stores that need each other: ${[...making, what.name].join(" → ")}`);
-      making.push(what.name);
-      try {
-        defaults.set(what, unread(() => make(new Context({}, app))));
-      } finally {
-        making.pop();
-      }
-    }
-    return defaults.get(what) as T;
-  };
-  errorScope = (options: ErrorScope): void => { this.scope = options; };
-  useData = <T>(key: Keyed, load: (context: { signal: AbortSignal }) => Promise<T>, options: { late?: boolean } = {}): AsyncState<T> => {
-    const unseen = this.own.within;
-    const data = new AsyncState<T>(key, load, () => unseen?.look());
-    if (!options.late) unseen?.load(() => data.there);
-    if (data.state !== "idle") this.late.push(data);
-    this.own.onEnd(() => data.end());
-    if (typeof key === "function") this.effect(() => data.follow());
-    return data;
-  };
+  /** For a package such as a router. */
+  get out(): { begins(): (child: unknown) => any } {
+    // (Asked for in vain it does no harm.)
+    return { begins: () => (child) => {
+      if (begun.begin === null) throw new Error('begins: import "velvet/web/begun" where the page starts');
+      return begun.begin(this.own, child);
+    } };
+  }
 }
 
-/** An app that ends leaves none of them for the next. */
-export const forgetDefaults = (): void => defaults.clear();
+/** `f` at some later time: for its component, if that is still there; an error goes to the scope around it. */
+export const later = (own: Owner, f: Hook): (() => void) => guarded(own, () => { if (own.active) unread(() => owned(own, f)); }, false);

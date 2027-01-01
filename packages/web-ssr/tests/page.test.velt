@@ -1,6 +1,7 @@
 // velvet/web/ssr: what an answer is made of, beside what common/apps show: its head, its parts, and what happens when something fails.
 
 import { describe, expect, it } from "velt/test";
+import { responseParts } from "velt/net/http";
 import { component, pageResponse, pageText, ServerOut } from "../src/lib";
 import type { Shell } from "../src/lib";
 
@@ -141,6 +142,161 @@ describe("data that fails", () => {
     expect(text.includes("this could not be loaded")).toBe(true);
   });
 });
+
+describe("loads that nobody waits for any more", () => {
+  /** Never answers; keeps the signal it was given, and may take no notice of it. */
+  class Never {
+    readonly deaf: boolean;
+    signal: AbortSignal | null = null;
+
+    constructor(deaf: boolean = false) {
+      this.deaf = deaf;
+    }
+    asked(signal: AbortSignal): Promise<string> {
+      this.signal = signal;
+      return new Promise<string>((good, bad) => {
+        if (!this.deaf) {
+          void signal.whenAborted().then(() => bad(new Error("aborted")));
+        }
+      });
+    }
+    get aborted(): boolean {
+      return this.signal?.aborted ?? false;
+    }
+  }
+  const Waits = component<{ from: Never; late: boolean }>(({ props, useData }) => {
+    const { from } = props;
+    const data = useData("never", ({ signal }) => from.asked(signal), { late: props.late });
+    return () => <p>{data.match<string>({ pending: () => "…", ready: (v) => v })}</p>;
+  });
+  const until = async (is: () => boolean): Promise<boolean> => {
+    const end = performance.now() + 5000;
+    while (!is() && performance.now() < end) {
+      await new Promise<void>((done) => setTimeout(done, 1));
+    }
+    return is();
+  };
+
+  for (const deaf of [false, true]) {
+    it(
+      `are aborted when the reader leaves in the middle${deaf ? ", also one that takes no notice" : ""}`,
+      async () => {
+        const from = new Never(deaf);
+        const heard: string[] = [];
+        const r = await pageResponse((out) => Waits({ from, late: true }, out), out("/"), SHELL, (
+          e,
+        ) => {
+          heard.push(e.message);
+        });
+        // (As a server reads it. `r.body` ends its source in a way of its own.)
+        const chunks = responseParts(r).stream![Symbol.asyncIterator]();
+        expect((await chunks.next()).done).toBe(false);
+        expect(from.aborted).toBe(false);
+        // Asks for the late part, which never comes, and leaves.
+        const second = chunks.next();
+        const _ = await chunks.return();
+        expect((await second).done).toBe(true);
+        expect(from.aborted).toBe(true);
+        // Nobody's fault.
+        expect(heard.join()).toBe("");
+      },
+    );
+  }
+
+  it("and the error scope around them isn't told", async () => {
+    const from = new Never();
+    const told: string[] = [];
+    const Scope = component(({ errorScope }) => {
+      errorScope({
+        fallback: () => "failed",
+        onError: (e) => {
+          told.push(e.message);
+        },
+      });
+      return () => <Waits from={from} late={false} />;
+    });
+    const left = new AbortController();
+    const o = new ServerOut(new Request("http://x/"), left.signal);
+    const page = pageResponse((out) => Scope({}, out), o, SHELL, (e) => {});
+    expect(await until(() => from.signal !== null)).toBe(true);
+    left.abort();
+    expect((await page).status).toBe(500);
+    expect(told.join()).toBe("");
+  });
+
+  it("are aborted when the reader leaves before the late part is asked for", async () => {
+    const from = new Never();
+    const r = await pageResponse((out) => Waits({ from, late: true }, out), out("/"), SHELL);
+    for await (const part of r.body!) {
+      break;
+    }
+    expect(await until(() => from.aborted)).toBe(true);
+  });
+
+  it(
+    "are aborted at once when they begin after the end, or after the reader has left",
+    async () => {
+      const ended = out("/");
+      ended.end();
+      expect(ended.left).toBe(true);
+      expect(ended.gone.aborted).toBe(true);
+      const left = out("/");
+      left.leave();
+      expect(left.left).toBe(true);
+      expect(left.gone.aborted).toBe(true);
+      const open = out("/");
+      expect(open.left).toBe(false);
+      expect(open.gone.aborted).toBe(false);
+    },
+  );
+
+  it("are aborted when the page fails", async () => {
+    const from = new Never();
+    const Both = component(
+      () => () => (
+        <main>
+          <Waits from={from} late={true} />
+          <Fails />
+        </main>
+      ),
+    );
+    const r = await pageResponse((out) => Both({}, out), out("/"), SHELL, (e) => {});
+    expect(r.status).toBe(500);
+    expect(from.aborted).toBe(true);
+  });
+
+  it("are aborted when the caller's signal is, and a page that waits for them ends", async () => {
+    const from = new Never(true);
+    const heard: string[] = [];
+    const left = new AbortController();
+    const o = new ServerOut(new Request("http://x/"), left.signal);
+    const page = pageResponse((out) => Waits({ from, late: false }, out), o, SHELL, (e) => {
+      heard.push(e.message);
+    });
+    expect(await until(() => from.signal !== null)).toBe(true);
+    left.abort();
+    expect((await page).status).toBe(500);
+    expect(from.aborted).toBe(true);
+    expect(heard.join()).toBe("");
+  });
+
+  it("the page's own signal is aborted when the page is sent", async () => {
+    const seen: AbortSignal[] = [];
+    const App = component(({ gone }) => {
+      seen.push(gone);
+      return () => <p>x</p>;
+    });
+    const r = await pageResponse((out) => App({}, out), out("/"), SHELL);
+    const _ = await r.text();
+    expect(seen[0].aborted).toBe(true);
+  });
+});
+
+const Fails = component(
+  () => () => {
+    throw new Error("fails");
+  },
+);
 
 describe("what fails, and no scope takes", () => {
   const Broken = component(

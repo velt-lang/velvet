@@ -2,9 +2,11 @@
 // value by value, never node by node.
 
 import { Handler } from "./handler";
-import { edge, Part, textOf, TextPart, type Key, type N, type R } from "./part";
+import { edge, Part, textOf, TextPart, type Key, type N } from "./part";
 import { part, patched } from "./place-part";
-import { Cursor, shape, type Shape } from "./renderer";
+import { Cursor } from "./cursor";
+import { make, put, shape, type Shape } from "./nodes";
+import { setAttr } from "./place";
 
 /** An element of a template: tag ("" for a fragment), fixed attributes, holes in attributes, children. */
 type Spec = [tag: string, fixed: Record<string, string>, live: [name: string, hole: number][], children: (string | number | Spec)[]];
@@ -36,11 +38,11 @@ class Template {
    * New nodes, and for each hole its element, the text that stands for it, or (`next` not
    * `undefined`) its parent and the node it comes before.
    */
-  make(r: R, parent: N, values: unknown[]): { root: N; at: N[]; next: (N | null | undefined)[] } {
+  make(parent: N, values: unknown[]): { root: N; at: N[]; next: (N | null | undefined)[] } {
     this.made ??= this.shape(this.spec, [], values);
-    const root = r.make(this.made, parent), next: (N | null | undefined)[] = [];
-    const at = this.ways.map((way) => { let n = root; for (const i of way) n = child_(r, n, i)!; return n; });
-    for (let i = 0; i < at.length; i++) next.push(this.before[i] === undefined ? undefined : child_(r, at[i], this.before[i]));
+    const root = make(this.made, parent), next: (N | null | undefined)[] = [];
+    const at = this.ways.map((way) => { let n = root; for (const i of way) n = child_(n, i)!; return n; });
+    for (let i = 0; i < at.length; i++) next.push(this.before[i] === undefined ? undefined : child_(at[i], this.before[i]));
     return { root, at, next };
   }
 
@@ -62,9 +64,9 @@ class Template {
   }
 }
 
-function child_(r: R, parent: N, i: number): N | null {
-  let n = r.first(parent);
-  while (i-- > 0) n = r.next(n);
+function child_(parent: N, i: number): N | null {
+  let n = parent.firstChild;
+  while (i-- > 0) n = n.nextSibling;
   return n;
 }
 
@@ -101,25 +103,25 @@ export class BlockPart extends Part {
   }
 
   private make(at: Cursor): void {
-    const { values, holes, t } = this, { r, parent } = at;
-    const { root, at: nodes, next } = t.make(r, parent, values);
+    const { values, holes, t } = this, { parent } = at;
+    const { root, at: nodes, next } = t.make(parent, values);
     const whole = t.spec[0] !== "";
     // The edges of several nodes, before they are taken out of what holds them.
-    const from = whole ? null : r.first(root);
+    const from = whole ? null : root.firstChild;
     let to = from;
-    if (!whole) for (let n = from; n !== null; n = r.next(n)) to = n;
+    if (!whole) for (let n = from; n !== null; n = n.nextSibling) to = n;
     let inner = false;
     for (let i = 0; i < nodes.length; i++) {
       const v = values[i], node = nodes[i];
-      if (t.kinds[i] > TEXT) this.attr(i, node, r, false);
+      if (t.kinds[i] > TEXT) this.attr(i, node, false);
       else if (typeof v !== "object" || v === null) {
         const s = textOf(v);
         if (next[i] === undefined) {
-          if (s !== "") r.text(node, s);
+          if (s !== "") node.data = s;
           holes[i] = new TextPart(node, v);
         } else {
-          const text = r.make(s, node);
-          r.put(node, text, next[i]!);
+          const text = new Text(s);
+          put(node, text, next[i]!);
           holes[i] = new TextPart(text, v);
         }
       } else inner = true;
@@ -134,11 +136,11 @@ export class BlockPart extends Part {
         // What stood beside others without a tag around them stands in `parent` now.
         if (before !== undefined) {
           const beside = node === root && !whole;
-          holes[i] = part(v, new Cursor(r, beside ? parent : node, before ?? (beside ? at.next : null), false));
+          holes[i] = part(v, new Cursor(beside ? parent : node, before ?? (beside ? at.next : null), false));
         } else {
-          const own = r.parent(node);
-          holes[i] = part(v, new Cursor(r, own, node, false));
-          r.remove(own, node);
+          const own = node.parentNode;
+          holes[i] = part(v, new Cursor(own, node, false));
+          node.remove();
         }
       }
     }
@@ -156,9 +158,9 @@ export class BlockPart extends Part {
       const got = at.element(tag);
       el = got.el;
       if (top) this.one = el;
-      if (!got.found) for (const name in fixed) at.r.attr(el, name, fixed[name]);
-      inner = new Cursor(at.r, el, got.found ? at.r.first(el) : null, got.found);
-      for (const [, hole] of live) this.attr(hole, el, at.r, got.found);
+      if (!got.found) for (const name in fixed) setAttr(el, name, fixed[name]);
+      inner = new Cursor(el, got.found ? el.firstChild : null, got.found);
+      for (const [, hole] of live) this.attr(hole, el, got.found);
     }
     let from: Part | N = null, to: Part | N = null;
     for (const c of children) {
@@ -171,17 +173,17 @@ export class BlockPart extends Part {
     return el;
   }
 
-  private attr(i: number, el: N, r: R, found: boolean): void {
+  private attr(i: number, el: N, found: boolean): void {
     const v = this.values[i], kind = this.t.kinds[i];
-    if (kind === HANDLER) r.listen(el, this.t.names[i], (this.holes[i] = new Handler(v as any)));
+    if (kind === HANDLER) el.addEventListener(this.t.names[i].slice(2).toLowerCase(), (this.holes[i] = new Handler(v as any)));
     else if (kind === MODEL) this.t.bind!(el, v, found);
     else {
       this.holes[i] = el;
-      if (!found && v != null && v !== false) r.attr(el, this.t.names[i], v);
+      if (!found && v != null && v !== false) setAttr(el, this.t.names[i], v);
     }
   }
 
-  patch(v: unknown, r: R): boolean {
+  patch(v: unknown): boolean {
     if (!(v instanceof Block) || v.t !== this.t || v.key !== this.key) return false;
     const old = this.values, now = v.values, { kinds, names } = this.t;
     if (old === now) return true;
@@ -190,9 +192,9 @@ export class BlockPart extends Part {
       const v = now[i];
       if (v === old[i]) continue;
       const kind = kinds[i];
-      if (kind <= TEXT) this.holes[i] = patched(this.holes[i], v, r);
+      if (kind <= TEXT) this.holes[i] = patched(this.holes[i], v);
       else if (kind === HANDLER) this.holes[i].f = v;
-      else if (kind !== MODEL) r.attr(this.holes[i], names[i], v);
+      else if (kind !== MODEL) setAttr(this.holes[i], names[i], v);
     }
     return true;
   }
