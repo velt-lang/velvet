@@ -15,6 +15,9 @@ date), and never edit those by hand.
 **Done of step 6:** a package adds a tag with `declare module "velvet/web/jsx-runtime" { interface IntrinsicElements { "my-map": Attributes<UiElement> & { … } } }`, one text for
 both checkers (`common/types/both/own-tag.tsx`; a server writes it: `written/own-tag.velt`). `tsc` checks the tag's attributes by that type, and refuses a tag that nobody
 added. Velt takes a tag with a `-` in its name, and all its attributes, as they are: a handler there names its event itself.
+`Attributes` has no `children`: the package says what its tag holds, `children?: string` for a text, `children?: Child | Child[]` (`Child` of `velvet/core`) for
+elements; without it `tsc` refuses `<my-box><p>…</p></my-box>`. A package names its tags with a prefix of its own, as custom elements do anyway: where two packages
+add one tag with two types, `tsc` keeps the first and says so in the second package's file, which an app may never see, and Velt checks neither.
 
 **Done of step 3:** `aria.velt`: `role` is one of ARIA 1.2's roles, and 49 `aria-…` have their values: a truth (also "true" and "false"), words, a number, a text. An
 `aria-…` that isn't named is still open. **Left of it:** `tsc` checks their values; Velt checks `role` alone, since it takes every attribute with a `-` in its name as it is,
