@@ -12,7 +12,9 @@ import { until, withBrowser } from "../../../scripts/web/browser.mjs";
 
 const { status, stdout, stderr } = spawnSync("velt", ["run", fileURLToPath(new URL("early.velt", import.meta.url))], { encoding: "utf8" });
 if (status !== 0) throw new Error(stderr);
-const parts = stdout.split("\n").filter((l) => l.startsWith('"')).map((l) => JSON.parse(l));
+let parts = stdout.split("\n").filter((l) => l.startsWith('"')).map((l) => JSON.parse(l));
+// ($BREAK, from common/breaks.mjs: what is broken in the script, as JSON of two texts.)
+if (process.env.BREAK) parts = parts.map((p) => p.replace(JSON.parse(process.env.BREAK)[0], () => JSON.parse(process.env.BREAK)[1]));
 // The script of its own that the server puts into a page with late data.
 const script = /<script>(__ui=[^]*?)<\/script>/.exec(parts[0])[1];
 
