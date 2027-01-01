@@ -136,7 +136,7 @@ program serves every copy.
 
 ## Android, the next part
 
-**Plan, to be agreed before code.** Today `scripts/android/` makes an
+**Agreed; the order of work below says what is there.** Today `scripts/android/` makes an
 app from this checkout, by shell and Python. [Android](E15-pack.md#android)
 says what the finished command must prove; this is how we get there.
 
@@ -190,17 +190,18 @@ Any of the three desktops can do it. What we spare people:
    and pages of 16 KB.
 4. `aapt2 compile` and `link`: our files become the manifest and the
    table of resources.
-5. The archive, by `zip.velt`: `classes.dex`, `lib/arm64-v8a/`, `assets/` and
-   `package-assets/`, LICENCES.txt among them. Libraries and files are left
+5. The archive, by `zip.velt`: `classes.dex`, `lib/arm64-v8a/`, `assets/`,
+   `package-assets/` and LICENCES.txt at its root. Libraries and files are left
    as they are: the host reads them where they lie. A name that
    `velvet/files` can't be asked for is refused.
 6. Signed, last: `apksigner` for an `.apk`; `bundletool build-bundle`, then
    `jarsigner` for a bundle, as
    [`apksigner` can't sign one](https://developer.android.com/build/building-cmdline#sign_cmdline).
-   The bundle's configuration says `uncompressedGlob: ["assets/**"]`, or a
-   store would pack the app's files smaller and no read would work.
+   The bundle's configuration says
+   `uncompressedGlob: ["assets/**", "package-assets/**"]`, or a store
+   would pack the app's files smaller and no read would work.
 7. Looked at again: our reader against the list, `apksigner verify`, and
-   `aapt2 dump badging` against the plan (id, version, name, permissions).
+   `aapt2 dump badging` against the plan (id, version, build).
 
 A password is read from standard input alone (`--passwords-stdin`) and
 handed on the same way: never a word of a command, which others on the
@@ -225,23 +226,23 @@ refuses it even when it is named.
 
 ### Order of work
 
-1. `zip.velt` with entries as they are and at their places, `elf.velt` for
-   arm64, the tools' commands as lists of words: on any machine, with
-   made-up files.
-2. A try of Hello, compared with what `scripts/android/pack.sh` makes, and
-   started in an emulator.
+1. **Done.** `zip.velt` with entries as they are and at their places,
+   `elf.velt` for arm64, the tools' commands as lists of words: on any
+   machine, with made-up files.
+2. **Written, not started on a phone yet.** Google's tools take the file of
+   a try that has a made-up library. Still to come: a try of Hello,
+   compared with what `scripts/android/pack.sh` makes, and started in an
+   emulator.
 3. The `classes.dex` and the text libraries with their packages: an app
    outside the repository.
 4. The bundle; `bundletool` makes the `.apk` of it that is then started.
 
-### To be decided
+### Decided, for Android
 
-1. The `classes.dex` in Git: a made file, of 1,500 lines of Java, for a JDK's
-   compiler and `d8` less on everybody's machine. Proposed: yes.
-2. The bundle as the one file for the store. An `.apk` for other stores
-   and for a page of one's own would be an option later. Proposed: yes.
-3. Steps 2 to 4 need the SDK on a machine of ours, whose licence somebody
-   has to accept.
+- The `classes.dex` is in Git, with a test of its sources' sums and the
+  command that makes it written beside it.
+- The store gets the bundle. An `.apk` for other stores would be an
+  option later.
 
 ## How others do it
 
