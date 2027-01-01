@@ -8,7 +8,7 @@ export class Steps {
   /** So many steps it is away from the page that is shown. */
   #off: number = 0;
   /** What it was told to do and hasn't told of yet: whether a change comes of it. */
-  #sent: boolean[] = [];
+  readonly #sent: boolean[] = [];
   /** Who waits until it has told of all. */
   #waits: (() => void)[] = [];
 
@@ -34,25 +34,23 @@ export class Steps {
   }
   /** No change comes of what it still has to tell: another one came first. */
   overtaken(): void {
-    this.#sent = this.#sent.map(() => false);
+    this.#sent.fill(false);
   }
 
   /** `begins`: a change comes of it. False: it has no such entry, and tells of nothing. */
   send(by: number, begins: boolean): boolean {
-    this.#sent = [...this.#sent, begins];
+    this.#sent.push(begins);
     const will = this.#history.go(by);
     if (!will) {
-      this.#sent = this.#sent.slice(0, -1);
+      this.#sent.pop();
     }
     return will;
   }
 
   /** It went by `by`. Whether a change comes of it. */
   heard(by: number): boolean {
-    const begins = this.#sent.length === 0 || this.#sent[0];
-    this.#sent = this.#sent.slice(1);
     this.#off += by;
-    return begins;
+    return this.#sent.shift() ?? true;
   }
   /** After `heard`, and what came of it. */
   rest(): void {
@@ -69,9 +67,10 @@ export class Steps {
   async walk(off: number, wanted: () => boolean): Promise<void> {
     while (wanted() && !this.isAt(off)) {
       if (!this.goes) {
-        const will = this.send(off - this.#off, false);
-        // (It has no such entry any more: then it stays, and the address is written over this one.)
-        this.#off = will ? this.#off : off;
+        if (!this.send(off - this.#off, false)) {
+          // (It has no such entry any more: then it stays, and the address is written over this one.)
+          this.#off = off;
+        }
       }
       if (this.goes) {
         await new Promise<void>((done) => {
