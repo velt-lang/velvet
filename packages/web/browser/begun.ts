@@ -53,7 +53,8 @@ export class Begun extends Self {
     return build(() => owned(this.own, () => part(this.child, at)));
   }
   private look(): void {
-    if (!unread(() => this.is.value) && this.loads.every((there) => there())) this.is.value = true;
+    // (Given up, its loads end and look again: it isn't ready by that.)
+    if (this.own.active && !unread(() => this.is.value) && this.loads.every((there) => there())) this.is.value = true;
   }
   private fail(error: unknown): void {
     if (this.shown) {
