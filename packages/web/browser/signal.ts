@@ -184,6 +184,8 @@ export class Effect implements Reader {
       reading(this, this.run);
     } finally {
       this.runs = false;
+      // It may have ended in the middle, and read more after that.
+      if (this.ended) forget(this);
     }
   }
 

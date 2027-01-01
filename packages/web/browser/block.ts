@@ -12,8 +12,8 @@ import { setAttr } from "./place";
 type Spec = [tag: string, fixed: Record<string, string>, live: [name: string, hole: number][], children: (string | number | Spec)[]];
 
 const TEXT = 1, HANDLER = 3, MODEL = 4;
-
-type Bind = (el: any, model: any, found: boolean) => void;
+/** What does the holes of one kind: to an element, the value of now and that of the last render. A `model` is told instead whether the element was there. */
+type Does = (el: any, now: any, was: any) => void;
 
 class Template {
   readonly still: Block;
@@ -23,8 +23,8 @@ class Template {
   /** For a hole without a text to stand for it: how many nodes are before it in its parent. */
   private before: number[] = [];
   readonly names: string[] = [];
-  /** `bind`: how a `model` gets to its input, `found`: that was there and may have been used. Given where the template has one. */
-  constructor(readonly spec: Spec, readonly kinds: number[], readonly bind?: Bind) {
+  /** `more`: what does the kinds above 3 that it has. */
+  constructor(readonly spec: Spec, readonly kinds: number[], readonly more: Record<number, Does> = {}) {
     this.still = new Block(this, [], undefined);
     this.name(spec);
   }
@@ -74,7 +74,7 @@ function child_(parent: N, i: number): N | null {
 export class Block {
   constructor(readonly t: Template, readonly values: unknown[], readonly key: Key) {}
 }
-export const template = (spec: Spec, kinds: number[], bind?: Bind): Template => new Template(spec, kinds, bind);
+export const template = (spec: Spec, kinds: number[], more?: Record<number, Does>): Template => new Template(spec, kinds, more);
 export const block = (t: Template, values: unknown[], key?: Key): Block => new Block(t, values, key);
 
 export class BlockPart extends Part {
@@ -176,16 +176,22 @@ export class BlockPart extends Part {
   private attr(i: number, el: N, found: boolean): void {
     const v = this.values[i], kind = this.t.kinds[i];
     if (kind === HANDLER) el.addEventListener(this.t.names[i].slice(2).toLowerCase(), (this.holes[i] = new Handler(v as any)));
-    else if (kind === MODEL) this.t.bind!(el, v, found);
+    else if (kind === MODEL) this.t.more[kind](el, v, found);
     else {
       this.holes[i] = el;
-      if (!found && v != null && v !== false) setAttr(el, this.t.names[i], v);
+      if (!found && v != null && v !== false) this.set(i, v, undefined);
     }
+  }
+
+  private set(i: number, now: unknown, was: unknown): void {
+    const { kinds, names, more } = this.t, does = more[kinds[i]];
+    if (does) does(this.holes[i], now, was);
+    else setAttr(this.holes[i], names[i], now);
   }
 
   patch(v: unknown): boolean {
     if (!(v instanceof Block) || v.t !== this.t || v.key !== this.key) return false;
-    const old = this.values, now = v.values, { kinds, names } = this.t;
+    const old = this.values, now = v.values, { kinds } = this.t;
     if (old === now) return true;
     this.values = now;
     for (let i = 0; i < now.length; i++) {
@@ -194,7 +200,7 @@ export class BlockPart extends Part {
       const kind = kinds[i];
       if (kind <= TEXT) this.holes[i] = patched(this.holes[i], v);
       else if (kind === HANDLER) this.holes[i].f = v;
-      else if (kind !== MODEL) setAttr(this.holes[i], names[i], v);
+      else if (kind !== MODEL) this.set(i, v, old[i]);
     }
     return true;
   }
