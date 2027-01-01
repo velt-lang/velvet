@@ -21,7 +21,8 @@ async function one([file, text, instead, app], i) {
   // (What an earlier run left there would be read as the copy's own.)
   rmSync(`${work}/${i}`, { recursive: true, force: true });
   for (const folder of HALF) if (existsSync(`${root}${folder}`)) cpSync(`${root}${folder}`, `${work}/${i}/${folder}`, { recursive: true });
-  const was = readFileSync(at, "utf8");
+  // (A server's file, whose break the server's own test is told of, is in no copy.)
+  const was = readFileSync(app === "before" ? `${root}${file}` : at, "utf8");
   const tell = (word, why) => { if (word !== "ok  ") bad++; console.log(`${word} ${file}: ${text.slice(0, 70)} -> ${instead.slice(0, 40)}: ${why}`); };
   if (!was.includes(text)) return tell("STALE", "there is no such text");
   if (app === "before") {
