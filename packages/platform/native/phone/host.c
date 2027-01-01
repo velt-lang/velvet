@@ -254,7 +254,8 @@ vui_next vui_host_text(int32_t n, int32_t what, const char *text, const vui_plac
   return typed(write_text, &(written){what, text ? text : "", at});
 }
 static void edit(const void *what) {
-  if (!vui_ime_on(window)) return;
+  // (A command of the field before, as its text: a delete that was meant for a name takes no letter of the password after it.)
+  if (!vui_ime_on(window) || unread) return;
   vui_event e = vui_event_of(window, VUI_EDIT);
   e.a = *(const int32_t *)what;
   vui_push(e);

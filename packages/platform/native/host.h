@@ -89,7 +89,8 @@ vui_next vui_host_delete(int32_t window, int64_t before, int64_t after, int32_t 
 // at once from a copy on this side, which takes in what the system types as it types it. It calls nobody: no Velt code runs in it.
 // Good until the next call of the host; NULL: nothing is typed into. Asked for when the keyboard comes, and after a call that said
 // VUI_WANTS_TEXT, which another kind of field says too. After another kind of field the view must ask before it types again: what
-// `vui_host_text` and `vui_host_delete` bring before that was meant for the field before, and is let go without a word.
+// `vui_host_text`, `vui_host_edit` and `vui_host_delete` bring before that was meant for the field before, and is let go without a
+// word.
 typedef struct {
   // What the program told of its text, with what is composed in it, and where in the whole text that begins. Of a secret field ""
   // and 0, always: what is typed there goes to the program and is kept nowhere on this side, so the system has nothing to ask

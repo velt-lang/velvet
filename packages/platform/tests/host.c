@@ -158,7 +158,10 @@ static void secret(void) {
 static void secret_faces(void) { vui_window_set_text_input(win, 1, 7, 0, 1, 20, "a\xF0\x9F\x98\x80" "b\xF0\x9F\x98\x80", 0, 3, 3); }
 static void secret_before_face(void) { vui_window_set_text_input(win, 1, 7, 0, 1, 20, "a\xF0\x9F\x98\x80" "b", 0, 1, 1); }
 static void secret_untold(void) { vui_window_set_text_input(win, 1, 7, 0, 1, 20, "", -1, 0, 0); }
-static void fresh_alone(void) { vui_window_set_text_kind(win, VUI_KIND_TEXT, VUI_FIELD_FRESH); }
+static void fresh_alone(void) {
+  vui_window_set_text_kind(win, VUI_KIND_TEXT, VUI_FIELD_FRESH);
+  vui_window_set_text_input(win, 1, 7, 0, 1, 20, "hunter", 0, 2, 5);
+}
 static void plain_again(void) {
   vui_window_set_text_kind(win, VUI_KIND_TEXT, 0);
   vui_window_set_text_input(win, 1, 5, 0, 1, 20, "ax", 0, 1, 2);
@@ -372,7 +375,8 @@ int main(void) {
   vui_host_text(0, VUI_TEXT_MARK, "late", &at);
   vui_host_text(0, VUI_TEXT_UNMARK, NULL, &at);
   vui_host_delete(0, 1, 0, 0);
-  IS("[][][][][][]");
+  vui_host_edit(0, VUI_EDIT_DELETE_BACK);
+  IS("[][][][][][][]");
   f = vui_host_field_now(0);
   vui_host_text(0, VUI_TEXT_INSERT, "8", &at);
   IS("[commit '8' -1 -1;]");
