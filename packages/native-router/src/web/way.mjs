@@ -19,7 +19,7 @@ export default function way(_, page, start) {
       answer();
     },
   };
-  return {
+  const imports = {
     way_address: () => address,
     way_at: () => at,
     way_put(where, now, instead) {
@@ -29,6 +29,7 @@ export default function way(_, page, start) {
     way_go: (by) => page.tell("go", by),
     way_came: () => new Promise((resolve) => (waits.push(resolve), answer())),
   };
+  return imports;
 }
 
 /** The page's half. */
