@@ -28,7 +28,7 @@ const only = process.env.ONLY ? process.env.ONLY.split(",") : null;
 for (const left of process.env.LEFT_OUT ? process.env.LEFT_OUT.split(",") : []) more.without = { ...more.without, [left]: "left out" };
 const apps = readdirSync(`${common}apps`).filter((f) => /\.tsx?$/.test(f) && !(basename(f, ".tsx") in (more.without ?? {})) && (only === null || !f.endsWith(".tsx") || only.includes(basename(f, ".tsx"))));
 for (const f of apps) copy(`${common}apps/${f}`, `${to}/src/${f}`);
-for (const f of readdirSync(`${common}${dirname(main)}`)) if (/\.(velt|tsx)$/.test(f)) copy(`${common}${dirname(main)}/${f}`, `${to}/${f}`);
+for (const f of readdirSync(`${common}${dirname(main)}`)) if (/\.(velt|tsx?)$/.test(f)) copy(`${common}${dirname(main)}/${f}`, `${to}/${f}`);
 for (const f of ["steps.velt", "target.velt"]) copy(`${common}run/${f}`, `${to}/${f}`);
 if (existsSync(`${folder}/drive.velt`)) copyFileSync(`${folder}/drive.velt`, `${to}/drive.velt`);
 
