@@ -1,8 +1,10 @@
 // app (internal): the folder of an app that is a window in a page, as its entries: what `velt build --host velvet/wasm` made of it, the app's own
 // files with the list that the page goes by, and the licences. Any server of files hands it out. Every entry is named here: what else lies beside
-// the built page stays behind. All is read already: nothing is opened or started here.
+// the built page stays behind. All that belongs to one build lies in a folder that is named by what is in it, so a page that somebody has open goes on
+// with its own files when a newer one is there. All is read already: nothing is opened or started here.
 
-import { utf8DecodeLossy, utf8Encode } from "velt/encoding";
+import { sha256 } from "velt/crypto";
+import { hexEncode, utf8DecodeLossy, utf8Encode } from "velt/encoding";
 import { machinePath, Place } from "./paths-inside";
 import { Entry, unfit } from "./tar";
 
@@ -12,20 +14,25 @@ export type WebParts = { built: readonly Entry[]; assets: readonly Entry[]; lice
 /** What `webFolder` gives: the entries, or what is wrong, a line each; then there are none. */
 export class Site {
   entries: Entry[] = [];
+  /** The folder in it that belongs to this build. */
+  folder: string = "";
   readonly wrong: string[] = [];
 }
 
 const PROGRAM = "program.wasm";
 const MODULES = "velt_modules.mjs";
 const PAGE = "page.mjs";
+const INDEX = "index.html";
 /** The files of a page beside `hosts/`, which has the JavaScript of each package that the program uses. */
-const SERVED: readonly string[] = ["index.html", PAGE, "velt_web.mjs", MODULES, PROGRAM];
+const SERVED: readonly string[] = [INDEX, PAGE, "velt_web.mjs", MODULES, PROGRAM];
 const HOSTS = "hosts/";
 
 /** A program of WebAssembly begins so. */
 const BEGINS: readonly u8[] = [0, 97, 115, 109];
 /** The line of page.mjs that has the program's size; 0 as it is built. */
 const SIZE = "const SIZE = 0;";
+/** What of index.html names the script that the page begins with. */
+const BEGIN = `src="./${PAGE}"`;
 
 /** The name that `assets.json` has for the file at `path`: the app's own by its name alone, a package's whole, with a `/` before it. */
 function listed(path: string): string {
@@ -35,9 +42,9 @@ function listed(path: string): string {
 
 /** The list that the page goes by, before its program starts: each file's name and its size. */
 export function listOf(assets: readonly Entry[]): string {
-  const lines = assets
-    .toSorted((a, b) => (a.path < b.path ? -1 : 1))
-    .map((one) => `${JSON.stringify(listed(one.path))}:${one.bytes.length}`);
+  const lines = byPath(assets).map(
+    (one) => `${JSON.stringify(listed(one.path))}:${one.bytes.length}`,
+  );
   return `{${lines.join()}}`;
 }
 
@@ -49,13 +56,20 @@ function importedBy(text: string): string[] {
     .map((line) => line.split(`from "./`).at(-1)?.split(`"`)[0] ?? "");
 }
 
-/**
- * page.mjs with the size of the program in it: a server that compresses tells another one, and the page's bar would not know how far it is. Null when it
- * hasn't exactly one place for it.
- */
-function sized(page: string, size: i64): string | null {
-  const parts = page.split(SIZE);
-  return parts.length === 2 ? parts.join(`const SIZE = ${size};`) : null;
+/** The text of `path` in `built` with `to` in the place of `from`; null when that isn't there exactly once. */
+function changed(built: readonly Entry[], path: string, from: string, to: string): u8[] | null {
+  const parts = utf8DecodeLossy(built.find((one) => one.path === path)!.bytes).split(from);
+  return parts.length === 2 ? utf8Encode(parts.join(to)) : null;
+}
+
+const byPath = (entries: readonly Entry[]): Entry[] => entries.toSorted(
+  (a, b) => a.path < b.path ? -1 : 1,
+);
+
+/** The name of the folder for `entries`, which lie in the order of their paths: another as soon as one path or one byte is another. */
+function folderOf(entries: readonly Entry[]): string {
+  const sums = entries.map((one) => `${hexEncode(sha256(one.bytes))} ${one.path}\n`).join("");
+  return `app-${hexEncode(sha256(utf8Encode(sums))).slice(0, 12)}`;
 }
 
 /** What is wrong with the built page: what it lacks, and what the program would ask for in vain. */
@@ -89,26 +103,37 @@ export function webFolder(parts: WebParts, places: readonly Place[]): Site {
     return made;
   }
   const size = built.find((one) => one.path === PROGRAM)!.bytes.length as i64;
-  const page = sized(utf8DecodeLossy(built.find((one) => one.path === PAGE)!.bytes), size);
+  // (A server that compresses tells another size, and the page's bar would not know how far it is.)
+  const page = changed(built, PAGE, SIZE, `const SIZE = ${size};`);
   if (page === null) {
     made.wrong.push(`${PAGE} has no line for the program's size`);
     return made;
   }
-  const entries = built.map(
-    (one): Entry => one.path === PAGE ? { ...one, bytes: utf8Encode(page) } : one,
-  );
+  const entries = built
+    .filter((one) => one.path !== INDEX)
+    .map((one): Entry => one.path === PAGE ? { ...one, bytes: page } : one);
   entries.push(...parts.assets);
   if (parts.assets.length > 0) {
     entries.push({ path: "assets.json", starts: false, bytes: utf8Encode(listOf(parts.assets)) });
   }
-  entries.push({ path: "LICENCES.txt", starts: false, bytes: utf8Encode(parts.licences) });
-  for (const entry of entries) {
+  made.folder = folderOf(byPath(entries));
+  const index = changed(built, INDEX, BEGIN, `src="./${made.folder}/${PAGE}"`);
+  if (index === null) {
+    made.wrong.push(`${INDEX} has no place for the script it begins with`);
+    return made;
+  }
+  const beside: Entry[] = [
+    { path: INDEX, starts: false, bytes: index },
+    { path: "LICENCES.txt", starts: false, bytes: utf8Encode(parts.licences) },
+  ];
+  for (const entry of [...entries, ...beside]) {
     made.wrong.push(
       ...[unfit(entry.path), machinePath(entry.path, entry.bytes, places)].filter((w) => w !== ""),
     );
   }
   if (made.wrong.length === 0) {
-    made.entries = entries.toSorted((a, b) => (a.path < b.path ? -1 : 1));
+    const inside = entries.map((one): Entry => ({ ...one, path: `${made.folder}/${one.path}` }));
+    made.entries = byPath([...inside, ...beside]);
   }
   return made;
 }
@@ -116,6 +141,8 @@ export function webFolder(parts: WebParts, places: readonly Place[]): Site {
 /** What a server has to send with the folder, for the one who has it. */
 export const SERVING: readonly string[] = [
   "Any server of files hands it out, by https: program.wasm as application/wasm, index.html with cache-control: no-cache.",
+  "The folder app-… is another for each build, and a browser may keep it for good. Upload it first and index.html last,",
+  "and leave the last build's folder there for some days: a page that is open still loads from it.",
   "An app that runs tasks on threads also needs Cross-Origin-Opener-Policy: same-origin and",
   "Cross-Origin-Embedder-Policy: require-corp on every file.",
 ];

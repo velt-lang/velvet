@@ -1,8 +1,10 @@
-// files, in a browser: bytes by an address beside the page: `native_web.velt` and `assets-page.velt` call these. (velvet/platform's platform.mjs says how
+// files, in a browser: bytes by an address below the folder of the build: `native_web.velt` and `assets-page.velt` call these. (velvet/platform's platform.mjs says how
 // a page takes such a module in.)
 
 /** Why not: src/native.velt's. */
 const [NONE, FAILED, DENIED, CHANGED] = [-1, -2, -3, -6];
+/** The address of the folder that has the app's files: the page's own changes as a router goes on. */
+let home = "";
 let there = "";
 let sizes = {};
 
@@ -12,7 +14,7 @@ export default function files() {
 
   /** The bytes from `at` on, `count` of them; fewer when it ends before. A number: why not. */
   const bytesOf = async (path, at, count) => {
-    const address = path.split("/").map(encodeURIComponent).join("/");
+    const address = home + path.split("/").map(encodeURIComponent).join("/");
     // One that is wanted whole is asked for as such: then the server may pack it, and the browser keep it.
     const size = sizes[path.startsWith("assets/") ? path.slice(7) : `/${path}`];
     const whole = at === 0 && size === count;
@@ -54,8 +56,9 @@ export default function files() {
 }
 
 /** Before the program begins: which files there are, as it asks for that at once. */
-files.ready = async () => {
-  const answer = await fetch("assets.json");
+files.ready = async (host) => {
+  home = host.home;
+  const answer = await fetch(`${home}assets.json`);
   if (!answer.ok) return; // an app without files
   const text = await answer.text();
   try {

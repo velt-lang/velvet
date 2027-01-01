@@ -5,6 +5,7 @@
 // gives and all of Velvet's modules share:
 //
 //     canvas, memory()    the page's canvas, and the program's memory, asked anew each time, as a view of it dies when it grows
+//     home                the address of the folder with the app's files, with a "/" at its end
 //     Deferred            of Velt's glue (velt_web.mjs)
 //     starts              functions called with the runtime before the program starts
 //     surface()           the number by which the GPU's side knows the canvas (gpu's gpu.mjs)

@@ -73,7 +73,7 @@ import("./velt_web.mjs").then(async ({ loadVelt, Deferred }) => {
   const gpuResponse = await fetch("./gpu.mjs");
   const gpuModule = gpuResponse.ok ? await import("./gpu.mjs") : null;
   let rt;
-  const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
+  const host = { canvas, home: new URL("./", import.meta.url).href, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
   const [made, page] = [{}, { canvas }];
   for (const name of ["typing", "heard", "platform", "input", "text", "kept", "files", "media", "mixer", "sound"]) {
     const { default: make } = await import(`./${name}.mjs`);
