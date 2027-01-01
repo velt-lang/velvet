@@ -9,7 +9,7 @@ import type { History } from "./history";
 import type { Item, Seat, Started } from "./seat";
 import { Spot } from "./spot";
 import { Steps } from "./steps";
-import { MOST, type Table } from "./table";
+import { MOST, type Found, type Table } from "./table";
 
 /** What a page's half and Velt's do each in their way. */
 export abstract class Half {
@@ -60,17 +60,15 @@ export class Moves {
   /** Where one is. */
   readonly now: Signal<Spot>;
   /** A change is under way. */
-  readonly under: Signal<boolean> = new Signal<boolean>(false);
+  readonly under: Signal<boolean>;
   /** What a guard threw: for the error scope around the pages. */
-  readonly fault: Signal<Error | null> = new Signal<Error | null>(null);
+  readonly fault: Signal<Error | null>;
   /** Where the outermost level is shown; null: nowhere yet. */
   root: Seat | null = null;
-  readonly before: Signal<readonly Guard<Move>[]> = new Signal<readonly Guard<Move>[]>([]);
+  readonly before: Signal<readonly Guard<Move>[]>;
   /** (Followed, for who wants to know whether something isn't saved.) */
-  readonly leaving: Signal<readonly Leaving[]> = new Signal<readonly Leaving[]>([]);
-  readonly after: Signal<readonly ((move: Move) => void)[]> = new Signal<readonly ((move: Move) => void)[]>(
-    [],
-  );
+  readonly leaving: Signal<readonly Leaving[]>;
+  readonly after: Signal<readonly ((move: Move) => void)[]>;
   #ended: boolean = false;
   /** Whether the first page has been let in. */
   isOpen: boolean = false;
@@ -93,7 +91,18 @@ export class Moves {
     this.#steps = new Steps(history);
     this.half = half;
     this.stores = stores;
-    this.now = new Signal<Spot>(new Spot(all.table.reach(history.address)));
+    // (A server shows once: nothing there follows a signal, so these are plain fields there.)
+    const { stays } = half;
+    this.now = new Signal<Spot>(this.#spot(all.table.reach(history.address), null), stays);
+    this.under = new Signal<boolean>(false, stays);
+    this.fault = new Signal<Error | null>(null, stays);
+    this.before = new Signal<readonly Guard<Move>[]>([], stays);
+    this.leaving = new Signal<readonly Leaving[]>([], stays);
+    this.after = new Signal<readonly ((move: Move) => void)[]>([], stays);
+  }
+
+  #spot(found: Found, before: Spot | null): Spot {
+    return new Spot(found, before, this.half.stays);
   }
 
   /** The first page may be shown: who stands around the pages has been set up, and has said what it asks. True: now. */
@@ -101,20 +110,16 @@ export class Moves {
     if (this.isOpen) {
       return true;
     }
-    if (this.#unheard === null) {
-      this.#unheard = listened(this.history, this);
-    }
+    this.#unheard ??= listened(this.history, this);
     const told = this.half.told();
     if (told === "missing") {
-      this.now.value = new Spot(this.all.table.find(this.history.address, true));
-    }
-    const first = this.now.peek();
-    // (Nothing of a page is shown that only might have been let in.)
-    if (told !== "in" && told !== "missing" && this.guards(first, null, "start").length > 0) {
+      this.now.value = this.#spot(this.all.table.find(this.history.address, true), null);
+    } else if (told !== "in" && this.guards(this.now.peek(), null, "start").length > 0) {
+      // (Nothing of a page is shown that only might have been let in.)
       void this.#change(this.history.address, "start", false);
       return false;
     }
-    this.#show(first, "start", false);
+    this.#show(this.now.peek(), "start", false);
     return true;
   }
 
@@ -269,18 +274,18 @@ export class Moves {
     this.#turn += 1;
     const turn = this.#turn;
     const from = this.isOpen ? this.now.peek() : null;
-    const first = new Spot(this.all.table.reach(address), from);
+    const first = this.#spot(this.all.table.reach(address), from);
     if (!gone) {
       // (Steps that the history has still to tell of were asked for before this. After one of them they are the newer ones.)
       this.#steps.overtaken();
     }
-    if (from !== null && from.place.href === first.place.href) {
+    if (from?.place.href === first.place.href) {
       // (Two entries with one address: then it is the page of this one as well.)
       if (gone) {
         this.#steps.shown();
         // (Each was scrolled in its own way all the same.)
         this.half.leaves();
-        this.half.arrives({ to: first.place, from: from.place, way }, null, false);
+        this.half.arrives({ to: first.place, from: from!.place, way }, null, false);
       }
       this.#stay();
       return;
@@ -341,11 +346,11 @@ export class Moves {
         return to;
       }
       if (answer === "missing") {
-        return new Spot(table.find(to.place.href, true), from);
+        return this.#spot(table.find(to.found.address, true), from);
       }
       last = to;
-      to = new Spot(table.reach(answer.href), from);
-      if (from !== null && to.place.href === from.place.href) {
+      to = this.#spot(table.reach(answer.href), from);
+      if (to.place.href === from?.place.href) {
         return to;
       }
     }
@@ -370,7 +375,7 @@ export class Moves {
 
   /** The outermost level that is another one begins what is new. Where nobody shows that level nothing is begun, and it finds its own when it comes. */
   #begin(to: Spot, way: Way, from: Spot | null, still: boolean): void {
-    if (from !== null && from.place.href === to.place.href) {
+    if (from?.place.href === to.place.href) {
       this.#stay();
       return;
     }
@@ -412,11 +417,12 @@ export class Moves {
     if (from !== null) {
       this.half.leaves();
     }
-    const { href } = to.place;
+    // (Not the place's own: what the route doesn't know of the query may be for somebody else, who reads it later.)
+    const { address } = to.found;
     if (way === "push") {
-      this.history.push(href);
-    } else if (this.history.address !== href && href !== "") {
-      this.history.replace(href);
+      this.history.push(address);
+    } else if (this.history.address !== address) {
+      this.history.replace(address);
     }
     this.isOpen = true;
     this.#steps.shown();

@@ -5,6 +5,7 @@ import { owned, Owner, owner, takeover } from "./owner";
 import { child, removeNodes } from "./part";
 import { part } from "./place-part";
 import { Cursor } from "./cursor";
+import { page } from "./sent";
 import { build, unread } from "./signal";
 
 export type { Begun } from "./begun";
@@ -30,7 +31,9 @@ export function start(app: any, root: HTMLElement, props: Record<string, unknown
   const found = root.firstChild !== null, own = new Owner(null);
   own.root = root;
   const at = new Cursor(root, root.firstChild, found), show = () => build(() => owned(own, () => part(child(app, props), at)));
-  const all = found ? takeover(show) : show();
+  const all = takeover(found, show);
+  // The page is alive: what it held back is shown by the app.
+  if (found) delete page.kept;
   // (What follows an app in the page's own body may be anybody's.)
   if (root !== document.body) at.rest(null);
   return () => {

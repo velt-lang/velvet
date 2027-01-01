@@ -73,7 +73,7 @@ export function transform(path, text) {
       const name = a.name.getText(file);
       if (name === "key") continue;
       // Beside a spread what comes later wins, so they are one object.
-      if (spreads && name !== "model" && !/^on[A-Z]/.test(name)) {
+      if (spreads && name !== "model") {
         all.push(`${JSON.stringify(name)}: ${value(a)}`);
         continue;
       }

@@ -16,15 +16,31 @@ The types are frozen and most of the code behind them is written: `component.vel
 1. **What the kept targets share** lies in `src/stays`, moved there from the window with the lane for the native target: props as one object, a new function in an
    `on…` prop, what `errorScope` does around a render, models that go on. Its variables of the module have to go into an `Out`, in small steps that keep
    `scripts/quick.sh native` green.
-2. **`slots` for a target that stays.** One that shows once has them typed (`slotsOnce`), by the bounds of the context's type parameters; `slotsOf` still goes through
-   an `any`, and so does `propsOf` for a model given as a function. Both list or assign fields of an `any`: README, "Gaps".
+2. **`slots` for a target that stays.** One that shows once has them typed (`slotsOnce`), by the bounds of the context's type parameters; one that stays reads them itself.
+   `propsOf` goes through an `any` for a model given as a function: it takes the props name by name, for the reasons in README, "Gaps".
 3. **The end of a request** is a server's to see to (`pageResponse` and `pageText` end their `Last` on every way out, L3); the core has only to leave nothing then.
 
 `tests/kept.test.velt` has `watch`, a key that changes, models that write, and `expose`. It is red until `velvet/reactive/frame` has its graph; over a small graph made for
 the purpose it was green.
 
 **Data that is another one now:** `refreshLoads(["books"])` (`refresh.velt`) asks anew for what is shown and covered by a key. A target that keeps what it shows tells it of each
-load with `addLive`; a server tells it of none. Two components with one key still ask twice: sharing a question by its key is the next piece, for all targets, and `Last.loads` waits for it.
+load with `addLive`; a server tells it of none.
+
+**One question for a key.** Who wants the same key (and type) at one time waits for one question, in an app or in one request (`question.velt`, `Last.loads`). The loader of who came first is
+asked. Nothing is kept: one that comes after the answer asks anew. A `refresh()` of one replaces the question for all who wait, and who waits no more leaves it; with the last of them it is
+aborted. So a component that goes and comes back at once asks twice, and the first question is aborted.
+One key, one type: that is the app's to keep. In Velt two types under one key are two questions; a page knows no types, so there both get the answer of the first.
+
+**Whose JSX a file is.** What a component is made with says for whom it is, and the JSX source (`jsx.importSource` of the package, or `/** @jsxImportSource … */` at the top of a
+file) says which components may be tags in it:
+
+| Source | Tags | Components that may be tags |
+|---|---|---|
+| `velvet/core` | none | the core's |
+| `velvet/web` | HTML's | the core's, `velvet/web`'s: for a page and a server |
+| `velvet/web/page` | HTML's | these, and a page's own, `velvet/web/page`'s |
+| `velvet/web/ssr` | HTML's | the core's, `velvet/web`'s, and a server's own |
+| `velvet/native` | a window's | the core's and a window's |
 
 **Common apps:** all of them, through the targets. Yours by name: `slots`, `props`, `model`, `inject`, `store`, `children`, `faults`, `late`.
 

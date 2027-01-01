@@ -1,6 +1,6 @@
 import { Define, numberOrNull, numeric } from "velvet/core";
 import { component } from "velvet/web/page";
-import { Frame, Link } from "common-link";
+import { Frame, Icon, Kite, Link } from "common-link";
 import { List } from "./list";
 
 const Field = component<Define.Model<string>>(({ props }) => () => <input model={props.model} title={props.model.value} />);
@@ -21,6 +21,12 @@ export const App = component(({ signal, root, onMounted, useData }) => {
         {/* @ts-expect-error: the slot's value is a number */}
         <Frame title="a" slots={{ row: (n: string) => n }} />
       </List>
+      <Kite size={16} />
+      <Icon label="own"><circle cx={12} cy="12" r={3} /></Icon>
+      {/* @ts-expect-error: SVG's names keep their capitals */}
+      <svg viewbox="0 0 1 1" />
+      {/* @ts-expect-error: an animation can turn a link into a script */}
+      <svg><set attributeName="href" to="javascript:a()" /></svg>
       <input model={numeric(year)} onInput={(e) => { form.name = e.currentTarget.value; }} />
       <input model={() => form.name} />
       <Field model={() => form.name} />

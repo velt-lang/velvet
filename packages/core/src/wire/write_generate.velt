@@ -1,18 +1,30 @@
 // wire (internal): the generator of `put<T>(to, value, depth)`, which appends a value's JSON. It goes by the type: a field that the object has and the type
-// hasn't stays here.
+// hasn't stays here. And of `script<T>`, which appends an expression for a page's script instead: there it says itself what JSON has no word for,
+// `new Date("…")`. All that a value holds stands between quotes in both, as JSON writes a text, or is a number, `true`, `false` or `null`.
 
 import { InstanceRequest, Model, Output, Type } from "velt/generate";
 import { checkApart } from "./apart";
-import { hidden, kindOf, leftOut, mayBeAbsent, member, whyNot } from "./kinds";
+import { hidden, kindOf, leftOut, mayBeAbsent, mayBeNull, member, whyNot } from "./kinds";
 
 export function put(request: InstanceRequest, out: Output): void {
+  written(request, out, "put");
+}
+
+export function script(request: InstanceRequest, out: Output): void {
+  written(request, out, "script");
+}
+
+function written(request: InstanceRequest, out: Output, by: "put" | "script"): void {
   const { model, args, params } = request;
   const [to, v, depth] = params;
   const t = model.type(args[0]);
-  const pen: Pen = { model, out, to, depth };
+  const pen: Pen = { model, out, to, depth, by };
   switch (kindOf(t)) {
     case "option":
-      out.line(`if (${v} == null) { ${to}.append("null"); return; }`);
+      // (As a page's reader has it: where both may stand, null is null.)
+      out.line(
+        `if (${v} == null) { ${to}.append("${by === "script" && mayBeAbsent(t) && !mayBeNull(t) ? "void 0" : "null"}"); return; }`,
+      );
       one(pen, t.args[0], v);
       break;
     case "union":
@@ -58,7 +70,24 @@ export function isAbsent(request: InstanceRequest, out: Output): void {
   out.line(`return ${mayBeAbsent(t) || t.kind === "void" ? maybe : "false"};`);
 }
 
-type Pen = { model: Model; out: Output; to: string; depth: string };
+type Pen = {
+  model: Model;
+  out: Output;
+  to: string;
+  depth: string;
+  /** The generated function that goes on with what is inside. */
+  by: "put" | "script";
+};
+
+/** What `write` appends; in a script `before` and `after` stand around it. */
+function made(pen: Pen, before: string, write: string, after: string): void {
+  const { out, to, by } = pen;
+  out.line(
+    by === "put"
+      ? write
+      : `${to}.append(${out.literal(before)}); ${write} ${to}.append(${out.literal(after)});`,
+  );
+}
 
 /** The end of a `try` that says where it was: `where` is the source of a text. */
 function ended(out: Output, where: string): void {
@@ -84,7 +113,7 @@ function one(pen: Pen, id: i64, v: string): void {
       return;
     case "i64":
     case "u64":
-      out.line(`${to}.append(\`"\${${v}}"\`);`);
+      made(pen, "BigInt(", `${to}.append(\`"\${${v}}"\`);`, ")");
       return;
     case "text":
       out.line(`appendJsonString(${to}, ${v});`);
@@ -93,13 +122,13 @@ function one(pen: Pen, id: i64, v: string): void {
       out.line(`${to}.append(${out.literal(t.literal)});`);
       return;
     case "date":
-      out.line(`putDate(${to}, ${v});`);
+      made(pen, "new Date(", `putDate(${to}, ${v});`, ")");
       return;
     case "big":
-      out.line(`putBig(${to}, ${v});`);
+      made(pen, "BigInt(", `putBig(${to}, ${v});`, ")");
       return;
     case "bytes":
-      out.line(`putBytes(${to}, ${v});`);
+      made(pen, "Uint8Array.from(atob(", `putBytes(${to}, ${v});`, "),c=>c.charCodeAt(0))");
       return;
     case "none":
       out.line(`throw formless(${out.literal(whyNot(t))});`);
@@ -113,23 +142,25 @@ function one(pen: Pen, id: i64, v: string): void {
       return;
     case "option":
     case "union":
-      out.line(`${out.instance("put", [id])}(${to}, ${v}, ${depth});`);
+      out.line(`${out.instance(pen.by, [id])}(${to}, ${v}, ${depth});`);
       return;
   }
-  out.line(`${out.instance("put", [id])}(${to}, ${v}, ${depth} + 1);`);
+  out.line(`${out.instance(pen.by, [id])}(${to}, ${v}, ${depth} + 1);`);
 }
 
 function entries(pen: Pen, t: Type, v: string): void {
   const { out, to, depth } = pen;
   const pair = t.args.length === 2;
-  out.line(`deeper(${depth}); ${to}.append("[");`);
+  const [before, after] = pen.by === "put" ? ["[", "]"] : [pair ? "new Map([" : "new Set([", "])"];
+  out.line(`deeper(${depth}); ${to}.append("${before}");`);
   out.line(`let i = 0;`);
   out.line(`try {`);
   out.line(
     `for (const ${pair ? "[k, x]" : "x"} of ${v}) { ${to}.append(i > 0 ? "${pair ? ",[" : ","}" : "${pair ? "[" : ""}");`,
   );
   // (A pair is a list as well.)
-  const inner: Pen = pair ? { model: pen.model, out, to, depth: `(${depth} + 1)` } : pen;
+  const inner: Pen =
+    pair ? { model: pen.model, out, to, depth: `(${depth} + 1)`, by: pen.by } : pen;
   if (pair) {
     one(inner, t.args[0], "k");
     out.line(`${to}.append(",");`);
@@ -137,7 +168,7 @@ function entries(pen: Pen, t: Type, v: string): void {
   one(inner, t.args[pair ? 1 : 0], "x");
   out.line(`${pair ? `${to}.append("]"); ` : ""}i += 1; }`);
   ended(out, "`${i}`");
-  out.line(`${to}.append("]");`);
+  out.line(`${to}.append("${after}");`);
 }
 
 function record(pen: Pen, t: Type, v: string): void {
@@ -150,7 +181,7 @@ function record(pen: Pen, t: Type, v: string): void {
     out.line(`if (x === undefined) { continue; }`);
   }
   out.line(
-    `if (!first) { ${to}.append(","); } first = false; appendJsonString(${to}, at); ${to}.append(":");`,
+    `if (!first) { ${to}.append(","); } first = false; ${pen.by === "put" ? "appendJsonString" : "putName"}(${to}, at); ${to}.append(":");`,
   );
   one(pen, t.args[1], "x");
   out.line(`}`);
