@@ -19,9 +19,18 @@ export default async function packed(hand) {
   hand.check("its icons and an iPhone's are there, each of its size", sizes === `${icons.length + 1} true`);
   const { installabilityErrors: why } = await tab.send("Page.getInstallabilityErrors");
   hand.check(`the browser would install it: ${why.map((e) => e.errorId).join(", ") || "nothing against it"}`, why.length === 0);
+  // An app's settings: what is written at one address is there at another.
+  const kept = (code) => hand.tab.evaluate(`import(new URL("hosts/velvet.native/web/kept.mjs", document.querySelector("script[src]").src)).then(({ default: { page } }) => {
+    const program = { tell() {} };
+    const { home, texts } = page({}, program);
+    const key = "velvet " + home + "/steps settings";
+    ${code}
+  })`);
+  await kept(`program.told.write(key, "written at the folder", "")`);
   for (const address of ["books/7/", "books/7?a=1#b"]) {
     await hand.open("", address);
     await hand.started();
     hand.check(`it starts at ${address} too, without a fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
+    hand.check("with the settings that were written at the folder", await kept(`return new Map(texts).get(key)`) === "written at the folder");
   }
 }

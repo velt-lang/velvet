@@ -29,7 +29,7 @@ export function serve(folder, port, told = () => {}, odd = () => false, below = 
       if (!path.startsWith(below)) throw new Error("beside");
       const inside = path.slice(below.length);
       const page = inside === "" || (below !== "/" && extname(inside) === "");
-      const file = resolve(base, page ? "index.html" : inside);
+      const file = resolve(base, page ? "index.html" : `./${inside}`);
       if (relative(base, file).startsWith("..")) throw new Error("outside");
       const whole = readFileSync(file);
       if (odd(path, whole, request, response)) return;
