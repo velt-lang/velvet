@@ -17,11 +17,11 @@ import {
   vec3,
   World,
 } from "../src/lib";
-import { Kind } from "../src/kind";
-import { casterOf, depthOf, surfaceOf } from "../src/surfaces";
+import { casterOf, depthOf, pastKind, surfaceOf } from "../src/surfaces";
 import { Canvas } from "./canvas";
 import { Sheet } from "./sheet";
-import { apart, eye, HIGH, overTime, Picture, same, truth, WIDE } from "./truth";
+
+import { apart, eye, HIGH, movement, overTime, Picture, swinging, truth, WIDE } from "./swing";
 
 /** Bars thinner than a pixel at all angles before a sky, on a ground that goes far away. */
 function scene(): World {
@@ -50,24 +50,8 @@ function scene(): World {
   return world;
 }
 
-const SWING = new Shader({ name: "swinging", reach: 1.0, vertex: `
-fn vertex(v: Vertex, my: Values) -> Vertex {
-  var to = v;
-  // To and fro, the tips most: some pixels from one picture to the next.
-  to.position.x += 0.25 * sin(time * 6.0 + v.position.z) * (v.position.y + 1.0);
-  return to;
-}` });
-
-/** Blades that swing before a sky, and stand on nothing. */
-function swinging(): World {
-  const world = new World();
-  world.sky = new Sky({ sun: vec3(0.5, 0.6, 0.4) });
-  const material = new Material({ color: rgb(0x203810), shader: SWING });
-  for (let i = 0; i < 30; i++) {
-    const position = vec3(i * 0.24 - 3.5, 0.0, -(i % 4) * 0.8);
-    world.add({ geometry: Geometry.box(0.05, 2.0, 0.02), material, position });
-  }
-  return world;
+function same(a: Picture, b: Picture): bool {
+  return a.pixels.every((v, i) => v === b.pixels[i]);
 }
 
 describe("smoothing over several pictures", () => {
@@ -96,7 +80,6 @@ describe("smoothing over several pictures", () => {
           apart(canvas.picture(world, camera), right),
         ];
         const told = `size ${scale}: 4 samples ${far.toFixed(2)}, one picture ${was.toFixed(2)}, 16 of them ${now.toFixed(2)}`;
-        console.log(told);
         expect(now < far && now < was * 0.6 ? "" : told).toBe("");
       }
     },
@@ -114,26 +97,53 @@ describe("smoothing over several pictures", () => {
       apart(one.picture(world, camera), right),
     ];
     const told = `walking ${now.toFixed(2)}, 1 sample ${far.toFixed(2)}`;
-    console.log(told);
     expect(now < far * 0.6 ? "" : told).toBe("");
   });
 
   it("follows what its own shader moves, as leaves in the wind", () => {
-    const [world, camera] = [swinging(), eye()];
-    const [canvas, one] = [overTime(), new Canvas(WIDE, HIGH, 1)];
-    for (let i = 0; i < 24; i++) {
-      world.time = 1.0 + i / 60.0;
+    const [now, far] = movement(swinging());
+    const told = `swinging ${now.toFixed(2)}, 1 sample ${far.toFixed(2)}`;
+    expect(now < far * 0.85 ? "" : told).toBe("");
+  });
+
+  for (const additive of [false, true]) {
+    it(`follows the same blades through ${additive ? "fire" : "glass"}`, () => {
+      const world = swinging();
+      world.add({
+        geometry: Geometry.plane(10.0, 10.0),
+        material: new Material({
+          color: rgb(additive ? 0xb05020 : 0x282828, 0.3),
+          additive,
+          unlit: true,
+        }),
+        position: vec3(0.0, 0.4, 2.0),
+      });
+      const [now, far] = movement(world);
+      expect(
+        now < far * (additive ? 0.9 : 0.85) ? "" : `through a sheet ${now}, one sample ${far}`,
+      ).toBe("");
+    });
+  }
+
+  it("keeps the combined alpha of two sheets with no sky or background", () => {
+    const [world, camera, canvas] = [new World(), eye(), overTime()];
+    const geometry = Geometry.plane(10.0, 10.0);
+    const material = new Material({ color: rgb(0x282828, 0.3), unlit: true });
+    world.add({ geometry, material, position: vec3(0.0, 0.4, 1.0) });
+    world.add({ geometry, material, position: vec3(0.0, 0.4, 2.0) });
+    for (let i = 0; i < 10; i++) {
       canvas.draw(world, camera);
     }
-    world.time = 1.0 + 24.0 / 60.0;
-    const right = truth(world, camera);
-    const [now, far] = [
-      apart(canvas.picture(world, camera), right),
-      apart(one.picture(world, camera), right),
-    ];
-    const told = `swinging ${now.toFixed(2)}, 1 sample ${far.toFixed(2)}`;
-    console.log(told);
-    expect(now < far * 0.85 ? "" : told).toBe("");
+    const p = canvas.picture(world, camera);
+    // 0.3 + 0.7 * 0.3 = 0.51.
+    expect(Math.abs((p.pixels[(60 * p.width + 90) * 4 + 3] as f64) - 130.0) <= 1.0).toBe(true);
+    // A background hides the sky and is put behind the glass at the finish.
+    world.sky = new Sky({ sun: vec3(0.5, 0.6, 0.4) });
+    world.background = rgb(0x333333, 0.5);
+    const half = canvas.picture(world, camera);
+    expect(Math.abs((half.pixels[(60 * half.width + 90) * 4 + 3] as f64) - 193.0) <= 1.0).toBe(
+      true,
+    );
   });
 
   it(
@@ -144,13 +154,20 @@ describe("smoothing over several pictures", () => {
       new Canvas(WIDE, HIGH, 4, { overTime: true }).draw(world, eye());
       const looks = [...new Set<i64>(world.batches.look)];
       const tells = (shader: string): bool => shader.includes("view.before;");
-      const moved = looks.filter((l) => tells(surfaceOf(l, 1, Kind.OverTime).shader));
+      const kind = pastKind(world);
+      const moved = looks.filter((l) => tells(surfaceOf(l, 1, kind).shader));
       expect([looks.length > 1, moved.length === 1]).toEqual([true, true]);
+      const sky = world.sky;
+      world.sky = null;
+      expect(tells(surfaceOf(moved[0], 1, pastKind(world)).shader)).toBe(false);
+      world.sky = sky;
+      for (const alpha of [0.5, 1.0]) {
+        world.background = rgb(0x333333, alpha);
+        expect(tells(surfaceOf(moved[0], 1, pastKind(world)).shader)).toBe(false);
+      }
       for (const l of looks) {
         expect(tells(surfaceOf(l, 1, 0).shader)).toBe(false);
-        expect(
-          tells(casterOf(l, Kind.OverTime).shader) || tells(depthOf(l, Kind.OverTime).shader),
-        ).toBe(false);
+        expect(tells(casterOf(l, kind).shader) || tells(depthOf(l, kind).shader)).toBe(false);
       }
     },
   );
@@ -211,9 +228,6 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
       const plain = light(new Canvas(WIDE, HIGH, 1));
       const [whole, half] = [light(overTime()), light(overTime(0.5))];
       // One form further is 30 of 255. (At half the size it would be one the other way, and two are taken back.)
-      console.log(
-        `plain ${plain.toFixed(0)}, over time ${whole.toFixed(0)}, at half ${half.toFixed(0)}`,
-      );
       expect(Math.abs(plain - 30.0 - whole) < 6.0).toBe(true);
       expect(Math.abs(half - whole) < 6.0).toBe(true);
     },
@@ -244,7 +258,6 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
       }
     }
     const told = `combs: ${combs} pixels, at most ${most.toFixed(0)}`;
-    console.log(told);
     expect(combs < 20.0 ? "" : told).toBe("");
   });
 
@@ -304,10 +317,11 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
   // (Whether it would stay without `sound` hangs on the card: on one whose `max` takes the number of two, as the software card's, it goes by itself.)
   it("lets a light that is endless, or no number, go with the picture it was in", () => {
     const [world, camera] = [scene(), eye()];
-    const [canvas, clean] = [overTime(), overTime()];
+    const [canvas, clean, finite] = [overTime(), overTime(), overTime()];
     for (const light of [Infinity, NaN]) {
       canvas.draw(world, camera);
       clean.draw(world, camera);
+      finite.draw(world, camera);
       const drawn = new Sheet(0.4, [light, light, light, 1.0], false, true);
       const sheet = world.add({ drawn, position: vec3(0.0, 0.4, 2.0) });
       canvas.draw(world, camera);
@@ -316,6 +330,18 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
       const at = ((p.height / 2) * p.width + p.width / 2) * 4;
       expect(p.pixels[at] as i64).toBe(light === Infinity ? 255 : 0);
       world.remove(sheet);
+      // The centre may come out white even if a bad sample spoils its neighbours.
+      // Compare the whole patch with a finite sheet at the same sample positions.
+      const v = light === Infinity ? 65000.0 : 0.0;
+      const safe = new Sheet(0.4, [v, v, v, 1.0], false, true);
+      const other = world.add({ drawn: safe, position: vec3(0.0, 0.4, 2.0) });
+      finite.draw(world, camera);
+      const error = apart(p, finite.picture(world, camera));
+      expect(error < 0.1 ? "" : `sheet ${light}: ${error}`).toBe("");
+      world.remove(other);
+      // Advance the reference by the same two sample positions, without the sheet.
+      clean.draw(world, camera);
+      clean.draw(world, camera);
     }
     for (let i = 0; i < 9; i++) {
       canvas.draw(world, camera);
@@ -327,7 +353,6 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
       far = Math.max(far, Math.abs((seen.pixels[i] as f64) - (never.pixels[i] as f64)));
     }
     const told = `after a light that is none: ${apart(seen, never).toFixed(2)}, at most ${far}`;
-    console.log(told);
     expect(apart(seen, never) < 0.5 && far < 60.0 ? "" : told).toBe("");
   });
 

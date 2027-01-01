@@ -1,23 +1,14 @@
 // scene3d (internal): `Past`, smoothing over several pictures: each is drawn with one sample a pixel and the camera a part of a pixel aside, and
 // mixed with what the ones before had at the same places of the world.
 
-import {
-  Blend,
-  Format,
-  Pass,
-  Pipeline,
-  PipelineOptions,
-  Sampler,
-  Texture,
-  TextureUse,
-} from "velvet/gpu";
+import { Blend, Format, Pass, Pipeline, PipelineOptions, Sampler, Texture } from "velvet/gpu";
 import { Mat4, Quat, Vec3, Vec4 } from "velvet/math";
 import { Camera } from "./camera";
-import { copyImage } from "./copying";
 import { Earlier } from "./earlier";
 import { LONGEST, TOLD } from "./shader_moves";
 import { Stage } from "./stage";
 import { Uniforms } from "./uniforms";
+import { Looks } from "./watch";
 import { World } from "./world";
 
 /** Places in a pixel that are looked at by turns, where the picture is as large as its target: more where it is smaller. */
@@ -29,6 +20,44 @@ const [FAR, TURNED]: [f64, f64] = [3.0, 0.906];
 
 /** How narrow the bell is by which a drawn pixel counts for one of the target's. */
 const BELL: f64 = 4.0;
+
+/** The space in which colours are mixed, and how much of the past may stay. */
+export const KEEP = `
+// Mixed as light is, what is very bright would be all there is. So what is brighter than the tone curve leaves as it is (\`neutral\` in shader.velt) is
+// between that and 1 meanwhile; all else is itself, or edges would be darker than the mean of what they are between.
+const BENDS = 0.76;
+// About the most that a half float has.
+const MOST = 65000.0;
+// A light that is endless or no number at all lasts one picture without a past. In one it would stay, and grow by what is read around it, so nothing of
+// that comes in. By its bits: a card may take for granted that there are no such numbers, and leave out a comparison.
+fn sound(c: vec4f) -> vec4f {
+  let size = bitcast<vec4u>(c) & vec4u(0x7fffffffu);
+  let some = select(c, vec4f(MOST), size == vec4u(0x7f800000u));
+  return clamp(select(some, vec4f(0.0), size > vec4u(0x7f800000u)), vec4f(0.0), vec4f(MOST));
+}
+fn less(c: vec4f) -> vec4f {
+  let peak = max(c.r, max(c.g, c.b));
+  let d = 1.0 - BENDS;
+  let to = select(1.0 - d * d / (peak + d - BENDS), peak, peak < BENDS);
+  return vec4f(c.rgb * to / max(peak, 1e-6), c.a);
+}
+// What isn't like anything around was hidden a moment ago, or is no longer there.
+// Even on a flat patch the past can be a half float step away. If one channel took
+// that for a change it would throw out the others too, even on an opaque edge.
+fn kept(old: vec4f, mean: vec4f, squares: vec4f) -> vec4f {
+  let room = max(vec4f(1e-4), mean / 1024.0);
+  let spread = sqrt(max(squares - mean * mean, vec4f(0.0))) * 1.25 + room;
+  let off = old - mean;
+  let far = abs(off) / spread;
+  return mean + off / max(max(max(far.r, far.g), max(far.b, far.a)), 1.0);
+}
+// On a fast edge let nearness change this picture's share (1/count) by at most
+// five percentage points each way, as it does after ten pictures in motion.
+// Otherwise alternate rows can take 30% and 10% just five pictures after a cut.
+fn share(part: f32, falls: f32, fast: f32) -> f32 {
+  let room = 0.05 / part;
+  return min(part * mix(falls, clamp(falls, 1.0 - room, 1.0 + room), fast), 1.0);
+}`;
 
 const MIX = `
 struct How {
@@ -50,24 +79,7 @@ ${TOLD}
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
   return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
 }
-// A light that is endless or no number at all lasts one picture without a past. In one it would stay, and grow by what is read around it, so nothing of
-// that comes in. By its bits: a card may take for granted that there are no such numbers, and leave out a comparison.
-fn sound(c: vec4f) -> vec4f {
-  let size = bitcast<vec4u>(c) & vec4u(0x7fffffffu);
-  let some = select(c, vec4f(MOST), size == vec4u(0x7f800000u));
-  return clamp(select(some, vec4f(0.0), size > vec4u(0x7f800000u)), vec4f(0.0), vec4f(MOST));
-}
-// Mixed as light is, what is very bright would be all there is. So what is brighter than the tone curve leaves as it is (\`neutral\` in shader.velt) is
-// between that and 1 meanwhile; all else is itself, or edges would be darker than the mean of what they are between.
-const BENDS = 0.76;
-// About the most that a half float has.
-const MOST = 65000.0;
-fn less(c: vec4f) -> vec4f {
-  let peak = max(c.r, max(c.g, c.b));
-  let d = 1.0 - BENDS;
-  let to = select(1.0 - d * d / (peak + d - BENDS), peak, peak < BENDS);
-  return vec4f(c.rgb * to / max(peak, 1e-6), c.a);
-}
+${KEEP}
 fn more(c: vec4f) -> vec4f {
   let light = max(c.rgb, vec3f(0.0));
   let peak = max(light.r, max(light.g, light.b));
@@ -147,13 +159,9 @@ fn before(uv: vec2f) -> vec4f {
   // a comb: so there they learn about as much.
   let falls = sums.z / how.usual;
   let fast = clamp((length((was - uv) * how.shown) - 0.5) / 1.5, 0.0, 1.0);
-  let part = min(how.part * mix(falls, clamp(falls, 0.5, 1.5), fast), 1.0);
+  let part = share(how.part, falls, fast);
   if (how.still == 0.0) {
-    // What isn't like anything around was hidden a moment ago, or is no longer there.
-    let spread = sqrt(max(squares - mean * mean, vec4f(0.0))) * 1.25 + 1e-4;
-    let off = old - mean;
-    let far = abs(off) / spread;
-    old = mean + off / max(max(max(far.r, far.g), max(far.b, far.a)), 1.0);
+    old = kept(old, mean, squares);
   }
   // A pixel that no place fell near to in this picture learns little of it.
   return more(mix(old, now, part));
@@ -214,7 +222,6 @@ export class Past {
   readonly earlier: Earlier = new Earlier();
   readonly #how: Uniforms = new Uniforms(32);
   #whole: Stage | null = null;
-  #before: Texture | null = null;
   /** Pictures that are in it, at most as many as count; 0: none, or none that is still right. */
   #count: i64 = 0;
   /** Those since something moved; and how many it takes to look at all places. */
@@ -226,7 +233,10 @@ export class Past {
   #turn: Quat = Quat.none;
   /** Of the last picture: the camera's, without the shift, and what the world was like. */
   #was: Mat4 = Mat4.identity;
+  readonly #looks: Looks = new Looks();
   #seen: f64[] = [];
+  #now: f64[] = [];
+  #changed: bool = false;
 
   /** A picture drawn again, though nothing moved, would still be better. */
   get settles(): bool {
@@ -241,13 +251,19 @@ export class Past {
       this.#drop();
       whole = finish();
       this.#whole = whole;
-      const use = TextureUse.Target | TextureUse.Sampled;
-      this.#before = Texture.create(width, height, Format.Rgba16f, use);
     }
     const { position, rotation } = camera.placeIn(world);
     const eye = this.#eye;
     const jumped = eye !== null && position.distanceTo(eye) > FAR;
-    if (jumped || Math.abs(rotation.dot(this.#turn)) < TURNED || camera.cuts !== this.#cuts) {
+    const light = this.#looks.write(this.#now, world, camera);
+    // A settled view needs a fresh round if its light changed everywhere. An object
+    // starting to move should lose the past only in the pixels it covers or reveals.
+    const changed = this.#firstChange();
+    this.#changed = changed < (this.#now.length as i64) || this.#now.length !== this.#seen.length;
+    const restart = !this.settles && changed < light;
+    if (
+      restart || jumped || Math.abs(rotation.dot(this.#turn)) < TURNED || camera.cuts !== this.#cuts
+    ) {
       this.#count = 0;
       this.#place = 0;
     }
@@ -267,11 +283,12 @@ export class Past {
     return whole;
   }
 
-  /** Mixes what was drawn in `small` with the past. `toClip`: the camera's, without the shift; `seen`: other numbers when the world is another. */
-  mix(small: Stage, toClip: Mat4, seen: f64[], smoothly: Sampler): void {
-    const [whole, before] = [this.#whole!, this.#before!];
-    const still =
-      this.#count > 0 && same(toClip, this.#was) && seen.every((n, i) => n === this.#seen[i]);
+  /** Mixes what was drawn in `small` with the past. `toClip`: the camera’s, without the shift. */
+  mix(small: Stage, toClip: Mat4, smoothly: Sampler): void {
+    const whole = this.#whole!;
+    whole.input.next = !whole.input.next;
+    const before = whole.input.before;
+    const still = this.#count > 0 && same(toClip, this.#was) && !this.#changed;
     this.#rested = still ? this.#rested + 1 : 0;
     this.#count = Math.min((this.#count + 1) as f64, (still ? STILL : MOVING) as f64) as i64;
     const d = this.#how.data();
@@ -284,7 +301,8 @@ export class Past {
     d[22] = (1.0 / (this.#count as f64)) as f32;
     d[23] = still ? 1.0 : 0.0;
     this.#how.send();
-    [this.#was, this.#seen] = [toClip, seen];
+    this.#was = toClip;
+    [this.#seen, this.#now] = [this.#now, this.#seen];
     const pipeline = Pipeline.render(MIX, OPTIONS);
     const bound = pipeline.bind(0, [this.#how.buffer, small.light, small.depth, before, smoothly]);
     const pass = new Pass({ name: "scene3d/past", color: whole.light });
@@ -293,14 +311,21 @@ export class Past {
     pass.draw(3);
     pass.end();
     bound.dispose();
-    copyImage(whole.light, before);
+  }
+
+  #firstChange(): i64 {
+    const n = this.#now.length as i64;
+    for (let i: i64 = 0; i < n; i++) {
+      if (i >= (this.#seen.length as i64) || !Object.is(this.#now[i], this.#seen[i])) {
+        return i;
+      }
+    }
+    return n;
   }
 
   #drop(): void {
     this.#whole?.dispose();
-    this.#before?.dispose();
     this.#whole = null;
-    this.#before = null;
     this.#count = 0;
     this.#place = 0;
   }

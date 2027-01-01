@@ -8,7 +8,11 @@ value: `off`, `samples`, `time`. It is for what samples don't help: leaves, need
 
 ## How others do it
 
-Read in their documentation; none of their code was looked at.
+The design follows the documentation below. Later, when counting texture reads, we also looked at the filters in Filament and Godot. No code was copied.
+
+- **Filament** lets a game filter the new picture and the past separately.
+  ([options in the React Native binding](https://margelo.github.io/react-native-filament/docs/api/interfaces/TemporalAntiAliasingOptions))
+  We keep both filters. The new one finds thin edges and the old one keeps them sharp as the eye moves.
 
 - **Bevy** wants samples off, and movement written for everything on screen, "very important". It is not for what is blended by alpha; particles are drawn after it. `reset` forgets the past, after a cut. It names its
   own faults: ghosts behind what moves, and thin things that flicker or disappear.
@@ -121,6 +125,9 @@ pictures flicker more. So it stays at 4 wide and 10 pictures, which is the cheap
 ## What it gives back
 
 The samples: their memory for colour and depth, and their time. It has to cost less than they do on the cards we have, or no level gets it.
+
+On an M4, using two pictures in turns saved about 0.2 ms at 2560 × 1440 and 0.4 ms at 3420 × 2214. Gathering depth added 0.3 to 0.7 ms and skipping the past on flat patches added 0.05 to 0.12 ms.
+Sharing samples in a compute pass saved only 0.1 to 0.4 ms once bloom and the finish had read its result, and changed some pixels. The mix still takes about 2.3 ms at 2560 × 1440. A later trial could use half precision where the card has it.
 
 ## The order
 
