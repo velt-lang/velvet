@@ -6,9 +6,16 @@ import { Basket } from "./basket";
 import { Disc } from "./disc";
 import { fly, launch, Release } from "./flight";
 
-export type Course = {
+export type Fairway = {
+  readonly title: string;
+  readonly hint: string;
+  readonly par: i64;
   readonly tee: Vec3;
   readonly pin: Vec3;
+};
+
+export type Course = {
+  readonly holes: readonly Fairway[];
   readonly practice: Vec3;
   readonly wind: Vec3;
   readonly floorAt: (x: f64, z: f64) => f64;
@@ -22,13 +29,13 @@ export type Throw = { readonly disc: Disc; readonly release: Release };
 
 export class Green {
   readonly world: World = new World({ threads: 1, substeps: 2 });
-  readonly pin: Basket;
+  readonly pins: Basket[];
   readonly practice: Basket;
   #left: i64 = 8 * 60;
 
   constructor(course: Course) {
     course.fill(this.world);
-    this.pin = new Basket(this.world, course.pin);
+    this.pins = course.holes.map((h) => new Basket(this.world, h.pin));
     this.practice = new Basket(this.world, course.practice);
   }
 
@@ -46,6 +53,8 @@ export type Result = "playing" | "landed" | "in" | "penalty";
 
 export class Hole {
   readonly course: Course;
+  // Only confirmed scores go here. The last putt may still be repeated.
+  readonly scores: i64[] = [];
   green: Green;
   lie: Vec3;
   training: bool = false;
@@ -63,15 +72,25 @@ export class Hole {
   #left: i64 = 0;
   impulse: f64 = 0.0;
 
-  constructor(course: Course) {
+  constructor(course: Course, training: bool = false) {
     this.course = course;
-    this.lie = course.tee;
-    this.#from = course.tee;
+    this.training = training;
+    this.lie = course.holes[0].tee;
+    this.#from = this.lie;
     this.green = new Green(course);
   }
 
+  get current(): Fairway {
+    return this.course.holes[this.scores.length];
+  }
+
+  get following(): Fairway | null {
+    const i = this.scores.length + 1;
+    return i < this.course.holes.length ? this.course.holes[i] : null;
+  }
+
   get target(): Vec3 {
-    return this.training ? this.course.practice : this.course.pin;
+    return this.training ? this.course.practice : this.current.pin;
   }
 
   get score(): i64 {
@@ -87,11 +106,16 @@ export class Hole {
   }
 
   start(training: bool): void {
+    this.scores.length = 0;
+    this.#begin(training);
+  }
+
+  #begin(training: bool): void {
     this.training = training;
     this.throws = 0;
     this.penalties = 0;
     this.last = null;
-    this.#reset(this.course.tee);
+    this.#reset(this.current.tee);
   }
 
   #reset(at: Vec3): void {
@@ -104,7 +128,10 @@ export class Hole {
   }
 
   next(): void {
-    if (this.training || this.result === "in") {
+    if (!this.training && this.result === "in" && this.following !== null) {
+      this.scores.push(this.score);
+      this.#begin(false);
+    } else if (this.training || this.result === "in") {
       this.start(this.training);
     } else if (this.result !== "playing") {
       this.#reset(this.lie);
@@ -153,11 +180,14 @@ export class Hole {
       return;
     }
     this.#left--;
-    const { world, pin, practice } = this.green;
+    const { world, pins, practice } = this.green;
     // Use the putt trial's clock at either basket, even when only one can score.
     const start = world.position(body);
     const velocity = world.velocity(body);
-    const near = pin.near(start, velocity) || practice.near(start, velocity);
+    let near = practice.near(start, velocity);
+    for (const pin of pins) {
+      near = near || pin.near(start, velocity);
+    }
     const steps: i64 = near ? 8 : 2;
     const dt = 1.0 / (60.0 * (steps as f64));
     for (let i: i64 = 0; i < steps; i++) {
@@ -168,7 +198,12 @@ export class Hole {
         fly(world, body, this.last!.disc, wind);
       }
       world.step(dt);
-      this.impulse += pin.strike(body) + practice.strike(body);
+      if (world.events.length > 0) {
+        this.impulse += practice.strike(body);
+        for (const pin of pins) {
+          this.impulse += pin.strike(body);
+        }
+      }
       for (const e of world.events) {
         if (e.begin && (e.a === body || e.b === body)) {
           this.#flying = false;
@@ -185,7 +220,7 @@ export class Hole {
       this.result = "penalty";
     } else if (world.awake === 0 || this.#left === 0) {
       // A chain can keep rocking. At the limit use the contacts of this last step.
-      const target = this.training ? practice : pin;
+      const target = this.training ? practice : pins[this.scores.length];
       this.result = target.supports(body, this.#left === 0) ? "in" : "landed";
       // The land may be a whole house below the disc. Keep the last lie if
       // there is no room, or if the clock ran out with the disc still aloft.
