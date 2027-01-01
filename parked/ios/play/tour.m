@@ -33,8 +33,10 @@ typedef struct {
 static PhoneView *v;
 static PhoneText *t;
 static long mark;
-static double since, guide_gap;
+static double since;
 static int failures;
+// How far what was told is from what UIKit's guide says.
+static double guide_gap_now(void) { return fabs((v.bounds.size.height - CGRectGetMinY(v.keyboardLayoutGuide.layoutFrame)) - play.keyboard); }
 // The script takes a picture, and then says so by a file.
 static BOOL pictured(void) {
   NSString *f = [@(getenv("PLAY_SAYS") ?: "") stringByAppendingString:@".shot"];
@@ -50,7 +52,8 @@ static void turn(UIInterfaceOrientationMask way) {
 static const step *steps(size_t *count) {
   static step all[48];
   size_t n = 0;
-#define STEP(name, does, holds) all[n++] = (step){name, [^{ does; } copy], [^BOOL { return holds; } copy]}
+#define STEP(name, does, holds) \
+  all[n++] = (step){name, [^{ does; } copy], [^BOOL { return holds; } copy]}
   STEP("in front, with a size and edges, drawn", , play.front == 2 && play.width > 0 && play.edges[0] > 0 && play.pictures > 0);
   STEP("it rests: no picture for a second", , ({
     if (mark != play.pictures) mark = play.pictures, since = CACurrentMediaTime();
@@ -66,10 +69,7 @@ static const step *steps(size_t *count) {
        NSSet *s = [NSSet setWithObject:f]; UIEvent *e = [[[UIEvent alloc] init] autorelease];
        [v touchesBegan:s withEvent:e]; [v touchesEnded:s withEvent:e], play.focused && t.isFirstResponder && play.keyboard > play.edges[2]);
   STEP("SHOT keyboard", , pictured());
-  STEP("its height is the guide's", , ({
-    guide_gap = fabs((v.bounds.size.height - CGRectGetMinY(v.keyboardLayoutGuide.layoutFrame)) - play.keyboard);
-    guide_gap < 1;
-  }));
+  STEP("its height is the guide's", , guide_gap_now() < 1);
   STEP("letters", [t insertText:@"a"]; [t insertText:@"é"], text_is(@"aé"));
   STEP("an emoji of several units goes as one", [t insertText:@"👩‍👩‍👧"]; [t deleteBackward], text_is(@"aé"));
   STEP("composing", [t setMarkedText:@"に" selectedRange:NSMakeRange(1, 0)]; [t setMarkedText:@"日本" selectedRange:NSMakeRange(2, 0)],
@@ -86,11 +86,19 @@ static const step *steps(size_t *count) {
   STEP("return is a command", [t insertText:@"\n"], play.edit == VUI_EDIT_NEWLINE && text_is(@"one two"));
   STEP("select all, from the menu", [t selectAll:nil], [t offsetFromPosition:t.selectedTextRange.start toPosition:t.selectedTextRange.end] == 7);
   STEP("a field of numbers", play.kind = VUI_FIELD_NUMBER; play_text("12"); woken(), t.keyboardType == UIKeyboardTypeDecimalPad && play.keyboard > 0);
-  STEP("turned, with the keyboard", play.heights = 0; turn(UIInterfaceOrientationMaskLandscapeRight), play.width > play.height && play.keyboard > 0 && play.keyboard < 250);
-  STEP("its new height was told once", mark = play.heights; since = CACurrentMediaTime(), CACurrentMediaTime() - since > 0.5 && play.heights == 1);
+  // (iPadOS 26 and later let no app turn the screen; there the window gets another size, with no notice of the keyboard's.)
+  const BOOL pad = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad;
+  if (pad) {
+    STEP("a smaller window", play.heights = 0; v.window.frame = CGRectMake(0, 0, 600, v.window.bounds.size.height - 100), play.width == 600);
+  } else {
+    STEP("turned, with the keyboard", play.heights = 0; turn(UIInterfaceOrientationMaskLandscapeRight), play.width > play.height);
+  }
+  STEP("the keyboard's new height is the guide's", , play.keyboard > 0 && play.heights > 0 && guide_gap_now() < 1);
+  STEP("and was told once", since = CACurrentMediaTime(), CACurrentMediaTime() - since > 0.5 && play.heights == 1);
   STEP("SHOT turned", , pictured());
   STEP("the keyboard goes", play_focus(0); woken(), play.keyboard == 0 && !t.isFirstResponder);
-  STEP("turned back", turn(UIInterfaceOrientationMaskPortrait), play.width < play.height);
+  if (pad) STEP("its old size", v.window.frame = v.window.windowScene.screen.bounds, play.width > 600);
+  else STEP("turned back", turn(UIInterfaceOrientationMaskPortrait), play.width < play.height);
   // (UIKit's own, as the simulator's menu does it: for a program to try itself with, never in an app.)
   STEP("short of memory", [UIApplication.sharedApplication performSelector:NSSelectorFromString(@"_performMemoryWarning")], play.memory == 1);
   STEP("WAITS for behind", , play.front == 0);
