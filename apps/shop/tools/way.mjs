@@ -1,0 +1,88 @@
+// shop: the way through it in a browser, as somebody goes who has no script: come in, search, put two books into the basket. It starts the shop's
+// program, which `velt build -o <program>` makes in apps/shop, on a port of its own. usage: node tools/way.mjs <program>. $BROWSER: the Chromium to use.
+
+import { spawn } from "node:child_process";
+import { createServer } from "node:net";
+import { until, withBrowser } from "../../../scripts/web/browser.mjs";
+
+const [program] = process.argv.slice(2);
+if (!program) throw new Error("usage: node tools/way.mjs <the shop's program>");
+
+/** A port that nobody has now. */
+const free = () => new Promise((done) => {
+  const asks = createServer().listen(0, "127.0.0.1", () => {
+    const { port } = asks.address();
+    asks.close(() => done(port));
+  });
+});
+const port = await free(), shop = `http://127.0.0.1:${port}`;
+const server = spawn(program, [], { env: { ...process.env, PORT: String(port) }, stdio: ["ignore", "ignore", "inherit"] });
+let ended = false, red = 0;
+server.on("exit", () => { ended = true; });
+
+const must = (seen, wanted, what) => {
+  if (JSON.stringify(seen) === JSON.stringify(wanted)) return console.log(`ok   ${what}`);
+  red++;
+  console.log(`RED  ${what}\n     seen ${JSON.stringify(seen)}, wanted ${JSON.stringify(wanted)}`);
+};
+
+try {
+  await until("the shop to listen", async () => {
+    if (ended) throw new Error("the shop's program has ended");
+    return (await fetch(shop)).ok;
+  }, 10000);
+  await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
+    // No script of any kind runs in the page, but where it says so: what works here works for everybody.
+    await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
+    await tab.send("Page.enable");
+    const ask = (code) => tab.evaluate(code);
+    /** Until the page is at `path` (with its query) and has loaded. */
+    const at = (path) => until(`the page ${path}`, () => ask(`document.readyState === "complete" && location.pathname + location.search === ${JSON.stringify(path)}`), 5000);
+    const basket = () => ask(`document.querySelector("#basket").textContent`);
+    const rows = (of) => ask(`[...document.querySelectorAll(${JSON.stringify(of)})].map((e) => e.textContent.trim().replace(/\\s+/g, " "))`);
+    /** A press on what `selector` finds, as a form's button or a link takes it. */
+    const press = (selector) => ask(`document.querySelector(${JSON.stringify(selector)}).click()`);
+
+    await tab.send("Page.navigate", { url: `${shop}/` });
+    await at("/");
+    must([(await rows("#books li")).length, await basket()], [5, "Basket (0)"], "come in: five books, and an empty basket");
+
+    await ask(`document.querySelector("input[name=q]").value = "butler"`);
+    await press("form[role=search] button");
+    await at("/?q=butler");
+    must(await rows("#books li a"), ["Kindred", "Dawn"], "search: the form alone finds two");
+
+    await press("#books li a");
+    await at("/books/kindred");
+    // What readers said comes after the page, and the few lines that the server sends with it put it in its place: no script of the app.
+    // (2027-01-01, a gap, L3: with scripts off it stays where it came, and the page goes on saying "…".)
+    must([await rows("#reviews li b"), await rows("#reviews .waits")], [[], ["…"]], "one book, no script at all: the book is there, and what readers said waits");
+    await tab.send("Emulation.setScriptExecutionDisabled", { value: false });
+    await tab.send("Page.navigate", { url: `${shop}/books/kindred` });
+    await until("what readers said", async () => (await rows("#reviews li b")).length > 0, 5000);
+    must(await rows("#reviews li b"), ["Ann", "<Bo>"], "one book, with the server's own lines: what readers said is in its place");
+    await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
+    await tab.send("Page.navigate", { url: `${shop}/books/kindred` });
+    await until("the book once more", () => ask(`document.readyState === "complete" && document.querySelector("article form button") !== null`), 5000);
+
+    await press("article form button");
+    await at("/basket");
+    must([await basket(), await rows("#total")], ["Basket (1)", ["Total 12.90"]], "into the basket: the form leads there, and the browser keeps it");
+
+    await tab.send("Page.navigate", { url: `${shop}/books/solaris` });
+    await at("/books/solaris");
+    await press("article form button");
+    await at("/basket");
+    await press("#lines li form button[value='1']");
+    await until("one more of the first", async () => (await basket()) === "Basket (3)", 5000);
+    must([await basket(), await rows("#total"), (await rows("#lines li")).length], ["Basket (3)", ["Total 35.70"], 2], "a second book, and one more of the first: two lines, three books");
+
+    await press("#lines li:nth-child(2) form button[value='-1']");
+    await until("the second line to go", async () => (await rows("#lines li")).length === 1, 5000);
+    must([await basket(), await rows("#total")], ["Basket (2)", ["Total 25.80"]], "fewer of the second: its line goes with its last");
+  });
+} finally {
+  if (server.pid > 1 && !ended) server.kill();
+}
+console.log(`the way through the shop: ${red === 0 ? "green" : `${red} red`}`);
+process.exit(red === 0 ? 0 : 1);
