@@ -31,7 +31,7 @@ version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
 names="reactive core web-html web-ssr web router web-router session use rpc"
 steps=$([ "$guide" = start ] && echo "1 2 3 4" || (cd "$root/scripts/outside/full" && ls | sort -n | tr '\n' ' '))
 if [ -n "${WINDOW:-}" ]; then
-  names="$names a11y layout threads wasm gpu platform text scene native"; steps="$steps 5"
+  names="$names a11y layout threads wasm gpu app platform text scene native"; steps="$steps 5"
   case "$(uname -s)/$(uname -m)" in
     MINGW*/x86_64|MSYS*/x86_64) host=x86_64-pc-windows-msvc ;;
     Linux/x86_64) host=x86_64-unknown-linux-gnu ;;
