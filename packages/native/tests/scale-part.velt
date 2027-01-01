@@ -2,14 +2,19 @@
 import {
   AppWindow,
   component,
+  Dialog,
   elements,
+  Key,
   Render,
+  Signal,
   signal,
   Stage,
   textSizeTold,
   useWindow,
 } from "../src/lib";
+import { PhoneStage } from "../src/phone-mode";
 import { ScalePart } from "../src/scale-part";
+import { FOCUSED } from "../src/style";
 import { afterEach, describe, expect, it } from "velt/test";
 
 /** A stage whose time goes by in frames. */
@@ -208,6 +213,142 @@ describe("ScalePart", () => {
     ));
     p = page;
     expect(page.s.heardBoxes()).toContain('button "a" at 100, 40 is 100 x 40');
+  });
+
+  it("has its dialog closed by a phone's back, one in front of it first", () => {
+    const [inner, outer] = [signal(true), signal(false)];
+    const closed: string[] = [];
+    const Asks = component<{ name: string; open: Signal<bool> }>(
+      ({ props }) => () => (
+        <Dialog.Root
+          model={() => props.open.value}
+          onClose={(_, _of) => {
+            closed.push(props.name);
+          }}
+        >
+          <Dialog.Popup label={props.name}>
+            <view label="in" />
+          </Dialog.Popup>
+        </Dialog.Root>
+      ),
+    );
+    const page = new Page(() => (
+      <view>
+        <ScalePart zoom={2.0} style={{ height: 200.0 }}>
+          <Asks name="inner" open={inner} />
+        </ScalePart>
+        <Asks name="outer" open={outer} />
+      </view>
+    ));
+    p = page;
+    const { s } = page;
+    outer.value = true;
+    page.settle();
+    expect(s.back(true)).toBe(true);
+    expect(s.back(false)).toBe(true);
+    page.settle();
+    expect(s.back(true)).toBe(true);
+    expect(s.back(false)).toBe(true);
+    page.settle();
+    expect(s.back(true)).toBe(false);
+    expect(closed.join()).toBe("outer,inner");
+  });
+
+  it("is passed by when Tab finds nothing in it, and is gone through when it does", () => {
+    const more = signal(false);
+    const page = new Page(() => (
+      <view>
+        <view label="first" focusable />
+        <ScalePart zoom={2.0}>
+          <text label="words">Words</text>
+          {more.value && <view label="inner" focusable />}
+        </ScalePart>
+        <view label="second" focusable />
+      </view>
+    ));
+    p = page;
+    const { s } = page;
+    const tabs = (n: i64): string => {
+      const seen: string[] = [];
+      for (let i: i64 = 0; i < n; i++) {
+        const _ = s.keyDown(Key.Tab, false, 0);
+        page.settle();
+        seen.push(
+          more.value && elements.inState(last("inner"), FOCUSED)
+            ? "inner"
+            : elements.label[s.focused],
+        );
+      }
+      return seen.join();
+    };
+    expect(tabs(3)).toBe("first,second,first");
+    more.value = true;
+    page.settle();
+    expect(tabs(3)).toBe("inner,second,first");
+  });
+
+  /** A phone with a page that scrolls, and a part in it; what a finger does, step by step, and how far all is scrolled then. */
+  const scrolled = (high: f64, fingers: { from: f64; by: f64[]; quick?: bool }[]): string => {
+    const pressed: string[] = [];
+    const phone = new PhoneStage("tall", () => (
+      <view label="page" style={{ scroll: "y", grow: 1.0, minHeight: 0.0 }}>
+        <ScalePart zoom={2.0} style={{ height: 300.0, shrink: 0.0 }}>
+          <view label="list" style={{ scroll: "y", grow: 1.0, minHeight: 0.0 }}>
+            <view
+              label="row"
+              style={{ height: high, shrink: 0.0 }}
+              onPress={() => pressed.push("row")}
+            />
+          </view>
+        </ScalePart>
+        <view style={{ height: 2000.0, shrink: 0.0 }} />
+      </view>
+    ));
+    const s = phone.stage;
+    let now = 5000.0;
+    s.clock = () => now;
+    const give = (phase: "begin" | "move" | "end", y: f64): void => {
+      now += 0.02;
+      phone.give({ kind: "touch", finger: 0, phase, x: 100.0, y, width: 0.0, mods: 0, time: now });
+    };
+    for (const { from, by, quick } of fingers) {
+      give("begin", from);
+      let y = from;
+      for (const step of by) {
+        y += step;
+        give("move", y);
+      }
+      // (It rests before it is lifted, and nothing glides, unless it is `quick`.)
+      now += quick === true ? 0.0 : 1.0;
+      give("end", y);
+    }
+    for (let i = 0; i < 20; i++) {
+      now += 0.05;
+      const _ = s.update();
+      s.frame();
+    }
+    const at = (label: string): f64 => Math.round(elements.scroller(last(label))?.y.at ?? 0.0);
+    const all = `${at("page")} ${at("list")} ${pressed.join()}`;
+    s.dispose();
+    return all;
+  };
+
+  it("lets a finger scroll the page around it where nothing in it goes that way", () => {
+    // Nothing to scroll in there: the page goes, by all but the first 8 points, which a press may have; and nothing is pressed.
+    expect(scrolled(20.0, [{ from: 250.0, by: [-50.0, -50.0] }])).toBe("92 0 ");
+    // A list that is higher than its part has the finger, as one in a page has: 50 of its own points, less 8.
+    expect(scrolled(900.0, [{ from: 250.0, by: [-50.0, -50.0] }])).toBe("0 42 ");
+    // At its end it is the page's: first the page goes down by a finger under the part, then a finger in the list, which is at its top, takes it back.
+    const under = { from: 600.0, by: [-50.0, -50.0] };
+    expect(scrolled(900.0, [under])).toBe("92 0 ");
+    expect(scrolled(900.0, [under, { from: 100.0, by: [30.0, 30.0] }])).toBe("40 0 ");
+    // A page that glides is stopped by a finger on the part, which presses nothing then: wherever it was by then, it is there a second later.
+    const quick = { ...under, quick: true };
+    const tap = { from: 20.0, by: [] as f64[] };
+    expect(scrolled(20.0, [quick])).not.toBe("92 0 ");
+    expect(scrolled(20.0, [quick, tap])).toBe("92 0 ");
+    // And a tap is a press.
+    expect(scrolled(20.0, [{ from: 20.0, by: [] }])).toBe("0 0 row");
   });
 
   it("leaves nothing when it goes", () => {
