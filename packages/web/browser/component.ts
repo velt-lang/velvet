@@ -3,9 +3,11 @@
 import { Context } from "./cx";
 import { owned, Owner, owner } from "./owner";
 import { Child, Part, target, type N, type Place } from "./part";
-import { bound, fieldsOf, Props, propsClass, type PropsClass } from "./props";
+import { bound, fieldsOf, missed, Props, propsClass, type PropsClass } from "./props";
 import { guarded } from "./scopes";
 import { build, Effect, tell, unread } from "./signal";
+
+declare const __DEV__: boolean;
 
 /** A component in the page: made by `component` (setup and render function) or a plain function. */
 export class ChildPart extends Part {
@@ -66,6 +68,7 @@ export class ChildPart extends Part {
     fieldsOf(this.c.props, now);
     props.$now = now;
     if (same) return true;
+    if (__DEV__) missed(props, this.c.props, old);
     tell(props.$readers);
     this.effect.stale(DIRTY);
     return true;

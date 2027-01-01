@@ -67,6 +67,7 @@ export const inBuild = (): boolean => reader === building;
 export function track(readers: Readers | null, of: Computed<any> | null = null): Readers | null {
   if (reader === null || reader === building) return readers;
   readers ??= new Readers(of);
+  if (__DEV__) behind!.get(reader)?.delete(readers);
   if (!readers.has(reader)) {
     readers.add(reader);
     (reader.sources ??= []).push(readers);
@@ -81,8 +82,30 @@ function forget(who: Reader): void {
 }
 
 export function tell(readers: Readers | null, how: State = DIRTY): void {
-  if (readers !== null && readers.size > 0) for (const r of [...readers]) r.stale(how);
+  if (readers !== null && readers.size > 0) for (const r of [...readers]) {
+    if (__DEV__) wrote(r, readers, how);
+    r.stale(how);
+  }
 }
+
+/**
+ * In a development build: of each render that runs, what it has read and was changed since, and where. `sure`: it is another value; a computed one may come out
+ * the same. What is read once more after the change is out again: the render has the new value.
+ */
+const behind = __DEV__ ? new WeakMap<Reader, Map<Readers, { where: Error; sure: boolean }>>() : null;
+function wrote(by: Reader, readers: Readers, how: State): void {
+  const of = behind!.get(by);
+  of?.set(readers, { where: of.get(readers)?.where ?? new Error(WROTE), sure: how === DIRTY });
+}
+/** Says so when a render has ended and the page shows a value of before. (A component that is set up in it, or rendered for the first time, counts as the render.) */
+function missed(render: Reader): void {
+  for (const { where, sure } of behind!.get(render)?.values() ?? []) if (sure) {
+    console.error(where);
+    break;
+  }
+  behind!.delete(render);
+}
+const WROTE = "A value was written while the component that shows it was rendering, so the page shows the one of before. Write it in a handler or an effect, or work it out with computed(…).";
 
 /** Whether something that `who` read has another value. In the order of reading, so that a guard keeps guarding. */
 function changed(who: { state: State; sources: Readers[] | null }): boolean {
@@ -178,6 +201,7 @@ export class Effect implements Reader {
     if (this.ended) return;
     forget(this);
     this.state = CLEAN;
+    if (__DEV__ && this.renders) behind!.set(this, new Map());
     try {
       reading(this, this.run);
     } finally {
@@ -185,6 +209,7 @@ export class Effect implements Reader {
       // stays behind tells nobody of the next change.
       if (this.state !== CLEAN) for (const s of this.sources ?? []) s.of?.refresh();
       this.state = CLEAN;
+      if (__DEV__) missed(this);
       // It may have ended in the middle, and read more after that.
       if (this.ended) forget(this);
     }
