@@ -6,8 +6,13 @@ root=$1
 top=$2
 export VELT_REGISTRY="$top/registry"
 export VELT_BUILD_CACHE="$top/cache"
-readonly VELT_REGISTRY
-mkdir "$VELT_REGISTRY" "$top/said" "$top/publish"
+# A home of its own: what is installed here, Velvet's packages by version among it, must not lie in the user's cache, where a later install
+# by the same version would find it. (The compiler is found without it: its links lie beside the program.)
+users="${VELT_HOME:-$HOME/.velt}/cache"
+had=$(ls "$users" 2> /dev/null || true)
+export VELT_HOME="$top/home"
+readonly VELT_REGISTRY VELT_HOME
+mkdir "$VELT_REGISTRY" "$VELT_HOME" "$top/said" "$top/publish"
 case "$(uname -s)/$(uname -m)" in
   MINGW*/x86_64|MSYS*/x86_64) host=x86_64-pc-windows-msvc ;;
   Linux/x86_64) host=x86_64-unknown-linux-gnu ;;
@@ -23,6 +28,9 @@ while :; do
   [ "$above" != "$parent" ] || break
   parent=$above
 done
+
+# The guide for authors shows these packages: its code is theirs, line for line.
+perl "$root/scripts/outside/guide.pl"
 
 # One command at a time. Even a failed publish goes only to the new directory.
 invoke() {
@@ -53,7 +61,7 @@ version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
 
 # Prepare independent publishers in dependency order. Only the current host
 # needs a native library. Test-only dependencies stay in the checkout.
-for name in reactive core web-html web-ssr web a11y layout threads wasm gpu platform text scene native; do
+for name in reactive core headless web-html web-ssr web a11y layout threads wasm gpu app platform text scene native; do
   dest="$top/publish/$name"
   copy_inputs "$root/packages/$name" "$dest" package.velt src native LICENSE LICENCE NOTICE
   (
@@ -72,7 +80,7 @@ for name in reactive core web-html web-ssr web a11y layout threads wasm gpu plat
   )
 done
 
-for name in caption root-label icons icons-web icons-native app; do
+for name in caption root-label icons icons-web icons-native outlines outlines-web outlines-native picker app; do
   copy_inputs "$root/scripts/outside/$name" "$top/$name" package.velt src wrong
   (
     cd "$top/$name"
@@ -86,7 +94,7 @@ done
 
 cd "$top/app"
 # All three entries must type check. The page has a type for the browser's
-# root here. Running it in a browser is a later test.
+# root here; it runs in a browser further down.
 bad=0
 for entry in page server window; do
   if step "check-$entry" check "src/$entry.velt"; then
@@ -97,6 +105,15 @@ for entry in page server window; do
     esac
   else bad=1; fi
 done
+
+# The fourth package, written from the guide alone: slots, a model that may be null, a list of velvet/headless, on a server and in a window.
+step picker-server run src/pick.velt && grep -F "picker: nothing, then the boat" "$top/said/picker-server.txt" || bad=1
+step picker-window run src/pick-window.velt && grep -F "picker: the keys choose the boat" "$top/said/picker-window.txt" || bad=1
+
+# Icons by their outlines, as a set of others' would come: path data read and covered, a picture in a page, a sharp and shared one in a window.
+step outlines run src/outline.velt && grep -F "outlines: every command in both cases, the areas and the hole" "$top/said/outlines.txt" || bad=1
+step outlines-server run src/outline-server.velt && grep -F "outlines: the ring as a picture of the page" "$top/said/outlines-server.txt" || bad=1
+step outlines-window run src/outline-window.velt && grep -F "outlines: sharp at two scales, one picture for the same mark, none new for a colour" "$top/said/outlines-window.txt" || bad=1
 
 # A timeout, a failure in a dependency or a different error is never a pass.
 for file in wrong/*.velt; do
@@ -112,17 +129,36 @@ done
 # The same web entries without the window's dependencies or native permissions.
 # Check the resolved graph too, in case an indirect dependency brings them back.
 mkdir -p "$top/web-only/src"
-cp src/{trip,page,server}.velt "$top/web-only/src/"
-sed -E '/^  allowNative:/d; /^    "(icons\/native|velvet\/(gpu|scene|native))":/d' package.velt > "$top/web-only/package.velt"
+cp src/{trip,page,server,pick,outline,outline-server}.velt "$top/web-only/src/"
+sed -E '/^  allowNative:/d; /^    "((icons|outlines)\/native|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
 cd "$top/web-only"
-if grep -Eq 'allowNative|icons/native|velvet/(gpu|scene|native)' package.velt; then exit 2; fi
+if grep -Eq 'allowNative|icons/native|outlines/native|velvet/(gpu|scene|native|platform)' package.velt; then exit 2; fi
 step web-only-install install
 grep -Fq '"icons/web"' velt.lock.json || { echo "FAIL outside: icons/web missing from lock" >&2; exit 1; }
-if grep -En '"(icons/native|velvet/(gpu|scene|native|platform|text))"' velt.lock.json; then
+if grep -En '"((icons|outlines)/native|velvet/(gpu|scene|native|platform|text))"' velt.lock.json; then
   echo "FAIL outside: a window dependency reached the web app" >&2
   exit 1
 fi
 step web-only-page check src/page.velt
 step web-only-server run src/server.velt
 grep -F 'server: kite and escaped caption' "$top/said/web-only-server.txt"
+# (The package without tags and its list of velvet/headless bring nothing of a window with them.)
+step web-only-picker run src/pick.velt
+grep -F 'picker: nothing, then the boat' "$top/said/web-only-picker.txt"
+# (Nor do the outlines: what reads and covers path data is numbers alone, and the page's half a picture of the page.)
+step web-only-outlines run src/outline.velt
+step web-only-outlines-server run src/outline-server.velt
+grep -F 'outlines: the ring as a picture of the page' "$top/said/web-only-outlines-server.txt"
+# The page in a browser without a window: its script is made of the app's files and of the packages as they were installed here, and a press
+# changes what two of them show. ($BROWSER: the browser; esbuild and typescript are those of the common apps.)
+(bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL outside: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
+if COMMON_NODE="$root/target/common/node" "$root/scripts/limit.pl" "${LIMIT:-900}" node "$root/scripts/outside/page.mjs" "$top/web-only" "$VELT_HOME/cache" "$top/page" > "$top/said/page.txt" 2>&1; then
+  echo "ok   outside: page.txt"; grep '^page: ' "$top/said/page.txt"
+else
+  echo "FAIL outside: $top/said/page.txt" >&2; grep -v '^    at ' "$top/said/page.txt" | tail -n 20 | cut -c1-2000 >&2; bad=1
+fi
+if [ "$(ls "$users" 2> /dev/null || true)" != "$had" ]; then
+  echo "FAIL outside: the trial left something in $users" >&2; bad=1
+fi
+[ -d "$VELT_HOME/cache/caption-1.0.0" ] || { echo "FAIL outside: the trial's own home has no package" >&2; bad=1; }
 exit "$bad"

@@ -50,7 +50,7 @@ export const app: AppConfig = {
   windows: { icon: "assets/tile.png" },
   linux: { opens: ["notes", "md"] },
   ios: {
-    minimum: "17.0",
+    minimum: "17.4",
     plist: { UISupportsDocumentBrowser: true },
     icons: { dark: "assets/dark.png", tinted: "assets/tinted.png" },
     privacy: { collected: [], tracking: false },
@@ -139,7 +139,7 @@ export const app: AppConfig = {
     darkBackground: "#102334",
   },
   android: { minimum: 30 },
-  ios: { minimum: "17.0" },
+  ios: { minimum: "17.4" },
 };
 ```
 
@@ -230,6 +230,13 @@ in the plan. Never publish over another app's entries. Until the site
 serves them and verification succeeds, expect the link to open in a
 browser. A private scheme cannot prove site ownership.
 
+**Two lists of links.** The file tells the system which schemes and
+hosts lead to the app. The window's router takes a link only from the
+list its `RouterProvider` is given: exact schemes and origins. The two
+are written in different places and must say the same. The packer and
+`velt dev` say so when a link that the system would hand over is one the
+router would refuse, or the other way round.
+
 **Who uses the data?** Each `needs.velt` lists its own
 `privacy.accessed` by API category and [approved reason codes](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api)
 inside the relevant Apple part. Include any collection by that package.
@@ -247,9 +254,17 @@ disclosure. If code still ships, removing its declaration is an error.
 imports it. A library never imports it, even for types. The packer checks
 a library's data against the same schema. The package exports the type
 `AppConfig` and one query, `appVariant(): string`. The app can narrow that
-string to its own choices. On a phone the launcher supplies no development
-shell. The packer writes the selected name into the program as a constant.
-It is available before a window exists. No file to find at run time.
+string to its own choices. **The name is no constant in the program: one
+program serves every variant.** The packer writes the chosen name beside
+it, as a small file in the packed app, and `appVariant()` reads that once,
+before a window exists. On Android a packed file is none on disk, so our
+Java host hands the name over at the start. The platform passes it on
+with `packedBy` of `velvet/app/packed` as it is loaded. `appVariant()`
+asks that first and looks elsewhere only when no name was packed. A packed
+name that is none is an error and never a reason to look elsewhere. Under
+`velt dev` and `velt run` it is an environment variable, and `dev` without
+one. What was tried in staging is then the very program that goes to the
+store.
 
 Use `velt dev` to run the app and `velt build` to build it. The proposed
 package command `velt pack` makes the archive. `velt pack --plan` prints
@@ -268,10 +283,10 @@ signing key. Keep each result under `target/<system>/<variant>/` and
 refuse to pack a binary made for another choice. Leave the existing
 [E15](E15-packaging.md) command as a way to pack the default copy.
 
-**Open with Velt.** How does the selected name reach `velt dev` and
-`velt build`? A build constant or a small generated module could carry it.
-Either must be an input to the build, so changing only the variant changes
-what the program reads.
+**Settled with Velt.** The selected name is no input to the build. It
+reaches a packed app as that small file, and a run under `velt dev` or
+`velt run` through the environment. Changing only the variant changes
+what the program reads and leaves the program as it is.
 
 ## What comes with a package
 
@@ -330,12 +345,18 @@ prompt, use the app's sentence to explain the request beforehand.
    show the extra candidates and warn that the list is conservative. Visit
    each resolved package once. Keep all paths that led to a request.
    A missing declared file gives its path and package. A library with no
-   `needs.velt` asks for nothing.
+   `needs.velt` asks for nothing. Until Velt hands over its list, the
+   plan reads `velt.lock.json` and each `needs.velt` itself, as data and
+   only inside the project. A package that lies elsewhere or comes from
+   a registry is named and stops the plan until its file is given by hand.
 2. Collect package requests by key before applying the app. Show even
    equal requests with both origins. One required request makes the
    permission required. Different values for the same key need an
    explicit app choice. If two requirements cannot both hold, stop.
-   The order in which packages were found never decides.
+   The order in which packages were found never decides. Android
+   features are collected the same way. An optional feature leaves with
+   the permissions the app removed when every package naming it asked
+   for nothing else. A required feature stays.
 3. Apply the common app fields, then the chosen system. Follow `extends`
    from the oldest parent to the chosen variant. At each level apply its
    common fields then its system fields. Reject loops and missing parents
@@ -512,3 +533,26 @@ should get a separate design before it adds another field here.
    output against its manifest and what the browser can register. In every
    case compare the shipped files with the printed result. A writer that
    drops the selected variant or brings back a removed permission fails.
+
+### For the Android writer
+
+Notes from the reading of step 1, each to be checked against Android's
+current pages when the writer is built.
+
+- Write the variant as `<meta-data android:name="velvet.variant"
+  android:value="=<name>"/>` in the activity. The `=` keeps a name of
+  digits a text.
+- A permission implies hardware features that Play treats as required.
+  Write each implied `uses-feature` with `required="false"` unless a
+  package requires it. This needs a table beside the permissions.
+- Android's own prompt shows no sentence of the app's. Say in the plan
+  that the sentence is not shipped there.
+- One of our names can be several permissions that differ by version:
+  location, bluetooth, notifications and photos. Prefer the system's
+  photo picker, which needs none. Leave `localNetwork` out where Android
+  has no such permission.
+- Settle who asks for network access: every app, or the packages that
+  use it in their `needs.velt`.
+- Refuse the `manifest.application` attributes our host relies on, and
+  `debuggable` in a store copy, with the reason.
+- Translated titles go into resources, not into the manifest.
