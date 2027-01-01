@@ -1,0 +1,100 @@
+// shelf (its server alone): the brake on signing in. Whoever tries passwords is slowed by where they call from and by the name they try, each by itself: the
+// first few tries are free, then each miss doubles a wait. It is a wait and never a lock: nobody can keep somebody else out for good by missing in their name.
+
+import { ServerFnError } from "velvet/rpc";
+import type { Middleware } from "velvet/rpc/server";
+
+/** So many misses cost nothing. */
+export const FREE = 3;
+/** The first wait, in seconds; each miss after it doubles it. */
+const FIRST = 2;
+/** The longest wait, in seconds: however many misses, after this long one more try is taken. */
+export const LONGEST_WAIT = 300;
+/** So many callers and names are remembered. Past that, those that were not seen for an hour are forgotten, and the rest of the world is one. */
+const MOST = 20000;
+const HOUR = 3600000;
+
+class Try {
+  misses: number = 0;
+  /** Until when nothing is tried, in milliseconds. */
+  until: number = 0;
+  seen: number = 0;
+}
+
+export class Brake {
+  /** (Requests come from several threads; and a hundred at the same moment must be counted one by one.) */
+  readonly #tries: shared<Mutex<Map<string, Try>>> = shared(
+    new Mutex<Map<string, Try>>(new Map<string, Try>()),
+  );
+  /** The time, in milliseconds: a test has its own. */
+  readonly #now: () => number;
+
+  constructor(now: () => number = () => Date.now()) {
+    this.#now = now;
+  }
+  /**
+   * Counts a try for `who` BEFORE it is made, as a miss: of a hundred that come at the same moment only the free ones get through, where counting afterwards
+   * would let all of them try. Throws 429 with how long to wait when it is too soon; a try that is refused so isn't counted, or the wait would never end.
+   */
+  enter(who: string): void {
+    const now = this.#now();
+    const wait = this.#tries.with((tries): number => {
+      if (tries.size >= MOST && !tries.has(who)) {
+        // (Their names first, then they go: nothing is taken out of what is being gone through.)
+        const old: string[] = [];
+        for (const name of tries.keys()) {
+          if ((tries.get(name)?.seen ?? 0) + HOUR < now) {
+            old.push(name);
+          }
+        }
+        for (const name of old) {
+          tries.delete(name);
+        }
+      }
+      const key = tries.size >= MOST && !tries.has(who) ? "" : who;
+      const it = tries.get(key) ?? new Try();
+      tries.set(key, it);
+      it.seen = now;
+      if (now < it.until) {
+        return it.until - now;
+      }
+      it.misses += 1;
+      // (The last free miss begins the first wait: so the free ones get through, and not one more.)
+      const over = it.misses - FREE + 1;
+      it.until = over < 1 ? 0 : now + 1000 * Math.min(LONGEST_WAIT, FIRST * 2 ** (over - 1));
+      return 0;
+    });
+    if (wait > 0) {
+      throw new ServerFnError(
+        429,
+        `Too many tries. Wait ${Math.ceil(wait / 1000)} seconds, then try again.`,
+        "wait",
+      );
+    }
+  }
+  /** It went well: what was counted for `who` is taken back. */
+  forget(who: string): void {
+    this.#tries.with((tries) => {
+      tries.delete(who);
+    });
+  }
+}
+
+/**
+ * The brake by where a call comes from, around the function called `name`: counted before anybody has looked at what was sent, taken back when it went well.
+ * (The brake by the name that is tried can't stand here: a middleware has not read what was sent. It is the function's first line.)
+ */
+export function brakeOn(name: string, brake: Brake): Middleware {
+  return async (call, go) => {
+    if (call.name !== name) {
+      return await go();
+    }
+    const who = `from ${call.from}`;
+    brake.enter(who);
+    const went = await go();
+    if (went.status < 400) {
+      brake.forget(who);
+    }
+    return went;
+  };
+}

@@ -1,6 +1,9 @@
 // shelf (its server alone): what is kept: people, books, who has which, and who is signed in. In memory under one lock, until the pinned Velt has a database:
 // then this one file becomes SQL, with its schema beside it and its values by `?` alone, and nothing else of the app changes. So every question that the app has
 // is a method here, and none of them hands out a thing that it keeps.
+//
+// Under the lock there are loops and plain functions alone, no function handed to another (`find`, `map`): the compiler lets nothing run there that could be
+// any function of the program.
 
 import { randomBytes } from "velt/crypto";
 import { hexEncode } from "velt/encoding";
@@ -27,6 +30,47 @@ class Rows {
   next: number = 1;
 }
 
+/** Where the person of this name stands; -1: nobody has it. Names are compared as they are written. */
+function named(rows: Rows, name: string): i64 {
+  for (let i: i64 = 0; i < rows.people.length; i++) {
+    if (rows.people[i].name === name) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** Where the person of this number stands; -1: there is none. */
+function numbered(rows: Rows, id: number): i64 {
+  for (let i: i64 = 0; i < rows.people.length; i++) {
+    if (rows.people[i].id === id) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** Where the book of this number stands; -1: there is none. */
+function bookAt(rows: Rows, id: number): i64 {
+  for (let i: i64 = 0; i < rows.books.length; i++) {
+    if (rows.books[i].id === id) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** A book as a thing of the asker's own. */
+function copied(book: Kept): Kept {
+  return {
+    id: book.id,
+    title: book.title,
+    year: book.year,
+    owner: book.owner,
+    holder: book.holder,
+  };
+}
+
 /** How lending a book ended. */
 export type Lent = "lent" | "no such book" | "no such person" | "out already";
 
@@ -43,29 +87,32 @@ export class Store {
   static async open(rounds?: i64): Promise<Store> {
     return new Store(await hashPassword(hexEncode(randomBytes(16)), rounds));
   }
-  /** Null: the name is taken. Names are compared as they are written. */
+  /** Null: the name is taken. */
   addPerson(name: string, password: string): Person | null {
-    return this.#rows.with((rows): Person | null => {
-      if (rows.people.some((row) => row.name === name)) {
-        return null;
+    const id = this.#rows.with((rows): number => {
+      if (named(rows, name) >= 0) {
+        return 0;
       }
-      const id = rows.next;
+      const made = rows.next;
       rows.next += 1;
-      rows.people.push({ id, name, password });
-      return { id, name };
+      rows.people.push({ id: made, name, password });
+      return made;
     });
+    return id === 0 ? null : { id, name };
   }
   /** What is kept for the name's password; null: nobody has the name. */
   passwordOf(name: string): string | null {
-    return this.#rows.with(
-      (rows): string | null => rows.people.find((row) => row.name === name)?.password ?? null,
-    );
+    return this.#rows.with((rows): string | null => {
+      const at = named(rows, name);
+      return at < 0 ? null : rows.people[at].password;
+    });
   }
   person(name: string): Person | null {
-    return this.#rows.with((rows): Person | null => {
-      const row = rows.people.find((row) => row.name === name);
-      return row === undefined ? null : { id: row.id, name: row.name };
+    const id = this.#rows.with((rows): number => {
+      const at = named(rows, name);
+      return at < 0 ? 0 : rows.people[at].id;
     });
+    return id === 0 ? null : { id, name };
   }
   /** A new session for somebody, whatever they had: its id is chance, and what the cookie holds. */
   begin(person: number): string {
@@ -77,11 +124,11 @@ export class Store {
   }
   /** Whose session it is; null: it has ended, or never was. */
   who(session: string): Person | null {
-    return this.#rows.with((rows): Person | null => {
-      const person = rows.sessions.get(session);
-      const row = person === undefined ? undefined : rows.people.find((row) => row.id === person);
-      return row === undefined ? null : { id: row.id, name: row.name };
+    const [id, name] = this.#rows.with((rows): [number, string] => {
+      const at = numbered(rows, rows.sessions.get(session) ?? 0);
+      return at < 0 ? [0, ""] : [rows.people[at].id, rows.people[at].name];
     });
+    return id === 0 ? null : { id, name };
   }
   /** Signed out: the cookie that somebody may have kept is nobody's from now on. */
   end(session: string): void {
@@ -90,12 +137,13 @@ export class Store {
     });
   }
   addBook(title: string, year: number, owner: number): Kept {
-    return this.#rows.with((rows): Kept => {
-      const book: Kept = { id: rows.next, title, year, owner, holder: null };
+    const id = this.#rows.with((rows): number => {
+      const made = rows.next;
       rows.next += 1;
-      rows.books.push(book);
-      return { ...book };
+      rows.books.push({ id: made, title, year, owner, holder: null });
+      return made;
     });
+    return { id, title, year, owner, holder: null };
   }
   /**
    * The books whose title has `filter` in it, whatever its letters' case; all of them for "". The filter is a text and nothing else: `%` and `_` in it are the signs
@@ -103,56 +151,63 @@ export class Store {
    */
   books(filter: string): Kept[] {
     const wanted = filter.trim().toLowerCase();
-    return this.#rows.with(
-      (rows): Kept[] => rows.books
-        .filter((book) => wanted === "" || book.title.toLowerCase().includes(wanted))
-        .map((book): Kept => ({ ...book })),
-    );
+    return this.#rows.with((rows): Kept[] => {
+      const found: Kept[] = [];
+      for (const book of rows.books) {
+        if (wanted === "" || book.title.toLowerCase().includes(wanted)) {
+          found.push(copied(book));
+        }
+      }
+      return found;
+    });
   }
   book(id: number): Kept | null {
-    return this.#rows.with((rows): Kept | null => {
-      const book = rows.books.find((book) => book.id === id);
-      return book === undefined ? null : { ...book };
+    const found = this.#rows.with((rows): Kept[] => {
+      const at = bookAt(rows, id);
+      return at < 0 ? [] : [copied(rows.books[at])];
     });
+    return found.length === 0 ? null : found[0];
   }
   /** The names of these people, by their numbers. */
   names(ids: number[]): Map<number, string> {
-    return this.#rows.with((rows): Map<number, string> => {
-      const names = new Map<number, string>();
+    const pairs = this.#rows.with((rows): [number, string][] => {
+      const found: [number, string][] = [];
       for (const row of rows.people) {
         if (ids.includes(row.id)) {
-          names.set(row.id, row.name);
+          found.push([row.id, row.name]);
         }
       }
-      return names;
+      return found;
     });
+    return new Map<number, string>(pairs);
   }
   /** Lends a book to somebody by name. Whether the asker may is asked before (`allows`); that it isn't out already is looked at under the same lock as the change. */
   lend(book: number, to: string): Lent {
     return this.#rows.with((rows): Lent => {
-      const kept = rows.books.find((it) => it.id === book);
-      const person = rows.people.find((row) => row.name === to);
-      if (kept === undefined) {
+      const [at, person] = [bookAt(rows, book), named(rows, to)];
+      if (at < 0) {
         return "no such book";
       }
-      if (person === undefined || person.id === kept.owner) {
+      const kept = rows.books[at];
+      // (Nobody lends to themselves.)
+      if (person < 0 || rows.people[person].id === kept.owner) {
         return "no such person";
       }
       if (kept.holder !== null) {
         return "out already";
       }
-      kept.holder = person.id;
+      kept.holder = rows.people[person].id;
       return "lent";
     });
   }
   /** The book stands on its owner's shelf again. False: there is none, or it wasn't out. */
   back(book: number): boolean {
     return this.#rows.with((rows): boolean => {
-      const kept = rows.books.find((it) => it.id === book);
-      if (kept === undefined || kept.holder === null) {
+      const at = bookAt(rows, book);
+      if (at < 0 || rows.books[at].holder === null) {
         return false;
       }
-      kept.holder = null;
+      rows.books[at].holder = null;
       return true;
     });
   }
