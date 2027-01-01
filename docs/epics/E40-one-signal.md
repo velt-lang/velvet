@@ -1,0 +1,68 @@
+# E40: one class Signal
+
+A program has one `Signal`, one `Computed` and one `signal()`, whoever it is shown by. Today a window has two of each: `velvet/reactive`'s, which an app imports, and the
+framework's (`velvet/reactive/frame`), which a component of the core and a store get. They look the same and aren't: a store's signal that is given to a prop typed with the
+other is refused. The lane: [L2](../framework/L2-reactive.md).
+
+## What it is afterwards
+
+- **The framework's class is the one.** `velvet/reactive` exports it under the names that are there, so no app changes an import. It holds a number in the graph where the
+  window's holds an object of its own, so each signal of a window takes one thing less from memory. A trial with both classes made one: all tests of `velvet/reactive`
+  are green, and a window gets cheaper, not dearer.
+- **What a window's signal does more comes by one hook** (`InPlace` in `src/tables.velt`), which is null in a program that doesn't change objects in place: what is given to
+  a render is followed with all that is in it. Numbers, texts and booleans never ask: the type decides that when compiling.
+- **A server pays nothing.** Its signal stays a plain field; `scripts/server-needs.pl` stays as it is.
+
+## What changes for who writes an app
+
+| | today | afterwards, everywhere |
+|---|---|---|
+| a signal from a store, for a prop `Signal<T>` | refused in a window | taken |
+| `signal(record)`, a `Record<string, T>` | a window and a page give the record itself, the framework's Velt half a `Signal` around it | the record itself |
+| `signal({ … }).$set(next)` | a window alone | open, see below |
+| `signal([ … ])` | a `Signal`, `.value` | the same |
+| a list in a `Signal` that is changed in place, `rows.value.push(x)` | shown by a window, not by a page | open, see below |
+| `computed` made in an owner | a window's ends with its owner, the framework's lasts as long as it is held | ends with its owner; where there is none it lasts as long as it is held |
+
+**`computed` keeps the window's promise,** as an app may count on it: made under a condition, `if (user.value !== null) { name = computed(() => user.value!.name); }` in an
+effect, it is never worked out while that effect waits to run again. One that only lasts as long as it is held would read what is gone; the trial showed it.
+
+## To decide
+
+1. **`$set` on a server.** A plain object has no such function, and Velt refuses to call it one that has: an object's form is fixed. Each `signal({ … })` of a request would be
+   copied into another object with a function in it, which holds that object in turn (a ring, which has to be collected), and `$set` stood among its keys. So not for
+   nothing. Proposal: **a function for all targets, `replace(state, next)`,** which sets every field and takes away what isn't there any more; `$set` stays in a window, as
+   a short word for it. No app and no package of ours calls `$set` today.
+2. **A list in a `Signal`, changed in place.** The README says "a change made in place is shown". A page's `Signal` doesn't keep that. Proposal: the page follows lists, Maps
+   and Sets in a `Signal` too, as it does in an object; that is the page's lane, and has its size in the script to mind.
+
+## How others do it
+
+| | one value | an object | all of it replaced |
+|---|---|---|---|
+| [SignalX](https://github.com/signalxjs/core) (`packages/reactivity/src/signal.ts`) | `signal(0).value` | itself, followed at any depth; **lists and Maps too** | `state.$set(next)` |
+| [Vue](https://vuejs.org/guide/essentials/reactivity-fundamentals.html) | `ref(0).value` | `reactive({})` itself, or `ref({}).value` | `Object.assign`, or the `ref`'s `.value` |
+| [Solid](https://docs.solidjs.com/reference/store-utilities/reconcile) | `count()` | a store, changed by its own setter | `setStore(reconcile(next))`: a function beside the object |
+| [MobX](https://mobx.js.org/observable-state.html) | `observable.box` | itself | field by field |
+| [Preact signals](https://preactjs.com/guide/v10/signals/) | `signal(0).value` | `.value` alone: what is in it isn't followed | `.value = next` |
+
+We take SignalX's: an object is itself, a value has `.value`. **Where we differ from it:** a list, a `Map` and a `Set` stand in a `Signal`, as Velt has no typed proxy of them; so
+there is no `$set` of a list, its `.value` is set. In SignalX an effect runs within the line that changes what it read, here after the handler. `$set` there tells each field
+in one turn; ours does too.
+
+## The steps, each a pull request of its own, green by itself
+
+Not before the window shows components of the core and the two changes of `useData` are in: they touch the same lines.
+
+1. **Tests first.** Common apps, on the server, the page and the window: `record` (a `Record` as state: a name comes, changes, goes; its keys walked) and `shared` (a store's
+   signal and a component's own, each given to a prop and a `model` of another component). Today they are red on a window and in the framework's Velt half.
+2. **`signal(record)`** gives the record itself in the framework's half: its type and `isLiteral` in `frame/cells.velt`; the types' promises in `common/types`.
+3. **One `Signal`:** the hook hands out what is held, `src/signal.velt` keeps `signal()` alone. `Dep` stays for the fields of objects.
+4. **One `Computed`,** with the window's promise, if it costs a window nothing; else there stay two, and this page says why.
+5. **`replace`,** when 1 above is decided, and then the old names as thin functions: `src/frame` is the package's form (step 3 of L2's page).
+
+**What it may cost:** a window nothing in sum, in instructions, in what is taken from memory and in what stays there: 10,000 rows as plain tags and as components, and `heapcount`.
+Lists that are changed in place get a little dearer by the hook. To try there: to ask for the list's own comparer only when the list is new to the graph, not at each read.
+
+**How we know it is done:** the two common apps are green on all three; a window's program has one class of that name; `velvet/native`, `velvet/kit` and the apps build without a
+changed line.
