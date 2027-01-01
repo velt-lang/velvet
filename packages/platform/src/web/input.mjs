@@ -89,7 +89,12 @@ function listen(page, say, mac, signal) {
   });
   on(canvas, "pointerup", (e) => e.pointerType === "touch" && touch(e, END));
   // (After `pointerup`, which the program knows by then: only here does a phone show its keyboard.)
-  on(canvas, "touchend", (e) => e.touches.length === 0 && typing.pressed(true));
+  on(canvas, "touchend", (e) => {
+    // Some versions of Safari on a phone and a tablet make a mouse's press of a tap, though its `pointerdown` was refused
+    // (https://bugs.webkit.org/show_bug.cgi?id=313688): each tap would count twice. A pencil is a touch there too, and is heard by its mouse alone.
+    if (e.cancelable && [...e.changedTouches].every((t) => t.touchType !== "stylus")) e.preventDefault();
+    if (e.touches.length === 0) typing.pressed(true);
+  });
   on(canvas, "pointercancel", (e) => {
     if (e.pointerType === "touch") return touch(e, CANCEL);
     for (const b of [...pressed.keys()]) letGo(b, e);

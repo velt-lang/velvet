@@ -86,6 +86,7 @@ struct vui_window {
   // `vui_window_set_solid`: parts of x, y, width, height; `solids` below 0: all of it.
   double *solid;
   int32_t solids;
+  struct vui_heard *heard; // heard.m: what a screen reader hears of it
   // Tests: it is a ghost, and how often it was dragged, sent to full screen or back, and asked to take
   // the keyboard; it plays being in a space that isn't shown.
   int ghost, dragged, changes, asked, elsewhere;
@@ -138,6 +139,12 @@ void vui_watch_releases(void);
 void vui_watch_interruptions(void);
 void vui_look_again(void);
 void vui_no_menu(void);
+// heard.m: an app begins; a window is made, whose view may be asked as soon as it has it; it is there; it goes, and its view has no
+// window any more.
+void vui_heard_begin(void);
+void vui_heard_made(vui_window *w);
+void vui_heard_opened(vui_window *w);
+void vui_heard_closed(vui_window *w);
 // What the user wants of all programs (wishes.m), as it is when an app begins.
 void vui_wishes_begin(void);
 // The one pointer there is; test.m puts its own in its place while windows are ghosts. (And NSCursor's

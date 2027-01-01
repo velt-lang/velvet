@@ -199,6 +199,7 @@ export default function platformHost(host, page, start) {
     window_answers: (kind, a) => say({ kind, a }),
     clipboard_set: (text) => page.tell("copy", text),
     clipboard_ask: () => page.tell("paste"),
+    link_out: (url) => page.tell("follow", url),
   };
   // From its start on each call into the program, also one of its timers, is followed by the end of a turn.
   host.starts.push((program) => {
@@ -303,6 +304,7 @@ platformHost.page = (page, program) => {
       navigator.clipboard.writeText(text).catch(refused);
     },
     paste: askClipboard,
+    follow: (url) => location.assign(url),
   };
   return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER) };
 };

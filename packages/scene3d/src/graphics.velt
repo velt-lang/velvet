@@ -4,51 +4,44 @@
 import {
   ALL,
   fits,
-  GraphicsCost,
+  GraphicsAuto,
   GraphicsKind,
   GraphicsOptions,
   GraphicsSetting,
   GraphicsValue,
   GraphicsValues,
+  isMore,
   KINDS,
+  LEAST,
   stepped,
   valueOf,
   valuesFrom,
 } from "./graphics_kinds";
+import { aimOf, checkAim, checkLevels, checkOwn, fitsAim, OwnGraphics } from "./graphics_checks";
+import { GraphicsKept, keptIn } from "./graphics_kept";
+
+/** Pictures a second: 60 are enough for a first start, and a card has something left. (E29, Decided.) */
+const AIM: f64 = 60.0;
+/** The aim's own line. Any number between is one too: the screen's halves and thirds. */
+const RATES: GraphicsKind = {
+  name: "aim",
+  values: [30.0, 60.0, "screen"],
+  costs: ["card"],
+  when: "now",
+};
+/** So little may be missing to a whole number: screens don't show 60 in a second but 59.94. */
+const NEARLY: f64 = 0.05;
 
 /** What the engine's settings have at each level that a game doesn't say otherwise. `high` is all that a scene shows. */
 const LEVELS: Record<string, GraphicsValues> = {
-  low: {
-    size: 0.67,
-    smoothing: "samples",
-    occlusion: "off",
-    mirrors: "off",
-    bloom: true,
-    detail: 0.6,
-  },
-  medium: {
-    size: 0.75,
-    smoothing: "samples",
-    occlusion: "off",
-    mirrors: "low",
-    bloom: true,
-    detail: 0.8,
-  },
+  low: { ...ALL, occlusion: "off", mirrors: "off", detail: 0.6 },
+  medium: { ...ALL, occlusion: "off", mirrors: "low", detail: 0.8 },
   high: ALL,
   highest: { ...ALL, detail: 1.5 },
 };
-
-/** A setting of a game's own, in the same list: the game reads it by `Graphics.of`, and does what it says. */
-export type OwnGraphics = {
-  /** With a dot in it, as "valley.trees": the engine's own names never have one, so none that comes later is the same. */
-  readonly name: string;
-  /** From the least to the most. */
-  readonly values: readonly GraphicsValue[];
-  readonly costs?: readonly GraphicsCost[];
-  /** "ready": it takes the game a while. When it is there the game alone knows; `Renderer.waits` isn't about it. */
-  readonly when?: "now" | "ready";
-  /** What each level has. */
-  readonly levels: Record<string, GraphicsValue>;
+const AUTOS: Record<string, GraphicsAuto> = {
+  low: { from: 0.5, start: 0.67 },
+  medium: { start: 0.75 },
 };
 
 export type GraphicsStart = GraphicsOptions & {
@@ -56,11 +49,13 @@ export type GraphicsStart = GraphicsOptions & {
   level?: string;
   /** The levels there are, in this order from the least to the most: without it low, medium, high and highest. */
   levels?: Record<string, GraphicsValues>;
+  /** How far the size moves by itself, and at some levels otherwise. */
+  auto?: GraphicsAuto;
+  autos?: Record<string, GraphicsAuto>;
+  /** `Graphics.aim` at first: 60 without it. */
+  aim?: f64 | "screen";
   own?: readonly OwnGraphics[];
 };
-
-/** What was chosen, for the game to keep: plain data. */
-export type GraphicsKept = { level: string; hand: Record<string, GraphicsValue> };
 
 /**
  * The choices of whoever plays, for any number of renderers:
@@ -76,6 +71,10 @@ export type GraphicsKept = { level: string; hand: Record<string, GraphicsValue> 
  */
 export class Graphics {
   readonly #levels: Record<string, GraphicsValues>;
+  readonly #auto: GraphicsAuto;
+  readonly #autos: Record<string, GraphicsAuto>;
+  readonly #firstAim: f64 | "screen";
+  #aim: f64 | "screen";
   readonly #names: readonly string[];
   readonly #own: readonly OwnGraphics[];
   readonly #kinds: readonly GraphicsKind[];
@@ -83,10 +82,16 @@ export class Graphics {
   /** By hand: also what is as the level says. */
   #hand: Map<string, GraphicsValue> = new Map<string, GraphicsValue>();
   #now: GraphicsValues = ALL;
+  /** The level that `#now` is of. */
+  #seen: string = "";
+  #moves: GraphicsAuto = {};
   #changes: i64 = 0;
 
   constructor(start: GraphicsStart = {}) {
-    const { level, levels, own = [], ...hand } = start;
+    const { level, levels, auto = {}, autos, aim = AIM, own = [], ...hand } = start;
+    this.#autos = autos ?? (levels === undefined ? AUTOS : {});
+    [this.#auto, this.#firstAim, this.#aim] = [auto, aim, aim];
+    checkAim(aim);
     this.#levels = levels ?? LEVELS;
     this.#names = Object.keys(this.#levels);
     this.#own = [...own];
@@ -134,6 +139,41 @@ export class Graphics {
     this.#changed();
   }
 
+  /**
+   * How many pictures a second there are to be, or as many as the screen shows. It is a wish and no quality: no level says it, and choosing one leaves it
+   * as it is. The size "auto" gets smaller when they aren't held; one that was set by hand stays, also when they are missed.
+   */
+  get aim(): f64 | "screen" {
+    return this.#aim;
+  }
+
+  set aim(to: f64 | "screen") {
+    checkAim(to);
+    this.#aim = to;
+    this.#changes += 1;
+  }
+
+  /**
+   * One picture is to be drawn for so many of a screen's that shows one each `interval` seconds; the others are left out, so that they come evenly. Where
+   * the aim is no whole part of the screen's rate it is the next that is more: for 60 on a screen that shows 144 every second, so 72. On a slower screen
+   * than the aim each.
+   */
+  every(interval: f64): i64 {
+    const aim = this.#aim;
+    if (aim === "screen" || !(interval > 0.0)) {
+      return 1;
+    }
+    return Math.max(Math.floor(1.0 / (interval * aim) + NEARLY), 1.0) as i64;
+  }
+
+  /**
+   * How far the size moves by itself: as the level says. But when something is set by hand to more than the level has, no smaller than at the first level
+   * that has as much: who asks for the shadows of a high level doesn't want them in the coarse picture of a low one.
+   */
+  get auto(): GraphicsAuto {
+    return this.#moves;
+  }
+
   /** Some of the engine's settings by hand, in one change. */
   set(values: GraphicsOptions): void {
     const { size, smoothing, occlusion, mirrors, bloom, detail } = values;
@@ -160,11 +200,18 @@ export class Graphics {
 
   /** The value of any setting by its name, the game's own among them. */
   of(name: string): GraphicsValue {
+    if (name === "aim") {
+      return this.#aim;
+    }
     return this.#hand.get(name) ?? this.#said(this.#kind(name).name);
   }
 
   /** Sets any setting by hand; null: as the level says. */
   choose(name: string, value: GraphicsValue | null): void {
+    if (name === "aim") {
+      this.aim = value === null ? this.#firstAim : aimOf(value);
+      return;
+    }
     if (value !== null) {
       this.#check(name, value);
     }
@@ -194,7 +241,7 @@ export class Graphics {
         this.level = `${value}`;
       },
     };
-    const rest = this.#kinds.map(
+    const rest = [...KINDS, RATES, ...this.#kinds.slice(KINDS.length)].map(
       ({ name, values, costs, when }): GraphicsSetting => ({
         name,
         values,
@@ -217,7 +264,8 @@ export class Graphics {
   /** What is chosen, to be kept for the next start (`persist`). */
   get kept(): GraphicsKept {
     // (Not name by name into a record: that made arrays of the whole program slower, `scripts/no-views.sh`.)
-    return { level: this.#level, hand: Object.fromEntries<GraphicsValue>([...this.#hand]) };
+    const hand = Object.fromEntries<GraphicsValue>([...this.#hand]);
+    return { level: this.#level, hand, aim: this.#aim };
   }
 
   /**
@@ -227,27 +275,7 @@ export class Graphics {
    *     graphics.restore(Graphics.read(readFileSync(file)));
    */
   static read(text: string): GraphicsKept {
-    let level = "";
-    const hold: [string, GraphicsValue][] = [];
-    try {
-      const all = JSON.parseValue(text);
-      level = all.get("level")?.asString() ?? "";
-      const hand = all.get("hand");
-      if (hand !== null) {
-        for (const name of hand.keys()) {
-          const one = hand.get(name);
-          const value: GraphicsValue | null =
-            one?.asString() ?? one?.asNumber() ?? one?.asBool() ?? null;
-          if (value !== null) {
-            hold.push([name, value]);
-          }
-        }
-      }
-    } catch (_) {
-      // (Nobody can read it.)
-    }
-    // (As in `kept`.)
-    return { level, hand: Object.fromEntries<GraphicsValue>(hold) };
+    return keptIn(text);
   }
 
   /**
@@ -257,6 +285,9 @@ export class Graphics {
   restore(kept: GraphicsKept): void {
     if (this.#names.includes(kept.level)) {
       this.#level = kept.level;
+    }
+    if (kept.aim !== undefined && fitsAim(kept.aim)) {
+      this.#aim = aimOf(kept.aim);
     }
     this.#hand.clear();
     for (const kind of this.#kinds) {
@@ -297,62 +328,46 @@ export class Graphics {
     }
   }
 
-  /** What the level says. */
-  #said(name: string): GraphicsValue {
+  /** What a level says, the one that is on without another. */
+  #said(name: string, level: string = this.#level): GraphicsValue {
     const own = this.#own.find((o) => o.name === name);
-    return own !== undefined ? own.levels[this.#level]! : valueOf(this.#levels[this.#level]!, name);
+    return own !== undefined ? own.levels[level]! : valueOf(this.#levels[level]!, name);
+  }
+
+  #autoOf(level: string): GraphicsAuto {
+    return this.#autos[level] ?? this.#auto;
+  }
+
+  /** `auto`, with what is chosen now. */
+  #bounds(): GraphicsAuto {
+    const own = this.#autoOf(this.#level);
+    const [has, to] = [own.from ?? LEAST, own.to ?? 1.0];
+    let from = has;
+    for (const [name, value] of this.#hand) {
+      const kind = this.#kind(name);
+      if (name !== "size" && isMore(kind, value, this.#said(name))) {
+        const first = this.#names.find((l) => !isMore(kind, value, this.#said(name, l)));
+        const level = first ?? this.#names[this.#names.length - 1];
+        from = Math.max(from, this.#autoOf(level).from ?? LEAST);
+      }
+    }
+    return from === has ? own : { ...own, from: Math.min(from, to) };
   }
 
   #changed(): void {
     this.#changes += 1;
     const next = valuesFrom((name) => this.of(name));
-    // (A choice of the game's own leaves renderers alone.)
-    if (KINDS.some((k) => valueOf(next, k.name) !== valueOf(this.#now, k.name))) {
+    const moves = this.#bounds();
+    const other = moves.from !== this.#moves.from;
+    this.#moves = moves;
+    // (A choice of the game's own leaves renderers alone, but for the bounds of the size; and another level may have the same values, and other bounds.)
+    if (
+      other ||
+      this.#level !== this.#seen ||
+      KINDS.some((k) => valueOf(next, k.name) !== valueOf(this.#now, k.name))
+    ) {
+      this.#seen = this.#level;
       this.#now = next;
-    }
-  }
-}
-
-function checkLevels(
-  names: readonly string[],
-  levels: Record<string, GraphicsValues>,
-  first: string,
-): void {
-  if (!names.includes(first)) {
-    throw new RangeError(`scene3d: graphics have the levels ${names.join(", ")}, not "${first}"`);
-  }
-  for (const name of names) {
-    for (const kind of KINDS) {
-      const value = valueOf(levels[name]!, kind.name);
-      if (!fits(kind, value, true)) {
-        throw new RangeError(
-          `scene3d: the level ${name} has ${kind.name} "${value}": ${kind.values.join(", ")}`,
-        );
-      }
-    }
-  }
-}
-
-function checkOwn(own: readonly OwnGraphics[], names: readonly string[]): void {
-  const seen = new Set<string>();
-  for (const { name, values, costs, when, levels } of own) {
-    if (!name.includes(".")) {
-      throw new Error(
-        `scene3d: a game's own setting "${name}" needs a dot in its name, as "game.${name}": the engine's have none`,
-      );
-    }
-    if (seen.has(name)) {
-      throw new Error(`scene3d: two settings are called "${name}"`);
-    }
-    seen.add(name);
-    const kind: GraphicsKind = { name, values, costs: costs ?? [], when: when ?? "now" };
-    for (const level of names) {
-      const value = levels[level];
-      if (value === undefined || !fits(kind, value, false)) {
-        throw new Error(
-          `scene3d: the setting "${name}" has no value of its own for the level ${level}`,
-        );
-      }
     }
   }
 }
