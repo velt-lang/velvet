@@ -19,6 +19,7 @@ step "no cast to a function type" scripts/function-casts.pl
 step "a server takes in no proxy" scripts/server-needs.pl
 [ ! -d apps/hello ] || step "an app takes in what it uses" scripts/app-needs.sh
 # (In a sparse clone the packages that the table names aren't all here.)
+[ ! -d packages/native ] || step "no new any in the packages" scripts/any.pl
 [ ! -d packages/native ] || step "packages in their layers" scripts/layers.pl
 [ ! -d packages/native ] || step "file sizes" scripts/file-sizes.pl
 step "both readers of the steps" common/run/same-reader.sh
