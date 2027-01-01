@@ -19,7 +19,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   // (Of several: which of the options, one after the other. The list's own order is the program's.)
   const shown = (): unknown => {
     const now = model.value;
-    return one ? now === el.value : box ? (Array.isArray(now) ? now.includes(el.value) : now === true) : many ? `${options((o) => listed(now).includes(o.value))}` : String(now);
+    return one ? now === el.value : box ? (Array.isArray(now) ? now.includes(el.value) : now === true) : many ? `${options((o) => listed(now).includes(o.value))}` : String(Array.isArray(now) ? now[0] ?? "" : now);
   };
   /** A model as the list that a select of several shows: a list is itself, one text is a list of it. (Never asked whether a text has a part.) */
   const listed = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
@@ -37,7 +37,8 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
       // (A model that is one text stays one: the first that is chosen, or none.)
       model.value = Array.isArray(now) ? [...picked, ...now.filter((v: string) => !all.includes(v))] : picked[0] ?? "";
     }
-    else if (typeof now !== "number") model.value = el.value;
+    // (The tag says of how many a select is, as a browser reads it: of one, a list is its first entry, and stays a list.)
+    else if (typeof now !== "number") model.value = Array.isArray(now) ? [el.value] : el.value;
     else {
       const n = decimal(el.value);
       // A form's model (velvet/use) is told when what stands in the field is no number, in the browser's words where it has some, and when it is one again.
