@@ -10,10 +10,12 @@ and `common/types/check.sh` for the types.
 ## What is there
 
 The types, with bodies that throw `stub: lane router`: `route.velt` (a path's params as types, query fields, `Place`), `pages.velt` (the table), `router.velt` (`Router`; how a change goes stands
-above it), `history.velt`, `view.velt`. The same for `tsc` in `browser/index.d.ts`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
+above it), `history.velt`, `view.velt`. What the page has as a stub is in `browser/router.ts`. [E38](../epics/E38-router.md): what is decided and why, what happens when on each target, how others do it.
 Which import for what: `velvet/router` for routes, tables and `inject(router)`; `velvet/web/router` for a file that a page and a server share, the usual one, with a table `Pages<Html>`; `velvet/web/page/router` and
 `velvet/web/ssr/router` give a `RouterProvider` for a table with components that want the page's `root` or the server's `request`. `common/types`: `right/router.velt`, `both/routes.ts` with `both/router.tsx`, and 16 programs `wrong/router_*.velt` that must not compile. Pieces 1 and 2 are done, with 26 tests and
-25 breaks: `path.velt` (a route's path taken apart, an address read), `field.velt` (the query), `entry.velt` and `table.velt` (which line has an address), `resolve.velt` (its `Place`), `MemoryHistory`. All else is a stub.
+25 breaks: `path.ts` (a route's path taken apart, an address read), `field.ts` (the query), `route.ts`, `entry.ts` and `table.ts` (which line has an address), `resolve.ts` (its `Place`), `history.ts`.
+**A `.ts` file in `src` is one source for both halves:** Velt compiles it, and `tsc` and the page's bundler read the same file. So it says `number` and `boolean`, has no `i64`, no `Out`, and nothing of Velt's own. `browser/tests.mjs` runs the package's tests on the page's half.
+Only `pages.velt` is written twice (`browser/pages.ts`), as a page's types have no `Out`. All else is a stub.
 
 ## What to do
 
