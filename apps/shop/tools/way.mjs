@@ -86,6 +86,23 @@ try {
     await until("the second line to go", async () => (await rows("#lines li")).length === 1, 5000);
     must([await basket(), await rows("#total")], ["Basket (2)", ["Total 25.80"]], "fewer of the second: its line goes with its last");
 
+    // The order, still without a script: a form that is wrong comes back with what was wrong and what was typed; right, it leads to the thanks.
+    await press("#to-order");
+    await at("/order");
+    const fill = (name, text) => ask(`document.querySelector("#order [name=${name}]").value = ${JSON.stringify(text)}`);
+    await fill("email", "ann@example.org");
+    await fill("city", "Lund");
+    await ask(`document.querySelector("#order [name=gift]").checked = true`);
+    await press("#order button[type=submit]");
+    await until("the order's page again", async () => (await rows("#order .wrong")).length > 0, 5000);
+    must([await rows("#order .wrong"), await ask(`[document.querySelector("#order [name=city]").value, document.querySelector("#order [name=gift]").checked]`), await basket()],
+      [["A name, please.", "A street, to send it to."], ["Lund", true], "Basket (2)"], "an order with two things missing: said beside their fields, what was typed is there, the basket too");
+    await fill("name", "Ann Lee");
+    await fill("street", "1 Road");
+    await press("#order button[type=submit]");
+    await until("the thanks", () => ask(`location.pathname.startsWith("/thanks/") && document.readyState === "complete"`), 5000);
+    must([(await rows("#number"))[0].startsWith("Your order is "), await basket()], [true, "Basket (0)"], "the order is taken: thanks with its number, and the basket is empty");
+
     // On a narrow screen, with the longest title and its two buttons in one line: the line wraps, and nothing is wider than the screen.
     await tab.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 640, deviceScaleFactor: 1, mobile: true });
     await tab.send("Page.navigate", { url: `${shop}/books/the-dispossessed` });
