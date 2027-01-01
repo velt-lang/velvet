@@ -139,7 +139,7 @@ those that bring new rows. What could help there: rows that are far from what is
 ## 4. Text, what speaks by itself, focus, 3D
 
 **Text fields.** The adapter holds a copy of the field's text with its lines and the caret and selection, so that it answers
-questions by character, word, line and place without asking Velt. `Field` has the lines and `velvet-text`'s `Breaks` the
+questions by character, word, line and place without asking Velt. `Field` has the lines and `velvet/text`'s `Breaks` the
 words. Typing sends the changed paragraph only. Paragraphs far from what is seen go without the places of their letters.
 
 **Of a password** only the number of characters ever leaves, and there are two locks on that door. Core gives the text that

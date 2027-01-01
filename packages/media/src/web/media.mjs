@@ -1,4 +1,4 @@
-// media, in a browser: PNG and JPEG files as pixels, by the browser's own decoder: `native_web.velt` calls these. (velvet-platform's platform.mjs says how a
+// media, in a browser: PNG and JPEG files as pixels, by the browser's own decoder: `native_web.velt` calls these. (velvet/platform's platform.mjs says how a
 // page takes such a module in.) All of it runs beside the page's thread, in a worker that is this very file.
 //
 // A canvas can't give the numbers of a file, as it keeps the colours with the alpha multiplied in. A texture of WebGL can.

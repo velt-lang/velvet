@@ -1,0 +1,291 @@
+// native (internal): `spring`, a number that code sends somewhere, and that takes its time to get there.
+//
+//   const x = spring(0);
+//   <view style={{ translate: { x } }} onPress={() => x.to(100)} />
+//
+// Given itself (`x`) to a field of a style it moves the element without a render, a layout or, mostly, a painting.
+// Read as `x.value` it is as any signal: who reads it renders again at each step.
+
+import { onCleanup, Signal, signal } from "velvet/reactive";
+import { elements, Place } from "./element";
+import { LOOKS, motions } from "./motions";
+import { Motion, Path, Span } from "./path";
+import { canShow } from "./seen";
+
+/** How far back (s) one looks for the speed of what follows a finger. */
+const BACK: f64 = 0.1;
+
+export class Spring {
+  readonly #value: Signal<f64>;
+  readonly #how: Motion;
+  #path: Path | null = null;
+  /** The elements whose style has it, by their number. */
+  readonly #places: Map<i32, Place> = new Map<i32, Place>();
+  /** When it was set last, and to what: for its speed. */
+  #times: f64[] = [];
+  #values: f64[] = [];
+  /** `motions` steps it. */
+  #on: bool = false;
+  /** When it was sent off, or moved last. */
+  #moved: f64 = 0.0;
+  /** It has no end, and stands still as nobody can see what it moves. */
+  #rests: bool = false;
+  /** When it was read last by anything but the elements it moves. */
+  #read: f64 = -Infinity;
+
+  constructor(start: f64, how: Motion) {
+    this.#value = signal(start);
+    this.#how = how;
+  }
+
+  /** Where it is now. */
+  get value(): f64 {
+    this.#told();
+    return this.#value.value;
+  }
+
+  /** The same, for who doesn't follow it. */
+  peek(): f64 {
+    this.#told();
+    return this.#value.peek();
+  }
+
+  /** (`Look`.) The same for an element that it moves: that isn't somebody who waits for it. */
+  get shown(): f64 {
+    return this.#value.peek();
+  }
+
+  /** Somebody reads it, who may do something with it that `canShow` knows nothing of: so it goes on. */
+  #told(): void {
+    this.#read = motions.now;
+    if (this.#rests) {
+      this.#wake();
+    }
+  }
+
+  /** At once: what follows a finger. `to` then goes on with the speed it had. */
+  set value(v: f64) {
+    const now = motions.heard;
+    this.#path = null;
+    while (this.#times.length > 0 && now - this.#times[0] > BACK) {
+      this.#times.shift();
+      this.#values.shift();
+    }
+    // Of several at one moment the last counts.
+    if (this.#times.length > 0 && this.#times[this.#times.length - 1] === now) {
+      this.#times.pop();
+      this.#values.pop();
+    }
+    this.#times.push(now);
+    this.#values.push(v);
+    this.#put(v);
+  }
+
+  /** Where it goes; where it is when it rests. */
+  get target(): f64 {
+    return this.#path?.to ?? this.#value.peek();
+  }
+
+  /** It is on its way. */
+  get moving(): bool {
+    return this.#path !== null;
+  }
+
+  /** It goes on until somebody stops it. */
+  get endless(): bool {
+    return this.#path?.again ?? false;
+  }
+
+  /** In units a second: on its way, or by how it was set in the last tenth of a second. */
+  get velocity(): f64 {
+    if (this.#path !== null) {
+      return this.#path.at(motions.now)[1];
+    }
+    const now = motions.heard;
+    const [t, v] = [this.#times, this.#values];
+    let first: i64 = 0;
+    while (first < t.length && now - t[first] > BACK) {
+      first += 1;
+    }
+    const last: i64 = t.length - 1;
+    // One that is held still has none. (What it was sent to since isn't among them.)
+    return last <= first || t[last] <= t[first] ? 0.0 : (v[last] - v[first]) / (t[last] - t[first]);
+  }
+
+  /**
+   * Goes to `target`, from where it is and as fast as it is now: also halfway to another place. `how`, when it
+   * isn't the way `spring` was told; `velocity`: the speed to begin with, when code knows better.
+   *
+   * `repeat`, with a `duration` or a `curve`: there it begins again where it was now, for what goes round until it is
+   * stopped or sent elsewhere. It stands still for as long as the user wants less motion.
+   */
+  to(target: f64, how: Motion & { velocity?: f64; repeat?: bool } = {}): void {
+    const now = motions.now;
+    const again = how.repeat ?? false;
+    const speed = again ? 0.0 : how.velocity ?? this.velocity;
+    const from = this.#path?.at(now)[0] ?? this.#value.peek();
+    this.#times = [];
+    this.#values = [];
+    const own = this.#how;
+    // A curve instead of a spring or the other way round, all of it.
+    const said = how.response ?? how.damping ?? how.duration ?? how.delay;
+    const way: Motion =
+      said === undefined && how.curve === undefined
+        ? own
+        : {
+          response: how.response,
+          damping: how.damping,
+          duration: how.duration,
+          curve: how.curve,
+          delay: how.delay,
+        };
+    if ((motions.calm && !again) || (from === target && speed === 0.0)) {
+      this.#path = null;
+      this.#put(target);
+      return;
+    }
+    const near = Math.max(1e-6, Math.abs(target - from) * 0.0005);
+    const path = motions.path(from, target, speed, way, Math.min(near, 0.05));
+    [path.again, this.#rests] = [again, false];
+    this.#path = path;
+    this.#moved = now;
+    if (!this.#on) {
+      this.#on = true;
+      motions.springs.push(this);
+    }
+  }
+
+  /** Stays where it is. */
+  stop(): void {
+    this.#path = null;
+    this.#times = [];
+    this.#values = [];
+  }
+
+  /** (`motions`.) It stood still until `now`, and goes on from where it is. */
+  resume(now: f64): void {
+    const p = this.#path;
+    if (p !== null) {
+      // (One sent off meanwhile may have been put off already, as no frame had shown it.)
+      p.putOff(Math.max(Math.min(now - this.#moved, now - p.begin), 0.0));
+    }
+    this.#moved = now;
+  }
+
+  /** (`motions`.) To where it is at `now`; false when it rests. */
+  step(now: f64): bool {
+    const p = this.#path;
+    if (p === null) {
+      this.#on = false;
+      return false;
+    }
+    if (p.again && (motions.calm || this.#rests)) {
+      return true;
+    }
+    this.#moved = now;
+    const done = p.done(now);
+    if (done) {
+      this.#path = null;
+      this.#on = false;
+    }
+    this.#put(done ? p.to : p.at(now)[0]);
+    return !done;
+  }
+
+  /**
+   * (`Motions.look`.) It has no end: it rests when nobody reads it and none of what it moves can come into view by that alone,
+   * and goes on when something can. `now` null: only that.
+   */
+  look(now: f64 | null): void {
+    if (this.#rests) {
+      if (this.#seen()) {
+        this.#wake();
+      }
+    } else if (now !== null && now - this.#read >= LOOKS) {
+      this.#rests = !this.#seen();
+    }
+  }
+
+  /** It moves nothing now: no frame is due for it. */
+  get rests(): bool {
+    return this.#rests;
+  }
+
+  /** It goes on from where it stood. */
+  #wake(): void {
+    this.#rests = false;
+    this.resume(motions.now);
+  }
+
+  #seen(): bool {
+    for (const p of this.#places.values()) {
+      if (canShow(p)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Where it can be on its way. One that comes to an end may be anywhere: it is on its way there, and no matter for `look`. */
+  get span(): Span {
+    const p = this.#path;
+    if (p === null) {
+      return { low: this.shown, high: this.shown };
+    }
+    return p.again ? p.span : { low: -Infinity, high: Infinity };
+  }
+
+  #put(v: f64): void {
+    if (this.#value.peek() === v) {
+      return;
+    }
+    this.#value.value = v;
+    if (this.#places.size > 0) {
+      const gone: i32[] = [];
+      for (const p of this.#places.values()) {
+        if (!elements.follow(p, this)) {
+          gone.push(p.id);
+        }
+      }
+      for (const id of gone) {
+        this.#places.delete(id);
+      }
+    }
+  }
+
+  /** (`Elements`.) `p` has it in its style. */
+  watch(p: Place): void {
+    this.#places.set(p.id, p);
+  }
+
+  /** (`Elements`.) `id` has ended. */
+  forget(id: i32): void {
+    this.#places.delete(id);
+  }
+
+  /** How many elements it moves (tests). */
+  get watched(): i64 {
+    return this.#places.size as i64;
+  }
+
+  /** (`Motions`.) The user wants less motion from now on: it is where it goes. */
+  arrive(): void {
+    const p = this.#path;
+    this.#path = null;
+    this.#on = false;
+    if (p !== null) {
+      this.#put(p.to);
+    }
+  }
+}
+
+/** A number to be sent places, for a component's setup or longer. It ends with the component. */
+export function spring(start: f64, how: Motion = {}): Spring {
+  const s = new Spring(start, how);
+  try {
+    onCleanup(() => s.stop());
+  } catch {
+    // Outside of all components: it is there as long as the program.
+  }
+  return s;
+}

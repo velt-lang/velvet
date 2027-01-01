@@ -10,9 +10,9 @@ way, because they need everything at once: skeleton, animation, physics and the 
 
 | There | Missing |
 |---|---|
-| `velvet-scene3d`: objects, skins, clips, an `Animator` that fades between clips | The `Animator` writes straight into the world. Nothing can come between the clip and the picture. |
-| `velvet-physics`: bodies, `ball` joints with a cone, `hinge` joints with limits and a motor, a `Character` that walks | No limit on twist around a `ball` joint's own axis, and no motor that turns one towards a pose |
-| `velvet-game`: `Loop`, `Input`, cameras | Each game calls its systems by hand and in an order of its own |
+| `velvet/scene3d`: objects, skins, clips, an `Animator` that fades between clips | The `Animator` writes straight into the world. Nothing can come between the clip and the picture. |
+| `velvet/scene3d/physics`: bodies, `ball` joints with a cone, `hinge` joints with limits and a motor, a `Character` that walks | No limit on twist around a `ball` joint's own axis, and no motor that turns one towards a pose |
+| `velvet/scene3d/game`: `Loop`, `Input`, cameras | Each game calls its systems by hand and in an order of its own |
 
 ## Rules for the API
 
@@ -27,7 +27,7 @@ way, because they need everything at once: skeleton, animation, physics and the 
    For what each new package must keep to repeat a step, see [A rule for packages starting now](E32-online.md#a-rule-for-packages-starting-now).
 6. **Nothing is allocated in a step or a picture** once a scene has settled. Each part has a test that counts.
 
-## 1. `Game` and `Part` (`velvet-game`)
+## 1. `Game` and `Part` (`velvet/scene3d/game`)
 
 ```ts
 /** Does nothing: a part overrides the stages it needs. */
@@ -61,7 +61,7 @@ await game.run(win);
 they were added. `Loop` stays as it is, for who wants to do all of it alone.
 
 - **No engine behind it:** the physics and the picture are functions, so a game in 2D, or with another physics, pays for
-  neither, and `velvet-game` depends on nothing new.
+  neither, and `velvet/scene3d/game` depends on nothing new.
 - **End:** `remove` takes a part out and disposes it, once the stage that runs is through. When the game ends it disposes all of
   them, the last one first, as later ones may stand on earlier ones. A test counts bodies, objects and GPU memory before
   and after.
@@ -70,14 +70,14 @@ they were added. `Loop` stays as it is, for who wants to do all of it alone.
   steps (rule 5).
 - **By itself:** a part that is through, such as an explosion, sets `done` and is taken out after the stage. `game.dispose()`
   ends `run` too, and the window stays open: a menu may follow.
-- **Later, in a package that knows `velvet-scene3d`:** a ready-made `picture` for a window, a camera and a renderer, which also
+- **Later, in a package that knows `velvet/scene3d`:** a ready-made `picture` for a window, a camera and a renderer, which also
   gets over a lost graphics card.
 - **Pause and slow motion:** both are the `Loop`'s, `paused` and `speed`. No steps while it is paused, but `draw` goes on
   when a picture is asked for, so that a camera and a menu still move. `seconds` in `draw` is real time, `dt` the game's.
 - **Errors:** when a part throws, the game ends, disposes its parts and says which part and which stage it was. It never
   goes on after half a step.
 
-## 2. Poses with layers (`velvet-scene3d`)
+## 2. Poses with layers (`velvet/scene3d`)
 
 A `Pose` holds a place for each node of a model. The `Animator` fills it from the clips, then each layer may change it, and
 only then it goes into the world:
@@ -105,7 +105,7 @@ looks.at = player.position;
 
 The same layers later carry feet that find the ground, hands that hold something, and looking at somebody.
 
-## 3. Joints for bodies (`velvet-physics`)
+## 3. Joints for bodies (`velvet/scene3d/physics`)
 
 - **Rest:** `rest` in `JointOptions` is `b`'s turn seen from `a` that counts as 0; default: how they stand now. A doll begins
   in the middle of a run, and its bent knee must not become the straight one.

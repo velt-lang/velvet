@@ -145,7 +145,7 @@ void vsnd_test_break(vsnd_mixer *m, int32_t refusals, int32_t deaf);
 // Tests: how many pretended devices were closed in the middle of a wave.
 int32_t vsnd_test_cuts(void);
 
-// Something open that has bytes: a file, or a part of one. velvet-files opens it (`vfiles_source` in its files.h is the same struct) and
+// Something open that has bytes: a file, or a part of one. velvet/files opens it (`vfiles_source` in its files.h is the same struct) and
 // hands it in by value: from the call on, what is here owns `of` and closes it, once, also when it has no use for it. `size`: how many
 // there are now; -1: it can't be told. `read`: as many as there are of `count` from byte `at` on, fewer only at the end; -1: it fails.
 // It is called by one at a time, and on another thread than the one that opened it. The functions live as long as the program.
@@ -158,7 +158,7 @@ typedef struct vsnd_source {
 _Static_assert(sizeof(vsnd_source) == 4 * sizeof(void *) && offsetof(vsnd_source, of) == 0 &&
                    offsetof(vsnd_source, size) == sizeof(void *) && offsetof(vsnd_source, read) == 2 * sizeof(void *) &&
                    offsetof(vsnd_source, close) == 3 * sizeof(void *),
-               "as velvet-files has it");
+               "as velvet/files has it");
 
 // A source for Velt, which reads WAV files itself (native/common/bytes.c). NULL: out of memory; the source is closed then.
 vsnd_bytes *vsnd_bytes_open(const vsnd_source *from);

@@ -132,7 +132,7 @@ interface Grip {
 }
 ```
 
-The name `settings` is kept free on both hosts. `PluginHost.editor(extension)` stays the one way from a plugin to the editors. `velvet-code` alone, without the workbench, has all of this.
+The name `settings` is kept free on both hosts. `PluginHost.editor(extension)` stays the one way from a plugin to the editors. `velvet/code` alone, without the workbench, has all of this.
 
 ### Documents, for a plugin of the app
 
