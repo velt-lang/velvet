@@ -2,7 +2,7 @@
 # parked/ios/device.sh <program> <Name.app> <identifier> <icon.png> [<identity> <profile>]: an .app for an iPhone or iPad itself, of a program built
 # for aarch64-apple-ios. Looks at the program first, then puts icon, launch screen and Info.plist beside it. Signed only when an identity and its
 # provisioning profile are given: without them the folder is whole but no phone takes it. Nothing here asks an account or a keychain for
-# anything; `codesign` does, when it is given the identity.
+# anything; `codesign` does, when it is given the identity. ASSETS=<folder>: the app's own files, as app.sh puts them.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 program=$1 app=$2 id=$3 icon=$4 identity=${5:-} profile=${6:-}
@@ -22,6 +22,7 @@ other=$(grep -v -e '^/System/Library/Frameworks/' -e '^/usr/lib/' <<<"$bound" ||
 rm -rf "$work"
 mkdir -p "$app" "$work/Assets.xcassets"
 cp "$program" "$app/$name"
+[ -z "${ASSETS:-}" ] || cp -R "$ASSETS" "$app/assets"
 cp "$here/play/PrivacyInfo.xcprivacy" "$app/"
 cp -R "$here/device/Assets.xcassets/" "$work/Assets.xcassets/"
 xcrun clang -fobjc-arc -O1 "$here/device/opaque.m" -framework ImageIO -framework CoreGraphics -framework Foundation -o "$work/opaque"
