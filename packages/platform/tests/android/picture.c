@@ -173,7 +173,8 @@ static void key(const vui_event *e) {
 }
 // --- What a screen reader hears of it: the app, a text and a button that brings the triangle back to the middle. By hand, as
 // native/common/heard.h has the bytes (an app of Velt's has packages/a11y for it).
-enum { HEARD_APP = 1, HEARD_WORDS, HEARD_CENTRE };
+// (Not HEARD_…: those are heard.h's.)
+enum { NODE_APP = 1, NODE_WORDS, NODE_CENTRE };
 static _Alignas(8) char told_tree[1024];
 static size_t told_length;
 static void told(const void *what, size_t length) {
@@ -201,16 +202,16 @@ static void told_node(int64_t id, uint32_t role, int32_t can, float y, const cha
 static void tell_tree(void) {
   told_length = sizeof(heard_update);
   memset(told_tree, 0, sizeof told_tree);
-  told_node(HEARD_APP, HEARD_ROLE_application, 0, 0, "Picture", (int64_t[]){HEARD_WORDS, HEARD_CENTRE}, 2);
-  told_node(HEARD_WORDS, HEARD_ROLE_text, 0, 120, "A triangle", NULL, 0);
-  told_node(HEARD_CENTRE, HEARD_ROLE_button, HEARD_CAN_PRESS, 200, "Centre", NULL, 0);
-  heard_update u = {.version = HEARD_VERSION, .nodes = 3, .number = 1, .root = HEARD_APP};
+  told_node(NODE_APP, HEARD_ROLE_application, 0, 0, "Picture", (int64_t[]){NODE_WORDS, NODE_CENTRE}, 2);
+  told_node(NODE_WORDS, HEARD_ROLE_text, 0, 120, "A triangle", NULL, 0);
+  told_node(NODE_CENTRE, HEARD_ROLE_button, HEARD_CAN_PRESS, 200, "Centre", NULL, 0);
+  heard_update u = {.version = HEARD_VERSION, .nodes = 3, .number = 1, .root = NODE_APP};
   memcpy(told_tree, &u, sizeof u);
   vui_window_heard(window, told_tree, (int64_t)told_length);
 }
 static void asked(const vui_event *e) {
   SAY("a reader asks %d of %d", e->a, e->c);
-  if (e->a != VUI_ASK_PRESS || e->c != HEARD_CENTRE) return;
+  if (e->a != VUI_ASK_PRESS || e->c != NODE_CENTRE) return;
   x = y = 0.5;
   vui_window_announce(window, "Centred", 0);
 }
