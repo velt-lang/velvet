@@ -21,8 +21,8 @@ for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
     -DFT_DISABLE_BROTLI=ON > "$out/$target/freetype.log"
   cmake --build "$out/$target/freetype" -j "${JOBS:-4}" >> "$out/$target/freetype.log"
   cp "$out/$target/freetype/libfreetype.a" "$out/$target/"
-  # (One file with all of it, without what C++ needs at run time.)
-  "$bin/${target}29-clang++" -O2 -fPIC -fno-exceptions -fno-rtti -fno-threadsafe-statics -ffile-prefix-map="$out"=/text -c "$out/harfbuzz-10.4.0/src/harfbuzz.cc" \
+  # (One file with all of it, without what C++ needs at run time. And without locks: velvet/text lets one thread in at a time.)
+  "$bin/${target}29-clang++" -O2 -fPIC -fno-exceptions -fno-rtti -fno-threadsafe-statics -DHB_NO_MT -ffile-prefix-map="$out"=/text -c "$out/harfbuzz-10.4.0/src/harfbuzz.cc" \
     -o "$out/$target/harfbuzz.o"
   "$bin/llvm-ar" rcs "$out/$target/libharfbuzz.a" "$out/$target/harfbuzz.o"
 done

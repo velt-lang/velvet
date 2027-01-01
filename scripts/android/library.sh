@@ -18,12 +18,12 @@ tools=$(echo "$ndk"/toolchains/llvm/prebuilt/*/bin)
 for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   target=${pair%:*} name=${pair#*:}
   [ -f "$wgpu/$target/libwgpu_native.a" ] || continue
-  mkdir -p "$out/$name"
   if [ -d "$app" ]; then
     [ -d "$app/$name" ] || continue
     program=("$app/$name"/lib*.a "${with[@]}"); so=$(basename "${program[0]}" .a).so
     program+=("${TEXT:?the folder that text.sh made}/$target"/lib{harfbuzz,freetype}.a)
   else program=("$app"); so=lib$(basename "$app" .c).so; fi
+  mkdir -p "$out/$name"
   more=(-Wl,--as-needed)
   [ -z "${NO_CARD:-}" ] || more+=(-DNO_CARD)
   [ "$name" != x86_64 ] || more+=("$root/packages/platform/tests/android/emulator.c" -Wl,--wrap=dlsym)
