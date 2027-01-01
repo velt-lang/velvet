@@ -121,9 +121,6 @@ int32_t vui_os_pad_rumble(int32_t pad, double strong, double weak, double second
   (void)pad; (void)strong; (void)weak; (void)seconds;
   return 0;
 }
-void vui_os_heard(vui_window *w, int32_t what) { (void)w; (void)what; }
-void vui_window_heard(vui_window *w, const void *bytes, int64_t length) { (void)w; (void)bytes; (void)length; }
-void vui_window_announce(vui_window *w, const char *text, int32_t urgent) { (void)w; (void)text; (void)urgent; }
 void vui_test_reader(vui_window *w, int32_t on) { (void)w; (void)on; }
 const char *vui_test_hears(vui_window *w) { (void)w; return ""; }
 const char *vui_test_hears_boxes(vui_window *w) { (void)w; return ""; }
