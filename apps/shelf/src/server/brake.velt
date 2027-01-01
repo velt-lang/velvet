@@ -30,7 +30,7 @@ class Try {
 
 /** How long a new one waits when a table has room for nobody, in milliseconds. */
 const NO_ROOM = 60000;
-/** So many browsers of one name have a line of their own: with one more, the one not seen for the longest time goes, of those that don't wait first. */
+/** So many browsers of one name have a line of their own: with one more, the one not seen for the longest time goes, of those that missed nothing. */
 export const DEVICES_FOR_ONE = 10;
 /** So many places of one network that wait, in a table that holds nothing else, are folded into one line for the network. */
 export const FOLDS = 8;
@@ -65,8 +65,8 @@ function kept(tries: Tries, who: string, it: Try, free: number, now: number): vo
   (now < it.until || it.misses > free ? tries.held : tries.light).set(who, it);
 }
 
-/** Makes room for one more; false: there is none. Never by taking out one that is held, unless `pushes` says so. */
-function room(tries: Tries, most: number, now: number, pushes: boolean): boolean {
+/** Makes room for one more; false: there is none. Never by taking out one that is held. */
+function room(tries: Tries, most: number, now: number): boolean {
   if (tries.light.size + tries.held.size < most) {
     return true;
   }
@@ -88,28 +88,14 @@ function room(tries: Tries, most: number, now: number, pushes: boolean): boolean
       tries.held.delete(name);
     }
   }
-  if (tries.light.size + tries.held.size < most) {
-    return true;
-  }
-  const pushed = pushes ? oldest(tries.held) : null;
-  if (pushed !== null) {
-    tries.held.delete(pushed);
-  }
-  return pushed !== null;
+  return tries.light.size + tries.held.size < most;
 }
 
 /**
- * How long to wait, in milliseconds, or 0 with the try counted as a miss. `pushes`: it is somebody known, who gets a place also in a table that holds only
- * such as wait; anybody else is told to wait then, so that a flood is what is braked and not the memory of it. (Plain functions: they run under a lock.)
+ * How long to wait, in milliseconds, or 0 with the try counted as a miss. A new one is told to wait when a table holds only such as
+ * wait, so that a flood is what is braked and not the memory of it. (Plain functions: they run under a lock.)
  */
-function counted(
-  tries: Tries,
-  who: string,
-  free: number,
-  most: number,
-  now: number,
-  pushes: boolean,
-): number {
+function counted(tries: Tries, who: string, free: number, most: number, now: number): number {
   let it = tries.held.get(who) ?? tries.light.get(who) ?? null;
   if (it !== null && it.seen + HOUR < now) {
     // (Not seen for an hour: it has aged, and begins anew.)
@@ -118,7 +104,7 @@ function counted(
   tries.light.delete(who);
   tries.held.delete(who);
   if (it === null) {
-    if (!room(tries, most, now, pushes)) {
+    if (!room(tries, most, now)) {
       return NO_ROOM;
     }
     it = new Try();
@@ -185,14 +171,14 @@ function lineOf(tries: Tries, place: string): string {
 
 /** A try from a place: counted by its network when that was folded, and folding when the table has room for nobody. */
 function countedFrom(tries: Tries, place: string, most: number, now: number): number {
-  const wait = counted(tries, lineOf(tries, place), FREE, most, now, false);
+  const wait = counted(tries, lineOf(tries, place), FREE, most, now);
   // (Folding goes through all that is held: once a minute at most, whoever asks and however often.)
   if (wait !== NO_ROOM || tries.looked + NO_ROOM > now) {
     return wait;
   }
   tries.looked = now;
   tries.looks += 1;
-  return fold(tries, now) ? counted(tries, lineOf(tries, place), FREE, most, now, false) : wait;
+  return fold(tries, now) ? counted(tries, lineOf(tries, place), FREE, most, now) : wait;
 }
 
 /** The one try that went well is taken back, and the wait that it began: what was missed before it stays. */
@@ -235,6 +221,30 @@ function seenFirst(all: Devices): string | null {
   return null;
 }
 
+/**
+ * Makes room for one more browser of a name: the one not seen for the longest time goes, of those that missed nothing or that nobody has seen for an hour. One
+ * that missed stays, or somebody with one browser more than there are lines would be new again with each in its turn. False: there is no room.
+ */
+function roomFor(own: Tries, now: number): boolean {
+  if (own.light.size + own.held.size < DEVICES_FOR_ONE) {
+    return true;
+  }
+  for (const half of [own.light, own.held]) {
+    let goes: string | null = null;
+    for (const device of half.keys()) {
+      const it = half.get(device);
+      if (goes === null && it !== undefined && (it.misses === 0 || it.seen + HOUR < now)) {
+        goes = device;
+      }
+    }
+    if (goes !== null) {
+      half.delete(goes);
+      return true;
+    }
+  }
+  return false;
+}
+
 /** A browser's try for its name: how long to wait, in milliseconds, or 0 with the try counted. */
 function countedOf(all: Devices, name: string, device: string, most: number, now: number): number {
   const own = all.names.get(name) ?? new Tries();
@@ -246,7 +256,8 @@ function countedOf(all: Devices, name: string, device: string, most: number, now
     }
   }
   all.names.set(name, own);
-  return counted(own, device, FREE, DEVICES_FOR_ONE, now, true);
+  const isNew = !own.light.has(device) && !own.held.has(device);
+  return isNew && !roomFor(own, now) ? NO_ROOM : counted(own, device, FREE, DEVICES_FOR_ONE, now);
 }
 
 /** Which lines a try for `name` was counted in, so that the same ones are taken back. */
@@ -314,9 +325,9 @@ export class Brake {
       this.enterFrom(address);
     }
     const pair = `${name}\n${placeOf(address)}`;
-    refuse(this.#pairs.with((tries): number => counted(tries, pair, FREE, most, now, false)));
+    refuse(this.#pairs.with((tries): number => counted(tries, pair, FREE, most, now)));
     const wait = this.#names.with(
-      (tries): number => counted(tries, name, FREE_FOR_A_NAME, most, now, false),
+      (tries): number => counted(tries, name, FREE_FOR_A_NAME, most, now),
     );
     if (wait > 0) {
       // (Refused by the name alone: the try from this place didn't happen either.)
