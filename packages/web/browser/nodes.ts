@@ -1,6 +1,6 @@
 // The renderer of a page.
 
-import { bindModel, setAttr } from "./place";
+import { setAttr } from "./place";
 import type { Renderer, Shape } from "./renderer";
 
 const SVG = "http://www.w3.org/2000/svg";
@@ -28,7 +28,6 @@ export const page: Renderer<Node> = {
   },
   attr: (node, name, value) => setAttr(node as HTMLElement, name, value),
   listen: (node, name, to) => node.addEventListener(name.slice(2).toLowerCase(), to),
-  model: (node, model, found) => bindModel(node as HTMLInputElement, model, found),
   put(parent, node, before) {
     // A node that only moves keeps its focus, its scrolling and its frames, where the browser can.
     if (node.parentNode === parent && "moveBefore" in parent) (parent as any).moveBefore(node, before);

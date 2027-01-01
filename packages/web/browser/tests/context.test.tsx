@@ -1,0 +1,137 @@
+// web: what a setup is given: refs, hooks, stores, error scopes, sleep and wake.
+
+import { component as core, type Context, defineInjectable, Define, hydrate, mount, ref } from "velvet/core";
+import { component } from "velvet/web/page";
+import { html, press, same, settled, shown, test, unheard } from "./kit";
+
+test("a ref has what is exposed, as long as the component is there", async (root) => {
+  const box = ref<{ up: () => void }>();
+  const Count = component<Define.Expose<{ up: () => void }>>(({ signal, expose }) => {
+    const n = signal(0);
+    expose({ up: () => { n.value += 1; } });
+    return () => <b>{n.value}</b>;
+  });
+  const App = component(({ signal }) => {
+    const open = signal(true);
+    return () => <p>{open.value && <Count ref={box} />}<button onClick={() => { open.value = false; }} /></p>;
+  });
+  await shown(App, root);
+  box.current!.up();
+  await settled();
+  same(root.querySelector("b")!.textContent, "1");
+  press(root);
+  await settled();
+  same(box.current, null);
+});
+
+test("root is the element the page was started in, in every component", async (root) => {
+  const seen: HTMLElement[] = [];
+  const Inner = component(({ root }) => { seen.push(root); return () => <i />; });
+  await shown(component(({ root }) => { seen.push(root); return () => <Inner />; }), root);
+  same(seen.map((e) => e === root), [true, true]);
+});
+
+test("mount shows in an empty element, and refuses one with something in it", async (root) => {
+  const App = component(() => () => <p>here</p>);
+  root.innerHTML = "\n  ";
+  const end = mount(App, root);
+  same(html(root), "<p>here</p>");
+  let why = "";
+  try { mount(App, root); } catch (e) { why = (e as Error).message; }
+  same(why.startsWith("mount: there is something in the element already"), true);
+  end();
+  same(root.childElementCount, 0);
+});
+
+test("hydrate takes over the elements that are there", async (root) => {
+  root.innerHTML = "<p>3<button>more</button></p>";
+  const p = root.firstChild;
+  hydrate(component(({ signal }) => {
+    const n = signal(3);
+    return () => <p>{n.value}<button onClick={() => { n.value += 1; }}>more</button></p>;
+  }), root);
+  press(root);
+  await settled();
+  same([root.firstChild === p, html(root)], [true, "<p>4<button>more</button></p>"]);
+});
+
+test("a value of undefined that is provided is found, and hides the one of last resort", async (root) => {
+  const what = defineInjectable<string | undefined>("what", () => "last");
+  const Inner = core(({ inject }) => { const it = inject(what); return () => String(it); });
+  await shown(component(({ provide }) => { provide(what, undefined); return () => <p><Inner /></p>; }), root);
+  same(root.textContent, "undefined");
+});
+
+test("what nobody provides and has no value of last resort is an error that names it", async (root) => {
+  const what = defineInjectable<string>("the thing");
+  const Inner = component(({ inject }) => { const it = inject(what); return () => <i>{it}</i>; });
+  await shown(component(({ errorScope }) => { errorScope({ fallback: (e) => <b>{e.message}</b> }); return () => <Inner />; }), root);
+  same(root.textContent, 'inject: nothing around this component provides "the thing"');
+});
+
+test("onError hears of each error that the scope takes, also without a fallback", async (root) => {
+  const said: string[] = [];
+  const App = component(({ errorScope, signal }) => {
+    errorScope({ onError: (e) => { said.push(e.message); } });
+    const n = signal(0);
+    return () => {
+      if (n.value === 1) throw new Error("render");
+      return <p><button onClick={() => { n.value += 1; }}>{n.value}</button></p>;
+    };
+  });
+  await shown(App, root);
+  same(said, []);
+  press(root);
+  await settled();
+  same([said, root.textContent], [["render"], ""]);
+});
+
+test("an onError that fails itself doesn't take the fallback away", async (root) => {
+  const App = component(({ errorScope }) => {
+    errorScope({ onError: () => { throw new Error("also"); }, fallback: () => <b>sorry</b> });
+    return () => { throw new Error("first"); };
+  });
+  await shown(App, root);
+  same([html(root), unheard.splice(0)], ["<b>sorry</b>", ["also"]]);
+});
+
+/** Makes the page say it is hidden, or seen again. */
+function hidden(is: boolean): void {
+  Object.defineProperty(document, "hidden", { value: is, configurable: true });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+test("sleep and wake: once each time, in their order, and never after the end", async (root) => {
+  const said: string[] = [];
+  const App = component(({ onSleep, onWake }: Context<{}>) => {
+    onSleep(() => said.push("sleep 1"));
+    onSleep(() => said.push("sleep 2"));
+    onWake(() => said.push("wake"));
+    return () => <p />;
+  });
+  const end = await shown(App, root);
+  hidden(true);
+  same(said, ["sleep 1", "sleep 2"]);
+  hidden(false);
+  same(said, ["sleep 1", "sleep 2", "wake"]);
+  end();
+  hidden(true);
+  hidden(false);
+  same(said.length, 3);
+});
+
+test("an error in onSleep goes to the scope, and the others hear of it all the same", async (root) => {
+  const said: string[] = [];
+  const Bad = component(({ onSleep }) => { onSleep(() => { throw new Error("no room"); }); return () => <i>fine</i>; });
+  const App = component(({ errorScope, onSleep }) => {
+    errorScope({ fallback: (e) => <b>{e.message}</b> });
+    onSleep(() => said.push("app"));
+    return () => <Bad />;
+  });
+  const end = await shown(App, root);
+  hidden(true);
+  hidden(false);
+  await settled();
+  same([said, root.textContent], [["app"], "no room"]);
+  end();
+});

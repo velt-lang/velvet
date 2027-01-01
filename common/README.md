@@ -19,6 +19,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `begun` | a page begun before it is shown, given up, failed |
 | `life` | an app is started, ended and started again |
 | `foreign` | text that others wrote, in every place it can stand |
+| `comments` | a component that uses itself, three deep and deeper; one comes in between two others |
 
 The apps are written in a few of HTML's tags (`main section div h1 h2 p ul li b i em u span label form input textarea select option button a`). A
 page and a server take them as they are. The native window and the terminal have a small JSX runtime **of these tests** that gives them a meaning
