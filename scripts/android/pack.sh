@@ -5,8 +5,8 @@
 # KEYSTORE names another (its password in the file KEYSTORE_PASSWORD_FILE).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-[ $# = 4 ] || [ $# = 5 ] || { echo "usage: pack.sh <SDK> <AndroidManifest.xml> <folder of libraries> <file.apk> [<the app's assets>]" >&2; exit 2; }
-sdk=$1 manifest=$2 libraries=$3 apk=$4 assets=${5:-}
+[ $# -ge 4 ] && [ $# -le 6 ] || { echo "usage: pack.sh <SDK> <AndroidManifest.xml> <folder of libraries> <file.apk> [<the app's assets> [<icon.png>]]" >&2; exit 2; }
+sdk=$1 manifest=$2 libraries=$3 apk=$4 assets=${5:-} icon=${6:-}
 platform=$sdk/platforms/android-36/android.jar
 tools=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
 strip=$(ls "$sdk"/ndk/*/toolchains/llvm/prebuilt/*/bin/llvm-strip 2>/dev/null | tail -1)
@@ -16,8 +16,15 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 mkdir "$work/classes" "$work/apk"
 javac -nowarn --release 17 -cp "$platform" -d "$work/classes" "$here"/../../packages/platform/native/android/java/velvet/host/*.java
 "$tools/d8" --release --min-api 29 --lib "$platform" --output "$work/apk" $(find "$work/classes" -name '*.class')
-# 2. The manifest in Android's binary form. (An icon and the app's name in more languages would be compiled and linked here too.)
-"$tools/aapt2" link --manifest "$manifest" -I "$platform" -o "$work/plain.apk"
+# 2. The manifest in Android's binary form, and the icon it names as @mipmap/icon, one picture for every screen. (The app's name in more
+# languages would be compiled and linked here too.)
+flat=()
+if [ -n "$icon" ]; then
+  mkdir -p "$work/res/mipmap-xxxhdpi" "$work/flat" && cp "$icon" "$work/res/mipmap-xxxhdpi/icon.png"
+  "$tools/aapt2" compile "$work/res/mipmap-xxxhdpi/icon.png" -o "$work/flat"
+  flat=("$work/flat"/*.flat)
+fi
+"$tools/aapt2" link --manifest "$manifest" -I "$platform" -o "$work/plain.apk" ${flat[@]+"${flat[@]}"}
 # 3. The libraries and the classes beside it. Stored as they are: the system maps them out of the .apk without unpacking.
 for from in "$libraries"/*/; do
   name=$(basename "$from")
