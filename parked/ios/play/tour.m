@@ -81,6 +81,7 @@ static const step *steps(size_t *count) {
   // (A tour that was broken off may have left the phone on its side.)
   if (!pad) STEP("upright", turn(UIInterfaceOrientationMaskPortrait), play.width > 0 && play.width < play.height);
   STEP("in front, with a size and edges, drawn", , play.front == 2 && play.width > 0 && play.edges[0] > 0 && play.pictures > 0);
+  STEP("the program knows which copy was packed", , !strcmp(vui_app_variant(), "tour") && !vui_app_variant_wrong());
   STEP("it rests: no picture for a second", , ({
     if (mark != play.pictures) mark = play.pictures, since = CACurrentMediaTime();
     CACurrentMediaTime() - since > 1;

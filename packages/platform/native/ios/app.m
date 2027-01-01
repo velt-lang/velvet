@@ -87,6 +87,12 @@ static void wake(void *info) {
 @end
 @implementation PhoneApp
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
+  // Which copy of the app this is stands in the packed app alone, as a text in its Info.plist. Whatever is there is told as it is, so that
+  // the program says of a wrong one that it was packed wrongly; what started the app never says it.
+  id variant = [NSBundle.mainBundle objectForInfoDictionaryKey:@"VelvetVariant"];
+  if (variant) {
+    vui_host_variant([variant isKindOfClass:NSString.class] ? [variant UTF8String] : NULL);
+  }
   vui_host_begin(wake, NULL); // (Its answer waits: each later call gives another, and there is no view yet.)
   return YES;
 }
