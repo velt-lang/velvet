@@ -4,7 +4,7 @@
  * What is wrong with the page `page` that was written for the text `given`, as a list; `shape`: the elements of the page for a harmless text. `run`: it is also loaded
  * with its scripts, in a frame, and the late parts and the data looked at.
  */
-export async function look(page, given, shape, run) {
+export async function look(page, given, shape, run, policy) {
   const wrong = [];
   const is = (what, ok) => void (ok || wrong.push(what));
   // (A form's name in the page hides what its document has by that name: so a document is asked through what all documents have.)
@@ -104,6 +104,8 @@ export async function look(page, given, shape, run) {
   await loaded;
   const w = frame.contentWindow, before = wrong.length;
   is("a text of it ran", w.bad === undefined);
+  // (Under a policy: a script of the document without the nonce is refused, and the page's own, which have it, ran.)
+  if (policy) is(`the policy: unsigned ${w.unsigned}, the page's table ${typeof w.__ui}`, w.unsigned === undefined && w.__ui !== undefined);
   places(w.document, null);
   const data = w.__ui?.data ?? {}, keys = Object.keys(data);
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
