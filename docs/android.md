@@ -38,6 +38,8 @@ card there, and all but the pixels is tried.
 `tests/android/reader/reader.sh` is a screen reader for tries: with `apps/hello` in the emulator it presses and focuses the nodes themselves, as TalkBack
 does for its user, and no finger is in it.
 
+`tests/android/sound.sh` is for `apps/player` with the keyboard for tries, which takes the sound from it as a call or another app does.
+
 Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault, turning, the keyboard, "back", away and back again.
 
 ## How it is made
