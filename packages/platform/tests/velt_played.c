@@ -12,6 +12,7 @@
 static void (*wake_host)(void *);
 static void *host;
 static void (*fault)(const char *);
+int played_refusal, played_turn, played_end, played_ends; // as tests/library.c has it play: what it gives, and how often it was ended
 static int started, app, waits, timer_over;
 static struct timespec began;
 static pthread_t other;
@@ -35,14 +36,14 @@ static void *works(void *context) {
 
 void velt_on_fault(void (*told)(const char *message)) { fault = told; }
 int32_t velt_start(void (*wake)(void *context), void *context) {
-  if (started) return 1;
+  if (started || played_refusal) return 1;
   started = 1;
   wake_host = wake;
   host = context;
   return 0;
 }
 int64_t velt_run_ready(void) {
-  if (!started) stop("a turn before the start");
+  if (!started || played_turn) return played_turn ? played_turn : -3;
   if (!app) {
     app = 1;
     clock_gettime(CLOCK_MONOTONIC, &began);
@@ -56,9 +57,13 @@ int64_t velt_run_ready(void) {
   waits++;
   return -1;
 }
-void velt_end(void) {
-  pthread_join(other, NULL);
-  started = 0;
+int32_t velt_end(void) {
+  played_ends++;
+  if (!started) stop("an end without a start");
+  if (timer_over) pthread_join(other, NULL);
+  started = app = timer_over = 0;
+  atomic_store(&worked, 0);
+  return played_end;
 }
 int32_t velvet_hear(void) { return app; }
 int32_t velvet_settle(void) { return atomic_load(&worked); }

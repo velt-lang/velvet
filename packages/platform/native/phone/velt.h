@@ -22,16 +22,20 @@
 
 // --- Velt's, in every library.
 
-// `told` gets the message of a fault that ends the process, a panic or an error that nobody caught, before it ends: on any thread, once. It
-// writes it to the system's log and comes back; it calls nothing of these. The message lives until then.
+// `told` gets the message of a fault that ends the process, a panic or an error that nobody caught, before it ends: on any thread,
+// once. It writes it to the system's log and comes back; it calls nothing of these. The message lives until then. An exit that the
+// program asks for, and a crash in C, are none.
 void velt_on_fault(void (*told)(const char *message));
-// 0: it runs. Else it is refused, as a second time in a process, and nothing of it was begun. `wake(context)` asks for a turn soon: it is
-// called on any thread, also within a turn, may be called often, and never waits.
+// 0: it runs. Else it is refused, as a second time in a process, and then nothing more is called: an end would be that of the one that
+// runs. `wake(context)` asks for a turn soon: it is called on any thread, also within a turn or before this has come back, and never
+// waits.
 int32_t velt_start(void (*wake)(void *context), void *context);
-// Runs what is ready, until nothing is. In so many milliseconds something is due next, 0: at once; -1: not before the next wake.
+// Runs what is ready, until nothing is. In so many milliseconds something is due next, 0: at once; -1: not before the next wake. Less: a
+// mistake of ours, as another thread (-2), or a call before the start or after the end (-3).
 int64_t velt_run_ready(void);
-// No task runs after it, on any thread, and no wake comes.
-void velt_end(void);
+// No task runs after it, on any thread, and no wake comes. Gives what the program ends with, 0 also when it wasn't done; less: it may
+// not end now.
+int32_t velt_end(void);
 
 // --- The program's: functions of velvet/platform that are exported by these names, and use its data. They wait for nothing.
 
