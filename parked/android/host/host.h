@@ -19,7 +19,7 @@
 // What the view has to know after each call.
 typedef struct {
   // So many seconds after the call came back `vui_host_turn` is to be called, at the latest. 0: soon, but not from within; below 0:
-  // nothing is due.
+  // nothing is due. It counts while a window is SEEN or FRONT (`vui_host_front`).
   double due;
   int32_t wants; // as bits
 } vui_next;
@@ -27,25 +27,29 @@ enum {
   VUI_WANTS_PICTURE = 1,  // `vui_host_picture` at the display's next refresh; none while this isn't there
   VUI_WANTS_KEYBOARD = 2, // it is to be on the screen
   VUI_WANTS_BACK = 4,     // "back" is the app's now. Without it the system does its own, which leaves the app
-  VUI_WANTS_TEXT = 8      // the app changed the text, the caret or the field since the last call: the system's input hears of it
+  VUI_WANTS_TEXT = 8,     // the app changed the text, the caret or the field since the last call: the system's input hears of it
+  // The app is over by its own doing: it closed its last window, or left its loop. Nothing more is called. On Android the view goes, and the
+  // process ends with it, so that the next start is a fresh one. No app of iOS may end itself: there the view leaves this be.
+  VUI_WANTS_END = 16
 };
 
-// The app begins, once in a process. `wake(context)` asks for `vui_host_turn` soon, on the first thread; it is called on any thread,
-// also within a turn, and never waits.
+// The app begins, once in a process and never again. A view that the system takes away, as an activity that is closed, is no end:
+// the app lives on, and the next view finds it, tells its surface and goes on. `wake(context)` asks for `vui_host_turn` soon, on
+// the first thread; it is called on any thread, also within a turn, and never waits.
 vui_next vui_host_begin(void (*wake)(void *context), void *context);
 // The system ends the app. It seldom says so, and may end the process at any moment without: nothing relies on this call, and what
-// must be kept is kept when the app goes behind. Another `vui_host_begin` may follow.
+// must be kept is kept when the app goes behind. Nothing is called after it.
 void vui_host_end(void);
 // Something is due, or `wake` was called.
 vui_next vui_host_turn(void);
 
-// The window's surface: there, of another size, with other edges, or gone (`surface` NULL). All in one call, so that a phone that is
-// turned gives one layout. When it comes back a picture of the new size was drawn; and nothing uses a surface any more that is gone or
-// was another before. `surface`: the CAMetalLayer, the ANativeWindow. The view holds it from before this call until after the one that takes it away.
-// Pictures are drawn within `vui_host_picture` and this call alone, on the first thread, and between two calls nothing touches the surface. So it has
-// no lock, and no other thread may draw on it.
-// In pixels it is the nearest whole number of width * scale and height * scale. `edges`: what bars, the camera and round corners
-// cover, top, right, bottom, left; never the keyboard. Gone and behind come in any order, and may come twice.
+// The window's surface: there, of another size, with other edges, or gone (`surface` NULL). All in one call, so that a phone that
+// is turned gives one layout. When it comes back a picture of the new size was drawn; and nothing uses a surface any more that is
+// gone or was another before. `surface`: the CAMetalLayer, the ANativeWindow. The view holds it from before this call until after
+// the one that takes it away. Pictures are drawn within `vui_host_picture` and this call alone, on the first thread, and between
+// two calls nothing touches the surface. So it has no lock, and no other thread may draw on it. In pixels it is the nearest whole
+// number of width * scale and height * scale. `edges`: what bars, the camera and round corners cover, top, right, bottom, left;
+// never the keyboard. Gone and behind come in any order, and may come twice.
 vui_next vui_host_surface(int32_t window, void *surface, double width, double height, double scale, const double edges[4]);
 // The display is ready for a picture, seen at `time`; `interval`: how long one is shown. It is drawn when this comes back, also when
 // none was asked for: where the system must have one at once.
@@ -58,7 +62,8 @@ typedef struct {
   int32_t what;
   double x, y, width, time; // `width`: how wide it lies there, 0: not told
 } vui_finger;
-vui_next vui_host_fingers(int32_t window, const vui_finger *all, int32_t count);
+// `mods`: what is held on a real keyboard now, as with a key.
+vui_next vui_host_fingers(int32_t window, const vui_finger *all, int32_t count, int32_t mods);
 
 // A key of a real keyboard, as VUI_KEY has it: `action` 0 up, 1 down, 2 repeat; `code` is the system's own. `text`: what it types, or
 // NULL. While something is typed into, what moves the caret or takes text away is `vui_host_edit`, and what types is `vui_host_text`.
@@ -80,12 +85,14 @@ vui_next vui_host_edit(int32_t window, int32_t edit);
 // it stands on the screen. Each is a plain function of C that answers at once from a copy on this side, which takes in what the system
 // types as it types it. None calls the program: no Velt code runs in it.)
 
-// The keyboard on the screen: how high it will stand from the window's bottom edge, 0: gone, and in how many seconds it gets there,
-// 0: it is there. Told as it begins to move, where the system says so.
+// The keyboard on the screen: how high it will stand from the window's bottom edge, 0: gone, and in how many seconds it gets
+// there, 0: it is there. Told as it begins to move, where the system says so. While the phone is turned some systems tell several
+// heights, or that it went and came: the view waits for the last word, and tells that one.
 vui_next vui_host_keyboard(int32_t window, double height, double seconds);
 
 // How much of the window the user has.
 //   BEHIND: nothing of it is seen. When this comes back the program has written what it keeps, and the graphics card is given nothing more.
+//     With all windows there the view calls no turn for a `due`, only when `wake` asks; once one is seen again `vui_host_turn` comes first.
 //   SEEN: but it has not the user's input: a sheet of the system's lies over it, another app beside it has it, or it is on its way.
 //   FRONT.
 // iOS: background, inactive, active. Android: stopped, started, resumed with the window's focus.

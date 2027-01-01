@@ -8,7 +8,7 @@ final class Native {
   private Native() {}
 
   // vui_next in one number: the upper half the milliseconds to the next turn (-1: none), the lower half the bits WANTS_...
-  static final int WANTS_PICTURE = 1, WANTS_KEYBOARD = 2, WANTS_BACK = 4, WANTS_TEXT = 8;
+  static final int WANTS_PICTURE = 1, WANTS_KEYBOARD = 2, WANTS_BACK = 4, WANTS_TEXT = 8, WANTS_END = 16;
   static final int FRONT_BEHIND = 0, FRONT_SEEN = 1, FRONT_INPUT = 2;
   static final int BEGIN = 1, MOVE = 2, END = 3, CANCEL = 4; // of a finger, and of "back"
   static final int TEXT_MARK = 0, TEXT_INSERT = 1, TEXT_UNMARK = 2, TEXT_SELECT = 3;
@@ -21,7 +21,7 @@ final class Native {
   static native long surface(int window, Surface surface, double w, double h, double scale, double top, double right,
                              double bottom, double left);
   static native long picture(int window, double time, double interval);
-  static native long fingers(int window, double[] all, int count);
+  static native long fingers(int window, double[] all, int count, int mods);
   static native long key(int window, int key, int action, int mods, int code, String text);
   // selected, clause, replace: from and to in UTF-16 units, -1: none.
   static native long text(int window, int what, String text, int selectedFrom, int selectedTo, int clauseFrom, int clauseTo,

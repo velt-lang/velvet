@@ -77,8 +77,7 @@ public class VelvetActivity extends Activity {
     int now = !started ? Native.FRONT_BEHIND : resumed && hasWindowFocus() ? Native.FRONT_INPUT : Native.FRONT_SEEN;
     if (now == front || !Host.has(this)) return;
     front = now;
-    if (now == Native.FRONT_BEHIND) Host.stopFrames();
-    Host.next(Native.front(0, now));
+    Host.front(now);
   }
 
   @Override

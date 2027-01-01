@@ -17,9 +17,11 @@ static jclass native_class; // for as long as the process
 static jmethodID woken;
 static int bell = -1; // an eventfd: rung on any thread, heard by the first one's looper
 static ANativeWindow *held;
+static int over; // VUI_WANTS_END was said: nothing more is called
 
 // The next turn in whole milliseconds, never earlier than wanted.
 static jlong packed(vui_next n) {
+  over |= (n.wants & VUI_WANTS_END) != 0;
   double ms = n.due < 0 ? -1 : fmin(ceil(n.due * 1000), 1e9);
   return (jlong)((uint64_t)(uint32_t)(int32_t)ms << 32 | (uint32_t)n.wants);
 }
@@ -67,6 +69,7 @@ static void wake(void *context) {
 static int rung(int fd, int events, void *data) {
   (void)events; (void)data;
   uint64_t times;
+  if (over) return 0; // listens no longer
   if (read(fd, &times, sizeof times) < 0) return 1; // (somebody was there before: nothing to do)
   JNIEnv *e;
   if ((*java)->GetEnv(java, (void **)&e, JNI_VERSION_1_6) != JNI_OK) return 1;
@@ -101,7 +104,7 @@ static jlong host_picture(JNIEnv *e, jclass c, jint window, jdouble time, jdoubl
   return packed(vui_host_picture(window, time, interval));
 }
 enum { NUMBERS = 6, SOME = 32 }; // Native.FINGER_NUMBERS
-static jlong host_fingers(JNIEnv *e, jclass c, jint window, jdoubleArray all, jint count) {
+static jlong host_fingers(JNIEnv *e, jclass c, jint window, jdoubleArray all, jint count, jint mods) {
   (void)c;
   double few[SOME * NUMBERS], *in = few;
   vui_finger some[SOME], *out = some;
@@ -115,7 +118,7 @@ static jlong host_fingers(JNIEnv *e, jclass c, jint window, jdoubleArray all, ji
     const double *f = in + i * NUMBERS;
     out[i] = (vui_finger){(int64_t)f[0], (int32_t)f[1], f[2], f[3], f[4], f[5]};
   }
-  vui_next n = vui_host_fingers(window, out, count);
+  vui_next n = vui_host_fingers(window, out, count, mods);
   if (in != few) {
     free(in);
     free(out);
@@ -177,7 +180,7 @@ static const JNINativeMethod calls[] = {
     {"turn", "()J", (void *)host_turn},
     {"surface", "(ILandroid/view/Surface;DDDDDDD)J", (void *)host_surface},
     {"picture", "(IDD)J", (void *)host_picture},
-    {"fingers", "(I[DI)J", (void *)host_fingers},
+    {"fingers", "(I[DII)J", (void *)host_fingers},
     {"key", "(IIIIILjava/lang/String;)J", (void *)host_key},
     {"text", "(IILjava/lang/String;IIIIII)J", (void *)host_text},
     {"edit", "(II)J", (void *)host_edit},

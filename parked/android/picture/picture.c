@@ -1,7 +1,7 @@
 // parked/android (not part of the product): a small app behind host.h, drawn by our own packages/gpu/native as it is: a colour that goes round
 // with time and a triangle that turns, from a storage buffer. A finger takes the triangle along, and the colour with it. A second finger
 // shows the keyboard, or hides it. What is covered is drawn darker at its edge: bars, camera, keyboard. While the triangle is away from the
-// middle "back" is the app's, and takes it there. All else that the host says goes into the log.
+// middle "back" is the app's, and takes it there. All else that the host says goes into the log, but never what is typed: lengths only.
 #include <android/log.h>
 #include <math.h>
 #include <string.h>
@@ -156,8 +156,8 @@ vui_next vui_host_picture(int32_t window, double time, double interval) {
   draw(time);
   return next();
 }
-vui_next vui_host_fingers(int32_t window, const vui_finger *all, int32_t count) {
-  (void)window;
+vui_next vui_host_fingers(int32_t window, const vui_finger *all, int32_t count, int32_t mods) {
+  (void)window; (void)mods;
   for (int i = 0; i < count; i++) {
     vui_finger f = all[i];
     if (f.what != VUI_TOUCH_MOVE) SAY("finger %lld: %d at %.1f, %.1f", (long long)f.id, f.what, f.x, f.y);
@@ -172,7 +172,8 @@ vui_next vui_host_fingers(int32_t window, const vui_finger *all, int32_t count) 
 }
 vui_next vui_host_key(int32_t window, int32_t key, int32_t action, int32_t mods, int32_t code, const char *text) {
   (void)window;
-  SAY("key %d: %d, mods %d, code %d, \"%s\"", key, action, mods, code, text ? text : "");
+  (void)key; (void)code;
+  SAY("a key: %d, mods %d, types %zu bytes", action, mods, text ? strlen(text) : 0);
   return next();
 }
 vui_next vui_host_text(int32_t window, int32_t what, const char *text, const vui_places *at) {
@@ -182,8 +183,8 @@ vui_next vui_host_text(int32_t window, int32_t what, const char *text, const vui
   if (what == VUI_TEXT_INSERT && at->replace_from >= 0 && (size_t)at->replace_to <= has)
     memmove(typed + at->replace_from, typed + at->replace_to, has - (size_t)at->replace_to + 1);
   else if (what == VUI_TEXT_INSERT && has + strlen(text) < sizeof typed) strcat(typed, text);
-  SAY("text %d: \"%s\", selected %d to %d, in place of %d to %d; all: \"%s\"", what, text, (int)at->from, (int)at->to,
-      (int)at->replace_from, (int)at->replace_to, typed);
+  SAY("text %d: %zu bytes, selected %d to %d, in place of %d to %d; %zu in all", what, strlen(text), (int)at->from, (int)at->to,
+      (int)at->replace_from, (int)at->replace_to, strlen(typed));
   return next();
 }
 vui_next vui_host_edit(int32_t window, int32_t edit) {
