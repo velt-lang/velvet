@@ -42,6 +42,25 @@ and a steady wind with shelter. It has no branch contacts, water skips or
 floating discs yet. The walk keeps its own place and the hole lasts until
 leaving play.
 
+## What a throw costs
+
+From this folder run
+`velt run --release --backend cranelift bench/hole.velt 5 1440 900 quick`.
+The four arguments select rounds, width, height and looks. The program
+draws off screen at full resolution and alternates the order of the two
+views. Both use the same eye down the shore. One shows the walk, the other
+both baskets and a putt. Only ticks starting in the basket's 480 Hz range
+count towards the putt. Each link has its own pose. All 960 use the same
+geometry and material so the renderer can draw the visible links together
+in each pass. Scene draws include shadows and reflections.
+
+Read best, median and worst separately for building a green and settling
+its chains. The game spreads settling over several ticks. The Enter time
+covers the key handler alone. The Enter frame includes that handler, one
+game tick, the return camera, score and drawing through GPU completion.
+Use the longest of those frames to check for a hitch. It excludes window
+presentation and audio output.
+
 ## A golf disc in flight
 
 Run `velt run src/golf/main.velt bits` here to report the first downward crossing of a

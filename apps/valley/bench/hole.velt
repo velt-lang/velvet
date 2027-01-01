@@ -1,0 +1,184 @@
+// One fixed view down the shore for the walk and the putt. The Enter frame
+// follows the game's camera. No window and no audio output.
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet/gpu";
+import { vec3 } from "velvet/math";
+import { Key } from "velvet/platform";
+import { Renderer } from "velvet/scene3d";
+import { Mixer } from "velvet/sound";
+import { PUTTER } from "../src/golf/disc";
+import { Green } from "../src/golf/hole";
+import { Play } from "../src/golf/play";
+import { Land } from "../src/land";
+import { looksOf } from "../src/looks";
+import { Pool } from "../src/pool";
+import { Scene } from "../src/scene";
+import { Walk } from "../src/walk";
+
+const DT = 1.0 / 60.0;
+
+function figures(values: f64[]): string {
+  const t = values.toSorted((a, b) => a - b);
+  if (t.length === 0) {
+    throw new Error("no samples");
+  }
+  const mid = (t.length as i64) / 2;
+  return `${t[0].toFixed(2)} ${t[mid].toFixed(2)} ${t[t.length - 1].toFixed(2)}`;
+}
+
+class Frames {
+  readonly tick: f64[] = [];
+  readonly cpu: f64[] = [];
+  readonly card: f64[] = [];
+  readonly whole: f64[] = [];
+  readonly draws: f64[] = [];
+
+  print(name: string): void {
+    const gpu = this.card.length > 0 ? figures(this.card) : "no clock";
+    console.log(`${name} (${this.tick.length}) | tick ${figures(this.tick)} | CPU ${figures(this.cpu)}`);
+    console.log(`${name} | GPU ${gpu} | whole ${figures(this.whole)} | scene draws ${figures(this.draws)}`);
+  }
+}
+
+function press(game: Play, key: i32): void {
+  game.controls.event({ kind: "key", key, pressed: true, repeat: false, mods: 0, scancode: 0 });
+}
+
+async function main() {
+  const rounds = parseInt(process.argv[2] ?? "5") as i64;
+  const width = parseInt(process.argv[3] ?? "1440") as i32;
+  const height = parseInt(process.argv[4] ?? "900") as i32;
+  const looks = looksOf(process.argv[5] ?? "quick");
+  const scene = new Scene(new Land(), false, looks);
+  const walk = new Walk(scene.land, scene.stones, scene.wood, scene.built);
+  const pool = new Pool(scene, walk);
+  const mixer = new Mixer();
+  walk.goOn(vec3(3.0, scene.land.at(3.0, 103.0), 103.0), {
+    yaw: -1.75, pitch: -0.07, led: false, along: 0.0,
+  });
+  const fixed = walk.draw(1.0, DT);
+  const camera = scene.camera;
+  camera.position = fixed.position;
+  camera.rotation = fixed.rotation;
+  await scene.rocks();
+  await scene.ready(camera.position);
+  const renderer = new Renderer({ samples: looks.samples, fineError: looks.rocks, scale: 1.0 });
+  await renderer.prepare(scene.world, camera);
+  const target = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+  const timed = timeGpu(true);
+  const walking = new Frames();
+  const playing = new Frames();
+  const next = new Frames();
+  const build: f64[] = [];
+  const settle: f64[] = [];
+  const key: f64[] = [];
+
+  const picture = (game: Play | null, samples: Frames | null, follow: bool): void => {
+    const start = performance.now();
+    if (game !== null && samples === next) {
+      press(game, Key.Enter);
+      key.push(performance.now() - start);
+    }
+    const tick = performance.now();
+    if (game === null) {
+      pool.step(DT);
+      walk.step(DT);
+    } else {
+      game.step(DT);
+    }
+    const done = performance.now();
+    const pose = game === null ? walk.draw(1.0, DT) : game.draw(1.0, DT);
+    camera.position = follow ? pose.position : fixed.position;
+    camera.rotation = follow ? pose.rotation : fixed.rotation;
+    scene.lantern.draw(follow ? pose : fixed, DT);
+    pool.draw(1.0);
+    scene.draw(camera.position, DT);
+    renderer.render(scene.world, camera, target);
+    game?.score(target, 1.0);
+    const sent = performance.now();
+    waitForGpu();
+    const end = performance.now();
+    const passes = takeGpuTimes();
+    if (samples !== null) {
+      samples.tick.push(done - tick);
+      samples.cpu.push(sent - start);
+      samples.whole.push(end - start);
+      samples.draws.push(renderer.stats.draws as f64);
+      if (timed) {
+        samples.card.push(passes.reduce((ms, p) => ms + p.ms, 0.0));
+      }
+    }
+  };
+
+  // Alternate which side goes first. Warm the view and score before timing.
+  for (let r: i64 = 0; r < rounds; r++) {
+    for (const golf of [r % 2 !== 0, r % 2 === 0]) {
+      const game = golf ? new Play(scene, walk, pool, mixer) : null;
+      if (game !== null) {
+        press(game, Key.T);
+        const h = game.controls.hole;
+        const start = performance.now();
+        const green = new Green(h.course);
+        const made = performance.now();
+        for (let i: i64 = 0; i < 120; i++) {
+          if (green.prepare()) {
+            break;
+          }
+        }
+        build.push(made - start);
+        settle.push(performance.now() - made);
+        for (let i: i64 = 0; i < 120 && !h.ready; i++) {
+          game.step(DT);
+        }
+      }
+      for (let i: i64 = 0; i < 5; i++) {
+        picture(game, null, false);
+        await sleep(0);
+      }
+      if (game === null) {
+        for (let i: i64 = 0; i < 24; i++) {
+          picture(null, walking, false);
+          await sleep(0);
+        }
+        continue;
+      }
+      const h = game.controls.hole;
+      h.release({
+        disc: PUTTER,
+        release: {
+          position: h.target + vec3(0.0, 1.12, 0.49),
+          speed: 5.0, heading: 0.0, elevation: 0.0, nose: 0.0, bank: 0.0, spin: -20.0,
+        },
+      });
+      let hit = false;
+      for (let i: i64 = 0; i < 16 * 60 && h.moving; i++) {
+        const { world, practice } = h.green;
+        const disc = h.disc!;
+        if (i < 24 && practice.near(world.position(disc), world.velocity(disc))) {
+          picture(game, playing, false);
+          await sleep(0);
+        } else {
+          game.step(DT);
+        }
+        hit = hit || h.impulse > 0.0;
+      }
+      if (!hit || h.moving) {
+        throw new Error("putt did not strike and finish");
+      }
+      picture(game, null, true);
+      picture(game, next, true);
+      if (h.disc !== null || h.throws !== 0) {
+        throw new Error("Enter did not start the next putt");
+      }
+      game.dispose();
+    }
+  }
+  console.log(`${width} x ${height} ${looks.name}, scale 1 | best, median, worst in ms or draws`);
+  console.log(`new Green ${figures(build)} | settle total ${figures(settle)} | Enter ${figures(key)}`);
+  walking.print("walk");
+  playing.print("480 Hz");
+  next.print("Enter frame");
+  target.dispose();
+  renderer.dispose();
+  pool.dispose();
+  scene.dispose();
+}
