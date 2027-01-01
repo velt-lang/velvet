@@ -11,6 +11,11 @@ interface Page {
   failed?: Record<string, string>;
   /** Puts late content in its place. */
   late?: (id: number | string) => void;
+  /**
+   * There while late content is held back, as somebody has been at a field in its place: puts it in. The server's script calls it when the page has loaded and no
+   * script of the app has come.
+   */
+  kept?: () => void;
 }
 export const page: Page = ((globalThis as any).__ui ??= { data: {} });
 
