@@ -50,8 +50,8 @@ const WARNS = "style: a spread holds a style as an object, and no script of this
 const SPREADS = [
   ["spread", false, false, '<p title="a title" lang="en">x</p>', "a spread that holds no style: nothing of a style is in the page's script"],
   ["spread-look", false, true, '<p title="a title" style="color: red; padding-left: 2px;">x</p>', "a spread whose style another file made and named: the page has the code, and the style"],
-  ["spread-made-up", false, false, '<p title="a title">x</p> ', "a spread whose style has a name that is put together: it is left out"],
-  ["spread-made-up", true, false, `<p title="a title">x</p> ${WARNS}`, "the same in a development build: it is left out, and said why"],
+  ["spread-made-up", false, false, '<p title="a title">x</p><i style="color: blue">y</i> ', "a spread whose style has a name that is put together: an object is left out, a text is an attribute"],
+  ["spread-made-up", true, false, `<p title="a title">x</p><i style="color: blue">y</i> ${WARNS}`, "the same in a development build: it is left out, and said why"],
 ];
 async function spreading() {
   const rows = [], ui = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
