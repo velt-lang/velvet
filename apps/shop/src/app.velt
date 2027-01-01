@@ -1,12 +1,12 @@
 // shop: the app, and a server's answer to a request. Whoever listens gives `answer` the requests; the tests call it themselves.
 
-import { getCookies } from "velt/net/http";
+import { getCookies, setCookie } from "velt/net/http";
 import { layout, page, pages } from "velvet/router";
 import { component, Html } from "velvet/web";
 import { RouterProvider } from "velvet/web/router";
 import { pageResponse, ServerOut } from "velvet/web/ssr";
 import type { Shell } from "velvet/web/ssr";
-import { basket, wanted } from "./basket";
+import { Basket, basket, kept, wanted } from "./basket";
 import { catalogue } from "./books";
 import { BasketPage, BookPage, Frame, List, Nowhere } from "./pages";
 import { book, home, inBasket } from "./routes";
@@ -30,11 +30,10 @@ const SHELL: Shell = {
 };
 
 /**
- * The page for a request. `gone`: ends when whoever asked has gone. The basket is what the reader's browser kept of it, ids and counts; what each
- * book is called and costs is asked of the shop here, so that nobody buys at a price of their own.
+ * A request's basket, as the reader's browser kept it: ids and counts. What each book is called and costs is asked of the shop here, so that nobody
+ * buys at a price of their own.
  */
-export async function answer(request: Request, gone: AbortSignal): Promise<Response> {
-  const out = new ServerOut(request, gone);
+async function basketOf(request: Request, out: ServerOut): Promise<Basket> {
   const mine = out.inject(basket);
   const from = out.inject(catalogue);
   for (const line of wanted(getCookies(request.headers)["basket"] ?? "")) {
@@ -43,6 +42,50 @@ export async function answer(request: Request, gone: AbortSignal): Promise<Respo
       mine.put(it.id, it.title, it.price, line.count);
     }
   }
+  return mine;
+}
+
+/** The basket's form was sent: one more of a book, or one fewer. The answer is where to go next, and what the browser is to keep from now on. */
+async function put(request: Request, out: ServerOut): Promise<Response> {
+  // Only the shop's own pages may send it: another site's form would come with the reader's basket.
+  if ((request.headers.get("origin") ?? "") !== new URL(request.url).origin) {
+    return new Response("Not from here.", { status: 403 });
+  }
+  const mine = await basketOf(request, out);
+  const said = new URLSearchParams(await request.text());
+  const it = await out.inject(catalogue).one(said.get("id") ?? "");
+  if (it !== null) {
+    const more = said.get("more") === "-1" ? -1 : 1;
+    const has = mine.lines.find((l) => l.id === it.id)?.count ?? 0;
+    if (has + more < 100) {
+      mine.put(it.id, it.title, it.price, more);
+    }
+  }
+  const headers = new Headers({ location: inBasket.to().href });
+  setCookie(headers, {
+    name: "basket",
+    value: kept(mine.lines),
+    path: "/",
+    httpOnly: true,
+    sameSite: "Lax",
+  });
+  return new Response(null, { status: 303, headers });
+}
+
+/** The answer to a request: a page, or what comes of the basket's form. `gone`: ends when whoever asked has gone. */
+export async function answer(request: Request, gone: AbortSignal): Promise<Response> {
+  const out = new ServerOut(request, gone);
+  if (request.method === "POST") {
+    try {
+      return new URL(request.url).pathname === inBasket.to().href
+        ? await put(request, out)
+        : new Response("No such form.", { status: 404 });
+    } finally {
+      // (A page's answer ends its request itself; here nobody else does.)
+      out.end();
+    }
+  }
+  const _ = await basketOf(request, out);
   return await pageResponse(
     (out) => App({}, out),
     out,
