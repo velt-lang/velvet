@@ -4,7 +4,7 @@ import sys
 
 here = os.path.dirname(os.path.abspath(__file__))
 to = here + "/../web/browser/tags"
-FILES = ["element", "event", "handlers", "global", "content", "embedded", "forms", "svg", "lib"]
+FILES = ["aria", "element", "event", "handlers", "global", "content", "embedded", "forms", "svg", "lib"]
 
 
 def for_tsc(name):

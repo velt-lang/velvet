@@ -1,6 +1,7 @@
 // Made from packages/web-html/src/global.velt by packages/web-html/for_tsc.py: change it there.
 
 import type { Ref } from "../index";
+import type { Aria } from "./aria";
 import type { UiElement } from "./element";
 import type { Style } from "./event";
 import type { Handlers } from "./handlers";
@@ -9,7 +10,7 @@ import type { Handlers } from "./handlers";
  * What an element of HTML and one of a picture both may have. An attribute that is `null`, `undefined` or `false` is left out. `E`: the tag's element, which a
  * `ref` on it has: `const box = ref<UiDialog>();` … `<dialog ref={box}>` … `box.current?.showModal()`. In a file for a page alone a `ref<HTMLDialogElement>()` is one too.
  */
-export interface Common<E> extends Handlers<E> {
+export interface Common<E> extends Handlers<E>, Aria {
   key?: string | number;
   ref?: Ref<E>;
   id?: string;
@@ -19,7 +20,6 @@ export interface Common<E> extends Handlers<E> {
   tabindex?: number;
   autofocus?: boolean;
   nonce?: string;
-  role?: string;
 }
 
 /**

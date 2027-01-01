@@ -58,6 +58,14 @@ export const Right = component(({ signal }) => {
       <div onInput={(e) => e.currentTarget.value} />
       {/* @ts-expect-error: no such event */}
       <div onPress={() => {}} />
+      {/* @ts-expect-error: no such role */}
+      <div role="buton" />
+      {/* @ts-expect-error: "off", "polite" or "assertive" */}
+      <div aria-live="loud" />
+      {/* @ts-expect-error: a level is a number */}
+      <h2 aria-level="2" />
+      {/* @ts-expect-error: a truth, or "mixed" */}
+      <button aria-pressed="yes" />
       {/* @ts-expect-error: a page in an attribute is left out */}
       <iframe srcdoc="<p>" />
     </main>

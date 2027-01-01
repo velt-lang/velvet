@@ -12,6 +12,10 @@ The types by concern: `global.velt` (every tag's, and the choices that several s
 `event.velt`. `for_tsc.py` writes `packages/web/browser/tags/*.d.ts` from them, a file for a file: run it after every change (`--check` says whether they are up to
 date), and never edit those by hand.
 
+**Done of step 3:** `aria.velt`: `role` is one of ARIA 1.2's roles, and 49 `aria-…` have their values: a truth (also "true" and "false"), words, a number, a text. An
+`aria-…` that isn't named is still open. **Left of it:** `tsc` checks their values; Velt checks `role` alone, since it takes every attribute with a `-` in its name as it is,
+also one that has a type (README.md, the gaps). Which `aria-…` a role may have is for step 5, what only reading finds.
+
 **Done of step 2:** `handlers.velt` has every tag's handlers, each with the event that its name says (`event.velt`: `UiMouseEvent`, `UiKeyEvent`, `UiInputEvent` …), and
 `currentTarget` is the tag's element (`element.velt`). Those that only some tags have stand with those tags. **Left of it:** what is dragged, copied or touched (`dataTransfer`,
 `clipboardData`, `touches`) has no name yet: say which when somebody needs one. A handler that is written apart for a wider event or element than the tag's is taken by
