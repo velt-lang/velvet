@@ -119,7 +119,13 @@ enum {
   VUI_BACK = 37,
   // text: the address that opened the app, or that came while it ran. Each comes, in order, the first ones once there is a window.
   // It is from outside, from anybody: nothing of it is checked, and it goes into no log. At most VUI_LINK_MOST bytes.
-  VUI_LINK = 38
+  VUI_LINK = 38,
+  // The system's input puts the caret, as a keyboard on the screen does when its own cursor is moved: c, d: the selection's two ends
+  // in the program's text, UTF-16 units, counted as a VUI_COMMIT's. d is where the caret is drawn and typing goes on, which is all
+  // a program may count on; c is the other end, c == d: nothing is selected. Only while text input is on and the program told its
+  // text: both are in what it told, and cut no letter of two units. What was composed counted as typed before it. Never of a secret
+  // field. The program sets its caret and tells its text again, as after a VUI_COMMIT.
+  VUI_SELECT = 39
 };
 // NONE: the user chose nothing. CANNOT: the system has no such dialog, or it failed: the program may ask in a way of its own.
 enum { VUI_CHOSEN_PATHS = 1, VUI_CHOSEN_NONE = 2, VUI_CHOSEN_CANNOT = 3 };
@@ -467,6 +473,8 @@ void vui_test_memory(vui_window *w);
 void vui_test_covered(vui_window *w, const double all[5], double seconds);
 int32_t vui_test_back(vui_window *w, int32_t what, double how_far, int32_t edge);
 void vui_test_link_in(vui_window *w, const char *url);
+// Tests: the name that a phone's view was given with the packed app, as its host tells it: once in a process, before anything asks.
+void vui_test_variant(const char *name);
 int32_t vui_test_takes_back(vui_window *w);
 int32_t vui_test_text_kind(vui_window *w);
 // Tests: the shape the pointer would have over the content, by CSS's name.
@@ -521,6 +529,8 @@ const char *vui_test_resize_times(void);
 // Tests: a stand-in for the input method. `vui_test_ime` puts it in place and gives it one more call
 // to make: 0 mark, 1 insert, 2 unmark, 3 a command (-1: none), with `text` and the ranges selected,
 // replaced and converted (from -1: none). It makes them at the next key, or at `vui_test_ime_run`.
+// 4: the caret is put at the selected range, as a phone's input does; only the stand-in that all systems share
+// (native/common/test.c) knows it, as no desktop's own input has such a call.
 void vui_test_ime(vui_window *w, int32_t call, const char *text, int64_t from, int64_t to,
                   int64_t replace_from, int64_t replace_to, int64_t clause_from, int64_t clause_to);
 void vui_test_ime_run(vui_window *w);
