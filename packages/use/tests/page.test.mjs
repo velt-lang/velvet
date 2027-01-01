@@ -34,6 +34,8 @@ test("fields have the first values and change through their models; the app's ow
   const adding = made(taker());
   const title = adding.field("title");
   assert.deepEqual([title.name, title.model.value, adding.model("year").value, adding.dirty], ["title", "", 2027, false]);
+  title.model.value = "";
+  assert.equal(adding.dirty, false);
   title.model.value = "Emma";
   adding.model("tags").value = ["old"];
   assert.deepEqual([adding.values, adding.dirty, title.model.peek()], [{ title: "Emma", year: 2027, lent: false, tags: ["old"] }, true, "Emma"]);
