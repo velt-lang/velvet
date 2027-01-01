@@ -18,6 +18,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `form` | every kind of input, and what is wrong with it |
 | `begun` | a page begun before it is shown, given up, failed |
 | `life` | an app is started, ended and started again |
+| `attributes` | a spread and a style that change: what is no longer given goes, and nothing in them runs |
 | `foreign` | text that others wrote, in every place it can stand |
 | `comments` | a component that uses itself, three deep and deeper; one comes in between two others |
 

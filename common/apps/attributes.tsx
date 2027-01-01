@@ -1,0 +1,24 @@
+// Common app: attributes out of a spread and styles, as they come, change and go. What a spread has may be anybody's: a name whose text a browser would run is
+// left out, in capitals too.
+
+import { component } from "velvet";
+
+type Any = Record<string, string | number | boolean>;
+const first: Any = { title: "one", hidden: true, onclick: "window.bad=1", ONMOUSEDOWN: "window.bad=2", srcdoc: "<script>parent.bad=3</script>", HREF: "javascript:window.bad=4", "data-n": 1, "a b": 1, "c>": 1 };
+const second: Any = { title: "two", HREF: "/books", OnClick: "window.bad=5" };
+
+export const App = component(({ signal }) => {
+  const turn = signal(0);
+  const styles = (): Record<string, string | number>[] => [
+    { color: "red", paddingLeft: "1px", "--gapX": "2px", "--gap-x": "3px" },
+    { color: "blue !important", "--gapX": "4px", opacity: 0.5 },
+    { color: "no colour", "--gapX": "1px;} body { display:none", "--gap-x": "{a}" },
+  ];
+  return () => (
+    <main>
+      <a id="spread" {...(turn.value === 0 ? first : second)}>spread</a>
+      <p id="style" style={styles()[turn.value]}>style</p>
+      <button id="turn" onClick={() => { turn.value += 1; }}>Turn</button>
+    </main>
+  );
+});

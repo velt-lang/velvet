@@ -26,7 +26,7 @@ export const page: Renderer<Node> = {
   text(node, s) {
     (node as Text).data = s;
   },
-  attr: (node, name, value) => setAttr(node as HTMLElement, name, value),
+  attr: (node, name, value, was) => setAttr(node as HTMLElement, name, value, was),
   listen: (node, name, to) => node.addEventListener(name.slice(2).toLowerCase(), to),
   put(parent, node, before) {
     // A node that only moves keeps its focus, its scrolling and its frames, where the browser can.

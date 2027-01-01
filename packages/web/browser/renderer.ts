@@ -16,7 +16,8 @@ export interface Renderer<N> {
   next(node: N): N | null;
   parent(node: N): N;
   text(node: N, s: string): void;
-  attr(node: N, name: string, value: unknown): void;
+  /** `was`: what the last render gave. */
+  attr(node: N, name: string, value: unknown, was?: unknown): void;
   /** `to.handleEvent` for the event `name` as it is written, "onClick". */
   listen(node: N, name: string, to: { handleEvent(e: any): void }): void;
   /** Puts `node`, new or from elsewhere in `parent`, before `before` (null: last). All of its nodes, when it is a shape without a tag. */

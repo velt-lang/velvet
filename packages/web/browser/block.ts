@@ -192,7 +192,7 @@ export class BlockPart extends Part {
       const kind = kinds[i];
       if (kind <= TEXT) this.holes[i] = patched(this.holes[i], v, r);
       else if (kind === HANDLER) this.holes[i].f = v;
-      else if (kind !== MODEL) r.attr(this.holes[i], names[i], v);
+      else if (kind !== MODEL) r.attr(this.holes[i], names[i], v, old[i]);
     }
     return true;
   }
