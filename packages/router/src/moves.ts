@@ -325,9 +325,7 @@ export class Moves {
   async #mayLeave(turn: number): Promise<boolean> {
     for (const { unsaved, may } of this.leaving.peek()) {
       if (unsaved()) {
-        const said: any = may();
-        const yes: any = said instanceof Promise ? await said : said;
-        if (yes !== true || turn !== this.#turn) {
+        if ((await may()) !== true || turn !== this.#turn) {
           return false;
         }
       }
@@ -364,8 +362,7 @@ export class Moves {
   /** What the first guard says that has something against it. "missing", or a place; null: nobody has. */
   async #answer(to: Spot, from: Spot | null, way: Way, turn: number): Promise<any> {
     for (const asks of this.guards(to, from, way)) {
-      const said: any = asks();
-      const answer: any = said instanceof Promise ? await said : said;
+      const answer: any = await asks();
       if (answer !== null || turn !== this.#turn) {
         return answer;
       }

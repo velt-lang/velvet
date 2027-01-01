@@ -408,8 +408,12 @@ void vui_window_ask_keyboard(vui_window *w);
 void vui_window_covered(vui_window *w, double all[5]);
 // Whether the window would go back somewhere, as from a dialog or a second page; not at first. The system asks before the user has
 // decided, as it shows where "back" leads while the finger moves: so it is said as soon as it is so, not when VUI_BACK comes. While
-// it doesn't, "back" is the system's, and leaves the app. No effect on a desktop.
+// it doesn't, "back" is the system's, and leaves the app. A desktop's host does nothing with it.
 void vui_window_set_takes_back(vui_window *w, int32_t on);
+// Whether the system has a way back of its own, a finger's or a button: 1 on a phone, which tells it as VUI_BACK, and in a browser, whose
+// own "back" is told as a step of its history. 0: none, as on a desktop, and the program may find a finger that goes back itself. The
+// same as long as the program runs; on any thread.
+int32_t vui_leads_back(void);
 // What a screen reader hears of the window: what changed since the last call, in the format of native/common/heard.h.
 // Copied. The adapter keeps the tree and answers the system from it alone, also in the middle of a turn: it never calls the
 // program for it. The system may ask from other threads (UI Automation, D-Bus): whether the adapter has itself asked on

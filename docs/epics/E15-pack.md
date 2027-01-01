@@ -170,10 +170,8 @@ replacing a finished archive. Neither an old binary nor a cache entry can
 stand in for a missing result. Do not copy the project to a fixed folder
 or run `git archive`.
 
-Package-relative source names need a coming Velt. Always use `--release`,
-never `-g`. A program that explicitly asks for `import.meta.url`,
-`import.meta.filename` or `import.meta.dirname` can still embed a full
-path. Keep the byte check even on release builds. On a match, name the
+Release programs that name no folder: needs a coming Velt. Always use
+`--release`, never `-g`. Keep the byte check even on release builds. On a match, name the
 offending entry and say `A build path remains. Check import.meta.url,
 filename and dirname. Use packaged assets for app files.` Do not print
 the path or rewrite arbitrary bytes in a linked program.

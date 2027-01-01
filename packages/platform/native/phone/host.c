@@ -34,6 +34,7 @@ void vui_wake(void *context) {
 }
 void *vui_wake_fn(void) { return (void *)vui_wake; }
 void vui_stop(void) { over = 1; }
+int32_t vui_leads_back(void) { return 1; }
 
 void vui_program_due(double seconds) { program_due = seconds < 0 ? -1 : vui_now() + seconds; }
 // In how many seconds something is due, of the program's or of native/common's; below 0: nothing.

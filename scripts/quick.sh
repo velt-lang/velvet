@@ -20,6 +20,12 @@ velt_in() {
   if [ $code = 0 ]; then grep "test result" "$log" | sed 's/^/     /'; else grep -vE '^(ok|running) ' "$log" | head -60; fi
   return $code
 }
+# (Its second half is left out where Node itself reads names wrongly, and that is said.)
+script_told() {
+  local out code; out=$(node --test --test-reporter=spec packages/core/tests/script.test.mjs 2>&1); code=$?
+  if [ $code = 0 ]; then sed -n 's/^﹣ \(.*\) ([^)]*) # /     SKIPPED \1: /p' <<< "$out"; else cut -c1-300 <<< "$out" | head -60; fi
+  return $code
+}
 # esbuild and typescript, by the lock file's hashes.
 tools() {
   export COMMON_NODE=$work/node
@@ -57,6 +63,12 @@ rpc_behind() {
   [ -n "${VELT_PACKAGES:-}" ] || { echo "     left out: Velt's own packages aren't on this machine (scripts/framework-toolchain.sh fetches them)"; return 0; }
   program listen server/listen.velt server && LISTEN=$work/listen.program node --test --test-reporter=dot common/run/listen.test.mjs
 }
+# The common apps in a window; those that call a server's function beside that server, where Velt's own web server is on this machine.
+native_apps() {
+  local run=("$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-})
+  [ -n "${VELT_PACKAGES:-}" ] || { "${run[@]}"; return; }
+  program listen server/listen.velt server && node common/run/beside.mjs "$work/listen.program" "${run[@]}"
+}
 use_page() { tools && node --test --test-reporter=dot packages/use/tests/page.test.mjs; }
 many() { for t in 1 4; do VELT_THREADS=$t "$root/scripts/limit.pl" 30 "$work/many.program" || return 1; done; }
 if [ "$1" = tools ]; then tools; exit; fi
@@ -84,7 +96,7 @@ for p in "$@"; do
     native)
       # (Not its tests: they take far longer. scripts/dev.sh test velvet/native.)
       step "native: the program of the common apps" program native native/main.velt native &&
-        step "native: the common apps" "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-} ;;
+        step "native: the common apps" native_apps ;;
     app) step "app: files an app writes, right and wrong" packages/app/tests/files/check.sh ;;
     use) step "use: a page's form" use_page ;;
     native-router) step "native-router: the two halves of its page" node --test --test-reporter=dot packages/native-router/tests/halves.test.mjs ;;
@@ -97,7 +109,7 @@ for p in "$@"; do
       step "router: requests leave nothing" velt run packages/router/tests/blocks.velt ;;
     core)
       step "core: a page reads what a server wrote" node --test --test-reporter=dot packages/core/tests/wire-page.test.mjs
-      step "core: what a page's script is told" node --test --test-reporter=dot packages/core/tests/script.test.mjs
+      step "core: what a page's script is told" script_told
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: a component in itself" velt run packages/core/tests/self.velt
       step "core: the types' promises" types ;;

@@ -25,6 +25,7 @@ expect_failure() {
     *panic.velt) wanted="panic: index out of bounds" ;;
     *no-end.velt) wanted="deadline waiting for Velt program" ;;
     *good.velt) wanted="no wasm" ;;
+    *leaves-page.velt|*follows-link.velt) wanted="a test left the page" ;;
     *async-wrong.velt) wanted="async intentional failure" ;;
     *wrong.velt) wanted="Object.is equality" ;;
     *exit-zero.velt) wanted="no test result" ;;
@@ -41,6 +42,12 @@ VELT_WEB_GLUE=$root/good.velt expect_success "$root/good.velt"
 expect_failure "$root/fail.velt"
 expect_failure "$root/panic.velt"
 LIMIT=5 expect_failure "$root/no-end.velt"
+# One that goes back out of the page, or on to another of the same place, is told at once, with what it had said before.
+for leaves in leaves-page follows-link; do
+  started=$SECONDS
+  expect_failure "$root/$leaves.velt"
+  if ! grep -Fq "said before it left" <<<"$output" || [ $((SECONDS - started)) -ge 30 ]; then echo "self-test: what was said before the page was left isn't told, or too late" >&2; failed=1; fi
+done
 # A browser that answers nothing holds nobody up, also when the page is to be left. (perl's alarm: macOS has no `timeout`.)
 for leave in 0 1; do
   run=$((run + 1))
