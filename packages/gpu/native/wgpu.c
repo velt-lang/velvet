@@ -68,7 +68,7 @@ struct vgpu_surface {
   int32_t generation, format, vsync, latency, clear; // of `vgpu_surface_configure`; generation 0: not yet
   int32_t stuck; // a frame of a lost device is left in it
   vgpu_phone *phone; // or NULL: `surface` is NULL while its own is, and until the next frame after it went
-  int32_t number;    // of the phone's that `surface` was made for
+  int32_t number, over; // of the phone's that `surface` was made for; how many frames are over
   vgpu_surface *before, *after; // in `surfaces`
 };
 
@@ -1151,8 +1151,9 @@ static WGPUSurface surface_of(void *handle) {
 static int32_t *ghost_of(void *handle) {
   return (uintptr_t)handle & 1 ? (int32_t *)(void *)((char *)handle - 1) : NULL;
 }
-// A phone takes the window's surface away, or the app goes behind another, where iOS refuses what is drawn. What was recorded is
-// sent, as not only the frame may be in it, and the GPU done with it: then nothing uses the surface. The next frame has a new one.
+// A phone takes the window's surface away, or the app goes behind, where iOS refuses what is drawn. What was recorded is sent, as not
+// only the frame may be in it, and the GPU done with it: then nothing uses the surface. The next frame has a new one. Who still has the
+// frame sees by `vgpu_surface_over` that it is none; what is drawn in the pass that was open goes nowhere, as `pass` is NULL.
 static void going(void *of) {
   vgpu_surface *s = of;
   vgpu_pass_end(), vgpu_compute_end();
@@ -1176,9 +1177,8 @@ vgpu_surface *vgpu_surface_new(void *handle) {
 }
 static void *window_of(const vgpu_surface *s) { return s->phone ? s->phone->surface : s->handle; } // as the system knows it
 static int current(vgpu_surface *s) { return !lost && s->generation == generation; }
-// Forgets the frame that was acquired. `release`: if it wasn't shown, wgpu gives it back undrawn then, and
-// ends the process if it can't: a frame of a lost device is left alone. Views of the frame go with it, whoever still
-// has them: Direct3D sizes a window's images only when nothing refers to one, and wgpu ends the process otherwise.
+// Forgets the frame that was acquired. `release`: if it wasn't shown, wgpu gives it back undrawn then, and ends the process if it can't: a
+// frame of a lost device is left alone. Its views go too, whoever has them: Direct3D sizes a window's images only when nothing refers to one.
 static void frame_end(vgpu_surface *s, int release) {
   if (!s->frame.texture) return;
   if (!release && !s->shown && lost) s->stuck = 1;
@@ -1188,15 +1188,14 @@ static void frame_end(vgpu_surface *s, int release) {
     t->before = t->after = NULL;
   }
   if (release && !s->shown) w.TextureRelease(s->frame.texture);
-  s->frame.texture = NULL;
+  s->frame.texture = NULL, s->over++;
 }
 // With a lost device's frame in it, it stays for good: Vulkan's ends the process when it goes before the frame does.
 static void surface_release(vgpu_surface *s) {
   if (!s->stuck) w.SurfaceRelease(s->surface);
 }
-// A ghost has one texture in place of a swap chain. So it is no proof of what only that does: wait for the display, take
-// turns between images, go out of date when the window changes, refuse a window a second one, or need the window's
-// thread. Tests of these need a real window.
+// A ghost has one texture in place of a swap chain. What only that does needs tests with a real window: waiting for the display, turns
+// between images, being out of date when the window changes, refusing a window a second one, needing the window's thread.
 static int32_t size_ghost(vgpu_surface *s, int32_t width, int32_t height, int32_t format) {
   WGPUTextureDescriptor d = {.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc,
                              .dimension = WGPUTextureDimension_2D, .size = {(uint32_t)width, (uint32_t)height, 1},
@@ -1330,6 +1329,8 @@ vgpu_texture *vgpu_surface_acquire(vgpu_surface *s) {
   }
   return NULL;
 }
+int32_t vgpu_surface_over(const vgpu_surface *s) { return s->over; }
+void vgpu_test_going(void) { for (vgpu_surface *s = surfaces; s; s = s->after) going(s); }
 void vgpu_surface_present(vgpu_surface *s) {
   taken();
   if (!s->frame.texture) return;
@@ -1358,9 +1359,8 @@ vgpu_read *vgpu_test_ghost_read(vgpu_surface *s) {
   return vgpu_texture_read_start(&t);
 }
 
-// The times of passes. Those of one submit write two each into a query set of its own. Only when the GPU has
-// done them are they copied out, and come back as a read does: Metal doesn't make the copy wait for the last
-// pass's end, and what was there before would be taken for it.
+// The times of passes. Those of one submit write two each into a query set of its own. Only when the GPU has done them are they copied out,
+// and come back as a read does: Metal doesn't make the copy wait for the last pass's end, and what was there before would be taken for it.
 enum { MOST_TIMED = 128, MOST_WAITING = 16 }; // passes of a submit, submits nobody has asked for yet
 typedef struct {
   WGPUQuerySet clocks;

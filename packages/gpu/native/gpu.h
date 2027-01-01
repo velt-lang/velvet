@@ -217,6 +217,9 @@ int32_t vgpu_surface_configure(vgpu_surface *s, int32_t width, int32_t height, i
 // Again before it was presented: the same one.
 vgpu_texture *vgpu_surface_acquire(vgpu_surface *s);
 void vgpu_surface_present(vgpu_surface *s);
+// How many of its frames are over. Another number than when a frame was acquired: that one is none any more, also where nobody here gave
+// it back, as a phone takes the surface away in the middle of a picture.
+int32_t vgpu_surface_over(const vgpu_surface *s);
 void vgpu_surface_free(vgpu_surface *s);
 
 // Recording: one encoder at a time, begun by the first pass or copy after a submit.
@@ -270,5 +273,7 @@ void vgpu_test_least(int32_t on);
 // Test support: a ghost's handle, or with one that number of it; and what was drawn into its surface last (NULL: nothing).
 void *vgpu_test_ghost(void *handle, int32_t shown);
 vgpu_read *vgpu_test_ghost_read(vgpu_surface *s);
+// Test support: what a phone does to every surface there is as it takes them away. Only a ghost's goes on by itself after that.
+void vgpu_test_going(void);
 
 #endif
