@@ -61,7 +61,7 @@ export class Item {
 
   /** What it shows, with its props. */
   shown(): Child {
-    const { level: { line, params }, moves: { half, all } } = this;
+    const { level: { line, params }, moves: { half } } = this;
     if (line === null) {
       return this.router.lost();
     }

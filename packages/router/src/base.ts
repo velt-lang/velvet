@@ -3,7 +3,8 @@
 /** `path`, with what stands behind it, without `base` ("" or "/shop"). Null: it lies elsewhere. */
 export function inBase(base: string, path: string): string | null {
   const rest = path.slice(base.length);
-  if (!path.startsWith(base) || !(rest === "" || "/?#".includes(rest.charAt(0)))) {
+  // (Nothing is in every text: what is the base itself passes too.)
+  if (!path.startsWith(base) || !"/?#".includes(rest.charAt(0))) {
     return null;
   }
   return rest.startsWith("/") ? rest : `/${rest}`;

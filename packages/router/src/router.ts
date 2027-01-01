@@ -3,7 +3,8 @@
 import { defineInjectable, onCleanup, Signal } from "velvet/core";
 import type { Child, Injectable } from "velvet/core";
 import type { Guard, Move } from "./guard";
-import type { Leaving, Moves } from "./moves";
+import type { Half, Leaving, Moves } from "./moves";
+import { cutAt } from "./path";
 import { placeOf } from "./resolve";
 import type { At, Place, Route } from "./route";
 import { nearest, type Spot } from "./spot";
@@ -151,17 +152,17 @@ export class Router {
    */
   beforeLeave(unsaved: () => boolean, may: () => boolean | Promise<boolean>): () => void {
     const { leaving, half } = this.#moves;
-    return added<Leaving>(leaving, { unsaved: () => unsaved(), may: () => may() }, half.stays);
+    return added<Leaving>(leaving, { unsaved: () => unsaved(), may: () => may() }, half);
   }
   /** For every change but a page's first, when it takes over what a server wrote: there they have run on the server. What is returned ends it earlier. */
   beforeEach(guard: Guard<Move>): () => void {
     const { before, half } = this.#moves;
     // (A function of its own, so that the same one may be there twice and end once.)
-    return added<Guard<Move>>(before, (to, stores) => guard(to, stores), half.stays);
+    return added<Guard<Move>>(before, (to, stores) => guard(to, stores), half);
   }
   afterEach(run: (move: Move) => void): () => void {
     const { after, half } = this.#moves;
-    return added<(move: Move) => void>(after, (move) => run(move), half.stays);
+    return added<(move: Move) => void>(after, (move) => run(move), half);
   }
 }
 
@@ -172,7 +173,7 @@ export const router: Injectable<Router> = defineInjectable<Router>("router");
  * `one` is there until what is returned is called, or what asks for it now ends. (`stays` false: on a server nothing does, and requests don't meet at the
  * graph for it.)
  */
-function added<T>(all: Signal<readonly T[]>, one: T, stays: boolean): () => void {
+function added<T>(all: Signal<readonly T[]>, one: T, { stays }: Half): () => void {
   all.value = [...all.peek(), one];
   const end = (): void => {
     all.value = all.peek().filter((x) => x !== one);
@@ -183,10 +184,7 @@ function added<T>(all: Signal<readonly T[]>, one: T, stays: boolean): () => void
   return end;
 }
 
-/** Without what stands after the path. */
+/** Without what stands after the path. (No regular expression: each link on a server asks it, and Velt compiles one anew each time.) */
 function pathOf({ href }: Place): string {
-  // (No regular expression: each link on a server asks it, and Velt compiles one anew each time.)
-  const [at, id] = [href.indexOf("?"), href.indexOf("#")];
-  const end = at < 0 || id >= 0 && id < at ? id : at;
-  return end < 0 ? href : href.slice(0, end);
+  return cutAt(cutAt(href, "#")[0], "?")[0];
 }

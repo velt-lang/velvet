@@ -174,7 +174,7 @@ export function readPath(address: string): Address | null {
 }
 
 /** What stands before the first `sign`, and the rest with it. */
-function cutAt(all: string, sign: string): [string, string] {
+export function cutAt(all: string, sign: string): [string, string] {
   const at = all.indexOf(sign);
   return at < 0 ? [all, ""] : [all.slice(0, at), all.slice(at)];
 }

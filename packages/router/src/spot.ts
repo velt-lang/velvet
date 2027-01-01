@@ -40,7 +40,7 @@ export class Spot {
   readonly title: Signal<string | null>;
 
   /** `before`: where one is. What stays of it keeps what it was given, so that nobody hears of a change that is none. `followed`: see `Moves`. */
-  constructor(found: Found, before: Spot | null = null, followed: boolean = true) {
+  constructor(found: Found, before: Spot | null, followed: boolean) {
     const { route, params, search, layouts, page } = found;
     const levels: Level[] = [...layouts.map((l) => new Level(l, params)), new Level(page, params)];
     this.place = placeOf(found) ?? Place.lost(found.address);

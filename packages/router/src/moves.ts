@@ -9,7 +9,7 @@ import type { History } from "./history";
 import type { Item, Seat, Started } from "./seat";
 import { Spot } from "./spot";
 import { Steps } from "./steps";
-import { MOST, type Table } from "./table";
+import { MOST, type Found, type Table } from "./table";
 
 /** What a page's half and Velt's do each in their way. */
 export abstract class Half {
@@ -93,7 +93,7 @@ export class Moves {
     this.stores = stores;
     // (A server shows once: nothing there follows a signal, so these are plain fields there.)
     const { stays } = half;
-    this.now = new Signal<Spot>(new Spot(all.table.reach(history.address), null, stays), stays);
+    this.now = new Signal<Spot>(this.#spot(all.table.reach(history.address), null), stays);
     this.under = new Signal<boolean>(false, stays);
     this.fault = new Signal<Error | null>(null, stays);
     this.before = new Signal<readonly Guard<Move>[]>([], stays);
@@ -101,29 +101,25 @@ export class Moves {
     this.after = new Signal<readonly ((move: Move) => void)[]>([], stays);
   }
 
+  #spot(found: Found, before: Spot | null): Spot {
+    return new Spot(found, before, this.half.stays);
+  }
+
   /** The first page may be shown: who stands around the pages has been set up, and has said what it asks. True: now. */
   open(): boolean {
     if (this.isOpen) {
       return true;
     }
-    if (this.#unheard === null) {
-      this.#unheard = listened(this.history, this);
-    }
+    this.#unheard ??= listened(this.history, this);
     const told = this.half.told();
     if (told === "missing") {
-      this.now.value = new Spot(
-        this.all.table.find(this.history.address, true),
-        null,
-        this.half.stays,
-      );
-    }
-    const first = this.now.peek();
-    // (Nothing of a page is shown that only might have been let in.)
-    if (told !== "in" && told !== "missing" && this.guards(first, null, "start").length > 0) {
+      this.now.value = this.#spot(this.all.table.find(this.history.address, true), null);
+    } else if (told !== "in" && this.guards(this.now.peek(), null, "start").length > 0) {
+      // (Nothing of a page is shown that only might have been let in.)
       void this.#change(this.history.address, "start", false);
       return false;
     }
-    this.#show(first, "start", false);
+    this.#show(this.now.peek(), "start", false);
     return true;
   }
 
@@ -278,18 +274,18 @@ export class Moves {
     this.#turn += 1;
     const turn = this.#turn;
     const from = this.isOpen ? this.now.peek() : null;
-    const first = new Spot(this.all.table.reach(address), from);
+    const first = this.#spot(this.all.table.reach(address), from);
     if (!gone) {
       // (Steps that the history has still to tell of were asked for before this. After one of them they are the newer ones.)
       this.#steps.overtaken();
     }
-    if (from !== null && from.place.href === first.place.href) {
+    if (from?.place.href === first.place.href) {
       // (Two entries with one address: then it is the page of this one as well.)
       if (gone) {
         this.#steps.shown();
         // (Each was scrolled in its own way all the same.)
         this.half.leaves();
-        this.half.arrives({ to: first.place, from: from.place, way }, null, false);
+        this.half.arrives({ to: first.place, from: from!.place, way }, null, false);
       }
       this.#stay();
       return;
@@ -350,11 +346,11 @@ export class Moves {
         return to;
       }
       if (answer === "missing") {
-        return new Spot(table.find(to.found.address, true), from, this.half.stays);
+        return this.#spot(table.find(to.found.address, true), from);
       }
       last = to;
-      to = new Spot(table.reach(answer.href), from, this.half.stays);
-      if (from !== null && to.place.href === from.place.href) {
+      to = this.#spot(table.reach(answer.href), from);
+      if (to.place.href === from?.place.href) {
         return to;
       }
     }
@@ -379,7 +375,7 @@ export class Moves {
 
   /** The outermost level that is another one begins what is new. Where nobody shows that level nothing is begun, and it finds its own when it comes. */
   #begin(to: Spot, way: Way, from: Spot | null, still: boolean): void {
-    if (from !== null && from.place.href === to.place.href) {
+    if (from?.place.href === to.place.href) {
       this.#stay();
       return;
     }
