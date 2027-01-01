@@ -1,5 +1,5 @@
 // Common app: pages by their address, with velvet/router: a layout that stays, a page that loads while the one before still stands, a guard that sends
-// elsewhere, a question before one leaves, an address that nobody has, and back.
+// elsewhere, a question before one leaves, a load that fails, an address that nobody has, and back.
 
 import { component } from "velvet";
 import { layout, moved, page, pages, route, router } from "velvet/router";
@@ -25,6 +25,7 @@ const Shell = component<LayoutProps>(({ slots, signal, inject, onUnmounted }) =>
       <p id="links">
         <Link id="to-home" to={home.to()}>Home</Link>
         <Link id="to-book" to={book.to({ id: "7" })}>Seven</Link>
+        <Link id="to-nine" to={book.to({ id: "9" })}>Nine</Link>
         <Link id="to-secret" to={secret.to()}>Secret</Link>
         <Link id="to-note" to={note.to()}>Note</Link>
         <Link id="to-lost" to={lost.to({ elsewhere: "nowhere", at: "all" })}>Lost</Link>
@@ -51,7 +52,11 @@ const Book = component<PageProps<typeof book>>(({ props, useData, inject, onMoun
   onMounted(() => say(`book ${id} mounted`));
   onUnmounted(() => say(`book ${id} gone`));
   return () => {
-    const title = found.value ?? "";
+    if (found.error !== null) {
+      throw found.error;
+    }
+    // (Nothing yet, which is seen only when it is tried again, isn't the same as nobody's.)
+    const title = found.value ?? "…";
     return <h1 id="page">{title === "" ? r.missing() : title}</h1>;
   };
 });
@@ -66,7 +71,10 @@ const Note = component(({ signal, inject }) => {
 const all = pages([
   layout(Shell, [
     page(home, Home, { title: "Home" }),
-    page(book, Book, { title: "A book" }),
+    page(book, Book, {
+      title: "A book",
+      failed: (error, retry) => <p id="page">{error.message}<button id="again" onClick={retry}>Again</button></p>,
+    }),
     page(note, Note),
     page(secret, Home, {
       beforeEnter: () => {

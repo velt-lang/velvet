@@ -27,7 +27,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `shared` | a signal is a signal, whoever made it: a component, its parent or the store |
 | `gone` | what a cleanup reads of a computed value whose source is gone |
 | `attributes` | a spread and a style that change: what is no longer given goes, and nothing in them runs |
-| `visits` | pages by their address: a layout that stays, a page that loads, a guard, a question before leaving, and back |
+| `visits` | pages by their address: a layout that stays, a page that loads, a load that fails, a guard, a question before leaving, and back |
 | `foreign` | text that others wrote, in every place it can stand |
 | `comments` | a component that uses itself, three deep and deeper; one comes in between two others |
 

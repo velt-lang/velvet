@@ -30,7 +30,8 @@ Written twice are `pages.velt` (`browser/pages.ts`), as a page's types have no `
 3. (Done.) **`Router` and `RouterView`**: levels that stay and levels that are new, guards in their turn, a second change during the first, ten guards in a row, `beforeLeave` that ends with its component.
 4. (Done.) **The page:** the click, `popstate`, `base`, title, focus, scrolling, a tab that closes. Takeover: the first page's guards don't run again.
 5. (Done.) **The server:** the status, 303, 308, 404, the title; `beforeEnter` before anything is written. Two requests at once, each with a slow guard: neither sees the other's stores.
-6. **`common/apps/pages`** with this router in place of its own, on every target; its steps get a guard, a page that is missing and a question before leaving.
+6. (Done for a page and a server.) **`common/apps/visits`** has this router: a guard, a page that is missing, a question before leaving, a load that fails and is tried again, another param of the same page.
+   `pages` keeps the small router of its own until a window has a `RouterProvider`: till then it is what a window is looked at with.
 7. **A window's stack** goes with the lane for the native target.
 
 **Common apps:** `pages`; `late` and `faults` have to stay green inside of one.
@@ -61,7 +62,7 @@ A level is a small component of the router's own, without tags. `RouterView` sho
 
 - **The next page is begun before the old one ends,** as the old one stays until the next one's data is there: the exception to rule 4 of the README. `Out.begins()` in `velvet/core` is for that, as said above.
 - At the change: the old one's cleanups and `onUnmounted`, the new one in its place, its `onMounted`. One that is given up unshown has its loads aborted, its cleanups and its `onUnmounted` run, or a timer from its setup would
-  stay; its `onMounted` never runs. A step for each in `pages.steps`, and one for a load that fails.
+  stay; its `onMounted` never runs. `visits.steps` has a step for each, and one for a load that fails.
 - With the router, `pages.steps` changes in a few lines (`books gone` after `book 7`). That is agreed; it is every target's file, so change it when the router is in it on all of them.
 - Nothing may hold what holds it: a server's request has no end that would take a ring apart. `Moves` has the seats only where they stay, and a `Seat` and `Moves.end()` let go.
 - `beforeLeave` is asked when a level ends; not for another query or `#id`, where nobody leaves. It is asked where one was: after a browser's back `Moves` goes forward again first, and its history says by how many steps (`listen`), and whether it will be heard at all (`go`).
