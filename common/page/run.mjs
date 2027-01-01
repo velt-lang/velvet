@@ -114,7 +114,8 @@ async function one(tab, ask, app, mode, all, heard, file) {
     if (i === 0) held?.();
     if (step.tree !== null) {
       const want = i === 0 ? all[from - 1] : step;
-      const signs = mode !== "fresh" && i === 0 ? ">+~" : ">+?~";
+      // (What a server began it asks for itself, also later: for what is late in something that came late.)
+      const signs = mode !== "fresh" ? ">+~" : ">+?~";
       // The condition, then once more after everything that was asked for has run: nothing may follow.
       await until(async () => (await ask("common.look()")).join("\n") === want.tree.join("\n"), false);
       await ask("new Promise((done) => setTimeout(done, 0))");

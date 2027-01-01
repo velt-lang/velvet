@@ -15,6 +15,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `inject` | what a component gives to all in it; one store for a page |
 | `late` | data that comes later, fails, is asked for again, and belongs to a key that changes |
 | `typing` | a field beside data that is still on its way: what is typed meanwhile stays |
+| `beforehand` | fields in late places that are filled in before a page's script is there: a select, a password, a late place in a late one |
 | `faults` | errors in a setup, a render, a computed value, an effect and a handler |
 | `form` | every kind of input, and what is wrong with it |
 | `begun` | a page begun before it is shown, given up, failed |
@@ -32,6 +33,7 @@ same steps: a server's HTML, a page, the native window, a terminal. They came be
 | `attributes` | a spread and a style that change: what is no longer given goes, and nothing in them runs |
 | `visits` | pages by their address: a layout that stays, a page that loads, a load that fails, a guard, a question before leaving, and back |
 | `foreign` | text that others wrote, in every place it can stand |
+| `inlate` | data that comes later inside of what came late: asked for once |
 | `comments` | a component that uses itself, three deep and deeper; one comes in between two others |
 
 The apps are written in a few of HTML's tags (`main section div h1 h2 p ul li b i em u span label form input textarea select option button a`). A
@@ -80,6 +82,6 @@ which a page that a server began doesn't ask again; with `*` when only the last 
 
 ## Running them
 
-`node common/page/run.mjs <script> [app …]` runs them in Chromium with the browser's own events, three ways: `fresh`, in an empty page;
+`node common/page/run.mjs <script> [app …]` runs them in Chromium with the browser's own events, four ways: `fresh`, in an empty page;
 `takeover`, a server wrote the page and the script makes it alive, without making one element anew; `early`, the same, but the first typing and
-ticking is done before the script is there.
+ticking is done before the script is there; `answered`, as `early`, and what the outside answers next comes before the script too.
