@@ -20,12 +20,12 @@ that hides it: the line that stands there has a comment with the date.
 
 | What | Whose | The line one would have liked |
 |---|---|---|
-| Nothing listens: `pageResponse` gives an answer, and no package of the framework takes requests | the coordinators | `serve({ port: 8080 }, answer)` from a package of Velvet's, or a line in `docs/start.md` that names Velt's server (it works: `package.velt` here) |
+| Nothing listens: `pageResponse` gives an answer, and no package of the framework takes requests | the framework as a whole | `serve({ port: 8080 }, answer)` from a package of Velvet's, or a line in `docs/start.md` that names Velt's server (it works: `package.velt` here) |
 | A form's `action` is an address of the app, which only a `Link` can write | L15 | `<form action={r.href(home.to())}>`; today `r.moves.history.href(home.to().href)` |
 | A page that says `r.missing()` keeps the title of its route: `/books/none` is a 404 called "A book" | L15 | the title of `missing`, or none |
 | The books as one constant of the module would put all requests under one lock; nothing says so where one writes it | L3, L12 | `const BOOKS: Book[] = […]`, and the compiler or a lint that says what it costs |
-| Whoever asked has gone: `answer` needs a signal for `ServerOut`, and Velt's server hands its handler a request alone | the coordinators | `new ServerOut(request)` that takes the request's own signal |
-| A stylesheet beside the app: nothing serves a file | the coordinators | `files("assets")` beside `answer`, or a word in `docs/start.md` |
+| Whoever asked has gone: `answer` needs a signal for `ServerOut`, and Velt's server hands its handler a request alone | the framework as a whole | `new ServerOut(request)` that takes the request's own signal |
+| A stylesheet beside the app: nothing serves a file | the framework as a whole | `files("assets")` beside `answer`, or a word in `docs/start.md` |
 | The basket from a cookie is read in `answer`, outside of any component, since a store can't wait for data | L1 | a store whose maker may be `async`, or `useData` in a store |
 | `sleep(2)` wants an `i64`: a field written as `number` is refused two lines further on | Velt | a `number` that is whole taken where an `i64` is asked |
 | `found.match({ ready })` without `pending` shows nothing while it waits, and that is right on a server; on a page the list flickers away at each key of a search | L1, L4 | to be tried in step 2: the data of the key before, shown until the next is there |
