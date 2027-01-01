@@ -285,6 +285,11 @@ are the paddings, `scrolls` is for its `onScroll`.
 
 How high the bar and the tabs are is measured, not said, so a design may change it at any time. One that is small while one scrolls down covers as much
 as when it is large: else the page would move with it, which is a scroll up, and it would be large again.
+The same while it glides back to what it was. Heights in a design go by `t.unit`, so they grow with the person's text.
+
+What the system covers (a camera, the keyboard, the bar at the bottom) is no design's to know: `useScreen` takes the larger of the two at the sides and
+below, also with a `frame` of the app's own. Above, the design says it, for its bar may stand in the system's. Where a design says nothing, the system's
+edges are what counts.
 
 ### What glass can be today
 
@@ -293,9 +298,8 @@ shadows, and all of them moved by a spring. The picture above is made with these
 **Letters on glass have to be read over anything.** So it has a veil of the ground's own colour: with 0.7 of it the theme's text keeps WCAG's 4.5 over
 black and over white, light and dark (a test in the gallery works it out); with 0.4 it doesn't.
 
-**Who asked their system for less transparency or more contrast** ought to get a plain surface. `velvet/platform` has no word for either wish today: it
-knows less motion, dark colours, the person's colour and the size of text. It wants a word in the header for all systems, and then glass is a surface
-by `adapt`. To be planned.
+**Who asked their system for less transparency or more contrast** ought to get a plain surface. That is another lane's work and not in this piece: the
+window gives the nearest full ground in place of glass, for every design at once, and `contrast` becomes something `adapt` can ask for.
 
 ![Both designs over the same pages, in the gallery](images/screens-running.png)
 

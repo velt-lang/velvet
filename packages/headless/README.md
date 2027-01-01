@@ -558,7 +558,7 @@ const all = pages([layout(Shell, [page(books, BooksPage, { title: "Books" }), pa
 | slot `frame` | is given `bar` and `pages` as they are made, and `state`; puts them together. Without it the bar stands before the pages |
 | `<ScreenActions>` | in a page: what is in it is shown in the bar over that page, for as long as it is the one that is seen |
 | `screenPage(c)` | in a page's setup, `c` its context: what the page says to its bar; for a target, which tells it `scrolls(top)` |
-| `state.covers(edges)`, `state.covered` | how much of each page lies under what floats over it: who shows the bar says it, the pages read it |
+| `state.covers(edges)`, `state.covered` | how much of each page lies under what floats over it: who shows the bar says it, the pages read it; null until then. What the system covers isn't in it |
 
 - **`scrolled.down`** changes when the page is scrolled more than 8 points the other way, so a hand that rests makes no bar jump. `scrolled.top` changes
   in each picture: for an effect or a style, and no render.
