@@ -5,7 +5,7 @@ import { Signal } from "velvet/core";
 import type { Begun, Child } from "velvet/core";
 import type { Moves } from "./moves";
 import { Router } from "./router";
-import type { Level, Spot } from "./spot";
+import { nearest, type Level, type Spot } from "./spot";
 
 /** What `Out.begins()` gives for something, as far as a change needs it. */
 export type Started = {
@@ -45,7 +45,9 @@ export class Item {
     this.router = router;
     this.at = new Signal<any>(spot.at);
     this.isPage = depth === spot.levels.length - 1;
-    this.failed = failedOf(spot.levels, depth, moves.all.options.failed);
+    // (What a layout says is for what is in it, not for itself.)
+    this.failed =
+      nearest(spot.levels, this.isPage ? depth : depth - 1, "failed") ?? moves.all.options.failed;
   }
 
   /** The app is at `to`: this level stays there, or ends in this same turn. */
@@ -68,20 +70,6 @@ export class Item {
       ? half.tag(show, this.at.value)
       : half.tag(show, { params, children: half.inside() });
   }
-}
-
-function failedOf(levels: readonly Level[], depth: number, last: any): any {
-  const own: any = depth === levels.length - 1 ? levels[depth].line?.options?.failed : undefined;
-  if (own !== undefined) {
-    return own;
-  }
-  for (let i = depth - 1; i >= 0; i--) {
-    const around: any = levels[i].line?.options?.failed;
-    if (around !== undefined) {
-      return around;
-    }
-  }
-  return last;
 }
 
 export class Seat {

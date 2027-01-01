@@ -60,6 +60,9 @@ const Inside = component((cx) => {
   return () => seat.shows.value;
 });
 
+/** The key under which a server tells what its guards said. */
+export const ASKED = "velvet/router";
+
 export const RouterView = component((cx) => {
   const r = cx.inject(router), { moves } = r;
   const seat = (moves.root = new Seat(moves, r, 0, startedBy(cx.out.begins())));
