@@ -110,6 +110,9 @@ static const step *steps(size_t *count) {
   // (The user's setting for all apps, put on this window alone as the system allows an app to try itself.)
   STEP("the user wants text larger, and the program hears how much", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryAccessibilityLarge,
        play.scale > 1.5 && fabs(play.scale - vui_text_scale()) < 0.001);
+  STEP("the largest that the system has", mark = (NSInteger)(play.scale * 1000); v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryAccessibilityExtraExtraExtraLarge,
+       play.scale * 1000 > mark + 500 && play.scale <= 3.5 && fabs(play.scale - vui_text_scale()) < 0.001);
+  STEP("and the smallest", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryExtraSmall, play.scale < 1 && play.scale >= 0.5);
   STEP("and as usual again", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryLarge, play.scale == 1 && vui_text_scale() == 1);
   STEP("it rests: no picture for a second", , ({
     if (mark != play.pictures) mark = play.pictures, since = CACurrentMediaTime();
