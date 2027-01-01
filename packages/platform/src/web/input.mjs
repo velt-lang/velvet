@@ -64,7 +64,7 @@ function listen(page, say, mac, signal) {
     place(e);
     letGo(e.button, e);
   });
-  on(canvas, "contextmenu", (e) => e.preventDefault());
+  on(canvas, "contextmenu", (e) => page.linkMenu || e.preventDefault()); // (velvet/native/router's way.mjs: that of a link is the browser's)
 
   // A finger has the lowest number that is free, until it is lifted.
   const touch = (e, b) => {
@@ -172,7 +172,7 @@ function listen(page, say, mac, signal) {
   const stops = ["before", "after"].map((where, i) => {
     const stop = document.createElement("div");
     stop.style.cssText = "position: absolute; width: 1px; height: 1px; outline: 0; overflow: hidden;";
-    (i === 0 ? canvas : field ?? canvas)[where](stop);
+    (i === 0 ? page.around ?? canvas : field ?? page.around ?? canvas)[where](stop);
     on(stop, "focus", () => {
       from = i + 1;
       canvas.focus({ preventScroll: true });

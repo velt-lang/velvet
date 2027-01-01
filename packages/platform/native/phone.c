@@ -45,6 +45,26 @@ static void tell(vui_event e) {
   vui_wake(NULL);
 }
 
+// An app may fail before its host is there to hear of it, as its program begins first: that one waits here.
+static void (*fails_by)(const char *message);
+static char fell_early[512];
+static int early;
+void vui_fails_by(void (*tell_it)(const char *message)) {
+  fails_by = tell_it;
+  if (!fails_by || !early) return;
+  early = 0;
+  fails_by(fell_early);
+}
+const char *vui_test_failed(void) {
+  if (!early) return "";
+  early = 0;
+  return fell_early;
+}
+void vui_failed(const char *message) {
+  if (fails_by) fails_by(message ? message : "");
+  else if (!early) early = 1, snprintf(fell_early, sizeof fell_early, "%s", message ? message : "");
+}
+
 int vui_is_paused(const vui_window *w) {
   const phone *p = known(w);
   return p && p->paused;
@@ -112,6 +132,9 @@ int32_t vui_is_variant_name(const char *name) {
 }
 const char *vui_app_variant(void) { return variant; }
 int32_t vui_app_variant_wrong(void) { return variant_wrong; }
+static int32_t on_screen;
+int32_t vui_types_on_screen(void) { return on_screen; }
+void vui_told_types_on_screen(int32_t on) { on_screen = on != 0; }
 void vui_told_variant(const char *name) {
   if (variant_told) {
     fputs("velvet: the packed app's variant was told twice: the first holds\n", stderr);
@@ -157,6 +180,7 @@ void vui_test_covered(vui_window *w, const double all[5], double seconds) { vui_
 int32_t vui_test_back(vui_window *w, int32_t what, double how_far, int32_t edge) { return vui_told_back(w, what, how_far, edge); }
 void vui_test_link_in(vui_window *w, const char *url) { vui_told_link(w, url); }
 void vui_test_variant(const char *name) { vui_told_variant(name); }
+void vui_test_types_on_screen(int32_t on) { vui_told_types_on_screen(on); }
 int32_t vui_test_takes_back(vui_window *w) { return vui_takes_back(w); }
 int32_t vui_test_text_kind(vui_window *w) {
   int32_t flags, kind = vui_text_kind(w, &flags);

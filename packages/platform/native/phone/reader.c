@@ -235,7 +235,7 @@ const vui_host_node *vui_host_heard_node(int32_t window, int64_t id) {
   description = heard_description(r->tree, id);
   value = heard_field(r->tree, id);
   const char *shows = heard_shows(r->tree, id), *said = heard_text(n, HEARD_VALUE_TEXT, &bytes);
-  const char *placeholder = heard_text(n, HEARD_PLACEHOLDER, &bytes);
+  const char *placeholder = heard_text(n, HEARD_PLACEHOLDER, &bytes), *states = heard_text(n, HEARD_STATES_TEXT, &bytes);
   int64_t up = id == r->only ? heard_root(r->tree) : heard_parent(r->tree, id);
   heard_selected(r->tree, id, &from, &to);
   heard_list(n, HEARD_ACTIONS, &bytes);
@@ -245,7 +245,7 @@ const vui_host_node *vui_host_heard_node(int32_t window, int64_t id) {
               (stop(r, id) ? VUI_NODE_STOP : 0),
       .x = box[0], .y = box[1], .width = box[2], .height = box[3],
       .name = name ? name : "", .description = description ? description : "", .value = value ? value : shows ? shows : "",
-      .placeholder = placeholder ? placeholder : "", .said = said ? said : "", .states_said = "",
+      .placeholder = placeholder ? placeholder : "", .said = said ? said : "", .states_said = states ? states : "",
       .children = (int32_t)many, .actions = (int32_t)bytes,
       .now = number(n, HEARD_VALUE), .least = number(n, HEARD_MIN), .most = number(n, HEARD_MAX), .step = number(n, HEARD_STEP),
       .from = from, .to = to,

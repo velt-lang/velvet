@@ -78,7 +78,7 @@ import("./velt_web.mjs").then(async ({ loadVelt, Deferred }) => {
   // Only what the program calls is there, as on a page that `velt build --host` makes. (A program that can't be had says so further down.)
   const called = await fetch("./program.wasm").then((answer) => WebAssembly.compileStreaming(answer))
     .then((program) => new Set(WebAssembly.Module.imports(program).map(({ module }) => module)), () => null);
-  for (const name of ["typing", "heard", "platform", "input", "text", "kept", "files", "media", "mixer", "sound"]) {
+  for (const name of ["typing", "heard", "platform", "input", "text", "kept", "way", "files", "media", "mixer", "sound"]) {
     if (called && !called.has(`velvet:${name}`)) continue;
     const { default: make } = await import(`./${name}.mjs`);
     await make.ready?.(host);
