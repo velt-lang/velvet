@@ -22,8 +22,9 @@ basket with its form, 404); which address has which page (`src/site.velt`); `src
 
 ## Found so far
 
-Each is a place where the shop had to know how something works inside, with the line one would have liked to write. None has a way round in the shop
-that hides it: the line that stands there has a comment with the date.
+Each is a place where the shop had to know how something works inside, or where it went wrong and nothing said so, with the line one would have liked
+to write. None has a way round in the shop that hides it: the line that stands there has a comment with the date. **Unseen** marks those that the
+framework lets an app's author get wrong without a word: the shop did, and a reader found them.
 
 | What | Whose | The line one would have liked |
 |---|---|---|
@@ -39,6 +40,12 @@ that hides it: the line that stands there has a comment with the date.
 | What comes late (`useData(…, { late: true })`) is put in its place by a few lines of script that the server sends with it: with scripts off the reader sees "…" for good, though the answer has it all | L3 | nothing to write: a way that needs no script, or a word in the docs that `late` asks for one |
 | A store's maker is one for every target: the books' default would have been the server's shelf, and a page would have got the database with it. So the store throws by default and the server provides its shelf | L1 | `defineInjectable<Catalogue>("catalogue")` without a maker: it has to be provided, and asking without is an error that says where |
 | Which page an address has (`pages(...)`, `App`) is for both, and its natural place was beside `answer`: nothing says that a file with `velvet/web/ssr` in it can't go to a page until the build refuses it | L6 | the build's word, early: `velt check` for the page's half too |
+| **Unseen.** A load that failed has no value, as one that found nothing: `found.value ?? null` followed by `r.missing()` told readers, with 404, that a book doesn't exist when the shop couldn't reach its books. Now the page throws `found.error` first and the table gives it a `failed` | L1 | a `value` that can't be read past an error: `found.match` alone, with an `error` arm that must be written, or a `value` that throws what failed |
+| **Unseen.** A page that shows its `failed` answers with 200: a search engine keeps "can't reach its books" as the book's page. A component for a page and a server both can't set a status | L3, L15 | the server's status for an error by itself, or `failed: (error, retry, answer) => …` with `answer.status` |
+| **Unseen.** What failed is sent to the page's script by its message (`__ui.failed[…]="no connection to the books"`), though the shop's `failed` shows none of it: a message with an address or a name of the shop's inside would go to every reader | L3 | nothing sent that no render showed; or the message only where a development build asks |
+| **Unseen.** `new ServerOut(request, new AbortController().signal)` compiles and runs: nothing hears that a reader has gone, and a comment beside it claimed otherwise | L3 | a `ServerOut` that takes the request's own signal, so that there is none to make up |
+| **Unseen.** A form's body is read whole with `request.text()`: nothing of the framework bounds it, and whether the listener does isn't said where one writes the handler. The shop asks `content-length` first and refuses above 256 bytes, or without one | the framework as a whole | `await form(request, { most: 256 })`, which bounds, reads and gives the fields; and the listener's own limit named in its docs |
+| A handler beside the pages has no router: where the form is sent and where its answer leads are compared and written as plain texts (`inBasket.to().href`), right at the root only, and `/basket/` is no form while it is a page | L15 | `router.of(request)` outside of a page's answer: `r.isAt(inBasket)`, `r.href(inBasket.to())` |
 | `found.match({ ready })` without `pending` shows nothing while it waits, and that is right on a server; on a page the list flickers away at each key of a search | L1, L4 | to be tried in step 2: the data of the key before, shown until the next is there |
 
 ## What to do
