@@ -37,10 +37,10 @@ export default function way(_, page, start) {
     while (came.length > 0 && waits.length > 0) waits.shift()(came.shift());
   };
   page.told = {
-    came(now, place, fresh, had) {
+    came(now, place, kind, had) {
       if (had < puts) return;
       [where, at] = [place, now];
-      came.push(fresh ? "1" : "0");
+      came.push(`${kind}`);
       answer();
     },
   };
@@ -57,6 +57,8 @@ export default function way(_, page, start) {
     },
     way_go: (by) => page.tell("go", by),
     way_under: (to) => page.tell("under", to),
+    way_title: (title) => page.tell("title", title),
+    way_end: () => page.tell("end"),
     way_came: () => new Promise((resolve) => (waits.push(resolve), answer())),
   };
   return imports;
@@ -64,6 +66,9 @@ export default function way(_, page, start) {
 
 /** So far (in points) may a press move and still be a click: what is dragged and let go on the same link opens nothing. */
 const SLACK = 5;
+
+/** So long (ms) until a change that the browser refused is tried again. (Not shorter: a try that fails counts against the browser's limit too.) */
+const AGAIN = 1000;
 
 /** The page's half. */
 way.page = (page, program) => {
@@ -92,23 +97,95 @@ way.page = (page, program) => {
   if (at === undefined) mark((at = 0));
   /** How many of the program's places the page has. */
   let had = 0;
+  // A browser takes only so many changes of its address in a while: Safari throws past 100 in 30 seconds, Chrome drops them past 200 in 10
+  // without a word. The app wins: it stays where the person brought it, the page remembers the LAST address that was refused and whether any of
+  // them was a new place, and writes it once the browser takes changes again. (A reload before that shows the older place.)
+  let [owed, retry] = [null, 0];
+  const forget = () => {
+    clearTimeout(retry);
+    owed = null;
+  };
+  /** Writes a place, or another address for this one. False: the browser didn't take it. */
+  const write = (to, push) => {
+    const next = push ? at + 1 : at;
+    try {
+      history[push ? "pushState" : "replaceState"]({ velvet: next }, "", to);
+      if (history.state?.velvet !== next || new URL(to, location.href).href !== location.href) return false;
+    } catch {
+      return false;
+    }
+    at = next;
+    return true;
+  };
+  const settle = () => {
+    if (owed === null) return;
+    if (!write(owed.to, owed.push)) return void (retry = setTimeout(settle, AGAIN));
+    owed = null;
+    // (Several places that were refused are one now: the program hears its number, and nothing else.)
+    program.tell("came", at, place(), 2, had);
+  };
+  /** Steps that the program asked for and that haven't come, and the wait for them. */
+  let [asked, late] = [0, 0];
+  /** The wait for the step forward that puts a step back right (below). */
+  let righting = 0;
   addEventListener("popstate", () => {
+    // (A step of the browser's comes first: what was owed is no longer where the person is.)
+    const was = owed;
+    forget();
+    clearTimeout(righting);
+    asked = Math.max(asked - 1, 0);
+    if (asked === 0) clearTimeout(late);
     const known = history.state?.velvet;
+    // The app was a place ahead of the browser, one that was never written, and the person stepped back by one: that step is from the app's
+    // place to the browser's, so the browser goes forward again, and the program hears of that place when it is there.
+    if (was?.push && known === at - 1) {
+      at = known;
+      // (That step can be dropped as well: then the app goes where the browser is, or the two would differ for good.)
+      righting = setTimeout(() => program.tell("came", at, place(), 0, had), AGAIN);
+      return void history.go(1);
+    }
     // (The user wrote another address behind the "#", or a link of the page has one: that is a new place.)
     if (known === undefined) mark(at + 1);
     at = known ?? at + 1;
-    program.tell("came", at, place(), known === undefined, had);
+    program.tell("came", at, place(), known === undefined ? 1 : 0, had);
   });
   program.told = {
     put(to, believed, instead, count) {
-      // The page counts. The program wrote this from where it believed it was; a step of the browser's may have come between, which it
-      // hadn't heard of yet: then it is told where it is, as of a new place.
-      at = instead ? at : at + 1;
       had = count;
-      history[instead ? "replaceState" : "pushState"]({ velvet: at }, "", to);
-      if (believed !== at) program.tell("came", at, place(), true, had);
+      clearTimeout(righting); // (The app is at this place now, wherever that step ends.)
+      // (While one is owed the browser isn't asked again for each letter: the last address is what counts.)
+      if (owed !== null) return void (owed = { to, push: owed.push || !instead });
+      if (!write(to, !instead)) {
+        owed = { to, push: !instead };
+        retry = setTimeout(settle, AGAIN);
+      } else if (believed !== at) {
+        // The program wrote this from where it believed it was; a step of the browser's had come between, which it hadn't heard of yet:
+        // it is told where it is, as of a new place.
+        program.tell("came", at, place(), 1, had);
+      }
     },
-    go: (by) => history.go(by),
+    go(by) {
+      const was = owed;
+      forget();
+      // (The app is a place ahead of the browser: that one was never written, so a step back from it ends where the browser is.)
+      if (was?.push) by += 1;
+      if (was?.push && by === 0) return void program.tell("came", at, place(), 0, had);
+      history.go(by);
+      // A browser that takes no more changes drops a step too, and says nothing: if none has come after a while, the program hears that the
+      // page is where it was, once for each step it asked for. (One that only comes late is told as a step of the browser's own then.)
+      asked += 1;
+      clearTimeout(late);
+      late = setTimeout(() => {
+        for (; asked > 0; asked--) program.tell("came", at, place(), 3, had);
+      }, AGAIN);
+    },
+    // The app has ended and the page stays: nothing is owed or waited for any more, or the address of an app that is gone would be written.
+    end() {
+      forget();
+      for (const wait of [late, righting]) clearTimeout(wait);
+      asked = 0;
+    },
+    title: (title) => void (document.title = title),
     under(to) {
       // (The program tells only a place of this app, which velvet/core's `ownPath` has let through; "": the pointer is on no link.)
       page.linkMenu = to !== "";

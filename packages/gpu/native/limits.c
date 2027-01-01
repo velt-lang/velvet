@@ -1,4 +1,4 @@
-// What one shader may have: limits.h, and the functions of gpu.h that tell it.
+// What a GPU is and what one shader may have: limits.h, and the functions of gpu.h that tell it.
 #include "limits.h"
 
 #include <stdio.h>
@@ -10,7 +10,7 @@
 // WebGPU promises a shader so much on every GPU. Most have more, but only for who asks.
 enum { SURE_BUFFERS = 8, SURE_TEXTURES = 16 };
 enum { ENOUGH_BUFFERS = 16, ENOUGH_TEXTURES = 64, ENOUGH_IN_ARRAY = 1024 };
-static int32_t most_buffers, most_textures, most_in_array, least;
+static int32_t most_buffers, most_textures, most_in_array, least, adapter_kind;
 
 size_t vgpu_features(const vgpu_functions *w, WGPUAdapter a, WGPUFeatureName wanted[VGPU_USEFUL], int32_t *clock, int *arrays) {
   most_in_array = 0; // until this device has said it
@@ -24,6 +24,12 @@ size_t vgpu_features(const vgpu_functions *w, WGPUAdapter a, WGPUFeatureName wan
   for (size_t i = 0; i < VGPU_USEFUL; i++) {
     can[i] = w->AdapterHasFeature(a, (WGPUFeatureName)useful[i]) != 0;
     if (can[i]) wanted[n++] = (WGPUFeatureName)useful[i];
+  }
+  WGPUAdapterInfo info = {0};
+  if (w->AdapterGetInfo(a, &info) == WGPUStatus_Success) {
+    adapter_kind = info.adapterType == WGPUAdapterType_IntegratedGPU ? 1 : info.adapterType == WGPUAdapterType_DiscreteGPU ? 2
+                   : info.adapterType == WGPUAdapterType_CPU ? 3 : 0;
+    w->AdapterInfoFreeMembers(info);
   }
   *clock = can[1];
   *arrays = can[2] && can[3] && can[4];
@@ -48,6 +54,7 @@ void vgpu_limits_got(const WGPULimits *got) {
   most_buffers = (int32_t)got->maxStorageBuffersPerShaderStage;
   most_textures = (int32_t)got->maxSampledTexturesPerShaderStage;
 }
+int32_t vgpu_adapter_kind(void) { return adapter_kind; }
 int32_t vgpu_most_buffers(void) { return most_buffers; }
 int32_t vgpu_most_textures(void) { return most_textures; }
 int32_t vgpu_most_in_array(void) { return most_in_array; }
