@@ -176,7 +176,10 @@ enum {
   VUI_FIELD_GO = 4, VUI_FIELD_FIND = 8, VUI_FIELD_SEND = 16, VUI_FIELD_NEXT = 32, VUI_FIELD_DONE = 64,
   // A secret that is made now, not one the user has: the system may offer one, where it does. Never without SECRET: who says FRESH
   // alone has said both.
-  VUI_FIELD_FRESH = 128
+  VUI_FIELD_FRESH = 128,
+  // What is typed into has no text of its own, as a date's parts: each letter comes as it is typed, nothing is suggested, corrected
+  // or held back as a word, and the system's side keeps no copy, as of a secret. It is shown, and may be learnt.
+  VUI_FIELD_BARE = 256
 };
 // The buttons of a title bar.
 enum { VUI_BUTTON_NONE = 0, VUI_BUTTON_MINIMISE = 1, VUI_BUTTON_MAXIMISE = 2, VUI_BUTTON_CLOSE = 3 };
