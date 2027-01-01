@@ -10,7 +10,7 @@ cc=(xcrun --sdk iphonesimulator clang -target arm64-apple-ios17.4-simulator -O2 
 objects=()
 for f in "$platform"/phone/copy.c "$platform"/ios/{app.m,system.m,view.m,text.m,keyboard.m,keys.m} "$here"/play/{play.c,tour.m} \
   "$gpu"/{wgpu,limits,layouts,states,passes,idle,reads,wgsl}.c "$gpu"/none/*.c "$gpu/mac/metal.m" "$gpu/phone/handle.c" \
-  "$platform"/*.c "$platform"/common/*.c "$platform"/{phone/host.c,mac/file.c}; do
+  "$platform"/*.c "$platform"/common/*.c "$platform"/{phone/host.c,phone/reader.c,mac/file.c}; do
   o=$2/objects/$(basename "$(dirname "$f")")-$(basename "$f").o
   "${cc[@]}" -c "$f" -o "$o"
   objects+=("$o")
