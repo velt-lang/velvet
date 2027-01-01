@@ -42,7 +42,6 @@ const Texts = component<{ text: string }>(({ props }) => () => (
 ));
 
 const Attributes = component<{ text: string }>(({ props }) => {
-  // (Written in the object: given to it afterwards, `__proto__` would be no name of its own.)
   const others: Record<string, string> = { title: "fine", [props.text]: "named" };
   const values: Record<string, string> = { title: props.text, lang: props.text, href: props.text };
   // (HTML takes capitals for small letters.)
