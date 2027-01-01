@@ -18,7 +18,7 @@ static const short keys[VUI_CODES] = {
     [0x47] = 327, [0x48] = 328, [0x49] = 329, [0x53] = 330, [0x135] = 331, [0x37] = 332, [0x4A] = 333,
     [0x4E] = 334, [0x11C] = 257,
     [0x2A] = 340, [0x1D] = 341, [0x38] = 342, [0x15B] = 343, [0x36] = 344, [0x11D] = 345, [0x138] = 346,
-    [0x15C] = 347,
+    [0x15C] = 347, [0x16A] = 350,
 };
 
 int32_t vui_key_of(int32_t code) { return code >= 0 && code < VUI_CODES && keys[code] ? keys[code] : -1; }
