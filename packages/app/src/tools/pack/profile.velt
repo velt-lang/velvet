@@ -28,10 +28,30 @@ export class Profile {
   rights: Plist = new Plist("dict");
 }
 
+/** So many letters and digits are a team, and what stands before an app's id. */
+const TEAM_LONG: i64 = 10;
+const isTeam = (text: string): bool =>
+  text.length === TEAM_LONG &&
+  text.split("").every((one) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".includes(one));
+
+/** Whether `text` is a day and a time of it in the one form that is compared here. */
+function isTime(text: string): bool {
+  const form = "dddd-dd-ddTdd:dd:ddZ".split("");
+  return text.length === form.length &&
+    form.every(
+      (one, i) => one === "d" ? "0123456789".includes(text.charAt(i)) : text.charAt(i) === one,
+    );
+}
+
+/** Fewer letters than these name nobody: one of them stands in any certificate. */
+const NAME_LEAST: i64 = 4;
+
 const packed = (text: string): string => text
   .split("")
   .filter((one) => one.trim() !== "")
   .join("");
+
+const none = (): Error => new Error("app: that is no provisioning profile of an iPhone's app");
 
 /** The profile whose own text is `text`, out of its signature already. Throws when it is none. */
 export function profileOf(text: string): Profile {
@@ -39,8 +59,17 @@ export function profileOf(text: string): Profile {
   const rights = all.at("Entitlements");
   const application = rights?.textAt(APPLICATION) ?? "";
   const ends = all.at("ExpirationDate");
-  if (rights === null || !application.includes(".") || ends === null || ends.kind !== "date") {
-    throw new Error("app: that is no provisioning profile of an iPhone's app");
+  const prefix = application.split(".")[0];
+  const team = rights?.textAt(TEAM) ?? prefix;
+  const known =
+    application.includes(".") &&
+    isTeam(prefix) &&
+    isTeam(team) &&
+    ends !== null &&
+    ends.kind === "date" &&
+    isTime(ends.text);
+  if (rights === null || ends === null || !known) {
+    throw none();
   }
   const profile = new Profile();
   [profile.application, profile.ends, profile.rights] = [application, ends.text, rights];
@@ -48,7 +77,11 @@ export function profileOf(text: string): Profile {
   profile.devices =
     (all.at("ProvisionedDevices")?.values.length ?? 0) > 0 || all.isSet("ProvisionsAllDevices");
   for (const one of all.at("DeveloperCertificates")?.values ?? []) {
-    profile.certificates.push(base64Decode(packed(one.text)));
+    try {
+      profile.certificates.push(base64Decode(packed(one.text)));
+    } catch (e) {
+      throw none();
+    }
   }
   return profile;
 }
@@ -83,13 +116,16 @@ export function unfitProfile(profile: Profile, app: Signed): string {
 export function signedRights(profile: Profile, id: string, asked: Plist): string {
   const prefix = profile.application.slice(0, profile.application.indexOf("."));
   const team = profile.rights.textAt(TEAM) ?? prefix;
-  const lines = [
-    `<key>${APPLICATION}</key><string>${prefix}.${id}</string>`,
-    `<key>${TEAM}</key><string>${team}</string>`,
-    `<key>${DEBUGGED}</key><${profile.debugged}/>`,
-    ...asked.names.map((name, i) => `<key>${name}</key>${plistText(asked.values[i])}`),
-  ];
-  return plistFile(lines);
+  const all = new Plist("dict");
+  const put = (name: string, value: Plist): void => {
+    all.names.push(name);
+    all.values.push(value);
+  };
+  put(APPLICATION, new Plist("string", `${prefix}.${id}`));
+  put(TEAM, new Plist("string", team));
+  put(DEBUGGED, new Plist("flag", `${profile.debugged}`));
+  asked.names.forEach((name, i) => put(name, asked.values[i]));
+  return plistFile(all);
 }
 
 /** Whether `text` stands somewhere in `bytes`. */
@@ -108,8 +144,10 @@ function holds(bytes: readonly u8[], text: string): bool {
  * none or more than one is. The keychain isn't asked: whose certificates are in it is nobody's business but `codesign`'s.
  */
 export function signerOf(identity: string, profile: Profile): string | null {
-  const named = profile.certificates.filter(
-    (one) => sha1(one) === identity.toUpperCase() || holds(one, identity),
-  );
-  return named.length === 1 ? sha1(named[0]) : null;
+  const byWords = identity.length >= NAME_LEAST;
+  const sums = profile.certificates
+    .filter((one) => sha1(one) === identity.toUpperCase() || (byWords && holds(one, identity)))
+    .map((one) => sha1(one));
+  // (One that stands in it twice is one.)
+  return sums.length > 0 && sums.every((one) => one === sums[0]) ? sums[0] : null;
 }
