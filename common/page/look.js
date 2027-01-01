@@ -26,13 +26,18 @@ globalThis.common = (() => {
     return words.length === 0 ? "" : ` [${words.map(([n, v]) => (v === true ? n : `${n}=${JSON.stringify(v)}`)).join(" ")}]`;
   }
 
+  /** What stands in `parent`, with what a translator wrapped (`<font>`, which no app has) taken for what is in it. */
+  function shown(parent) {
+    return [...parent.childNodes].flatMap((n) => (n.localName === "font" ? shown(n) : [n]));
+  }
+
   function lines(parent, indent, out) {
     let text = "";
     const flush = () => {
       if (text !== "") out.push(indent + JSON.stringify(text));
       text = "";
     };
-    for (const n of parent.childNodes) {
+    for (const n of shown(parent)) {
       if (n.nodeType === 3) text += n.data;
       else if (n.nodeType === 1) {
         flush();

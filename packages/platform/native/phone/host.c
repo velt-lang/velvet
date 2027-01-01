@@ -251,7 +251,9 @@ static void write_text(const void *what) {
     vui_told_insert(window, t->text, replace);
   } else if (t->what == VUI_TEXT_UNMARK) {
     vui_told_unmark(window);
-  } // (VUI_TEXT_SELECT: with the input of text on phones)
+  } else if (t->what == VUI_TEXT_SELECT && !(flags & VUI_FIELD_SECRET)) {
+    vui_told_select(window, (vui_span){p->from, p->to}); // (a view has no places in a secret field)
+  }
 }
 vui_next vui_host_text(int32_t n, int32_t what, const char *text, const vui_places *at) {
   if (!known(n)) return as_it_is();
