@@ -2,13 +2,16 @@
 
 import type { DataKey, Injectable, Last } from "velvet/core";
 import type { InjectFn } from "velvet/core/target";
-import type { Access } from "velvet/session";
+import { read, WireError, write, writeShaped } from "velvet/core/wire";
+import type { Access, Asker } from "velvet/session";
+import { InputError, ServerFnError } from "./errors";
 import type { Issue } from "./errors";
 import type { CallOptions, Route, ServerFn, ServerForm } from "./line";
 import { travels } from "./travels";
 
 /** What goes before the answer. (While a page is written it leads nowhere: the page has an answer of its own.) */
 export interface AnswerHead {
+  /** From 200 to 299; an error is thrown, `ServerFnError`. With 204 nothing may be given, and with `invalidates` beside it is 200, as the keys need a body. */
   status: number;
   /** For `session.write(response.headers, …)`. */
   readonly headers: Headers;
@@ -77,13 +80,32 @@ export type FormOptions<I, O, W> = {
   refill?: string[];
 };
 
+/** What was sent isn't of the type: the caller's mistake, or the caller is of another version. (This package only.) */
+export class NotOfType extends InputError {}
+
+/** What a function gave, written. (This package only.) */
+export type Ran = { text: string; anew: DataKey[] };
+
 /** A line with its answer, for `createServerApp`. */
 export abstract class Handled {
   readonly route: Route;
+  /** In bytes. */
+  readonly largest: number;
 
-  constructor(route: Route) {
+  constructor(route: Route, largest: number) {
     this.route = route;
+    this.largest = largest;
   }
+  /**
+   * Who asks, whether what was sent is of the type, `check`, `allows`, the handler, in this order. `sent` is asked for what was sent, once it is known that this one may
+   * call at all. It reads what was sent itself, as only it knows the type. (This package only.)
+   */
+  abstract run(
+    asker: Asker,
+    response: AnswerHead,
+    sent: () => Promise<string>,
+    shaped: boolean,
+  ): Promise<Ran>;
 }
 
 /** The same with its types, so that `handlers` sees when it stands in another line's place. */
@@ -92,12 +114,66 @@ export abstract class HandledOf<I, O> extends Handled {
   abstract get gives(): O | null;
 }
 
-class Answers<I, O, W> extends HandledOf<I, O> {
-  private readonly options: FnOptions<I, O, W> | FormOptions<I, O, W>;
+/** In KB, when a function doesn't say. */
+const LARGEST = 100;
 
-  constructor(route: Route, options: FnOptions<I, O, W> | FormOptions<I, O, W>) {
-    super(route);
+function refusal(status: number): ServerFnError {
+  return new ServerFnError(
+    status,
+    status === 401 ? "Nobody is signed in." : "This isn't allowed for whoever is signed in.",
+  );
+}
+
+class Answers<I, O, W> extends HandledOf<I, O> {
+  private readonly options: FnOptions<I, O, W>;
+
+  constructor(route: Route, options: FnOptions<I, O, W>) {
+    const { largest = LARGEST } = options;
+    // (`NaN` would be a limit that nothing is over.)
+    if (!Number.isFinite(largest) || largest <= 0) {
+      throw new Error(`"${route.name}" can't take ${largest} KB at most: say a number above 0`);
+    }
+    super(route, largest * 1024);
     this.options = options;
+  }
+  async run(
+    asker: Asker,
+    response: AnswerHead,
+    sent: () => Promise<string>,
+    shaped: boolean,
+  ): Promise<Ran> {
+    const { options } = this;
+    const found = await options.authorize.ask(asker);
+    if (!found.ok) {
+      throw refusal(found.status);
+    }
+    const input = this.input(await sent());
+    const issues = new Issues<I>();
+    options.check?.(input, issues);
+    if (issues.all.length > 0) {
+      throw new InputError(issues.all);
+    }
+    const { request, last, gone } = asker;
+    const context: FnContext<I, W> = { input, who: found.who, request, response, gone, last };
+    if (options.allows !== undefined && !(await options.allows(context))) {
+      throw refusal(403);
+    }
+    const result = await options.handler(context);
+    return {
+      text: shaped ? writeShaped<O>(result) : write<O>(result),
+      anew: options.invalidates?.(input, result) ?? [],
+    };
+  }
+  private input(text: string): I {
+    try {
+      // (A thousand things for each KB: a short text can be one of very many.)
+      return read<I>(text, Math.ceil(this.largest / 1.024) as i64);
+    } catch (e) {
+      if (e instanceof WireError) {
+        throw new NotOfType([{ field: e.field, says: e.says }]);
+      }
+      throw e;
+    }
   }
   // (Only for the types.)
   get takes(): I | null {
@@ -163,5 +239,14 @@ export function handleForm<I, O, W>(
 ): HandledOf<I, O> {
   travels<I>();
   travels<O>();
-  return new Answers<I, O, W>(line.route, options);
+  // (`next` and `refill` are for a form that comes without a script: lane forms.)
+  const { authorize, check, allows, handler, invalidates, largest } = options;
+  return new Answers<I, O, W>(line.route, {
+    authorize,
+    check,
+    allows,
+    handler,
+    invalidates,
+    largest,
+  });
 }
