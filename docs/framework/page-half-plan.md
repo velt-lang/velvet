@@ -76,5 +76,5 @@ of the split as the reason. The order that shows it soonest: the split first, al
    The `browser` file of the page's half is `whole.ts`, not `lib.ts`: `velt build --js` and `velt dev --js` write the modules that a file imports and add no
    import where `useData` is written, so with `lib.ts` a page that loads is told to write the name out, which it has (tried; it needs a coming Velt).
    `whole.ts` takes in what loads for every page, so a save that brings a page its first `useData` changes nothing in what is there. It goes back to `lib.ts`
-   when Velt's writer keeps the rule of `transform.mjs` for what it writes. Two more things that try showed: `view.ts` has a parameter whose type Velt's
-   writer wants written out (`wait = of.wait`), and the server's stubs repeat `model`, `elementRef` and `modalDialog` with their whole return types.
+   when a release written by `velt build --js` can leave out a module that nothing in the program needs. Two more things that try showed: `view.ts` had a parameter whose type Velt's
+   writer wants written out (`wait = of.wait`: done), and the server's stubs repeat `model`, `elementRef` and `modalDialog` with their whole return types.
