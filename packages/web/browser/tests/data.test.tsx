@@ -385,15 +385,28 @@ test("late content is made from the values that came with it: once for two of on
     return () => <p>{data.match({ pending: () => "waits", ready: (v): Child => <b>{v}<Inner /><Inner /></b> })}</p>;
   });
   root.innerHTML = "<!--7--><p>waits</p><!--/7-->";
-  const wrote = document.body.appendChild(document.createElement("template"));
-  wrote.id = "ui7";
+  // (The app's own, with an id and a name of its choice.)
+  const theirs = document.body.appendChild(document.createElement("form"));
+  theirs.id = "ui7";
+  theirs.name = "currentScript";
+  // As the server sends it: the template, and right behind it the script that says it is there; a part whose place is gone has the script alone.
+  const says = (id: string): HTMLTemplateElement => {
+    const wrote = document.createElement("template"), script = document.createElement("script");
+    script.text = `__ui.late(${JSON.stringify(id)})`;
+    document.body.append(...(id === "" ? [script] : [wrote, script]));
+    script.remove();
+    return wrote;
+  };
   page.wait = { late: 1 };
   page.late = () => {};
   hydrate(App, root);
   Object.assign(page.data, { late: "here", inner: "in" });
-  page.late("7");
+  const wrote = says("7");
   // At once: what the next script of the server brings finds its places.
   same([html(root), wrote.isConnected], ["<!--7--><p><b>here<i>in</i><i>in</i></b></p><!--/7-->", false]);
+  says("");
+  same(theirs.isConnected, true);
+  theirs.remove();
   await settled();
   same([outside.asked.length, Object.keys(page.data)], [0, []]);
   through();
