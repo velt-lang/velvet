@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "velt/test";
 import { AsyncState, component, Last } from "../src/lib";
-import { Questions } from "../src/question";
+import { Questions, Running } from "../src/question";
 import { keyText } from "../src/data";
 import { Lines } from "./lines";
 
@@ -51,23 +51,21 @@ describe("a key", () => {
 });
 
 describe("a load", () => {
-  it(
-    "is idle, pending, then ready; its answer goes to the page as JSON, and is taken there",
-    async () => {
-      const later = new Later();
-      const s = new AsyncState<string>("a", () => later.ask(), false, false);
-      expect(said(s)).toBe("idle");
-      const work = s.run(never());
-      expect(said(s)).toBe("pending");
-      later.good("</script>");
-      await work;
-      expect(said(s)).toBe("ready: </script>");
-      const other = new AsyncState<string>("a", () => later.ask(), false, false);
-      other.take(s.sent());
-      expect(said(other)).toBe("ready: </script>");
-      expect(later.asked).toBe(1);
-    },
-  );
+  it("is idle, pending, then ready; its answer goes to the page, and is taken there", async () => {
+    const later = new Later();
+    const s = new AsyncState<string>("a", () => later.ask(), false, false);
+    expect(said(s)).toBe("idle");
+    const work = s.run(never());
+    expect(said(s)).toBe("pending");
+    later.good("</script>");
+    await work;
+    expect(said(s)).toBe("ready: </script>");
+    expect(s.sent()).toBe("\"</script>\"");
+    const other = new AsyncState<string>("a", () => later.ask(), false, false);
+    other.take("{\"v\":\"</script>\"}");
+    expect(said(other)).toBe("ready: </script>");
+    expect(later.asked).toBe(1);
+  });
 
   it(
     "gives the page what JSON has no word for, and overlooks what a newer server has more",
@@ -76,12 +74,8 @@ describe("a load", () => {
       const asks = (): Promise<Seen> => Promise.resolve({ at: new Date(5) });
       const s = new AsyncState<Seen>("a", asks, false, false);
       await s.run(never());
-      expect(s.sent()).toBe(
-        "{\"v\":{\"at\":\"1970-01-01T00:00:00.005Z\"},\"s\":[[\"o\",\"at\",\"d\",\"by\",[\"s\",0]]]}",
-      );
+      expect(s.sent()).toBe("{\"at\":new Date(\"1970-01-01T00:00:00.005Z\")}");
       const other = new AsyncState<Seen>("a", asks, false, false);
-      other.take(s.sent());
-      expect(other.value?.at.getTime()).toBe(5);
       other.take("{\"v\":{\"at\":\"1970-01-01T00:00:00.006Z\",\"to\":1}}");
       expect(other.value?.at.getTime()).toBe(6);
     },
@@ -336,6 +330,81 @@ describe("loads of one key", () => {
     await second;
     expect(text.value).toBe("x");
     expect(number.value).toBe(7);
+  });
+
+  it(
+    "of two types, several of each: one question for a type, and a refresh is for its own",
+    async () => {
+      const asked: string[] = [];
+      const answers: (() => void)[] = [];
+      const ask = <T>(who: string, value: T): () => Promise<T> => () => {
+        asked.push(who);
+        return new Promise<T>((good) => {
+          answers.push(() => good(value));
+        });
+      };
+      const all = new Questions();
+      const texts = ["x1", "x2"].map(
+        (v) => new AsyncState<string>("a", ask<string>(v, v), false, true, all),
+      );
+      const numbers = [1, 2].map(
+        (v) => new AsyncState<number>("a", ask<number>(`${v}`, v), false, true, all),
+      );
+      const work = [
+        texts[0].run(never()),
+        numbers[0].run(never()),
+        texts[1].run(never()),
+        numbers[1].run(never()),
+      ];
+      expect(asked.join()).toBe("x1,1");
+      texts[1].refresh();
+      expect(asked.join()).toBe("x1,1,x2");
+      // The refresh of the texts left the numbers alone: one that comes now waits with them.
+      const late = new AsyncState<number>("a", ask<number>("3", 3), false, true, all);
+      work.push(late.run(never()));
+      expect(asked.join()).toBe("x1,1,x2");
+      for (const answer of answers) {
+        answer();
+      }
+      for (const done of work) {
+        await done;
+      }
+      expect(texts.map((t) => t.value ?? "-").join()).toBe("x2,x2");
+      expect([...numbers, late].map((n) => n.value ?? 0).join()).toBe("1,1,1");
+      // All are forgotten, whichever stood first.
+      void numbers[0].run(never());
+      void texts[0].run(never());
+      expect(asked.join()).toBe("x1,1,x2,1,x1");
+    },
+  );
+
+  it("of several types are forgotten each by itself, wherever it stands", () => {
+    const there = (all: Questions): string => [
+      all.find<string>("a") !== null,
+      all.find<number>("a") !== null,
+      all.find<boolean>("a") !== null,
+    ].join();
+    for (const [gone, left] of [
+      [0, "false,true,true"],
+      [1, "true,false,true"],
+      [2, "true,true,false"],
+    ] as [number, string][]) {
+      const all = new Questions();
+      const [text, number, truth] = [
+        new Running<string>(),
+        new Running<number>(),
+        new Running<boolean>(),
+      ];
+      all.add("a", text);
+      all.add("a", number);
+      all.add("a", truth);
+      expect(there(all)).toBe("true,true,true");
+      all.forget("a", gone === 0 ? text : gone === 1 ? number : truth);
+      expect(there(all)).toBe(left);
+      // One that isn't there any more takes no other away.
+      all.forget("a", gone === 0 ? text : gone === 1 ? number : truth);
+      expect(there(all)).toBe(left);
+    }
   });
 
   it("the last that leaves aborts it, no other", async () => {

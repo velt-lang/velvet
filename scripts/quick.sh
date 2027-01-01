@@ -66,7 +66,6 @@ for p in "$@"; do
         step "web: the server's program" program server server/main.velt server &&
         step "web: the common apps" apps "fresh takeover early answered" "$work/server.program" ;;
     web-ssr)
-      step "web-ssr: what a page's script is told" node --test --test-reporter=dot packages/web-ssr/tests/script.test.mjs
       step "web-ssr: before the page's script is there" node packages/web-ssr/tests/early.test.mjs
       step "web-ssr: its program" program server server/main.velt server && step "web-ssr: the common apps" written "$work/server.program"
       step "web-ssr: the program for many" program many server/many.velt server && step "web-ssr: many requests at once" many ;;
@@ -82,6 +81,7 @@ for p in "$@"; do
       step "router: requests leave nothing" velt run packages/router/tests/blocks.velt ;;
     core)
       step "core: a page reads what a server wrote" node --test --test-reporter=dot packages/core/tests/wire-page.test.mjs
+      step "core: what a page's script is told" node --test --test-reporter=dot packages/core/tests/script.test.mjs
       step "core: requests leave nothing" velt run packages/core/tests/blocks.velt
       step "core: a component in itself" velt run packages/core/tests/self.velt
       step "core: the types' promises" types ;;
