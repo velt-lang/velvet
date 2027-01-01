@@ -5,6 +5,7 @@
 // gives and all of Velvet's modules share:
 //
 //     canvas, memory()    the page's canvas, and the program's memory, asked anew each time, as a view of it dies when it grows
+//     home                the address of the folder with the app's files, with a "/" at its end
 //     Deferred            of Velt's glue (velt_web.mjs)
 //     starts              functions called with the runtime before the program starts
 //     surface()           the number by which the GPU's side knows the canvas (gpu's gpu.mjs)
@@ -34,6 +35,8 @@ const LATE = 250;
 /** The clipboard's answer comes within this (ms), or there is none; and so long is a `paste` waited for after its key. */
 const [ANSWER, PASTE] = [2000, 100];
 const MOST = 64 << 20;
+/** A variant's name (native/vui.h: vui_is_variant_name). */
+const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 /** (Coarse: what one points with first here is a finger, as on a tablet; with a mouse at it some browsers say it is fine.) */
 const [DARKER, STILLER, COARSE] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce", "pointer: coarse"];
 
@@ -51,6 +54,7 @@ function cannot(what) {
 export default function platformHost(host, page, start) {
   const { Deferred } = host;
   let { size: [width, height, scale], seen, dark, still, touched } = start;
+  const { variant } = start;
   const queue = [];
   let [rt, window, windows] = [null, 0, 0];
   let [shown, resizing] = [false, false];
@@ -178,6 +182,14 @@ export default function platformHost(host, page, start) {
     next_event: next,
     no_text: () => (nothing ||= rt.memory.grow(1) * PAGE),
     cannot,
+    variant_wrong: () => (variant !== null && !NAME.test(variant) ? 1 : 0),
+    // (Behind the empty text, where nothing else is; its letters are a byte each.)
+    variant_text() {
+      if (variant === null || !NAME.test(variant)) return 0;
+      const to = imports.no_text() + 1;
+      new Uint8Array(rt.memory.buffer, to, variant.length + 1).set(new TextEncoder().encode(`${variant}\0`));
+      return to;
+    },
     now: () => performance.now() / 1000,
     less_motion: () => still,
     dark: () => dark,
@@ -310,5 +322,7 @@ platformHost.page = (page, program) => {
     paste: askClipboard,
     follow: (url) => location.assign(url),
   };
-  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), touched: wish(COARSE) };
+  // Which copy of the app this is, as the packer wrote it into the page.
+  const variant = document.querySelector('meta[name="velvet.variant"]')?.content ?? null;
+  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), touched: wish(COARSE), variant };
 };
