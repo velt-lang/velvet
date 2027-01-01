@@ -18,59 +18,96 @@ export type LoadOptions = {
 };
 
 /**
- * The picture of a PNG or JPEG file by its name in `from`, read and decoded on other threads. Read `value` where it is shown: after a lost graphics card that is
- * another `Image`, and who read it renders again. Rejects, with the name, when there is no such file or it is no such picture.
- *
- * Whoever shows it no more may free it: `photo.value.dispose()`.
+ * The picture of a PNG or JPEG file by its name in `from`, read and decoded on other threads. Rejects, with the name, when there is no such file or it is no
+ * such picture.
  */
-export async function loadImage(name: string, options: LoadOptions): Promise<Signal<Image>> {
-  const source = new Source(name, options);
-  const shown: Signal<Image> = signal(await source.image());
-  source.shown = shown;
-  return shown;
+export async function loadImage(name: string, options: LoadOptions): Promise<Loaded> {
+  const losses = signal<i64>(0);
+  return new Loaded(name, options, losses, await imageOf(name, options, losses));
 }
 
-/** Where one picture came from, and who shows it. */
-class Source {
+/** Reads and decodes it. `losses` is counted up when the graphics card was lost and the picture, which is shown, with it. */
+async function imageOf(name: string, options: LoadOptions, losses: Signal<i64>): Promise<Image> {
+  const { from, density = 1.0 } = options;
+  // (That there is no such file says its name already.)
+  const bytes = await from.read(name);
+  try {
+    const { width, height, pixels } = await decodeAside(bytes);
+    // (It is asked in the middle of painting, so it gives no pixels: the picture comes some frames later. And it knows nothing of who shows the picture:
+    // the two would hold each other, and neither would ever be freed.)
+    const again = (): null => {
+      losses.value += 1;
+      return null;
+    };
+    return new Image(width as i32, height as i32, pixels, { density, again });
+  } catch (e) {
+    throw new Error(`pictures: "${name}" in ${from.place}: ${said(e)}`);
+  }
+}
+
+function said(e: unknown): string {
+  return e instanceof Error ? e.message : `${e}`;
+}
+
+/** What `loadImage` gives: a picture that knows where it came from. It is freed with the last who has it; `dispose` does so at once. */
+export class Loaded {
   readonly #name: string;
-  readonly #from: Files;
-  readonly #density: f64;
-  shown: Signal<Image> | null = null;
+  readonly #options: LoadOptions;
+  readonly #losses: Signal<i64>;
+  readonly #image: Signal<Image>;
+  readonly #reading: Signal<bool> = signal<bool>(false);
+  /** As many losses were seen to. */
+  #seen: i64 = 0;
+  #over: bool = false;
 
-  constructor(name: string, { from, density = 1.0 }: LoadOptions) {
+  /** (`loadImage` makes one.) */
+  constructor(name: string, options: LoadOptions, losses: Signal<i64>, image: Image) {
     this.#name = name;
-    this.#from = from;
-    this.#density = density;
+    this.#options = options;
+    this.#losses = losses;
+    this.#image = signal<Image>(image);
   }
 
-  async image(): Promise<Image> {
-    // (That there is no such file says its name already.)
-    const bytes = await this.#from.read(this.#name);
-    try {
-      const { width, height, pixels } = await decodeAside(bytes);
-      // (The card is asked for it in the middle of painting: it gets no pixels then, and the picture comes some frames later.)
-      const again = (): null => {
-        void this.#anew();
-        return null;
-      };
-      return new Image(width as i32, height as i32, pixels, { density: this.#density, again });
-    } catch (e) {
-      const why = e instanceof Error ? e.message : `${e}`;
-      throw new Error(`pictures: "${this.#name}" in ${this.#from.place}: ${why}`);
+  /**
+   * The picture, for where it is shown. Read it there, in a component's render, and keep it nowhere: after a lost graphics card it is read from its file once
+   * more, and is another then. Whoever read it here renders again for that.
+   */
+  get value(): Image {
+    const losses = this.#losses.value;
+    if (losses > this.#seen && !this.#over) {
+      this.#seen = losses;
+      void this.#anew(losses);
     }
+    return this.#image.value;
   }
 
-  /** Once more after a loss. The one of before is a single see-through pixel by now, and may be shown until the next frame: it is left to whoever has it. */
-  async #anew(): Promise<void> {
+  /** Whether it was lost and is being read again: until then it is see-through. */
+  get reading(): bool {
+    return this.#reading.value;
+  }
+
+  /** Nobody shows it any more: what it takes is freed now. */
+  dispose(): void {
+    this.#over = true;
+    this.#image.peek().dispose();
+  }
+
+  /** (The one of before is a single see-through pixel by now, and may be shown until the next frame: it goes with the last who has it.) */
+  async #anew(loss: i64): Promise<void> {
+    this.#reading.value = true;
     try {
-      const image = await this.image();
-      if (this.shown !== null) {
-        this.shown.value = image;
+      const image = await imageOf(this.#name, this.#options, this.#losses);
+      // (Let go meanwhile, or lost once more: another reading is on its way then.)
+      if (this.#over || loss !== this.#seen) {
+        image.dispose();
+      } else {
+        this.#image.value = image;
       }
     } catch (e) {
-      console.warn(
-        `pictures: after the graphics card was lost: ${e instanceof Error ? e.message : `${e}`}`,
-      );
+      console.warn(`pictures: after the graphics card was lost: ${said(e)}`);
+    }
+    if (loss === this.#seen) {
+      this.#reading.value = false;
     }
   }
 }
