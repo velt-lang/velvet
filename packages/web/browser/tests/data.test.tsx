@@ -318,3 +318,23 @@ test("refreshLoads: what the server still loads is asked for here, and its answe
   delete page.wait;
   delete page.late;
 });
+
+test("refreshLoads: what is begun isn't ready while a load in it that had its answer is asked for anew", async (root) => {
+  const first = new Outside(), second = new Outside();
+  const Two = component(({ useData }) => {
+    const one = useData("one", first.ask), two = useData("two", second.ask);
+    return () => <p>{one.value} {two.value}</p>;
+  });
+  let it!: Begun;
+  const end = await shown(component(({ out }) => { it = out.begins()(<Two />); return () => it.ready && it; }), root);
+  first.asked[0].answer("old");
+  await settled();
+  refreshLoads(["one"]);
+  second.asked[0].answer("2");
+  await settled();
+  same([it.ready, html(root)], [false, ""]);
+  first.asked[1].answer("new");
+  await settled();
+  same([it.ready, html(root)], [true, "<p>new 2</p>"]);
+  end();
+});
