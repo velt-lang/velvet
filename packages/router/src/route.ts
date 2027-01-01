@@ -3,6 +3,7 @@
 
 import { Field, readQuery, writeQuery } from "./field";
 import type { QueryOf, SomeOf } from "./field";
+import { ownPath } from "velvet/core";
 import { Form } from "./path";
 
 /**
@@ -40,6 +41,10 @@ export class Place {
     const search = query === undefined ? "" : writeQuery(route.query, query);
     return new Place(route.form.write(params) + (search === "" ? "" : `?${search}`));
   }
+  /** Where one is when nobody has the address (this package only). "": it isn't one of this app, so no link leads there. */
+  static lost(address: string): Place {
+    return new Place(ownPath(address) ?? "");
+  }
   /** The same place, at the element with this id: `book.to({ id }).at("notes")`. */
   at(id: string): Place {
     const [before] = this.href.split("#");
@@ -60,17 +65,22 @@ export abstract class AnyRoute {
   }
   /** The place that an address of this route says (this package only). */
   abstract place(params: Record<string, string>, search: string): Place;
+  /** What its page is given there (this package only). */
+  abstract said(params: Record<string, string>, search: string): any;
 }
 
 /** `A`: its params, `Q`: the fields of its query. What `route` gives has `to` beside it. */
 export abstract class Route<A, Q> extends AnyRoute {
   /** It says the type of its params, and is never read. */
-  protected readonly said: A | null = null;
+  protected readonly kind: A | null = null;
   readonly query: Q;
 
   constructor(path: string, query: Q) {
     super(path);
     this.query = query;
+  }
+  said(params: Record<string, string>, search: string): any {
+    return atOf<A, Q>(this, params, search);
   }
   place(params: Record<string, string>, search: string): Place {
     const at = atOf<A, Q>(this, params, search);

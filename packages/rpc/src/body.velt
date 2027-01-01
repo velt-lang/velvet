@@ -1,0 +1,58 @@
+// rpc (internal): what was sent, and no more of it than a function takes.
+
+import { EncodingError, utf8Decode } from "velt/encoding";
+import { InputError, ServerFnError } from "./errors";
+
+export function tooLong(most: number): ServerFnError {
+  return new ServerFnError(413, `That is more than the ${most / 1024} KB that may be sent.`);
+}
+
+/** What the sender says of it, before anything is read. One who says something that is no number has said too much. */
+export function longer(headers: Headers, most: number): bool {
+  const said = headers.get("content-length");
+  return said !== null && !(Number(said) <= most);
+}
+
+/**
+ * The whole text, counted as it comes, as nobody has to say how long it is. It is listened to no longer than until `gone`: who sends slowly would keep the call for as long as
+ * they like.
+ */
+export async function textOf(request: Request, most: number, gone: AbortSignal): Promise<string> {
+  const { body } = request;
+  if (body === null) {
+    return "";
+  }
+  const chunks = body[Symbol.asyncIterator]();
+  const over = gone.whenAborted().then((): IteratorResult<u8[] | Uint8Array> | null => null);
+  const bytes: u8[] = [];
+  try {
+    for (;;) {
+      const next = await Promise.race([chunks.next(), over]);
+      if (next === null) {
+        throw new ServerFnError(408, "What was sent didn't come to an end.");
+      }
+      if (next.done) {
+        return utf8Decode(bytes);
+      }
+      const piece = next.value;
+      if (bytes.length + piece.length > most) {
+        throw tooLong(most);
+      }
+      if (piece instanceof Uint8Array) {
+        for (const b of piece) {
+          bytes.push(b as u8);
+        }
+      } else {
+        bytes.push(...piece);
+      }
+    }
+  } catch (e) {
+    // (Not waited for: a piece that never comes may be asked for still.)
+    void chunks.return?.();
+    if (e instanceof EncodingError) {
+      throw new InputError([{ field: "", says: "it is no text" }]);
+    }
+    // (The line broke, or the sender has gone.)
+    throw e instanceof ServerFnError ? e : new ServerFnError(400, "What was sent broke off.");
+  }
+}

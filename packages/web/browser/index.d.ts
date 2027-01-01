@@ -83,6 +83,8 @@ export declare function webComponent<P = {}>(setup: (context: WebContext<P>) => 
 /** `address` itself when it is a path of this app, else null: for a `next`, a link, a Referer that somebody else wrote. */
 export declare function ownPath(address: string): string | null;
 export declare function untrack<T>(read: () => T): T;
+/** `run` when what is made now ends. For a package such as a router, whose calls in a setup end with the component. */
+export declare function onCleanup(run: () => void): void;
 export declare function view<A, B>(of: Model<A>, get: (a: A) => B, set: (b: B, old: A) => A): Model<B>;
 export declare function trimmed(of: Model<string>): Model<string>;
 export declare function numeric(of: Model<number>): Model<string>;
