@@ -8,7 +8,7 @@ final class Native {
   private Native() {}
 
   // vui_next in one number: the upper half the milliseconds to the next turn (-1: none), the lower half the bits WANTS_...
-  static final int WANTS_PICTURE = 1, WANTS_KEYBOARD = 2, WANTS_BACK = 4, WANTS_TEXT = 8, WANTS_END = 16;
+  static final int WANTS_PICTURE = 1, WANTS_KEYBOARD = 2, WANTS_BACK = 4, WANTS_TEXT = 8, WANTS_END = 16, WANTS_HEARD = 32;
   static final int FRONT_BEHIND = 0, FRONT_SEEN = 1, FRONT_INPUT = 2;
   static final int BEGIN = 1, MOVE = 2, END = 3, CANCEL = 4; // of a finger, and of "back"
   static final int TEXT_MARK = 0, TEXT_INSERT = 1, TEXT_UNMARK = 2, TEXT_SELECT = 3;
@@ -38,6 +38,18 @@ final class Native {
   static native long delete(int window, int before, int after, int points);
   // The field that is typed into, as the last call left it (vui_host_field_now): its text, "" of a secret one; null: none is.
   static native String field(int window, int[] numbers);
+  // A screen reader (host.h). Somebody listens, or nobody; and what a listener asks of a node, a VUI_ASK_….
+  static native long heard(int window, boolean on);
+  static native long ask(int window, long id, int ask, int which, double x, double y, String text);
+  // heard.c: one node, null: there is none. Its texts come back, its numbers are put into the two arrays (Heard.java names them).
+  static native String[] heardNode(int window, long id, long[] numbers, double[] places);
+  static native long heardChild(int window, long id, int which);
+  static native String heardAction(int window, long id, int which);
+  static native long heardAt(int window, double x, double y);
+  static native long heardFocus(int window);
+  // The kinds of what changed; `many[0]`: how many nodes, their ids in `ids`, -1: read all anew.
+  static native int heardChanged(int window, long[] ids, int[] many);
+  static native String heardSaid(int window, int[] urgent);
   static native long keyboard(int window, double height, double seconds);
   static native long front(int window, int how);
   static native long back(int window, int what, double howFar, int edge);
