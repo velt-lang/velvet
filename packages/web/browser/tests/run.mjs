@@ -1,5 +1,5 @@
 // web: runs the page's own tests (*.page.tsx beside this) in a browser, and those of a development build (*.dev.tsx) in a script built as one.
-// (Not *.test.tsx: `velt test` looks for these, builds each as a program of Velt and finds no page.)
+// (Not *.page.tsx: `velt test` looks for these, builds each as a program of Velt and finds no page.)
 // usage: node run.mjs [a part of a test's name]
 // $COMMON_NODE: a folder with esbuild and typescript (scripts/quick.sh makes it). $BROWSER: the Chromium to use. No network: all comes from here.
 
