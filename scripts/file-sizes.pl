@@ -23,7 +23,7 @@ my @files = do { local $/ = "\0"; map { chomp; $_ } <$git> };
 close $git or die "file-sizes: git can't list the files\n";
 my (%seen, %lines, @functions);
 for my $file (sort grep { !$seen{$_}++ } @files) {
-  next if $file !~ /\.(?:velt|c|h|m|cs|sh|pl|py)$/ || $file =~ $others || !-f $file;
+  next if $file !~ /\.(?:velt|ts|c|h|m|cs|sh|pl|py)$/ || $file =~ $others || !-f $file;
   open my $in, '<', $file or die "file-sizes: can't read $file: $!\n";
   my @text = <$in>;
   s/\r?\n\z// for @text;
@@ -82,7 +82,7 @@ sub functions {
   my @long;
   for my $i (0 .. $#text) {
     my $t = $text[$i];
-    if ($file =~ /\.velt$/) {
+    if ($file =~ /\.(?:velt|ts)$/) {
       next unless $t =~ /^\s*(?:(?:export|default|async|static|private|public|protected|override|unsafe|get|set)\s+)*(?:function\b|constructor\s*\(|(?!(?:if|for|while|switch|return|match|catch|else|do)\b)\w+\s*(?:<[^()]*>)?\((?:.*\)(?::.*)? \{)?$)/
         || $t =~ /^\s*(?:export\s+)?(?:const|let)\s+\w+.*=>\s*\{$/;
     } elsif ($file =~ /\.[chm]$/) {

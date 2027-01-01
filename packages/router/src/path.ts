@@ -55,7 +55,7 @@ export class Form {
   }
 
   /** Whether each part of `outer` stands here in the same place, a param under the same name. */
-  begins(outer: Form): bool {
+  begins(outer: Form): boolean {
     return outer.parts.length <= this.parts.length &&
       outer.parts.every(
         ({ kind, text }, i) => this.parts[i].kind === kind && this.parts[i].text === text,
@@ -89,7 +89,8 @@ export class Form {
         parts.push(encodeURIComponent(text));
         continue;
       }
-      const value: any = params[text];
+      // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
+      const value: any = (params ?? {})[text];
       if (typeof value !== "string" || value === "") {
         throw new RangeError(`route "${this.path}": its param "${text}" is empty`);
       }
@@ -124,7 +125,7 @@ export type Address = {
   readonly parts: readonly string[];
   readonly path: string;
   /** Whether it had other slashes than its one form. */
-  readonly bent: bool;
+  readonly bent: boolean;
   /** Without its "?". */
   readonly search: string;
   /** With its "#". */

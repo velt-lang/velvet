@@ -82,7 +82,8 @@ export function readQuery(fields: any, search: string): Record<string, any> {
 export function writeQuery(fields: any, values: any): string {
   const out = new URLSearchParams();
   for (const name of Object.keys(fields)) {
-    const value: any = values[name];
+    // (Its own alone: in a page every object has a `constructor`, which nobody gave.)
+    const value: any = Object.hasOwn(values, name) ? values[name] : undefined;
     if (value === undefined) {
       continue;
     }
