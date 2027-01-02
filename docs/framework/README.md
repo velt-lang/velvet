@@ -64,7 +64,7 @@ velt install && git update-index --assume-unchanged velt.lock.json
 makes the lock file in a whole checkout. `packages/native` needs a whole checkout, Rust and a Vulkan driver (`mesa-vulkan-drivers` draws without a card).
 
 **The compiler first, in the background:** `scripts/framework-toolchain.sh` builds the Velt that these packages need, at the commit that stands in it, and links it beside the one called `velvet`, in some ten minutes on four cores; it does nothing where
-the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until then what needs no JSX of its own can be checked with `velvet` (the repository's README.md says how that is built); the tests of `web-ssr` don't build there.
+the right one is there. `scripts/env.sh` takes it as soon as it is ready. Until then what needs no JSX of its own can be checked with `velvet` ([how that is built](../working-on-velvet.md)); the tests of `web-ssr` don't build there.
 
 **Velt's own packages** of the same commit lie beside that compiler, fetched by the same script where they are missing: `velt/net/http/server` is in no registry before Velt 0.7.0.
 `$VELT_PACKAGES` is their folder, for the programs of the common apps, which name one in their `program.json` (`"velt": { "velt/net/http/server": "http-server" }`).

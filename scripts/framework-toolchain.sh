@@ -53,7 +53,7 @@ if [ -z "$again" ] && command -v velt > /dev/null && right; then
   fi
   exit 0
 fi
-for tool in git cargo rustup clang; do command -v $tool > /dev/null || stop "there is no $tool (README.md, \"Velt\", says what building it takes)"; done
+for tool in git cargo rustup clang; do command -v $tool > /dev/null || stop "there is no $tool (docs/working-on-velvet.md says what building it takes)"; done
 room=$(df -Pk "$built" | awk 'NR == 2 { print int($4 / 1048576) }')
 [ "$room" -ge 6 ] || stop "only $room GB of room in $built, and it takes 6"
 # (One at a time: whoever comes second waits for nothing and says so.)
