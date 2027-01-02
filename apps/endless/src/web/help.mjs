@@ -4,8 +4,8 @@
 /** So long it stays, in seconds; it goes as soon as somebody knows, too. */
 const STAYS = 9;
 
-export default function help(host, page) {
-  return { help_shown: () => page.tell("shown") };
+export default function help(host, page, start) {
+  return { help_shown: () => page.tell("shown"), help_asked: (n) => start.at[n] ?? NaN };
 }
 
 /** The page's half. */
@@ -29,5 +29,7 @@ help.page = (page, program) => {
       setTimeout(gone, STAYS * 1000);
     },
   };
-  return {};
+  // (Where somebody wants to stand: #at=x,z, and behind that how far to turn to the right, in degrees, and how high.)
+  const at = /^#at=([-\d.,]+)$/.exec(location.hash)?.[1].split(",").map(Number) ?? [];
+  return { at };
 };
