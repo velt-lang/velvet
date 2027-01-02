@@ -652,7 +652,7 @@ async function street(ask: Ask): Promise<MadeThings> { … }             // ask:
    `holds` is **false**, not true as for a place without land.
 2. **The game's line has the `spawn`,** the package chooses the thread. So no function crosses to another thread, and no rule reads what lies
    on the game's side: tables go in as values or are made in the task. At most 32 squares are under way, also
-   those that nobody wants any more since somebody jumped, and one where there is one thread. A cell
+   those that nobody wants any more since somebody jumped, and one where there is one thread, but 32 behind a curtain. A cell
    nobody wants any more is thrown away when it comes. A function that throws is a cell that can't be read: told once, and `retry`.
 3. **Taken over within the budget.** Today a cell that was read is unpacked between two pictures, outside of any budget, which was the dearest
    picture of the flight above (5.8 ms). It becomes a slice of `make`, for files too.
