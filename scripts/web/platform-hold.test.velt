@@ -1,0 +1,168 @@
+// Holding the pointer in a browser (packages/platform/src/web/hold.mjs), by the browser's own pointer lock and its own mouse.
+// scripts/web-package-test.sh copies this beside the package's tests:
+// WEB_BROWSER_TEST=1 WEB_TEST_FILES=platform-hold.test.velt scripts/web-package-test.sh platform
+import { Window } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { heard, inWindow, key, LEFT, mouse, page, told, until } from "./platform-acts";
+
+/** The page writes down what the browser is asked for. `raw`: what it does when it is asked for movement without acceleration. */
+async function asks(raw: string): Promise<void> {
+  const _ = await page(`{
+    const { canvas } = velvetWebTest;
+    const own = HTMLElement.prototype.requestPointerLock;
+    globalThis.asked = [];
+    canvas.requestPointerLock = function (how) {
+      asked.push(how?.unadjustedMovement ? "raw" : "plain");
+      if (how?.unadjustedMovement) { ${raw} }
+      return own.call(this);
+    }; 0 }`);
+}
+
+const KNOWS: string = "return own.call(this);";
+const REFUSES: string = `return Promise.reject(new DOMException("no", "NotSupportedError"));`;
+
+async function asked(): Promise<string> {
+  return await page("asked.splice(0).join()");
+}
+
+/** A click, at which the program asks for the pointer. */
+async function catches(win: Window, x: i64 = 40): Promise<void> {
+  await mouse("mousePressed", x, 30, LEFT);
+  expect(win.lockPointer(true)).toBe(false);
+  await mouse("mouseReleased", x, 30, `,"button":"left","buttons":0,"clickCount":1`);
+}
+
+/** The browser takes the pointer back, as at Escape: no key of a test's reaches the browser itself. */
+async function letsGo(): Promise<void> {
+  const _ = await page(
+    `new Promise((go) => { document.addEventListener("pointerlockchange", () => go(0), { once: true }); document.exitPointerLock(); })`,
+  );
+}
+
+/** Whether the browser holds it, once it has done what it was asked for. */
+async function holds(): Promise<string> {
+  return await page(
+    "new Promise((go) => setTimeout(() => go(document.pointerLockElement === velvetWebTest.canvas)))",
+  );
+}
+
+describe("holding the pointer in a browser", () => {
+  it("is told when it is so, and then tells how far the mouse went", async () => {
+    await asks(KNOWS);
+    await inWindow(async (_, win) => {
+      await catches(win);
+      expect(told(await until(win, "pointerLock"))).toBe("held");
+      expect(win.pointerLocked).toBe(true);
+      expect(win.lockPointer(true)).toBe(true);
+      const __ = heard(win);
+      await mouse("mouseMoved", 60, 25);
+      await mouse("mouseMoved", 50, 45, `,"modifiers":8`);
+      expect(heard(win)).toBe("by 20,-5 raw 20,-5 mods 0; by -10,20 raw -10,20 mods 1");
+      // A button, for which the browser lets nobody catch the pointer.
+      await mouse("mousePressed", 50, 45, LEFT);
+      await mouse("mouseMoved", 53, 45, `,"button":"left","buttons":1`);
+      await mouse("mouseReleased", 53, 45, `,"button":"left","buttons":0,"clickCount":1`);
+      expect(heard(win)).toBe(
+        "press 0 at 40,30 clicks 1 mods 0; by 3,0 raw 3,0 mods 0; release 0 at 40,30 clicks 1 mods 0",
+      );
+      expect(win.lockPointer(false)).toBe(false);
+      expect(heard(win)).toBe("let go");
+      expect(win.pointerLocked).toBe(false);
+      expect(await holds()).toBe("false");
+      await mouse("mouseMoved", 70, 70);
+      expect(heard(win)).toBe("move 70,70");
+      expect(await asked()).toBe(`"raw"`);
+    });
+  });
+
+  it("goes on with a free pointer where the browser refuses, and says nothing", async () => {
+    await inWindow(async (_, win) => {
+      const __ = await page(
+        "globalThis.requests = velvetWebTest.canvas.requestPointerLock; velvetWebTest.canvas.requestPointerLock = () => Promise.reject(new DOMException('no', 'NotAllowedError')); 0",
+      );
+      await catches(win);
+      expect(heard(win)).toBe(
+        "press 0 at 40,30 clicks 1 mods 0; release 0 at 40,30 clicks 1 mods 0",
+      );
+      await mouse("mouseMoved", 50, 30);
+      expect(heard(win)).toBe("move 50,30");
+      // One that gives no promise says it by an event.
+      const ___ = await page(
+        "velvetWebTest.canvas.requestPointerLock = () => void setTimeout(() => document.dispatchEvent(new Event('pointerlockerror'))); 0",
+      );
+      await catches(win);
+      expect(await holds()).toBe("false");
+      // And it is asked anew at the next click.
+      const ____ = await page("velvetWebTest.canvas.requestPointerLock = requests; 0");
+      await catches(win);
+      expect(told(await until(win, "pointerLock"))).toBe("held");
+      win.lockPointer(false);
+    });
+  });
+
+  it("takes the movement with acceleration where the browser has no other", async () => {
+    await asks(REFUSES);
+    await inWindow(async (_, win) => {
+      await catches(win);
+      expect(told(await until(win, "pointerLock"))).toBe("held");
+      expect(await asked()).toBe(`"raw,plain"`);
+      win.lockPointer(false);
+      expect(await holds()).toBe("false");
+      // It is known from then on. And who gave it back takes it again without a click, as after a page of settings.
+      win.lockPointer(true);
+      const __ = await until(win, "pointerLock");
+      expect(told(await until(win, "pointerLock"))).toBe("held");
+      expect(await asked()).toBe(`"plain"`);
+    });
+    // (The window is closed, and its pointer with it.)
+    expect(await holds()).toBe("false");
+  });
+
+  it("is told that the browser let go, and is asked for no other before a new click", async () => {
+    await inWindow(async (_, win) => {
+      await catches(win);
+      const __ = await until(win, "pointerLock");
+      const ___ = await asked();
+      await letsGo();
+      expect(heard(win)).toContain("let go");
+      expect(win.pointerLocked).toBe(false);
+      // (The click of before would still do for the browser: a game that asks at each movement would take the pointer from who just freed it.)
+      win.lockPointer(true);
+      await key("rawKeyDown", "Escape", "Escape");
+      win.lockPointer(true);
+      expect(await holds()).toBe("false");
+      expect(await asked()).toBe(`""`);
+      await key("rawKeyDown", "w", "KeyW");
+      win.lockPointer(true);
+      expect(told(await until(win, "pointerLock"))).toBe("held");
+    });
+  });
+
+  it("ends with the keyboard, which is told last", async () => {
+    await inWindow(async (_, win) => {
+      await catches(win);
+      const __ = await until(win, "pointerLock");
+      await key("rawKeyDown", "w", "KeyW");
+      const ___ = heard(win);
+      const ____ = await page("document.activeElement.blur(); 0");
+      expect(heard(win)).toBe("let go; up 87 mods 0 prints 0/0; focus false");
+      expect(await holds()).toBe("false");
+      // Without the keyboard it is nobody's to ask for.
+      const _____ = await asked();
+      win.lockPointer(true);
+      expect(await asked()).toBe(`""`);
+    });
+  });
+
+  it("minds that the program changes its mind while the browser still thinks", async () => {
+    await inWindow(async (_, win) => {
+      await mouse("mousePressed", 40, 30, LEFT);
+      const __ = heard(win);
+      win.lockPointer(true);
+      win.lockPointer(false);
+      expect(await holds()).toBe("false");
+      await mouse("mouseMoved", 45, 30, `,"button":"left","buttons":1`);
+      expect(heard(win)).toBe("move 45,30");
+    });
+  });
+});

@@ -36,6 +36,7 @@ Checked for the platform's piece (2026-12-30), in their sources.
 - **Focus.** Godot and egui give the canvas the focus by themselves at a press or a touch, as a handled event doesn't. We do the same.
 - **Fingers.** Godot and egui hand on touches; egui also makes a mouse of the first one. We make none, as on the desktops, and stop the browser from making one.
 - **Two fingers on a trackpad** come as a wheel with a Control that nobody holds. egui tells that by the keys it saw go down, and takes the exponential of a hundredth of the way. We take both.
+- **Holding the pointer** (2027-01-02, from documentation alone). A browser gives it only soon after a click or a key, and Escape always takes it back. Unity's and Godot's manuals hand that on: the game asks within the input's event. Three.js tells `lock` and `unlock`, by which its example hides and shows a menu, and lets the app choose movement without acceleration. We take the asking at a click and the two events, which `pointerLock` is already. We do otherwise: movement without acceleration is asked for always, and quietly left where there is none; a refusal is told to nobody, as nothing changed; and after the browser let go, nothing that was pressed before counts as a wish for it, or a game that asks at each movement would take the pointer from who just freed it. [Pointer Lock 2.0](https://www.w3.org/TR/pointerlock-2/), [Unity: input in a browser](https://docs.unity.com/en-us/engine/current/manual/platform-specific/webgl/develop/input), [Godot: exporting for the web](https://docs.godotengine.org/en/stable/tutorials/export/exporting_for_web.html), [three.js: PointerLockControls](https://threejs.org/docs/pages/PointerLockControls.html)
 - **Text.** egui and Flutter type into a hidden field, which brings phone keyboards and input methods. That is step 4 here; until then a real keyboard types, without composition.
 
 What `packages/platform` promises in a browser, and what not yet:
@@ -44,9 +45,10 @@ What `packages/platform` promises in a browser, and what not yet:
 - `App.onTurn`'s function runs in the loop's own task there, once all else that was ready has run, and before the next picture.
 - A page that is left is told so (`close` with `lost`). One that the browser keeps for Back is not: it goes on when it comes back, or is thrown away without a word. So what must not be lost is saved before, as settings are when the page is hidden.
 - The clipboard's answer comes within 2 seconds or is none, also while the browser still asks the user.
-- Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, holding the pointer, gamepads, screen readers (step 4).
+- Not there, and said in one form ("…: not in a browser"): choosing and dropping files, a window's own size, place, full screen and lowering, gamepads, screen readers (step 4).
 - Tab stayed in the app until step 4: who goes by the keyboard couldn't leave the canvas for the browser or for the rest of a page (WCAG 2.1.2). It belongs to step 4, with the screen readers. Flutter gives up the focus after the last element and before the first, so that the browser's own order goes on ([`leaveFlutterView`](https://api.flutter.dev/flutter/widgets/TraversalEdgeBehavior.html)).
 - A wheel is told from a trackpad by a guess, as no browser says which it is.
+- The pointer is held some time after `lockPointer`, which the event tells. By [MDN's table](https://developer.mozilla.org/en-US/docs/Web/API/Element/requestPointerLock#browser_compatibility) movement without acceleration is there in Chrome and Edge from 88 (not on Linux), Safari from 18.4 and Firefox from 152; a promise, and so the reason of a refusal, in Chrome from 92 and Safari from 18.4, in Firefox none. Safari on iPhone and iPad holds no pointer at all, Chrome on Android from 144.
 
 ### Typing: input methods and the keyboard of a phone
 
@@ -202,7 +204,8 @@ Only the worker that runs `main` may ask the page's side for anything. Files, se
 |---|---|
 | Copying | There today. The press's own handler promises the clipboard a text at once (`ClipboardItem` with a promise, which Safari asks for), and the program's answer keeps the promise; without one within half a second nothing is copied. Chrome also takes a text soon after a press |
 | Pasting | The browser's own `paste` brings the text, as today |
-| Opening a link, full screen, holding the pointer, choosing files | None is there on a page yet. The program tells beforehand which places do that, with the same tree that step 4 gives to screen readers, and the page acts within the press |
+| Holding the pointer | There today: the program asks in the press's own event, and a browser still gives it some seconds later |
+| Opening a link, full screen, choosing files | None is there on a page yet. The program tells beforehand which places do that, with the same tree that step 4 gives to screen readers, and the page acts within the press |
 | Sound | The page starts the context itself at any press, as today |
 
 **When something goes wrong.** A program that is busy for a second still gets every press, in their order, as the page goes on listening. A worker that ends by a panic ends the app: the page says the sentence that it says today. Both have a test in step 2. The sound's orders stay as they are: those of one turn together, straight to the audio thread, and when the browser stops the sound the mixers there are ended.
