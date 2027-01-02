@@ -136,8 +136,9 @@ export function lending(memory) {
   let [at, size] = [0, 0];
   return (bytes) => {
     if (bytes > MOST) throw new Error(`velvet: ${bytes} bytes at once: at most ${MOST}`);
-    if (bytes > size) {
-      const pages = Math.ceil(Math.max(bytes, size * 2) / PAGE);
+    // (Also for nothing, when that is asked for first: 0 is no address to the program.)
+    if (bytes > size || size === 0) {
+      const pages = Math.ceil(Math.max(bytes, size * 2, 1) / PAGE);
       at = memory().grow(pages) * PAGE;
       size = pages * PAGE;
     }
