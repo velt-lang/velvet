@@ -1,0 +1,230 @@
+// text (internal): what a font file says of its fonts, read from its bytes: how many it has, and the weight and the slope of each. Everything is
+// looked at before it is read: the bytes may be anybody's. (OpenType's tables `head`, `OS/2` and `fvar`; letters are the system's to read.)
+
+/** A font of a file, as it says of itself. */
+export struct Member {
+  /** Which of the file's fonts. */
+  readonly index: i32;
+  /** From 1 to 1000, as it lies in the file; and how light and how heavy it can be, the same but for a variable font. */
+  readonly weight: i32;
+  readonly least: i32;
+  readonly most: i32;
+  readonly italic: bool;
+}
+
+/** The most fonts that are looked for in one file. */
+const MOST: i64 = 256;
+
+const [HEAD, LOOKS, AXES, WEIGHT, LETTERS]: [i64, i64, i64, i64, i64] = [
+  0x68656164,
+  0x4f532f32,
+  0x66766172,
+  0x77676874,
+  0x636d6170,
+];
+
+/** Numbers of a file, the high byte first; -1 where it has ended. */
+class Reader {
+  readonly #bytes: readonly u8[];
+
+  constructor(bytes: readonly u8[]) {
+    this.#bytes = bytes;
+  }
+  get length(): i64 {
+    return this.#bytes.length;
+  }
+  u16(at: i64): i64 {
+    const b = this.#bytes;
+    return at < 0 || at + 2 > b.length ? -1 : (b[at] as i64) * 256 + (b[at + 1] as i64);
+  }
+  u32(at: i64): i64 {
+    const [high, low] = [this.u16(at), this.u16(at + 2)];
+    return high < 0 || low < 0 ? -1 : high * 65536 + low;
+  }
+}
+
+struct Table {
+  at: i64;
+  length: i64;
+}
+
+/** Where the table `tag` of the font at `font` lies; null: it has none. */
+function tableOf(r: Reader, font: i64, tag: i64): Table | null {
+  const count = r.u16(font + 4);
+  for (let i: i64 = 0; i < count; i++) {
+    const row = font + 12 + i * 16;
+    if (r.u32(row) === tag) {
+      return { at: r.u32(row + 8), length: r.u32(row + 12) };
+    }
+  }
+  return null;
+}
+
+/** All tables of the font at `font` lie in the file: one that was cut off on its way is none. */
+function isWhole(r: Reader, font: i64): bool {
+  const count = r.u16(font + 4);
+  for (let i: i64 = 0; i < count; i++) {
+    const [at, length] = [r.u32(font + 12 + i * 16 + 8), r.u32(font + 12 + i * 16 + 12)];
+    if (at < 0 || length < 0 || at + length > r.length) {
+      return false;
+    }
+  }
+  return count > 0;
+}
+
+/**
+ * The font at `font`, one of several in its file, can be cut out: it begins as a file does, no table is there twice, and together they are no more than the file. (Asked of
+ * those alone: an old font by itself may name one table by two tags.)
+ */
+function isCuttable(r: Reader, font: i64): bool {
+  const count = r.u16(font + 4);
+  const tags = new Set<i64>();
+  let all: i64 = 0;
+  for (let i: i64 = 0; i < count; i++) {
+    tags.add(r.u32(font + 12 + i * 16));
+    all += r.u32(font + 12 + i * 16 + 12);
+  }
+  return ONE.includes(r.u32(font)) && (tags.size as i64) === count && all <= r.length;
+}
+
+/** A weight that fonts can have. (Some old ones count from 1 to 9.) */
+function weightOf(says: i64): i32 {
+  const weight: i64 = says > 0 && says < 10 ? says * 100 : says;
+  return (weight < 1 ? 1 : weight > 1000 ? 1000 : weight) as i32;
+}
+
+/** The weights of the font's axis, null: it has none. */
+function rangeOf(r: Reader, axes: Table): [i32, i32] | null {
+  const [from, count, each] = [r.u16(axes.at + 4), r.u16(axes.at + 8), r.u16(axes.at + 10)];
+  for (let i: i64 = 0; i < count && each >= 20; i++) {
+    const at = axes.at + from + i * each;
+    if (at + 20 <= axes.at + axes.length && r.u32(at) === WEIGHT) {
+      // (Whole numbers: what stands after the point is no weight's.)
+      const [least, most] = [weightOf(r.u16(at + 4)), weightOf(r.u16(at + 12))];
+      return least <= most ? [least, most] : null;
+    }
+  }
+  return null;
+}
+
+function memberAt(r: Reader, font: i64, index: i32): Member | null {
+  if (!isWhole(r, font)) {
+    return null;
+  }
+  const head = tableOf(r, font, HEAD);
+  if (head === null || head.length < 54 || tableOf(r, font, LETTERS) === null) {
+    return null;
+  }
+  const looks = tableOf(r, font, LOOKS);
+  const style = r.u16(head.at + 44);
+  const [weight, italic]: [i32, bool] =
+    looks !== null && looks.length >= 64
+      ? [weightOf(r.u16(looks.at + 4)), (r.u16(looks.at + 62) & 0x201) !== 0]
+      : [style & 1 ? 700 : 400, (style & 2) !== 0];
+  const axes = tableOf(r, font, AXES);
+  const [least, most] = (axes === null ? null : rangeOf(r, axes)) ?? [weight, weight];
+  return { index, weight, least, most, italic };
+}
+
+/** What a font begins with: outlines of TrueType, "OTTO", or an old Mac's "true". */
+const ONE: readonly i64[] = [0x00010000, 0x4f54544f, 0x74727565];
+/** What a file of several fonts begins with: "ttcf". */
+const SEVERAL: i64 = 0x74746366;
+
+/** The fonts of a file (.ttf, .otf, .ttc), in its order; none: it is no such file, or one of them can't be read. */
+export function membersOf(bytes: readonly u8[]): Member[] {
+  const r = new Reader(bytes);
+  const kind = r.u32(0);
+  const fonts: i64[] = [];
+  if (kind === SEVERAL) {
+    const count = r.u32(8);
+    if (count > MOST) {
+      return [];
+    }
+    for (let i: i64 = 0; i < count; i++) {
+      fonts.push(r.u32(12 + i * 4));
+    }
+  } else if (ONE.includes(kind)) {
+    fonts.push(0);
+  }
+  const all: Member[] = [];
+  for (let i: i64 = 0; i < fonts.length; i++) {
+    const member = fonts[i] < 0 ? null : memberAt(r, fonts[i], i as i32);
+    if (member === null || (kind === SEVERAL && !isCuttable(r, fonts[i]))) {
+      return [];
+    }
+    all.push(member);
+  }
+  return all;
+}
+
+/** Writes `number` in four bytes at `at`, the high one first. */
+function put(into: u8[], at: i64, number: i64): void {
+  for (let i: i64 = 0; i < 4; i++) {
+    into[at + i] = ((number >> (24 - 8 * i)) & 255) as u8;
+  }
+}
+
+/** How long the font at `font` is as a file of its own. */
+function lengthAlone(r: Reader, font: i64): i64 {
+  const count = r.u16(font + 4);
+  let size = 12 + count * 16;
+  for (let i: i64 = 0; i < count; i++) {
+    size += (r.u32(font + 12 + i * 16 + 12) + 3) & ~3;
+  }
+  return size;
+}
+
+/**
+ * How many times the file's own length all of `members` are, each as a file of its own. The fonts of one file may share their tables, as those for
+ * Chinese, Japanese and Korean do, and each has them for itself once it is cut out.
+ */
+export function timesAlone(bytes: readonly u8[], members: readonly Member[]): f64 {
+  const r = new Reader(bytes);
+  if (r.u32(0) !== SEVERAL) {
+    return 1.0;
+  }
+  const all = members.reduce(
+    (sum: i64, m) => sum + lengthAlone(r, r.u32(12 + (m.index as i64) * 4)),
+    0,
+  );
+  return (all as f64) / (r.length as f64);
+}
+
+/**
+ * The font `member` of `bytes`, which `membersOf` gave, as a file of its own. Every system gets one font at a time: they count those of a collection
+ * in ways of their own (a Mac has one for each named weight of a variable font, and a browser takes the first).
+ */
+export function alone(bytes: readonly u8[], member: Member): readonly u8[] {
+  const r = new Reader(bytes);
+  if (r.u32(0) !== SEVERAL) {
+    return bytes;
+  }
+  const font = r.u32(12 + (member.index as i64) * 4);
+  const count = r.u16(font + 4);
+  const start = 12 + count * 16;
+  const size = lengthAlone(r, font);
+  const out = new Array<u8>(size).fill(0);
+  for (let i: i64 = 0; i < start; i++) {
+    out[i] = bytes[font + i];
+  }
+  let [to, fix]: [i64, i64] = [start, 0];
+  for (let i: i64 = 0; i < count; i++) {
+    const row = font + 12 + i * 16;
+    const [from, length] = [r.u32(row + 8), r.u32(row + 12)];
+    for (let k: i64 = 0; k < length; k++) {
+      out[to + k] = bytes[from + k];
+    }
+    put(out, 12 + i * 16 + 8, to);
+    fix = r.u32(row) === HEAD ? to + 8 : fix;
+    to += (length + 3) & ~3;
+  }
+  // The file's own sum stands in `head`, and is made with nothing in its place.
+  put(out, fix, 0);
+  let sum: i64 = 0;
+  for (let i: i64 = 0; i < size; i++) {
+    sum += (out[i] as i64) << (24 - 8 * (i & 3));
+  }
+  put(out, fix, 0xb1b0afba - sum);
+  return out;
+}

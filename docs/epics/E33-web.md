@@ -116,7 +116,7 @@ What an app's author should know:
 
 - no ligatures and no kerning, as each grapheme stands by itself; Arabic letters don't join, and nothing reads from right to left;
 - lines break at white space, hyphens, dashes and between CJK letters only, not by all of UAX 14; soft hyphens part no word, nor does a language's rules;
-- a font file can't be added by its path; the fonts are the browser's and those of the page's own styles. One of these that is loaded after the first text is measured from then on, but what was laid out before keeps its old widths until it is laid out again. So the same text is as wide as on another system only with the same font.
+- a font file can't be added by its path, only by its bytes (`addFontBytes`), and a file with several fonts not at all; else the fonts are the browser's and those of the page's own styles. One of these that is loaded after the first text is measured from then on, but what was laid out before keeps its old widths until it is laid out again. So the same text is as wide as on another system only with the same font.
 
 ## Design rules
 

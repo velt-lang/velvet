@@ -304,7 +304,8 @@ says so: a package that asks for its own files has them, or was packed wrongly.
 and the packer refuses such a program.
 
 **What is made of them.** A picture by its name, `loadImage(name, { from })`, knows where it came from: after a lost graphics card it is read again by itself.
-`addFontBytes(bytes)` beside `addFont(path)`: the face is kept alive with its bytes, and its name is the package's own.
+`addFontBytes(bytes, family)` beside `addFont(path)`: the bytes are copied and kept, and the family's name is the package's own, whatever the font calls itself.
+A family may have several fonts, each at the weight and slope it says it has; other bytes at a place that is taken are refused.
 
 ### How others do it, for files
 

@@ -24,6 +24,8 @@ FT_Library vt_freetype(void);
 // A font that the system found.
 typedef struct vt_found {
   const char *file;
+  const uint8_t *bytes; // in place of a file, where they are not NULL: they stay there
+  int64_t size;
   int32_t index;       // in the file; above its lower 16 bits FreeType's number of a named place on its axes
   bool light, upright; // it isn't bold itself, or not slanted: that is made up where it is asked for
   double (*place)(const void *of, FT_ULong tag, double otherwise); // where it is to be on an axis; NULL: as the file has it

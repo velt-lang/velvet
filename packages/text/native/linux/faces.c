@@ -45,9 +45,10 @@ static int32_t set_axes(FT_Face f, const vt_found *found, int32_t weight, int32_
   return count;
 }
 
-static hb_font_t *shaper_of(const char *file, int32_t index, const FT_Fixed *at, int32_t axes) {
-  hb_blob_t *blob = hb_blob_create_from_file(file);
-  hb_face_t *face = hb_face_create(blob, (unsigned)index & 0xFFFF);
+static hb_font_t *shaper_of(const vt_found *found, const FT_Fixed *at, int32_t axes) {
+  hb_blob_t *blob = found->bytes ? hb_blob_create((const char *)found->bytes, (unsigned)found->size, HB_MEMORY_MODE_READONLY, NULL, NULL)
+                                 : hb_blob_create_from_file(found->file);
+  hb_face_t *face = hb_face_create(blob, (unsigned)found->index & 0xFFFF);
   hb_font_t *font = hb_font_create(face);
   int scale = (int)hb_face_get_upem(face) * VT_FINE;
   hb_font_set_scale(font, scale, scale);
@@ -59,9 +60,15 @@ static hb_font_t *shaper_of(const char *file, int32_t index, const FT_Fixed *at,
   return font;
 }
 
+static bool opened(const vt_found *found, FT_Face *f) {
+  if (!vt_freetype()) return false;
+  return !(found->bytes ? FT_New_Memory_Face(vt_freetype(), found->bytes, (FT_Long)found->size, found->index, f)
+                        : FT_New_Face(vt_freetype(), found->file, found->index, f));
+}
+
 int32_t vt_face_new(const vt_found *found, int32_t weight, int32_t italic, const char *kind) {
   FT_Face f;
-  if (!vt_freetype() || FT_New_Face(vt_freetype(), found->file, found->index, &f)) return -1;
+  if (!opened(found, &f)) return -1;
   FT_Fixed at[AXES];
   bool weighs, slants, colored = FT_HAS_COLOR(f);
   int32_t axes = set_axes(f, found, weight, italic, at, &weighs, &slants);
@@ -69,7 +76,9 @@ int32_t vt_face_new(const vt_found *found, int32_t weight, int32_t italic, const
   bool slanted = !colored && !slants && italic && found->upright;
 
   char key[1024];
-  int n = snprintf(key, sizeof key, "%s:%d:%d%d", found->file, found->index & 0xFFFF, bold, slanted);
+  // (Bytes by their place in memory, which no others get: no file's full path begins so.)
+  int n = found->bytes ? snprintf(key, sizeof key, "%p", (const void *)found->bytes) : snprintf(key, sizeof key, "%s", found->file);
+  if (n < (int)sizeof key) n += snprintf(key + n, sizeof key - (size_t)n, ":%d:%d%d", found->index & 0xFFFF, bold, slanted);
   for (int32_t i = 0; i < axes && n < (int)sizeof key; i++) n += snprintf(key + n, sizeof key - (size_t)n, ",%ld", at[i]);
   for (int32_t i = 0; i < face_count; i++) {
     if (strcmp(faces[i].key, key)) continue;
@@ -80,7 +89,7 @@ int32_t vt_face_new(const vt_found *found, int32_t weight, int32_t italic, const
     face_room = face_room ? face_room * 2 : 16;
     faces = realloc(faces, (size_t)face_room * sizeof *faces);
   }
-  hb_font_t *shapes = shaper_of(found->file, found->index, at, axes);
+  hb_font_t *shapes = shaper_of(found, at, axes);
   hb_codepoint_t blank = 0;
   hb_font_get_nominal_glyph(shapes, ' ', &blank);
   faces[face_count] = (vt_face){.key = strdup(key), .draws = f, .shapes = shapes,
@@ -88,6 +97,11 @@ int32_t vt_face_new(const vt_found *found, int32_t weight, int32_t italic, const
                                 .bold = bold, .slanted = slanted, .weight = weight, .italic = italic, .kind = kind,
                                 .blank = (int32_t)blank};
   return face_count++;
+}
+
+int32_t vtext_open_bytes(const vtext_font *font, int32_t weight, int32_t italic) {
+  const vt_found found = {.bytes = font->bytes, .size = font->size, .light = font->light, .upright = font->upright};
+  return vt_face_new(&found, weight, italic, "sans-serif");
 }
 
 int32_t vt_face_count(void) { return face_count; }

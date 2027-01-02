@@ -38,6 +38,17 @@ int32_t vtext_find(const char *family, int32_t weight, int32_t italic);
 // 1 when that is done, also when it was before; 0 when there is no such file or it is no font.
 int32_t vtext_add(const char *path);
 
+// A font in memory, the one of a file (.ttf, .otf; never a .ttc, whose fonts each system counts in its own way), whose bytes stay where they are for as long as the process. `light`, `upright`: its
+// family has no bolder one, or no slanted one, so the bold or the slant that is asked for is made up, where the system can.
+typedef struct vtext_font {
+  const uint8_t *bytes;
+  int64_t size;
+  bool light, upright;
+} vtext_font;
+// Its face, at that weight on its axis if it has one; -1 when the system can't read it. Two fonts are two faces, also when both say that they
+// are called the same: whatever a system keeps by a font's own name must not mix them up.
+int32_t vtext_open_bytes(const vtext_font *font, int32_t weight, int32_t italic);
+
 // Of a face at a size, in points. All of them are 0 or more, but `underline`. DirectWrite and FreeType have other signs
 // for some.
 typedef struct vtext_metrics {
