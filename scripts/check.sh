@@ -73,7 +73,7 @@ if [ "${1:-}" = --full ]; then
   # (After tune.sh, which makes files that one of them needs.)
   step "every file's types" env LIMIT="${LIMIT:-1200}" scripts/dev.sh check
   # (In a browser, as the apps of outside-test.sh: with WEB=1.)
-  [ "${WEB:-}" != 1 ] || step "a game's page, played by fingers" scripts/web/lamplight-page.sh
+  [ "${WEB:-}" != 1 ] || step "a game's page, played by fingers and at a desk" scripts/web/lamplight-page.sh
   step mutations scripts/mutate.sh
 fi
 exit $bad
