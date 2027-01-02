@@ -39,6 +39,35 @@ for (const ms of [1, 8]) {
   });
 }
 
+it("a picture ends a wait whose timer is late, but not one that has long to go, nor one for an order", { timeout: 5000 }, async (t) => {
+  // (A clock of its own, and timers that never come.)
+  let clock = 1000;
+  t.mock.method(performance, "now", () => clock);
+  t.mock.method(globalThis, "setTimeout", () => 0);
+  const { program, order } = made();
+  /** Whether it has ended, once all that is on its way without a timer is there. */
+  const over = async (wait) => {
+    let is = false;
+    wait.then(() => (is = true));
+    await new Promise((done) => setImmediate(done));
+    return is;
+  };
+  const wait = program.fall_order(20);
+  clock = 1015.9;
+  order(0);
+  assert.equal(await over(wait), false, "it has over 4 ms to go");
+  clock = 1016;
+  order(0);
+  assert.equal(await over(wait), true);
+  assert.equal(await wait, 0);
+  const last = program.fall_order(-1);
+  clock = 9000;
+  order(0);
+  assert.equal(await over(last), false, "an order is waited for");
+  order(3, 5);
+  assert.equal(await last, 3);
+});
+
 it("a step says how many balls and new castles were ordered before it, and no other order counts", async () => {
   const { port, program, order } = made();
   for (const what of [[1, 0, 0, 0, 0, 1], [3, 5], [2], [4, 1], [1, 0, 0, 0, 0, 1]]) order(...what);

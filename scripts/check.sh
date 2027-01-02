@@ -32,6 +32,7 @@ step "a script that goes on is told of" scripts/new-folder-test.sh
 step "one wgpu-native for C and Rust" scripts/same-headers.sh
 step "other headers are told of" scripts/same-headers-test.sh
 step "one compiler for both programs of the castle's page" scripts/web/castle-page-test.sh
+step "the castle's page begins, and tells how the stones fall" node --test apps/castle/tests/start.test.mjs apps/castle-fall/tests/fall.test.mjs
 step "packages in their layers" scripts/layers.pl
 step "layers are checked" scripts/layers-test.sh
 step "no cast to a function type in the framework" scripts/function-casts.pl

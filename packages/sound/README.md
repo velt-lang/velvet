@@ -2,7 +2,7 @@
 
 Sounds from files or made from nothing, and a mixer that plays many at once, in groups and in space.
 
-**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new and tested in Chromium alone. (Core Audio, WASAPI, PipeWire or ALSA.)
+**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new ([which browsers were tried](https://github.com/velt-lang/velvet/blob/main/docs/framework/browsers.md)). (Core Audio, WASAPI, PipeWire or ALSA.)
 
 ```sh
 velt add velvet/sound
