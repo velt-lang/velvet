@@ -161,6 +161,33 @@ export const users = defineAccess<User>(async ({ request }) => {
 - Whoever has a copy of a cookie is that user until its time is over. To put somebody out at once takes a list on the server, and an entry's id
   in the session.
 
+## Passwords, and who guesses at them
+
+Everybody on the network can call the function that signs in, a thousand times a minute. `defineSignInBrake` makes them wait:
+
+```ts
+const signIns = defineSignInBrake({ keys: () => [process.env.SESSION_KEY!], at: () => KNOWN });
+
+handler: async ({ input, request, response, from, inject }) => {
+  const kept = inject(people).passwordOf(input.name);
+  const right = await signIns.check(
+    { name: input.name, kept, from, request, response },
+    () => verifyPassword(input.password, kept ?? NOBODY),
+  );
+  if (!right) throw new ServerFnError(403, "The name or the password isn't right.");
+```
+
+- Three misses are free, from one place and for one name from there. Then each doubles a wait, from two seconds to five minutes, and `check` throws 429
+  with a sentence for the page. A name that is tried from everywhere waits after a hundred. After an hour without a miss all is forgotten.
+- A browser that signed in as that name before is known by a cookie of its own, which opens nothing. It is counted by itself, so strangers who miss in
+  somebody's name don't keep that one out.
+- A few passwords are compared at one time. Who comes then is told to come again, 503, and that was no try.
+- `kept ?? NOBODY`: a name that nobody has takes as long as a wrong password, as the same work is done against a text that fits none.
+- **`from` has to be the caller's address.** Give it to `app.answer(request, { from })`, and say by `proxies` how many servers of your own stand before
+  this one. Without an address `check` throws; with the address of your own proxy for everybody, everybody is one caller.
+- **What it doesn't do.** The counts are in the memory of one process: each of several servers has its own, and a restart forgets them. Many addresses
+  that try many names, each a few times, aren't held; what stands before the server has to help there. No account is ever locked for good.
+
 ## In a test
 
 `velvet/rpc/testing` runs the functions without a network and without a cookie, through `authorize`, `check` and `allows` as for a real call:
