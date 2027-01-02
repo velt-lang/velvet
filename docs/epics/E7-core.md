@@ -344,7 +344,8 @@ experiments, which go beyond SignalX in cost and not in how one writes:
   shown. `clip` with a `radius` cuts round corners, in the picture and for the pointer.
 - **Glass for who wants less transparency, or more contrast** (the system's settings): a plain surface, in every app and by itself. Nothing behind it is
   blurred or seen; its own colour is laid on the nearest full background around it, a gradient's middle colour too. Where there is none, as over a game's
-  picture, it is black under light letters and white under dark ones. An app that draws glass of its own asks `useWindow().lessTransparency`. It costs
+  picture, it is black under light letters and white under dark ones. So it is too where the letters in it couldn't be read on that ground: glass
+  over a photograph in a white page has white ones. An app that draws glass of its own asks `useWindow().lessTransparency`. It costs
   nothing while neither is wanted. Others leave it to each app or page (SwiftUI's
   [`accessibilityReduceTransparency`](https://developer.apple.com/documentation/swiftui/environmentvalues/accessibilityreducetransparency), a page's
   [`prefers-reduced-transparency`](https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-transparency)), while a system's own glass goes
