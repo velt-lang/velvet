@@ -1,6 +1,7 @@
 // castle-around: `Hits`, where a heavy ball strikes something, read from its own way: where its speed is suddenly another one. At a stone there are sparks;
 // the land keeps a dent.
 
+import { Vec3f, vec3f } from "velt/gpu";
 import { heightAt } from "./land";
 
 /** Numbers of a ball: its middle and its radius; 0: there is none. */
@@ -17,34 +18,55 @@ const BLOW: f64 = 4.0;
 const PAUSE: f64 = 0.12;
 /** So many blows of a ball are shown. */
 const FIRST: i64 = 4;
-/** A ball that goes further than this (metres) from one look to the next is another one. */
-const LEAP: f64 = 6.0;
-
+/** A ball that is faster than this (metres a second) from one look to the next is another one: the list's places go to others when the oldest goes. */
+const FASTEST: f64 = 60.0;
+/**
+ * So long (seconds) after its speed has changed it has to be another one still: where a step of the stones comes late, a ball stands still in the air or is
+ * slow for a picture or two, and goes on as before.
+ */
+const SURE: f64 = 0.045;
+/** Who hasn't moved at all for so long has stopped, and waits for no step. */
+const STOPPED: f64 = 0.15;
 /** Who is no higher than this (metres) over the land has struck it. */
 const NEAR: f64 = 0.35;
 
 export type Hit = {
   /** The place that was struck, the way the ball was thrown back from it, of length 1, and how hard it was: 0 to 1. */
-  readonly at: readonly f64[];
-  readonly way: readonly f64[];
+  readonly at: Vec3f;
+  readonly way: Vec3f;
   readonly hard: f64;
   /** The land, and no stone. */
   readonly land: bool;
 };
 
+const NOWHERE: Vec3f = vec3f(0.0, 0.0, 0.0);
+
+/** One ball's. All of it is numbers, as it is asked in each picture. */
 class Way {
-  at: f64[] = [0.0, 0.0, 0.0];
-  /** Its speed; null: nobody knows it yet. */
-  speed: f64[] | null = null;
+  at: Vec3f = NOWHERE;
   radius: f64 = 0.0;
+  /** The speed that it is known to have. */
+  speed: Vec3f = NOWHERE;
+  isKnown: bool = false;
+  /** So long it hasn't moved at all. */
+  still: f64 = 0.0;
+  /** When its speed was another one first, where it was then, and how low it has been since; -1: it is as before. */
+  since: f64 = -1.0;
+  place: Vec3f = NOWHERE;
+  low: f64 = 0.0;
   hits: i64 = 0;
   last: f64 = -1e9;
+
+  /** Another ball, of which nothing is known. */
+  begin(): void {
+    [this.isKnown, this.still, this.since, this.hits, this.last] = [false, 0.0, -1.0, 0, -1e9];
+  }
 }
 
 export class Hits {
   /** Eight numbers of a burst: its place, its age in seconds, the way it goes, and how hard the blow was; 0: it is over. */
   readonly bursts: f32[] = new Array<f32>(BURSTS * 8).fill(0.0);
-  /** Four numbers of a dent: x, z, how wide it is, and a number of its own. */
+  /** Four numbers of a dent: x, z, how wide it is, and how high the land is there. */
   readonly dents: f32[] = new Array<f32>(DENTS * 4).fill(0.0);
   readonly #begun: f64[] = new Array<f64>(BURSTS).fill(-1e9);
   readonly #ways: Way[];
@@ -63,7 +85,7 @@ export class Hits {
     this.#time = now;
     const all: Hit[] = [];
     for (let i: i64 = 0; i < this.#ways.length; i++) {
-      const hit = this.#follow(this.#ways[i], balls, i * BALL, took, now);
+      const hit = follow(this.#ways[i], balls, i * BALL, took, now);
       if (hit !== null) {
         all.push(hit);
         this.#keep(hit, this.#ways[i].radius, now);
@@ -72,58 +94,22 @@ export class Hits {
     return all;
   }
 
-  #follow(way: Way, balls: readonly f32[], k: i64, took: f64, now: f64): Hit | null {
-    const at = [balls[k] as f64, balls[k + 1] as f64, balls[k + 2] as f64];
-    const radius = balls[k + 3] as f64;
-    const gone = at.map((n, a) => n - way.at[a]);
-    const other = radius === 0.0 || way.radius === 0.0 || length(gone) > LEAP;
-    const speed = other || took <= 0.0005 || took > 0.2 ? null : gone.map((n) => n / took);
-    const before = way.speed;
-    [way.at, way.radius, way.speed] = [at, radius, speed];
-    if (other) {
-      [way.hits, way.last] = [0, -1e9];
-    }
-    if (speed === null || before === null) {
-      return null;
-    }
-    const change = speed.map((n, a) => n - before[a]);
-    const much = length(change);
-    // (What only comes to rest slowly changes its speed by less.)
-    if (much < BLOW || now - way.last < PAUSE || way.hits >= FIRST) {
-      return null;
-    }
-    [way.hits, way.last] = [way.hits + 1, now];
-    // (A ball that comes slantwise is stopped along the ground as well: so the land is known by where the ball is, and not by how it was thrown back.)
-    const under = heightAt(at[0] as f32, at[2] as f32) as f64;
-    const hard = Math.min(much / 20.0, 1.0);
-    if (at[1] - radius < under + NEAR && change[1] > 1.0) {
-      return { at: [at[0], under, at[2]], way: [0.0, 1.0, 0.0], hard, land: true };
-    }
-    const back = change.map((n) => n / much);
-    // (What it struck lies between where it was going and the side away from which it was thrown.)
-    const fast = Math.max(length(before), 1e-6);
-    const to = before.map((n, a) => n / fast - back[a]);
-    const long = Math.max(length(to), 1e-6);
-    return { at: at.map((n, a) => n + to[a] / long * radius), way: back, hard, land: false };
-  }
-
   #keep({ at, way, hard, land }: Hit, radius: f64, now: f64): void {
     if (land) {
       const k = this.#dent % DENTS * 4;
       this.#dent += 1;
-      const own = at[0] * 7.31 + at[2] * 3.17;
-      const dent = [at[0], at[2], radius * (1.15 + 0.5 * hard), own - Math.floor(own)];
+      const dent = [at.x, at.z, (radius * (1.15 + 0.5 * hard)) as f32, at.y];
       for (let n: i64 = 0; n < 4; n++) {
-        this.dents[k + n] = dent[n] as f32;
+        this.dents[k + n] = dent[n];
       }
       return;
     }
     const b = this.#burst % BURSTS;
     this.#burst += 1;
     this.#begun[b] = now;
-    const burst = [at[0], at[1], at[2], 0.0, way[0], way[1], way[2], hard];
+    const burst: f32[] = [at.x, at.y, at.z, 0.0, way.x, way.y, way.z, hard as f32];
     for (let n: i64 = 0; n < 8; n++) {
-      this.bursts[b * 8 + n] = burst[n] as f32;
+      this.bursts[b * 8 + n] = burst[n];
     }
   }
 
@@ -148,13 +134,62 @@ export class Hits {
     this.dents.fill(0.0);
     this.#begun.fill(-1e9);
     for (const way of this.#ways) {
-      way.speed = null;
-      [way.radius, way.hits, way.last] = [0.0, 0, -1e9];
+      way.begin();
+      way.radius = 0.0;
     }
     this.#time = -1.0;
   }
 }
 
-function length(v: readonly f64[]): f64 {
-  return Math.hypot(v[0], v[1], v[2]);
+/** The ball in the place `k` of `balls` is there now, `took` after the last time: whether it has struck something. */
+function follow(way: Way, balls: readonly f32[], k: i64, took: f64, now: f64): Hit | null {
+  const at = vec3f(balls[k], balls[k + 1], balls[k + 2]);
+  const radius = balls[k + 3] as f64;
+  const gone = at - way.at;
+  const far = gone.length() as f64;
+  const other = radius === 0.0 || way.radius === 0.0 || far > FASTEST * Math.max(took, 0.0);
+  [way.at, way.radius] = [at, radius];
+  if (other || took > 0.2) {
+    way.begin();
+    return null;
+  }
+  way.still = far === 0.0 ? way.still + took : 0.0;
+  if (took <= 0.0005 || (far === 0.0 && way.still < STOPPED)) {
+    return null;
+  }
+  const speed = gone / (took as f32);
+  const change = speed - way.speed;
+  const much = change.length() as f64;
+  if (!way.isKnown || much < BLOW) {
+    [way.speed, way.isKnown, way.since] = [speed, true, -1.0];
+    return null;
+  }
+  if (way.since < 0.0) {
+    [way.since, way.place, way.low] = [now, at, at.y as f64];
+  }
+  way.low = Math.min(way.low, at.y as f64);
+  if (now - way.since < SURE) {
+    return null;
+  }
+  const before = way.speed;
+  [way.speed, way.since] = [speed, -1.0];
+  if (now - way.last < PAUSE || way.hits >= FIRST) {
+    return null;
+  }
+  [way.hits, way.last] = [way.hits + 1, now];
+  return struck(way, before, change / (much as f32), Math.min(much / 20.0, 1.0));
+}
+
+/** What a ball has struck that went `before` and was thrown `back` (both as ways, this one of length 1). */
+function struck(way: Way, before: Vec3f, back: Vec3f, hard: f64): Hit {
+  // (A ball that comes slantwise is stopped along the ground as well: so the land is known by where the ball was, and not by how it was thrown back.)
+  const { place, radius } = way;
+  const under = heightAt(place.x, place.z);
+  if (way.low - radius < (under as f64) + NEAR && back.y > 0.2) {
+    return { at: vec3f(place.x, under, place.z), way: vec3f(0.0, 1.0, 0.0), hard, land: true };
+  }
+  // (What it struck lies between where it was going and the side away from which it was thrown.)
+  const to = before / Math.max(before.length(), 1e-6) - back;
+  const at = place + to * ((radius as f32) / Math.max(to.length(), 1e-6));
+  return { at, way: back, hard, land: false };
 }
