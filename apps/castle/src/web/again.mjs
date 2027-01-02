@@ -2,12 +2,13 @@
 // and its two halves.)
 
 export default function again(host, page, start) {
-  const asked = { again: 0, slow: 0, quality: 0, hidden: start.hidden ? 1 : 0, sights: 0 };
+  const asked = { again: 0, slow: 0, bounce: 35, quality: 0, hidden: start.hidden ? 1 : 0, sights: 0 };
   page.tell("begins");
   page.told = { asked: (what, n) => void (asked[what] = n) };
   const imports = {
     again_pressed: () => asked.again,
     again_slow: () => asked.slow,
+    again_bounce: () => asked.bounce,
     again_quality: () => asked.quality,
     again_hidden: () => asked.hidden,
     again_modest: () => (start.modest ? 1 : 0),
@@ -50,6 +51,13 @@ again.page = (page, program) => {
     quality = (quality + 1) % names.length;
     one.textContent = `Quality: ${names[quality]}`;
     program.tell("asked", "quality", numbers[quality]);
+  });
+  const bounces = [["middle", 35], ["much", 50], ["little", 20]];
+  let bounce = 0;
+  button("Bounce: middle", "#a8b4c4", (one) => {
+    bounce = (bounce + 1) % bounces.length;
+    one.textContent = `Bounce: ${bounces[bounce][0]}`;
+    program.tell("asked", "bounce", bounces[bounce][1]);
   });
   page.canvas.after(bar, line);
   let sights = 0;
