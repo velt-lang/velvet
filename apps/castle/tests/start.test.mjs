@@ -78,7 +78,7 @@ it("a file that comes after the deadline starts nothing", async () => {
   assert.deepEqual([all.starts, all.why], [0, ["it says nothing"]]);
 });
 
-it("the page says each picture for which there is no step yet, and none that has one", async () => {
+it("the page says each picture once: when it has taken all steps there are", async () => {
   globalThis.document = { hidden: false, addEventListener() {} };
   const got = [];
   const [started, ordered, quits] = [later(), later(), later()];
@@ -97,9 +97,10 @@ it("the page says each picture for which there is no step yet, and none that has
     for (let i = 0; i < 1000 && page.real_waits() === 0; i++) await turn();
     assert.equal(page.real_take(), 1, "the step is there");
     assert.equal(page.real_awake(), 7);
+    assert.equal(page.real_take(), 0, "and it was the only one");
     page.real_order(3, 5);
     await ordered.promise;
-    assert.deepEqual(got, [[0], [3, 5]]);
+    assert.deepEqual(got, [[0], [0], [3, 5]]);
   } finally {
     quits.done(0);
     await turn();
