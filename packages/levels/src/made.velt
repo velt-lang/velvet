@@ -1,0 +1,242 @@
+// levels: `madeWorld` and `openMade`, a world that the game's own rules make up as somebody comes near: it comes and goes as any large level.
+
+import { chooseThread } from "velvet/threads";
+import { workerCount } from "velt/task";
+import { SEEDS } from "./book";
+import { Plot, Ways } from "./cell-work";
+import { isId } from "./file-parts";
+import { Kind, withUnseen } from "./kind";
+import { LIMITS } from "./limits";
+import { Ask, MadeThings } from "./made-cell";
+import { Owners } from "./owners";
+import { Ground } from "./placing";
+import { namesOf } from "./plan";
+import { Squares } from "./squares";
+import { failed, Shelf, Unpacking } from "./unpack";
+import { Supply, WorldLevel } from "./world";
+import { LevelError, short, Wrongs } from "./wrong";
+
+/**
+ * Some of what a world has: squares of one size, seen equally far. What is small has small squares and ends soon; what is large is seen from afar.
+ */
+export type MadeLayer = {
+  /** Things are called by it in the book: it stays what it is. */
+  readonly name: string;
+  /** How wide its squares are, in metres: of each layer the smallest of all, or 2, 4, 8 … times that. */
+  readonly side: f64;
+  /** How far it is seen, if `around` doesn't say less. */
+  readonly far: f64;
+  /** All of it is ground. What is seen no farther than it comes after it. */
+  readonly land?: bool;
+  /** How far a thing may stick out of the square that its middle is in, in metres. */
+  readonly reach?: f64;
+  /**
+   * Makes up one square: `(ask, worker) => spawn(street(ask), { worker })`, where `street` is an async function that puts its things into a `MadeCell`.
+   * The same square gives the same things, whenever and wherever it is asked for: so it goes by `ask` alone, by `part` and `branch` for chance,
+   * and by sums, products, roots, sines and cosines. `Math.pow`, `exp` and `log` may be other on another system.
+   */
+  readonly aside: (ask: Ask, worker: i64) => Promise<MadeThings>;
+};
+
+export type MadeOptions<G> = Supply & {
+  /** Another one for each world; up to 2^53. */
+  readonly seed: i64;
+  readonly kinds: readonly Kind<G>[];
+  readonly game: G;
+  /** How high the ground is, for things that are carried somewhere and stand on it (`WorldLevel.move`). */
+  readonly ground?: Ground;
+};
+
+/**
+ * So many squares are under way at most, also those that nobody wants any more since somebody jumped: where other threads make them; and on the one
+ * that draws, in a picture and behind a curtain.
+ */
+const [ASIDE, HERE, CURTAIN]: [i64, i64, i64] = [32, 1, 32];
+
+/** A picture that gives more than this for making is none that anybody waits for, in milliseconds. */
+const PICTURE: f64 = 8.0;
+
+/** The farthest that a layer may be seen, in squares: some 50,000 of them are near then. */
+const SQUARES: f64 = 128.0;
+
+/** So many squares of land may be under one of another layer. */
+const UNDER: f64 = 1024.0;
+
+/** The rules of a world, which `madeWorld` has looked at: nobody changes them any more, and a copy of them is none. */
+export class MadeWorld {
+  readonly name: string;
+  readonly version: i64;
+  readonly layers: readonly MadeLayer[];
+
+  /** (`madeWorld` makes one.) */
+  constructor(name: string, version: i64, layers: readonly MadeLayer[]) {
+    checked(name, version, layers);
+    [this.name, this.version] = [name, version];
+    // (Its own: whoever gave them may go on with theirs.)
+    this.layers = layers.map((l): MadeLayer => ({ ...l }));
+  }
+}
+
+/** The rules of a world: `version` is theirs, and goes up when the same seed gives other things. Throws a `LevelError` for layers that can't be. */
+export function madeWorld(
+  name: string,
+  { version, layers }: { version: i64; layers: readonly MadeLayer[] },
+): MadeWorld {
+  return new MadeWorld(name, version, layers);
+}
+
+function checked(name: string, version: i64, layers: readonly MadeLayer[]): void {
+  const least = layers.reduce((least, l) => Math.min(least, l.side), Infinity);
+  const names = new Set<string>();
+  for (const { name: own, side, far, reach } of layers) {
+    const wrong = (says: string): never => {
+      throw new LevelError(`the layer "${short(own)}" of "${short(name)}" ${says}`);
+    };
+    if (!isId(own) || names.has(own) || own.includes(".")) {
+      wrong("needs a name of its own, without a point");
+    }
+    const _ = names.add(own);
+    if (!(side >= 1.0 && side <= 1.0e6) || gridOf(side, least) < 0) {
+      wrong(
+        `has squares of ${side} m: the smallest have ${least}, and others 2, 4, 8 … times that`,
+      );
+    }
+    if (!(far > 0.0 && far <= side * SQUARES)) {
+      wrong(`is seen ${far} m far: up to ${SQUARES} of its squares may be`);
+    }
+    if (!((reach ?? 0.0) >= 0.0 && (reach ?? 0.0) <= side)) {
+      wrong(`has things that stick out ${reach ?? 0.0} m: a square at most`);
+    }
+  }
+  for (const l of layers) {
+    for (const land of layers.filter(
+      (o) => (o.land ?? false) && !(l.land ?? false) && o.far >= l.far,
+    )) {
+      // (All of these come before it, and are there from when it is looked at.)
+      const wide = (l.side + 2.0 * ((l.reach ?? 0.0) + (land.reach ?? 0.0))) / land.side + 2.0;
+      if (wide * wide > UNDER) {
+        throw new LevelError(
+          `the layer "${short(l.name)}" of "${short(name)}" has squares over ${wide * wide} of its land "${short(land.name)}": ${UNDER} may be`,
+        );
+      }
+    }
+  }
+  if (layers.length === 0 || !isId(name) || version < 1 || version > SEEDS) {
+    throw new LevelError(`"${short(name)}" needs a name, a version from 1 to 2^53 and a layer`);
+  }
+}
+
+/** How many times `side` is twice as wide as `least`; -1: it isn't. */
+function gridOf(side: f64, least: f64): i64 {
+  let [wide, grid]: [f64, i64] = [least, 0];
+  while (wide < side && grid < 15) {
+    wide *= 2.0;
+    grid++;
+  }
+  return wide === side ? grid : -1;
+}
+
+/**
+ * Opens a world of `seed`. Nothing of it is there at first: `WorldLevel.around` has it made, as far as each layer is seen. With a `book` it is the
+ * world that this is of, and by the rules' version that it began with; throws a `LevelError` when that has another seed, or newer rules.
+ */
+export function openMade<G>(world: MadeWorld, options: MadeOptions<G>): WorldLevel<G> {
+  const { game, kinds, seed, book } = options;
+  const _ = namesOf(kinds);
+  if (seed > SEEDS || seed < -SEEDS) {
+    throw new LevelError(`"${short(world.name)}" has the seed ${seed}: up to 2^53 may be`);
+  }
+  const least = world.layers.reduce((least, l) => Math.min(least, l.side), Infinity);
+  const version = book?.isOf(world.name, seed, world.version) ?? world.version;
+  const squares = new Squares(
+    world.layers.map(
+      ({ side, far, land, reach }) => ({
+        grid: gridOf(side, least),
+        side,
+        far,
+        land: land ?? false,
+        reach: reach ?? 0.0,
+      }),
+    ),
+  );
+  const owners = new Owners();
+  const needs = new Set<string>(kinds.flatMap((k) => k.needs()));
+  const under = { way: 0 as i64 };
+  const fetch = (plot: Plot, ways: Ways<G>): void => {
+    under.way++;
+    const layer = world.layers[plot.layer];
+    const { i, k, land } = plot.cell;
+    const { name, side } = layer;
+    const [x, z] = [(i as f64) * side, (k as f64) * side];
+    const ask: Ask = { seed, version, layer: name, land, i, k, side, x, z };
+    const _ = makeUp(plot, layer, ask, {
+      file: world.name,
+      ways,
+      owners,
+      sowers: new Map(),
+    }).finally(() => {
+      under.way--;
+    });
+  };
+  const threads = workerCount();
+  return new WorldLevel<G>(
+    world.name,
+    [...needs],
+    LIMITS.slices,
+    new Wrongs(),
+    game,
+    withUnseen(kinds, null),
+    options.ground ?? null,
+    least,
+    [],
+    new Set(),
+    options.need ?? null,
+    options.leave ?? null,
+    book ?? null,
+    options.clock ?? null,
+    { fetch, squares, owners, takes: (make, _) => under.way < mostAtOnce(threads, make) },
+  );
+}
+
+/** (This package's own.) How many squares may be under way in a picture with so many milliseconds for making, where there are so many threads. */
+export function mostAtOnce(threads: i64, make: f64): i64 {
+  return threads > 1 ? ASIDE : make > PICTURE ? CURTAIN : HERE;
+}
+
+/** Has one square made up. When that throws it is told, and nothing of it comes, until `WorldLevel.retry`. */
+async function makeUp<G>(plot: Plot, layer: MadeLayer, ask: Ask, shelf: Shelf<G>): Promise<void> {
+  try {
+    const { worker, runs } = chooseThread();
+    let made: MadeThings;
+    try {
+      made = await layer.aside(ask, worker);
+    } finally {
+      runs.add(-1);
+    }
+    if (!plot.wanted) {
+      plot.loaded = "no";
+      return;
+    }
+    known(made, shelf.ways);
+    plot.arrived = new Unpacking<G>({ ...made, files: [shelf.file] }, shelf);
+    plot.loaded = "here";
+  } catch (e) {
+    failed(plot, shelf, e);
+  }
+}
+
+/** Throws when the game has no such kind, or one of many things is of a kind that is made one by one. */
+function known<G>({ rounds, kinds }: MadeThings, ways: Ways<G>): void {
+  const all = kinds.map((name) => {
+    const kind = ways.kinds.find((k) => k.name === name);
+    if (kind == null) {
+      throw new LevelError(`this game knows no kind "${short(name)}"`);
+    }
+    return kind;
+  });
+  for (const { kind } of rounds.flatMap((r) => r.sown.flatMap((s) => s.rows))) {
+    if (!all[kind].together) {
+      throw new LevelError(`"${short(kinds[kind])}" is made one by one, and can't be one of many`);
+    }
+  }
+}

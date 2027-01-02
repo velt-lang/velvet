@@ -1,0 +1,161 @@
+// levels (bench): a world that is made up as somebody flies through it, as wide as a city: small things to 320 m in squares of 64 m, houses with
+// values of their own to 2 km in squares of 256 m. In real time, a picture every 8 ms: velt run --release --backend cranelift bench/made.velt
+
+import { vec3 } from "velvet/math";
+import { part, mixed } from "../src/chance";
+import { Kind, kind, many } from "../src/kind";
+import { Ask, MadeCell, MadeThings, squareSeed } from "../src/made-cell";
+import { madeWorld, openMade } from "../src/made";
+import { Placed } from "../src/placed";
+import { WorldLevel } from "../src/world";
+
+const BUDGET = { make: 1.0, release: 0.5 };
+const PICTURE: f64 = 8.0;
+
+type House = { wide: f64; deep: f64; high: f64; look: i64 };
+
+const KINDS: readonly Kind<i64>[] = [
+  kind("ground", { high: 0.0 }, { make: (_: i64, _t) => new Placed() }),
+  many(
+    "lamp",
+    { seed: 1 as i64 },
+    { make: (_: i64, _all) => new Placed(), swap: (_: Placed, _g, _c, _n) => true },
+  ),
+  many("house", { wide: 8.0, deep: 8.0, high: 10.0, look: 0 as i64 } as House, {
+    make: (_: i64, _all) => new Placed(),
+    swap: (_: Placed, _g, _c, _n) => true,
+  }),
+];
+
+async function ground(ask: Ask): Promise<MadeThings> {
+  const cell = new MadeCell(ask);
+  cell.thing("street", "ground", vec3(ask.x + 32.0, 0.0, ask.z + 32.0));
+  return cell.done();
+}
+
+async function street(ask: Ask): Promise<MadeThings> {
+  const cell = new MadeCell(ask);
+  const seed = squareSeed(ask.seed, ask.i, ask.k);
+  for (let n: i64 = 0; n < 60; n++) {
+    const own = mixed(seed ^ (n as u64));
+    cell.many("lamp", vec3(ask.x + part(own, 0) * 64.0, 0.0, ask.z + part(own, 1) * 64.0), n);
+  }
+  return cell.done();
+}
+
+async function houses(ask: Ask): Promise<MadeThings> {
+  const cell = new MadeCell(ask);
+  const seed = squareSeed(ask.seed, ask.i, ask.k);
+  for (let n: i64 = 0; n < 64; n++) {
+    const own = mixed(seed ^ (n as u64));
+    const at = vec3(
+      ask.x + ((n % 8) as f64) * 32.0 + 16.0,
+      0.0,
+      ask.z + ((n / 8) as f64) * 32.0 + 16.0,
+    );
+    const house: House = {
+      wide: Math.floor(part(own, 0) * 14.0) + 10.0,
+      deep: Math.floor(part(own, 1) * 14.0) + 10.0,
+      high: Math.floor(part(own, 2) * 30.0) * 3.0 + 9.0,
+      look: n % 4,
+    };
+    cell.thing(`h${n}`, "house", at, JSON.stringify(house));
+  }
+  return cell.done();
+}
+
+const CITY = madeWorld("city", {
+  version: 1,
+  layers: [
+    {
+      name: "ground",
+      side: 64.0,
+      far: 400.0,
+      land: true,
+      aside: (ask, worker) => spawn(ground(ask), { worker }),
+    },
+    {
+      name: "street",
+      side: 64.0,
+      far: 320.0,
+      aside: (ask, worker) => spawn(street(ask), { worker }),
+    },
+    {
+      name: "houses",
+      side: 256.0,
+      far: 2000.0,
+      aside: (ask, worker) => spawn(houses(ask), { worker }),
+    },
+  ],
+});
+
+function sleep(ms: i64): Promise<void> {
+  return new Promise((done) => {
+    setTimeout(async () => done(), ms);
+  });
+}
+
+function of(times: readonly f64[]): string {
+  const sorted = times.toSorted((a, b) => b - a);
+  const n = sorted.length as i64;
+  const ten = sorted.slice(0, 10).map((t) => t.toFixed(2)).join(" ");
+  return `median ${sorted[n / 2].toFixed(2)}, 99 % ${sorted[n / 100].toFixed(2)}, dearest ten ${ten} ms`;
+}
+
+/** The rest of a picture; how long the program's thread was held in one go, by whatever came in. */
+async function rest(start: f64): Promise<f64> {
+  let [held, last] = [0.0, performance.now()];
+  while (performance.now() - start < PICTURE) {
+    await sleep(0);
+    const now = performance.now();
+    held = Math.max(held, now - last);
+    last = now;
+  }
+  return held;
+}
+
+/** From nothing to all that is seen: with a picture's budget, and behind a curtain. */
+async function open(make: f64): Promise<WorldLevel<i64>> {
+  const level = openMade<i64>(CITY, { seed: 7, game: 0, kinds: KINDS });
+  const start = performance.now();
+  while (level.busy || level.count === 0) {
+    level.around({ x: 0.0, z: 0.0 }, 2000.0, { make, release: 0.5 });
+    await sleep(0);
+  }
+  const ms = performance.now() - start;
+  console.log(
+    `${make} ms a picture: ${level.count} things in ${level.cells} squares after ${ms.toFixed(0)} ms`,
+  );
+  return level;
+}
+
+async function flight(level: WorldLevel<i64>, speed: f64, from: f64, to: f64): Promise<void> {
+  const [around, held]: [f64[], f64[]] = [[], []];
+  let late: i64 = 0;
+  const step = speed * PICTURE * 0.001 * (to > from ? 1.0 : -1.0);
+  for (let x = from; (to - x) * step > 0.0; x += step) {
+    const start = performance.now();
+    level.around({ x, z: 0.0 }, 2000.0, BUDGET);
+    around.push(performance.now() - start);
+    // (Nine tenths of how far each layer is seen.)
+    late += level.ready(x, 0.0, 288.0) && level.ready(x, 0.0, 1800.0) ? 0 : 1;
+    held.push(await rest(start));
+  }
+  console.log(`${speed} m/s, ${around.length} pictures: around ${of(around)}`);
+  console.log(`  held between: ${of(held)}`);
+  console.log(
+    `  in ${late} something was missing; ${level.count} things in ${level.cells} squares`,
+  );
+}
+
+async function main() {
+  (await open(1000.0)).dispose();
+  const level = await open(1.0);
+  await flight(level, 0.0001, 0.0, 0.0008);
+  await flight(level, 50.0, 0.0, 600.0);
+  await flight(level, 100.0, 600.0, 1800.0);
+  await flight(level, 100.0, 1800.0, 600.0);
+  console.log(`wrong: ${level.wrong.length}`);
+}
+
+await main();

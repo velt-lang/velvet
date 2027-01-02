@@ -1,0 +1,614 @@
+// levels (tests): a world that is made up as somebody comes near.
+
+import { describe, expect, it } from "velt/test";
+import { vec3 } from "velvet/math";
+import { Book } from "../src/book";
+import { sumOf } from "../src/bytes";
+import { Cell } from "../src/cells";
+import { Plot } from "../src/cell-work";
+import { Hold, Owners } from "../src/owners";
+import { Ask, MadeCell, MadeThings } from "../src/made-cell";
+import { MadeLayer, MadeWorld, madeWorld, mostAtOnce } from "../src/made";
+import { middleOf, pieceBytes } from "../src/ship-form";
+import { Squares } from "../src/squares";
+import { WorldLevel } from "../src/world";
+import { Chance } from "./chance";
+import {
+  ALL,
+  Box,
+  Game,
+  HOUSES,
+  houses,
+  KINDS,
+  LAND,
+  openLand,
+  PLANTS,
+  plants,
+  settle,
+  SLICE,
+  SOIL,
+  soil,
+  squareOf,
+  turn,
+} from "./land";
+
+/** Of all that is made up in the squares of 64 by the rules of land.velt: another one says that the same seed gives another world now. */
+const SUM: string = "7609138281104438148";
+
+function askFor(seed: i64, layer: string, side: f64, i: i64, k: i64): Ask {
+  const [x, z] = [(i as f64) * side, (k as f64) * side];
+  return { seed, version: 1, layer, land: layer === "soil", i, k, side, x, z };
+}
+
+function bytesOf(made: MadeThings, { side, i, k }: Ask): string {
+  return `${made.kinds.join()} ${sumOf(pieceBytes(made.rounds, middleOf(side, 0, i, k)), 0)}`;
+}
+
+/** All squares of a layer that are at most `far` from a place. */
+function squares(side: f64, far: f64, x: f64, z: f64): [i64, i64][] {
+  const out: [i64, i64][] = [];
+  for (let k = Math.floor((z - far) / side); k * side <= z + far; k += 1.0) {
+    for (let i = Math.floor((x - far) / side); i * side <= x + far; i += 1.0) {
+      const dx = Math.max(i * side - x, 0.0, x - (i + 1.0) * side);
+      const dz = Math.max(k * side - z, 0.0, z - (k + 1.0) * side);
+      if (dx * dx + dz * dz <= far * far) {
+        out.push([i as i64, k as i64]);
+      }
+    }
+  }
+  return out;
+}
+
+/** The names of all that stands within so far, by the rules themselves. */
+async function expected(seed: i64, x: f64, z: f64): Promise<string[]> {
+  const out: string[] = [];
+  const of = async (
+    layer: string,
+    { side, far }: { side: f64; far: f64 },
+    rule: (ask: Ask) => Promise<MadeThings>,
+  ): Promise<void> => {
+    for (const [i, k] of squares(side, far, x, z)) {
+      for (const { lines, sown } of (await rule(askFor(seed, layer, side, i, k))).rounds) {
+        lines.forEach((l) => out.push(l.from.id));
+        for (const { rows } of sown) {
+          rows.forEach(
+            (r) => r.x.forEach(
+              (x, n) => out.push(
+                `${layer}@${Math.round(x * 100.0) as i64},${Math.round(r.z[n] * 100.0) as i64}`,
+              ),
+            ),
+          );
+        }
+      }
+    }
+  };
+  await of("soil", SOIL, soil);
+  await of("plants", PLANTS, plants);
+  await of("houses", HOUSES, houses);
+  return out;
+}
+
+function firstOf(game: Game, what: string): string {
+  return [...game.there.keys()].filter((n) => n.startsWith(what)).toSorted()[0];
+}
+
+describe("a square that is made up", () => {
+  it(
+    "is the same to the byte each time, in any order, on another thread and on every system",
+    async () => {
+      const asks: Ask[] = [];
+      for (let n: i64 = 0; n < 64; n++) {
+        asks.push(askFor(7, "plants", 16.0, n % 8 - 4, n / 8 - 4));
+        asks.push(askFor(7, "soil", 16.0, n * 1001 - 30000, n));
+      }
+      const rule = (a: Ask): Promise<MadeThings> => a.land ? soil(a) : plants(a);
+      const here: string[] = [];
+      for (const a of asks) {
+        here.push(bytesOf(await rule(a), a));
+      }
+      const back: string[] = [];
+      for (const a of asks.toReversed()) {
+        back.unshift(bytesOf(await rule(a), a));
+      }
+      const there = await Promise.all(
+        asks.map((a, n) => LAND.layers[a.land ? 0 : 1].aside(a, 1 + (n as i64) % 2)),
+      );
+      expect(back.join("\n")).toBe(here.join("\n"));
+      expect(there.map((m, n) => bytesOf(m, asks[n])).join("\n")).toBe(here.join("\n"));
+      expect(new Set(here).size).toBeGreaterThan(120);
+      const all = here
+        .join("\n")
+        .split("")
+        .map((c) => c.charCodeAt(0) as u8);
+      expect(`${sumOf(all, 0)}`).toBe(SUM);
+    },
+  );
+
+  it("ends where the next one begins, to the last bit", () => {
+    const at = (i: i64, x: f64): bool => {
+      try {
+        new MadeCell(askFor(1, "plants", 1.1, i, 0)).many("tree", vec3(x, 0.0, 0.5));
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+    for (let i: i64 = -300; i < 300; i++) {
+      const edge = (i as f64) * 1.1;
+      expect(`${i} ${at(i - 1, edge)} ${at(i, edge)}`).toBe(`${i} false true`);
+    }
+    const squares = new Squares([{ grid: 0, side: 1.1, far: 100.0, land: true, reach: 0.0 }]);
+    squares.reach(0.0, 0.0, 60.0, 0.0);
+    const ends = new Map<i64, f64>(squares.take().map((p): [i64, f64] => [p.cell.i, p.cell.x1]));
+    squares.reach(0.5, 0.5, 90.0, 0.0);
+    for (const { cell } of squares.take()) {
+      expect(ends.get(cell.i - 1) ?? cell.x0).toBe(cell.x0);
+    }
+  });
+
+  it("refuses what isn't in it, what has no name, and what is none", () => {
+    const cell = new MadeCell(askFor(1, "plants", 16.0, -1, 0));
+    const inside = vec3(-16.0, 0.0, 0.0);
+    cell.many("tree", inside);
+    cell.thing("a", "chest", inside);
+    expect(() => cell.many("tree", vec3(0.0, 0.0, 1.0))).toThrow("isn't in its square");
+    expect(() => cell.many("tree", vec3(-1.0, 0.0, 16.0))).toThrow("isn't in its square");
+    expect(() => cell.many("tree", vec3(-16.1, 0.0, 1.0))).toThrow("isn't in its square");
+    expect(() => cell.many("tree", vec3(-1.0, 0.0, -0.1))).toThrow("isn't in its square");
+    expect(() => cell.many("tree", vec3(NaN, 0.0, 1.0))).toThrow("isn't in its square");
+    expect(() => cell.many("tree", vec3(-1.0, NaN, 1.0))).toThrow("isn't in its square");
+    expect(() => cell.many("tree", inside, -1)).toThrow("has the seed -1");
+    expect(() => cell.many("tree", inside, 1, { scale: 0.0 })).toThrow("times as large");
+    expect(() => cell.thing("a", "chest", inside)).toThrow("is there twice");
+    expect(() => cell.thing("a b", "chest", inside)).toThrow("can't name a thing");
+    expect(() => cell.thing("b", "chest", inside, "[1]")).toThrow("values that are none");
+    const ground = new MadeCell(askFor(1, "soil", 16.0, 0, 0));
+    expect(() => ground.many("tree", vec3(1.0, 0.0, 1.0))).toThrow("can't be land");
+    const { rounds } = cell.done();
+    expect(`${rounds[0].lines.length} ${rounds[0].sown[0].rows[0].x.length}`).toBe("1 1");
+  });
+});
+
+describe("the names of what is in memory", () => {
+  it("are another cell's as soon as the first has left, and stay that one's", () => {
+    const [one, two] = [new Plot(new Cell(0, 1, 0, false)), new Plot(new Cell(0, 2, 0, false))];
+    const owners = new Owners();
+    const [first, second] = [new Hold(one, owners), new Hold(two, owners)];
+    expect(
+      `${owners.take(first, "a")} ${owners.take(first, "b")} ${owners.take(second, "a")}`,
+    ).toBe("true true false");
+    expect(owners.of("a") === one).toBe(true);
+    first.leave();
+    first.leave();
+    expect(owners.of("a")).toBe(null);
+    expect(owners.take(second, "a")).toBe(true);
+    while (owners.slice()) {}
+    expect(`${owners.size} ${owners.of("a") === two} ${owners.of("b") == null}`).toBe(
+      "1 true true",
+    );
+  });
+});
+
+describe("a world that is made up", () => {
+  it("has all that is near, each thing once, wherever one goes", async () => {
+    const game = new Game();
+    const level = openLand(game);
+    const chance = new Chance(3);
+    let [x, z] = [0.0, 0.0];
+    for (let n: i64 = 0; n < 25; n++) {
+      // (Mostly some steps, and at times far away at once.)
+      const wide: i64 = n % 8 === 7 ? 100000 : 60;
+      [x, z] = [
+        x + ((chance.index(wide) - wide / 2) as f64),
+        z + ((chance.index(wide) - wide / 2) as f64),
+      ];
+      expect(await settle(level, x, z, n % 3 === 0 ? SLICE : ALL)).toBe(true);
+      expect(level.ready(x, z, 1000.0)).toBe(true);
+      const missing = (await expected(7, x, z)).filter((id) => !game.there.has(id));
+      expect(missing.join()).toBe("");
+      // (What goes, goes a fifth farther out.)
+      const most = (await expected(7, x, z)).length as f64;
+      expect(game.there.size as f64).toBeLessThan(most * 2.5);
+      expect(level.count).toBe(game.there.size as i64);
+    }
+    expect(game.faults.join()).toBe("");
+    expect(level.wrong.join()).toBe("");
+    level.dispose();
+    expect(game.there.size).toBe(0);
+  });
+
+  it("has it also where one has gone a little since somebody last looked around", async () => {
+    const game = new Game();
+    const level = openLand(game);
+    for (let x = 0.0; x < 40.0; x += 3.7) {
+      expect(await settle(level, x, 0.0)).toBe(true);
+      // (Two metres is an eighth of the smallest square: then somebody looks.)
+      expect(await settle(level, x + 1.9, 0.0)).toBe(true);
+      const missing = (await expected(7, x + 1.9, 0.0)).filter((id) => !game.there.has(id));
+      expect(missing.join()).toBe("");
+      expect(level.ready(x + 1.9, 0.0, 1000.0)).toBe(true);
+    }
+  });
+
+  it("is another one for another seed", async () => {
+    const [one, two, again] = [new Game(), new Game(), new Game()];
+    for (const [game, seed] of [
+      [one, 7],
+      [two, 8],
+      [again, 7],
+    ] as [Game, i64][]) {
+      const level = openLand(game, seed);
+      expect(await settle(level, 5.0, 5.0)).toBe(true);
+    }
+    expect(one.text === two.text).toBe(false);
+    expect(one.text).toBe(again.text);
+  });
+
+  it("has edges that meet, whichever square came first", async () => {
+    const game = new Game();
+    const level = openLand(game);
+    for (const x of [40.0, 0.0, -30.0]) {
+      expect(await settle(level, x, 10.0)).toBe(true);
+    }
+    let met: i64 = 0;
+    for (const [square, edge] of game.edges) {
+      const [i, k] = square.split(",").map((n) => Number(n));
+      const beside = game.edges.get(`${i + 1.0},${k}`);
+      if (beside != null) {
+        met++;
+        expect(edge.filter((_, n) => n % 2 === 1).join()).toBe(
+          beside.filter((_, n) => n % 2 === 0).join(),
+        );
+      }
+    }
+    expect(met).toBeGreaterThan(20);
+  });
+
+  it(
+    "holds nothing where the ground isn't made yet, and makes it only as far as it is seen",
+    async () => {
+      const game = new Game();
+      const level = openLand(game);
+      expect(level.holds(5.0, 5.0)).toBe(false);
+      expect(level.ready(5.0, 5.0, 1.0)).toBe(false);
+      expect(await settle(level, 5.0, 5.0)).toBe(true);
+      expect(level.holds(5.0, 5.0)).toBe(true);
+      expect(level.holds(16.0, 32.0)).toBe(true);
+      expect(level.holds(300.0, 5.0)).toBe(false);
+      // Houses are seen farther than the ground, and don't wait for it.
+      expect([...game.there.keys()].some((n) => n.startsWith("houses@1") && n.length > 14)).toBe(
+        true,
+      );
+      expect(game.soil.has(squareOf(100.0, 5.0))).toBe(false);
+    },
+  );
+
+  it("needs as much after a long way there and back as before", async () => {
+    const game = new Game();
+    const level = openLand(game);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    const [before, land] = [level.cells, level.squares];
+    let most: i64 = 0;
+    for (let n: i64 = 0; n <= 200; n++) {
+      level.around({ x: (n as f64) * 7.0, z: 0.0 }, Infinity, ALL);
+      most = Math.max(most as f64, level.cells as f64) as i64;
+      await turn();
+    }
+    expect(most).toBeLessThan(before * 2);
+    expect(await settle(level, 1400.0, 0.0)).toBe(true);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    // (Somebody looks once more when they have gone some metres: until then those that have just gone are still counted.)
+    expect(await settle(level, 9.0, 0.0)).toBe(true);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    expect(level.cells).toBeLessThan(before * 3 / 2);
+    expect(level.squares).toBeLessThan(land * 3 / 2);
+    expect(game.faults.join()).toBe("");
+  });
+
+  it("keeps what was done in it, also over a saved game", async () => {
+    const book = new Book({ kinds: KINDS });
+    const game = new Game();
+    const level = openLand(game, 7, { book });
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    const [tree, chest] = [firstOf(game, "plants@"), firstOf(game, "plants.")];
+    level.book.remove(tree);
+    level.book.set(chest, "open", true);
+    // Nobody was there yet.
+    level.book.set("plants.70,0.front", "open", true);
+    const sees = async (game: Game, level: WorldLevel<Game>): Promise<void> => {
+      for (const x of [0.0, 1120.0, 0.0]) {
+        expect(await settle(level, x, 0.0)).toBe(true);
+        if (x === 0.0) {
+          expect(game.there.has(tree)).toBe(false);
+          expect(game.there.get(chest)?.endsWith("true")).toBe(true);
+        } else {
+          const text = game.there.get("plants.70,0.front") ?? "";
+          expect(text === "" || text.endsWith("true")).toBe(true);
+        }
+      }
+    };
+    await sees(game, level);
+    level.dispose();
+    const saved = book.text;
+    expect(saved.includes(`"made": { "seed": 7, "version": 1 }`)).toBe(true);
+    const next = Book.from(saved, { kinds: KINDS });
+    expect(`${next.seed} ${next.wrong.length}`).toBe("7 0");
+    expect(next.text).toBe(saved);
+    expect(() => openLand(new Game(), 8, { book: next })).toThrow("with the seed 7, not 8");
+    const other = new Game();
+    await sees(other, openLand(other, 7, { book: next }));
+  });
+
+  it("goes on by the rules that a saved game began with", async () => {
+    const book = new Book({ kinds: KINDS });
+    const first = openLand(new Game(), 7, { book });
+    first.dispose();
+    const newer = madeWorld("land", { version: 2, layers: LAND.layers });
+    const [old, fresh] = [new Game(), new Game()];
+    const level = openLand(old, 7, { book }, newer);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    // (A house has the version for its seed.)
+    expect(old.there.get(firstOf(old, "houses"))?.startsWith("1 ")).toBe(true);
+    level.dispose();
+    const _ = await settle(openLand(fresh, 7, {}, newer), 0.0, 0.0);
+    expect(fresh.there.get(firstOf(fresh, "houses"))?.startsWith("2 ")).toBe(true);
+    const later = new Book({ kinds: KINDS });
+    openLand(new Game(), 7, { book: later }, newer).dispose();
+    expect(() => openLand(new Game(), 7, { book: later })).toThrow("version 2");
+  });
+
+  it("is of the seed and the version to the last bit, or of none", () => {
+    const most: i64 = 1 << 53;
+    for (const seed of [most, -most, most - 1, 0] as i64[]) {
+      const book = new Book({ kinds: KINDS });
+      openLand(
+        new Game(),
+        seed,
+        { book },
+        madeWorld("land", { version: most, layers: LAND.layers }),
+      ).dispose();
+      const again = Book.from(book.text, { kinds: KINDS });
+      expect(again.seed).toBe(seed);
+      openLand(
+        new Game(),
+        seed,
+        { book: again },
+        madeWorld("land", { version: most, layers: LAND.layers }),
+      ).dispose();
+      expect(again.text).toBe(book.text);
+    }
+    for (const seed of [most + 1, -most - 1] as i64[]) {
+      expect(() => openLand(new Game(), seed)).toThrow("up to 2^53 may be");
+    }
+  });
+
+  it(
+    "isn't made for a book that doesn't say of which world it is, and that stays as it was",
+    () => {
+      for (const made of [
+        "7",
+        "{}",
+        '{ "seed": 1.5, "version": 1 }',
+        '{ "seed": 7, "version": 0 }',
+      ]) {
+        const book = Book.from(`{ "book": 1, "made": ${made}, "things": {} }`, { kinds: KINDS });
+        expect(book.wrong.length).toBe(1);
+        expect(() => openLand(new Game(), 7, { book })).toThrow("doesn't say of which seed");
+        expect(book.text.split('"made"').length).toBe(2);
+        expect(Book.from(book.text, { kinds: KINDS }).wrong.length).toBe(1);
+      }
+    },
+  );
+
+  it("asks for few squares at once, also for those that nobody wants any more", async () => {
+    const waiting: (() => void)[] = [];
+    const world = madeWorld("land", {
+      version: 1,
+      layers: [
+        {
+          name: "soil",
+          side: 16.0,
+          far: 100.0,
+          land: true,
+          aside: (ask, _) => new Promise<MadeThings>((done) => {
+            waiting.push(async () => done(await soil(ask)));
+          }),
+        },
+      ],
+    });
+    const game = new Game();
+    const level = openLand(game, 7, {}, world);
+    let [asked, cells]: [i64, i64] = [0, 0];
+    for (let n: i64 = 0; n < 20; n++) {
+      level.around({ x: (n as f64) * 5000.0, z: 0.0 }, Infinity, ALL);
+      await turn();
+      asked = n === 0 ? waiting.length as i64 : asked;
+      cells = Math.max(cells as f64, level.cells as f64) as i64;
+    }
+    expect(asked).toBe(32);
+    expect(waiting.length).toBe(32);
+    expect(cells).toBeLessThan(300);
+    // Once they are through, what is wanted comes.
+    const start = performance.now();
+    while (!level.ready(95000.0, 0.0, 100.0) && performance.now() - start < 10000.0) {
+      waiting.splice(0, waiting.length).forEach((go) => go());
+      level.around({ x: 95000.0, z: 0.0 }, Infinity, ALL);
+      await turn();
+    }
+    expect(level.ready(95000.0, 0.0, 100.0)).toBe(true);
+  });
+
+  it("carries a thing away, for good", async () => {
+    const game = new Game();
+    const level = openLand(game);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    const chest = firstOf(game, "plants.");
+    const home = game.there.get(chest) ?? "";
+    // So far away that there is no ground yet: that comes first.
+    expect(level.move(chest, { at: { x: 120.0, y: 0.0, z: 3.0 } })).toBe(true);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    expect(game.there.get(chest)?.startsWith("chest 120 3 ")).toBe(true);
+    expect(level.move(chest, { at: { x: 500.5, y: 0.0, z: 3.0 } })).toBe(true);
+    for (const [x, there] of [
+      [0.0, false],
+      [500.0, true],
+      [3000.0, false],
+      [0.0, false],
+      [505.0, true],
+    ] as [f64, bool][]) {
+      expect(await settle(level, x, 0.0, ALL, 200.0)).toBe(true);
+      expect(game.there.has(chest)).toBe(there);
+      if (there) {
+        expect(game.there.get(chest) === home).toBe(false);
+        expect(level.find(chest) instanceof Box).toBe(true);
+      }
+    }
+    expect(game.faults.join()).toBe("");
+    expect(level.wrong.join()).toBe("");
+  });
+
+  it("has the ground come that only a carried thing waits for, however late", async () => {
+    // (The eye stays where it is, so nobody looks around again: what waits finds the ground by itself.)
+    const held: (() => void)[] = [];
+    const [ground, plants] = [LAND.layers[0], LAND.layers[1]];
+    const world = madeWorld("land", {
+      version: 1,
+      layers: [
+        {
+          ...ground,
+          aside: (ask, worker) =>
+            ask.i < 7
+              ? ground.aside(ask, worker)
+              : new Promise<MadeThings>((done) => {
+                held.push(async () => done(await soil(ask)));
+              }),
+        },
+        plants,
+      ],
+    });
+    const game = new Game();
+    const level = openLand(game, 7, {}, world);
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    const chest = firstOf(game, "plants.");
+    expect(level.move(chest, { at: { x: 120.0, y: 0.0, z: 3.0 } })).toBe(true);
+    for (let n: i64 = 0; n < 20; n++) {
+      level.around({ x: 0.0, z: 0.0 }, Infinity, ALL);
+      await turn();
+    }
+    expect(`${held.length} ${game.there.has(chest)} ${level.busy}`).toBe("1 false true");
+    held[0]();
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    expect(game.there.get(chest)?.startsWith("chest 120 3 ")).toBe(true);
+    expect(game.faults.join()).toBe("");
+  });
+
+  it("makes one square a picture where one thread does all, and many behind a curtain", () => {
+    expect([1, 8, 30, Infinity].map((ms) => mostAtOnce(1, ms)).join()).toBe("1,1,32,32");
+    expect(`${mostAtOnce(2, 1.0)} ${mostAtOnce(8, 1.0)}`).toBe("32 32");
+  });
+
+  it("has layers of its own, whatever becomes of those that it was given", () => {
+    const layer: MadeLayer = { name: "a", side: 16.0, far: 40.0, aside: LAND.layers[0].aside };
+    const given = [layer];
+    const world = madeWorld("w", { version: 1, layers: given });
+    given.push({ ...layer, name: "b", side: 5.0 });
+    expect(world.layers.length).toBe(1);
+  });
+
+  it("tells a square that can't be made up once, goes on without it, and asks again", async () => {
+    const broken = shared(new Atomic<i64>(1));
+    const rule = broken.clone();
+    const world = madeWorld("land", {
+      version: 1,
+      layers: [
+        {
+          name: "soil",
+          side: 16.0,
+          far: 48.0,
+          land: true,
+          aside: (ask, worker) => spawn(faulty(ask, rule.clone()), { worker }),
+        },
+      ],
+    });
+    const game = new Game();
+    const level = openLand(game, 7, {}, world);
+    for (const x of [0.0, 500.0, 0.0]) {
+      const _ = await settle(level, x, 0.0);
+    }
+    expect(level.wrong.length).toBe(1);
+    expect(level.wrong[0].says).toContain("no soil today");
+    expect(level.missing(5.0, 5.0, 10.0)).toBe(true);
+    expect(level.ready(5.0, 5.0, 10.0)).toBe(false);
+    expect(level.ready(-20.0, 5.0, 10.0)).toBe(true);
+    broken.store(0);
+    level.retry();
+    expect(await settle(level, 0.0, 0.0)).toBe(true);
+    expect(level.ready(5.0, 5.0, 10.0)).toBe(true);
+  });
+
+  it(
+    "refuses kinds that the game doesn't have, and many of one that is made one by one",
+    async () => {
+      for (const [kind, says] of [
+        ["stone", 'knows no kind "stone"'],
+        ["chest", "can't be one of many"],
+      ]) {
+        const world = madeWorld("land", {
+          version: 1,
+          layers: [
+            {
+              name: "a",
+              side: 16.0,
+              far: 8.0,
+              aside: (ask, worker) => spawn(one(ask, kind), { worker }),
+            },
+          ],
+        });
+        const level = openLand(new Game(), 7, {}, world);
+        const _ = await settle(level, 8.0, 8.0);
+        expect(level.wrong.length > 0 && level.wrong[0].says.includes(says)).toBe(true);
+      }
+    },
+  );
+
+  it("refuses layers that can't be", () => {
+    const layer: MadeLayer = { name: "a", side: 16.0, far: 40.0, aside: LAND.layers[0].aside };
+    const world = (...layers: MadeLayer[]): () => MadeWorld => () => madeWorld("w", {
+      version: 1,
+      layers,
+    });
+    expect(world(layer, { ...layer, name: "b", side: 48.0 })).toThrow("has squares of 48 m");
+    expect(world(layer, layer)).toThrow("needs a name of its own");
+    expect(world({ ...layer, name: "a.b" })).toThrow("needs a name of its own");
+    expect(world({ ...layer, far: Infinity })).toThrow("is seen Infinity m far");
+    expect(world()).toThrow("and a layer");
+    // So much land under one square would all be there from when somebody looks at it.
+    const land = { ...layer, name: "l", side: 1.0, land: true };
+    expect(world(land, { ...layer, side: 32768.0 })).toThrow('of its land "l": 1024 may be');
+    expect(world(land, { ...layer, side: 16.0, reach: 15.0 })).toThrow(
+      'of its land "l": 1024 may be',
+    );
+    expect(world(land, { ...layer, side: 16.0 })().layers.length).toBe(2);
+    // (What is seen farther than the land doesn't wait for it.)
+    expect(world(land, { ...layer, side: 1024.0, far: 50.0 })().layers.length).toBe(2);
+    for (const version of [0, (1 << 53) + 1] as i64[]) {
+      expect(() => madeWorld("w", { version, layers: [layer] })).toThrow(
+        "a version from 1 to 2^53",
+      );
+    }
+    expect(world(layer, { ...layer, name: "b", side: 64.0 })().layers.length).toBe(2);
+  });
+});
+
+async function faulty(ask: Ask, broken: shared<Atomic<i64>>): Promise<MadeThings> {
+  if (broken.load() === 1 && ask.i === 0 && ask.k === 0) {
+    throw new Error("no soil today");
+  }
+  return soil(ask);
+}
+
+async function one(ask: Ask, kind: string): Promise<MadeThings> {
+  const cell = new MadeCell(ask);
+  cell.many(kind, vec3(ask.x, 0.0, ask.z));
+  return cell.done();
+}
