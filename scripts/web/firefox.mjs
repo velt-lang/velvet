@@ -28,8 +28,8 @@ function valueOf(one) {
 }
 
 /** Starts it with its own folder `profile`; `limit`: ms for each answer. */
-export async function firefox(profile, limit, until, { scripts }) {
-  writeFileSync(join(profile, "user.js"), Object.entries({ ...WANTS, "javascript.enabled": scripts, ...JSON.parse(process.env.FIREFOX_WANTS || "{}") }).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
+export async function firefox(profile, limit, until, { scripts, keeps }) {
+  writeFileSync(join(profile, "user.js"), Object.entries({ ...WANTS, "javascript.enabled": scripts, ...(keeps ? {} : { "browser.sessionhistory.max_total_viewers": 0 }), ...JSON.parse(process.env.FIREFOX_WANTS || "{}") }).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
   const child = spawn(process.env.FIREFOX || "firefox", ["--headless", "--no-remote", "--remote-debugging-port=0", "--profile", profile, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   let failed = null, heard = "", address = null;
   child.on("error", (error) => { failed = error; });
@@ -80,8 +80,8 @@ export async function firefox(profile, limit, until, { scripts }) {
     throw error;
   }
   return Object.assign(driver, {
-    async evaluate(expression) {
-      const { type, result, exceptionDetails } = await ask("script.evaluate", { expression, target: { context }, awaitPromise: true, userActivation: true });
+    async evaluate(expression, userActivation = false) {
+      const { type, result, exceptionDetails } = await ask("script.evaluate", { expression, target: { context }, awaitPromise: true, userActivation });
       return type === "success" ? { value: valueOf(result) } : { error: exceptionDetails.text };
     },
     /** As in Chromium it is over when the new page is there, and not when all of it came. */
@@ -92,6 +92,9 @@ export async function firefox(profile, limit, until, { scripts }) {
       let late;
       await Promise.race([there, new Promise((_, reject) => { late = setTimeout(() => reject(new Error(`web-test: deadline waiting for Firefox to be at ${url}`)), limit); })]).finally(() => clearTimeout(late));
     },
+    /** Runs in each page before its own scripts, until `notBefore`. (On its way to another site Firefox passes an empty page, which isn't one.) */
+    before: async (source) => (await ask("script.addPreloadScript", { functionDeclaration: `() => { if (document.URL === "about:blank") return; ${source} }`, contexts: [context] })).script,
+    notBefore: (script) => ask("script.removePreloadScript", { script }),
     letGo: () => ask("input.releaseActions", { context }),
     actions: (actions) => ask("input.performActions", { context, actions }),
     size: (width, height, devicePixelRatio) => ask("browsingContext.setViewport", { context, viewport: { width, height }, devicePixelRatio }),
@@ -99,6 +102,7 @@ export async function firefox(profile, limit, until, { scripts }) {
       const SITE = { strict: "Strict", lax: "Lax", none: "None" };
       return (await ask("storage.getCookies")).cookies.map((one) => ({ name: one.name, httpOnly: one.httpOnly, secure: one.secure, sameSite: SITE[one.sameSite] }));
     },
+    noCookies: () => ask("storage.deleteCookies"),
     picture: async () => (await ask("browsingContext.captureScreenshot", { context })).data,
     scripts(on) {
       if (on !== scripts) throw new Cannot("Firefox is told whether it runs scripts when it starts: withBrowser(…, { scripts: false })");

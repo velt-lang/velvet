@@ -3,18 +3,14 @@
 
 import { InputError, ServerFnError } from "velvet/rpc";
 import { handle, handleForm, handlers } from "velvet/rpc/server";
-import type { Handled } from "velvet/rpc/server";
+import type { Handled, SignInBrake } from "velvet/rpc/server";
 import { everyone } from "velvet/session";
 import { bookRules, books, people } from "../lines";
 import type { Book } from "../lines";
-import { randomBytes } from "velt/crypto";
-import { hexEncode } from "velt/encoding";
-import type { Brake } from "./brake";
-import type { Gate } from "./gate";
-import { signOf, verifyPassword } from "./passwords";
+import { verifyPassword } from "./passwords";
 import { shelf } from "./store";
 import type { Kept, Store } from "./store";
-import { known, session, users } from "./users";
+import { session, users } from "./users";
 
 /** The longest name and password that are looked at: each round of a password's key hashes all of it. */
 const LONGEST_NAME = 100;
@@ -55,10 +51,8 @@ function owns(store: Store, book: number, who: number): boolean {
   return store.book(book)?.owner === who;
 }
 
-const BUSY = "Many are signing in just now. Try again in a moment.";
-
-/** `brake`: the one that slows whoever tries a name's password. `gate`: how many passwords are compared at one time. */
-export function shelfAnswers(brake: Brake, gate: Gate): Handled[] {
+/** `signIns`: the brake on guessing at a name's password. */
+export function shelfAnswers(signIns: SignInBrake): Handled[] {
   const peopleAnswers = handlers(people, {
     signIn: handleForm(people.signIn, {
       authorize: everyone,
@@ -73,33 +67,15 @@ export function shelfAnswers(brake: Brake, gate: Gate): Handled[] {
       handler: async ({ input, request, response, from, inject }) => {
         const store = inject(shelf);
         const kept = store.passwordOf(input.name);
-        // What this browser has of an earlier signing in as this name that went well, with the password that the name still has: `of` says both, as each
-        // name's password has a salt of its own.
-        const before = known.read(request);
-        const device =
-          before !== null && kept !== null && before.of === signOf(kept) ? before.device : null;
-        // (Before the password is looked at, and as a miss: see `Brake.enterFrom`.)
-        const entered = brake.enterName(input.name, from, device, before !== null);
-        if (!gate.enter(device !== null)) {
-          brake.wasNoTry(entered);
-          throw new ServerFnError(503, BUSY, "busy");
-        }
-        let right = false;
-        try {
-          // (An unknown name takes as long as a wrong password: the same work is done against a kept text that fits none.)
-          right = await verifyPassword(input.password, kept ?? store.nobody);
-        } finally {
-          gate.leave();
-        }
+        // (An unknown name takes as long as a wrong password: the same work is done against a kept text that fits none.)
+        const right = await signIns.check(
+          { name: input.name, kept, from, request, response },
+          () => verifyPassword(input.password, kept ?? store.nobody),
+        );
         const person = right && kept !== null ? store.person(input.name) : null;
-        if (person === null || kept === null) {
+        if (person === null) {
           throw new ServerFnError(403, NOT_RIGHT);
         }
-        brake.backName(entered);
-        known.write(response.headers, {
-          device: device ?? hexEncode(randomBytes(16)),
-          of: signOf(kept),
-        });
         // A new session at each signing in, and the one that the browser came with ends: what somebody else may have put there is nobody's.
         const old = session.read(request);
         if (old !== null) {

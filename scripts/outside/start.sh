@@ -126,11 +126,20 @@ window_step() {
   if [ -f app.config.velt ] && [ "$(uname -s)" = Linux ]; then bash "$root/scripts/outside/pack-window.sh" "$root" "$top" "$n" || bad=1; fi
   return "$bad"
 }
+# <n> <port>: the step's app as it goes onto a server: its own files built for release, in a folder with what the page says goes along and nothing else.
+on_a_server() {
+  local n=$1 port=$2 to=$top/server$1 said=$top/said/$1-server.txt
+  mkdir "$to" "$top/keys$n"
+  step "$n-release" build --release src/server.velt && cp target/velt/server "$to/books" && cp -R public page.js "$to/" || return 1
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -keyout "$top/keys$n/key.pem" -out "$top/keys$n/cert.pem" 2> /dev/null || { echo "FAIL start: no certificate" >&2; return 1; }
+  if "$root/scripts/limit.pl" 180 node "$root/scripts/outside/full-server.mjs" "$to" "$port" "$top/keys$n" deploy > "$said" 2>&1; then echo "ok   start: $n-server.txt"; grep '^start: ' "$said"
+  else echo "FAIL start: $said" >&2; tail -n 20 "$said" | cut -c1-3000 >&2; return 1; fi
+}
 # Each step of the page is an app by itself, in a folder of its own: installed by version, every file checked, and run.
 one_step() {
   local n=$1 bad=0 file port
   trap ends EXIT; trap 'exit 143' TERM
-  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests tools app.config.velt icon.png
+  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests tools deploy app.config.velt icon.png
   cd "$top/step$n"
   if grep -Eq 'registry:|path: |"workspace"' package.velt; then echo "start: step $n must use the registry alone"; exit 2; fi
   step "$n-install" install
@@ -156,6 +165,7 @@ one_step() {
   else
     echo "FAIL start: $top/said/$n-page.txt" >&2; grep -v '^    at ' "$top/said/$n-page.txt" | tail -n 20 | cut -c1-3000 >&2; bad=1
   fi
+  if [ "$bad" = 0 ] && [ -d deploy ]; then on_a_server "$n" "$port" || bad=1; fi
   exit "$bad"
 }
 # The steps know nothing of each other, so they run side by side, as many as limit.pl has places; what each said is shown in the page's order.

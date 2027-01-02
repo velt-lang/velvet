@@ -1,7 +1,7 @@
 // web: Firefox and WebKitGTK behind the same calls that the tests make of Chromium (browser.mjs: `tab.send`, `tab.on`): those that our tests use, each by what
 // the engine's own protocol has for it. So a test is one test for all of them. What an engine can't do throws, and names the call.
 //
-// `driver` is the engine (firefox.mjs, webkit.mjs): `evaluate(code)` gives { value } or { error }, `navigate(url)`, `actions(list)` as WebDriver has them and `letGo()` of all that they hold, `size(width, height)`,
+// `driver` is the engine (firefox.mjs, webkit.mjs): `evaluate(code, press)` gives { value } or { error } (`press`: as if somebody had just pressed something), `navigate(url)`, `actions(list)` as WebDriver has them and `letGo()` of all that they hold, `size(width, height)`,
 // `cookies()`, `picture()`, `scripts(on)`, `close()`, and `free()` for what it has besides the browser; and it calls `tell(event, what)` for "load", "said", "threw", "asked" and "answered".
 
 /** What can't be tried in an engine, by what its driver has: whoever runs tests says that it was left out, and doesn't count it as well. */
@@ -70,9 +70,9 @@ export function asChromium(driver, name, calm) {
     const act = (type) => (value) => ({ type, value });
     return acts([{ type: "key", id: "keys", actions: [...before.map(act("keyDown")), { type: type === "keyUp" ? "keyUp" : "keyDown", value }, ...after.map(act("keyUp"))] }]);
   };
-  const evaluate = async ({ expression }) => {
+  const evaluate = async ({ expression, userGesture = false }) => {
     await way;
-    const { value, error } = await driver.evaluate(expression);
+    const { value, error } = await driver.evaluate(expression, userGesture);
     return error === undefined ? { result: { value } } : { result: {}, exceptionDetails: { text: error, exception: { description: error } } };
   };
 
@@ -105,19 +105,25 @@ export function asChromium(driver, name, calm) {
       return bind(name);
     },
     "Runtime.evaluate": evaluate,
+    "Page.addScriptToEvaluateOnNewDocument": async ({ source }) => {
+      if (!driver.before) throw new Cannot(`${name}'s driver runs nothing before the page does`);
+      return { identifier: await driver.before(source) };
+    },
+    "Page.removeScriptToEvaluateOnNewDocument": ({ identifier }) => driver.notBefore(identifier),
     "Page.navigate": ({ url }) => navigate(url),
     "Page.reload": () => navigate(null),
     "Page.captureScreenshot": async () => ({ data: await driver.picture() }),
     "Input.dispatchMouseEvent": mouse,
     "Input.dispatchTouchEvent": touch,
     "Input.dispatchKeyEvent": key,
-    "Input.insertText": ({ text }) => evaluate({ expression: `document.execCommand("insertText", false, ${JSON.stringify(text)})` }),
+    "Input.insertText": ({ text }) => evaluate({ expression: `document.execCommand("insertText", false, ${JSON.stringify(text)})`, userGesture: true }),
     "Emulation.setDeviceMetricsOverride": ({ width, height, deviceScaleFactor }) => driver.size(width, height, deviceScaleFactor || 1),
     "Emulation.setScriptExecutionDisabled": ({ value }) => driver.scripts(!value),
     "Emulation.setEmulatedMedia": ({ features }) => {
       if (JSON.stringify(features) !== JSON.stringify(calm)) throw new Cannot(`${name} can't be told what its user wants once it runs`);
     },
     "Network.getCookies": async () => ({ cookies: await driver.cookies() }),
+    "Network.clearBrowserCookies": () => driver.noCookies(),
   };
   const send = async (method, params = {}) => {
     if (ITSELF.includes(method)) return {};

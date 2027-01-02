@@ -1,0 +1,90 @@
+import { existsSync, readFile } from "velt/fs";
+import { serve } from "velt/net/http/server";
+import { createServerApp } from "velvet/rpc/server";
+import { pageResponse, ServerOut } from "velvet/web/ssr";
+import type { Shell } from "velvet/web/ssr";
+import { bookAnswers, peopleAnswers } from "./answers";
+import { App } from "./app";
+import { KNOWN } from "./known";
+import { hashPassword } from "./passwords";
+import { KEPT } from "./store";
+
+const app = createServerApp({
+  functions: [...bookAnswers, ...peopleAnswers],
+  known: KNOWN,
+  // How many servers of our own stand before this one. Each says from whom it has a request; what the first of them was told itself is anybody's word.
+  proxies: Number(process.env.BOOKS_PROXIES ?? "0"),
+});
+
+// The page's script, where one was made: every page works without it, and then none is asked for.
+const SCRIPT = existsSync("page.js");
+
+const shell: Shell = {
+  html: `<!doctype html><title></title><link rel="stylesheet" href="/books.css"><body><div id="app"><!--app--></div>${SCRIPT ? '<script src="/page.js" defer></script>' : ""}</body>`,
+};
+
+/** The page at a request's address. */
+async function page(request: Request): Promise<Response> {
+  const out = new ServerOut(request, request.signal);
+  return await app.within(out, () => pageResponse((to) => App({}, to), out, shell));
+}
+
+/** `from`: the address that the request came from, which is the server's before this one when there is one. */
+async function answer(request: Request, from: string): Promise<Response> {
+  // (`page`: a form that a browser sent by itself and that had something wrong is answered with its page, written again.)
+  const called = await app.answer(request, { page, from });
+  if (called !== null) {
+    return called;
+  }
+  const { pathname } = new URL(request.url);
+  if (pathname === "/page.js" && SCRIPT) {
+    return new Response(await readFile("page.js"), {
+      headers: { "content-type": "text/javascript" },
+    });
+  }
+  if (pathname === "/books.css") {
+    return new Response(await readFile("public/books.css"), {
+      headers: { "content-type": "text/css" },
+    });
+  }
+  return await page(request);
+}
+
+/**
+ * What a server for others has to be told and isn't; "": nothing is missing. Asked where the service says that it is one, BOOKS_ONLINE=1, and wherever the address is
+ * one with https: what is right on your own machine must not pass for it there.
+ */
+function missing(): string {
+  if (process.env.BOOKS_ONLINE !== "1" && !KNOWN.startsWith("https:")) {
+    return "";
+  }
+  if (!KNOWN.startsWith("https://") || !URL.canParse(KNOWN) || new URL(KNOWN).origin !== KNOWN) {
+    return `BOOKS_KNOWN is "${KNOWN}": say the address that people type, https://books.example.org, and nothing after it`;
+  }
+  if ((process.env.BOOKS_KEY ?? "").length < 32) {
+    return "BOOKS_KEY isn't said, or is shorter than 32 signs: make one by `openssl rand -hex 32`";
+  }
+  return (process.env.BOOKS_PROXIES ?? "") === ""
+    ? "BOOKS_PROXIES isn't said: how many servers of your own stand before this one, 1 with the one that has the certificate"
+    : "";
+}
+
+async function main() {
+  if (missing() !== "") {
+    console.error(`books: ${missing()}`);
+    process.exit(1);
+  }
+  // Who is there at the start, from the surroundings: BOOKS_PEOPLE="ann:her-password ben:his-password". What is kept of them is never the password.
+  for (const pair of (process.env.BOOKS_PEOPLE ?? "").split(" ")) {
+    const at = pair.indexOf(":");
+    if (at > 0) {
+      KEPT.addPerson(pair.slice(0, at), await hashPassword(pair.slice(at + 1)));
+    }
+  }
+  // (Without a `host` only this machine reaches it: what comes from outside comes through the server that has the certificate.)
+  const server = await serve(
+    { port: 3000 },
+    (request, info) => answer(request, info.remoteAddr.hostname),
+  );
+  console.log(`books: ${KNOWN} (port ${server.port})`);
+}

@@ -221,7 +221,7 @@ Only the worker that runs `main` may ask the page's side for anything. Files, se
 
 ### Without the two headers
 
-The same file runs in one worker, as the trial has shown, and the console says so. Nothing else differs, so an app needs no second build. The page needs `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. GitHub Pages can't send them ([discussion](https://github.com/orgs/community/discussions/13309)), Cloudflare Pages can by a [`_headers` file](https://developers.cloudflare.com/pages/configuration/headers/). `scripts/web/serve.mjs` will.
+The same file runs in one worker, as the trial has shown, and the console says so. (To ask for is `SharedArrayBuffer`: WebKitGTK 2.52 says `crossOriginIsolated` with both headers, and shares no memory all the same.) Nothing else differs, so an app needs no second build. The page needs `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. GitHub Pages can't send them ([discussion](https://github.com/orgs/community/discussions/13309)), Cloudflare Pages can by a [`_headers` file](https://developers.cloudflare.com/pages/configuration/headers/). `scripts/web/serve.mjs` will.
 
 ### In which steps
 

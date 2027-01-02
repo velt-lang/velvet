@@ -48,6 +48,8 @@ export class AsyncState<T> {
   /** What is shown: a value that is asked for once more is shown until the new one is there. */
   private now = new Signal<Now<T>>({ is: "idle", error: null });
   private asks = new Signal(false);
+  /** What is shown was found for another key: after an error it would pass for this one's. */
+  private older?: boolean;
 
   /** `all`: what the app asks now, by its keys. */
   constructor(private keyed: Keyed, private load: Load<T>, private all: Map<string, Question>, private told: () => void, private keeps?: boolean) {
@@ -79,6 +81,7 @@ export class AsyncState<T> {
       this.key = key;
       // (`keeps`: what was found stays until the next answer, and is asked for anew. Without a key nothing does, nor what was there before an error.)
       if (!key || !this.keeps || this.now.peek().is !== "ready") this.put(key ? "pending" : "idle");
+      else this.older = true;
       if (!key || this.took()) return;
       // (What is kept is asked for anew meanwhile, whoever asks: the server, or the page.)
       this.asks.value = true;
@@ -124,7 +127,7 @@ export class AsyncState<T> {
       if (all.get(key) !== mine) return;
       all.delete(key);
       for (const a of who) {
-        a.put(is, error ? a.now.peek().value : value, error);
+        a.put(is, a.older || !error ? value : a.now.peek().value, error);
         a.told();
       }
     };
@@ -137,7 +140,7 @@ export class AsyncState<T> {
 
   private put(is: Is, value?: T, error: Error | null = null): void {
     this.now.value = { is, value, error };
-    this.asks.value = false;
+    this.asks.value = this.older = false;
   }
 
   /** It wants no answer any more. The question ends with the last who did. */

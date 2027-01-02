@@ -42,12 +42,12 @@ export { Cannot };
 const OTHERS = { firefox, webkit };
 
 /** The same in one of them. (`flags` are Chromium's.) */
-async function withOther(folder, { name, odd, below, limit, scripts }, use) {
-  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd, below);
+async function withOther(folder, { name, odd, below, limit, scripts, keeps }, use) {
+  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd, below, process.env.VELVET_WEB_THREADS === "1");
   const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
   let driver, tab;
   try {
-    driver = await OTHERS[name](profile, limit, until, { scripts });
+    driver = await OTHERS[name](profile, limit, until, { scripts, keeps });
     tab = asChromium(driver, name, CALM);
     const { send, evaluate, on } = tab;
     await use({ origin: `http://127.0.0.1:${server.address().port}`, send, evaluate, on, child: driver.child });
@@ -61,17 +61,17 @@ async function withOther(folder, { name, odd, below, limit, scripts }, use) {
 }
 
 /**
- * Serves `folder` (`odd`, `below`: serve.mjs) and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. `tab`: `origin`;
- * `path` may be the word "firefox" or "webkit" too (other-browsers.mjs); `scripts: false`: the pages' own scripts don't run.
+ * Serves `folder` (`odd`, `below`: serve.mjs) and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. VELVET_WEB_THREADS=1: with the headers for threads. `tab`: `origin`;
+ * `path` may be the word "firefox" or "webkit" too (other-browsers.mjs); `scripts: false`: the pages' own scripts don't run; `keeps: false`: a page that is left is gone, and not kept for Back.
  * `send(method, params)`, a call of the protocol, which throws when there is no answer within `limit` ms; `evaluate(code)`, a value of the page's; `on(method, fn)`, an event of the protocol.
  */
-export async function withBrowser(folder, { path, flags = [], odd, below, limit = 60000, scripts = true }, use) {
-  if (Object.hasOwn(OTHERS, path ?? "")) return withOther(folder, { name: path, odd, below, limit, scripts }, use);
-  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd, below);
+export async function withBrowser(folder, { path, flags = [], odd, below, limit = 60000, scripts = true, keeps = true }, use) {
+  if (Object.hasOwn(OTHERS, path ?? "")) return withOther(folder, { name: path, odd, below, limit, scripts, keeps }, use);
+  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd, below, process.env.VELVET_WEB_THREADS === "1");
   const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
   // (A stand-in for a browser is a script, which Windows doesn't start by its name.)
   const [program, ...first] = path?.endsWith(".mjs") ? [process.execPath, path] : [path || findBrowser()];
-  const child = spawn(program, [...first, "--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags,
+  const child = spawn(program, [...first, "--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags, ...(keeps ? [] : ["--disable-features=BackForwardCache"]),
     "--no-first-run", "--no-default-browser-check", "--mute-audio", "about:blank"], { stdio: "ignore" });
   child.on("error", (error) => { spawnError = error; });
   let socket, leave;
