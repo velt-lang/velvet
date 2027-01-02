@@ -1,0 +1,278 @@
+// physics (internal): `bearLoads`, what presses those that are laid down asleep. A heap that came to rest knows how hard its bodies push each
+// other. One that is laid asleep doesn't, and would give way whole where it is first hit. So that is worked out once: each, after all that lie
+// on it, hands on to what it lies on what it bears and its own weight, shared out so that it doesn't tip.
+//
+// Only for what lies level on something, and hangs on no joint. What leans, what would tip, what holds each other up in a ring, and all that
+// carries such a one is left as it was laid: it finds its weight when it wakes.
+
+import { Vec3 } from "velvet/math";
+import type { Contacts } from "./contacts";
+import { fraction } from "./pressed";
+import { HEAPED } from "./solver";
+import { DYNAMIC, NONE, Store } from "./store";
+
+/** Level is what pushes straight up or down, to within a degree: the cosine. And what pushes straight aside bears nothing: the sine. */
+const LEVEL: f64 = 0.9998;
+const ASIDE: f64 = 0.02;
+
+/** A point bears when it is no further off than this: metres. */
+const TOUCHES: f64 = 0.0005;
+
+/** So much of its reach may the load lie beyond what holds a body up: the bodies beside it help to hold it that far. */
+const BEYOND: f64 = 0.1;
+
+/** Where a body is held up: the point, and from its middle to there along the two level axes. */
+export struct Foot {
+  readonly point: i32;
+  readonly x: f64;
+  readonly y: f64;
+}
+
+/** What a body of the heap is here: how many that lie on it aren't worked out yet, and whether it is one of those that are left alone. */
+class Laid {
+  readonly b: i32;
+  above: i64 = 0;
+  /** Its load is another one than it was: by what was laid on it, or on what lies on it. */
+  changed: bool = false;
+  leans: bool = false;
+
+  constructor(b: i32) {
+    this.b = b;
+  }
+}
+
+/** How patch `p` works on the body whose side `e` is: 1 it pushes it straight up, -1 straight down, 0 aside or not at all, 2 aslant. */
+function wayOf(contacts: Contacts, p: i32, e: i32, up: Vec3): i32 {
+  if (!near(contacts, p)) {
+    return 0;
+  }
+  const way = contacts.normal[p].dot(up) * ((e & 1) === 0 ? -1.0 : 1.0);
+  return way >= LEVEL ? 1 : way <= -LEVEL ? -1 : Math.abs(way) <= ASIDE ? 0 : 2;
+}
+
+/** The same of all patches of contact `e >> 1` together: what only pushes aside besides counts for nothing, and 2 also where they differ. */
+function lifts(contacts: Contacts, e: i32, up: Vec3): i32 {
+  let is: i32 = 0;
+  for (let p = contacts.patch[e >> 1]; p !== NONE; p = contacts.nextPatch[p]) {
+    const now = wayOf(contacts, p, e, up);
+    is = is === 0 || is === now ? now : now === 0 ? is : 2;
+  }
+  return is;
+}
+
+function near(contacts: Contacts, p: i32): bool {
+  for (let q = p * 4; q < p * 4 + contacts.points[p]; q++) {
+    if (contacts.gap[q] <= TOUCHES) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * `fresh`: contacts that were just found between bodies that stand or sleep. `h`: how long a small step is. Gives the contacts that bear something
+ * by this: also older ones, where what lay on them bore it elsewhere before.
+ */
+export function bearLoads(
+  s: Store,
+  contacts: Contacts,
+  fresh: i32[],
+  gravity: Vec3,
+  h: f64,
+): i32[] {
+  const strength = gravity.length();
+  const bearing: i32[] = [];
+  if (strength === 0.0) {
+    return bearing;
+  }
+  const up = gravity * (-1.0 / strength);
+  const [all, slot, heaps] = gathered(s, contacts, fresh, up);
+  const u = across(up);
+  const v = up.cross(u);
+  const ready: i64[] = [];
+  for (let i: i64 = 0; i < (all.length as i64); i++) {
+    if (all[i].above === 0) {
+      ready.push(i);
+    }
+  }
+  const feet: Foot[] = [];
+  for (let n: i64 = 0; n < (ready.length as i64); n++) {
+    const it = all[ready[n]];
+    const b = it.b;
+    let [load, loadX, loadY] = [0.0, 0.0, 0.0];
+    feet.length = 0;
+    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+      const way = lifts(contacts, e, up);
+      it.leans = it.leans || way === 2;
+      if (way !== 1 && way !== -1) {
+        continue;
+      }
+      for (let p = contacts.patch[e >> 1]; p !== NONE; p = contacts.nextPatch[p]) {
+        // (The same two may touch at a wall besides: that bears nothing.)
+        const level = wayOf(contacts, p, e, up) === way;
+        for (let q = p * 4; q < p * 4 + contacts.points[p]; q++) {
+          const arm = contacts.place[q] - s.place[b];
+          const [x, y] = [arm.dot(u), arm.dot(v)];
+          if (way === 1) {
+            if (level && contacts.gap[q] <= TOUCHES) {
+              feet.push({ point: q, x, y });
+            } else if (it.changed) {
+              contacts.push[q] = 0.0;
+            }
+          } else if (level) {
+            load += contacts.push[q];
+            loadX += contacts.push[q] * x;
+            loadY += contacts.push[q] * y;
+          }
+        }
+      }
+    }
+    if (it.changed && !it.leans) {
+      // (As the solver does it: what is pressed counts as heavier, and has to be held up as such.)
+      const light = s.light[b];
+      const pressed = Math.min(load / (h * strength), heaps[ready[n]] * HEAPED);
+      const own = h * strength * s.gravity[b] / (light * fraction(pressed, light));
+      it.leans = !share(contacts.push, feet, load + own, loadX, loadY, s.outer[b] * BEYOND);
+      if (!it.leans) {
+        s.pressed[b] = pressed;
+      }
+    }
+    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+      if (lifts(contacts, e, up) !== 1) {
+        continue;
+      }
+      if (it.changed && !it.leans) {
+        bearing.push(e >> 1);
+      }
+      const o = slot.get(s.body[(e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1]]);
+      if (o === undefined) {
+        continue;
+      }
+      const below = all[o];
+      below.changed = below.changed || it.changed;
+      below.leans = below.leans || it.leans;
+      below.above -= 1;
+      if (below.above === 0) {
+        ready.push(o);
+      }
+    }
+  }
+  return bearing;
+}
+
+/** The sleepers of all heaps that `fresh` is in, where each stands in that list, and the mass of its heap: of what lies on one another. */
+function gathered(
+  s: Store,
+  contacts: Contacts,
+  fresh: i32[],
+  up: Vec3,
+): [Laid[], Map<i32, i64>, f64[]] {
+  const [all, slot, heaps] = [[] as Laid[], new Map<i32, i64>(), [] as f64[]];
+  for (const k of fresh) {
+    for (const first of [s.body[contacts.a[k]], s.body[contacts.b[k]]]) {
+      if (!sleeps(s, first)) {
+        continue;
+      }
+      if (!slot.has(first)) {
+        const from = all.length as i64;
+        let mass = 0.0;
+        slot.set(first, from);
+        all.push(new Laid(first));
+        for (let i = from; i < (all.length as i64); i++) {
+          const it = all[i];
+          mass += 1.0 / s.light[it.b];
+          it.leans = s.joint[it.b] !== NONE || s.gravity[it.b] < 0.0;
+          for (let e = s.contact[it.b]; e !== NONE; e = contacts.next[e]) {
+            const way = lifts(contacts, e, up);
+            const o = s.body[(e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1]];
+            if (way !== 1 && way !== -1 || !sleeps(s, o)) {
+              continue;
+            }
+            it.above += way === -1 ? 1 : 0;
+            if (!slot.has(o)) {
+              slot.set(o, all.length as i64);
+              all.push(new Laid(o));
+            }
+          }
+        }
+        for (let i = from; i < (all.length as i64); i++) {
+          heaps.push(mass);
+        }
+      }
+      all[slot.get(first) ?? 0].changed = true;
+    }
+  }
+  return [all, slot, heaps];
+}
+
+function sleeps(s: Store, b: i32): bool {
+  return s.slot[b] === NONE && s.kind[b] === DYNAMIC;
+}
+
+/** A level axis. */
+function across(up: Vec3): Vec3 {
+  const other: Vec3 =
+    Math.abs(up.x) < 0.9 ? { x: 1.0, y: 0.0, z: 0.0 } : { x: 0.0, y: 1.0, z: 0.0 };
+  return up.cross(other).normalized();
+}
+
+/**
+ * Shares `load`, which turns by `loadX` and `loadY`, out on `feet`, as evenly as it can without tipping, into `pushes`. False: it would tip, as
+ * the load lies further than `beyond` outside of them, and nothing is pushed.
+ */
+export function share(
+  pushes: f64[],
+  feet: Foot[],
+  load: f64,
+  loadX: f64,
+  loadY: f64,
+  beyond: f64,
+): bool {
+  for (const f of feet) {
+    pushes[f.point] = 0.0;
+  }
+  const held = feet.slice();
+  while (held.length > 0) {
+    // Each bears a + b x + c y: three sums that have to come out.
+    const n = held.length;
+    let [mx, my] = [0.0, 0.0];
+    for (const f of held) {
+      mx += f.x / n;
+      my += f.y / n;
+    }
+    let [xx, xy, yy] = [1.0e-9, 0.0, 1.0e-9];
+    for (const f of held) {
+      xx += (f.x - mx) * (f.x - mx);
+      xy += (f.x - mx) * (f.y - my);
+      yy += (f.y - my) * (f.y - my);
+    }
+    const [tx, ty] = [loadX - load * mx, loadY - load * my];
+    const det = xx * yy - xy * xy;
+    const [b, c] = [(tx * yy - ty * xy) / det, (ty * xx - tx * xy) / det];
+    let [least, worst] = [load * -1.0e-9, -1];
+    let [sumX, sumY] = [0.0, 0.0];
+    for (const [i, f] of held.entries()) {
+      const bears = load / n + b * (f.x - mx) + c * (f.y - my);
+      if (bears < least) {
+        [least, worst] = [bears, i];
+      }
+      pushes[f.point] = Math.max(bears, 0.0);
+      sumX += pushes[f.point] * f.x;
+      sumY += pushes[f.point] * f.y;
+    }
+    if (worst < 0.0) {
+      // (Beyond what holds it up, no points make the turning come out.)
+      if (Math.abs(sumX - loadX) + Math.abs(sumY - loadY) <= load * beyond) {
+        return true;
+      }
+      break;
+    }
+    // The one that would have to pull most bears nothing, and the rest are asked again.
+    pushes[held[worst].point] = 0.0;
+    held.splice(worst, 1);
+  }
+  for (const f of feet) {
+    pushes[f.point] = 0.0;
+  }
+  return false;
+}
