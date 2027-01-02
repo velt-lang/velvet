@@ -27,8 +27,8 @@ function valueOf(one) {
 }
 
 /** Starts it with its own folder `profile`; `limit`: ms for each answer. */
-export async function firefox(profile, limit, until) {
-  writeFileSync(join(profile, "user.js"), Object.entries(WANTS).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
+export async function firefox(profile, limit, until, { scripts }) {
+  writeFileSync(join(profile, "user.js"), Object.entries({ ...WANTS, "javascript.enabled": scripts }).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
   const child = spawn(process.env.FIREFOX || "firefox", ["--headless", "--no-remote", "--remote-debugging-port=0", "--profile", profile, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   let failed = null, heard = "", address = null;
   child.on("error", (error) => { failed = error; });
@@ -92,7 +92,7 @@ export async function firefox(profile, limit, until) {
     },
     picture: async () => (await ask("browsingContext.captureScreenshot", { context })).data,
     scripts(on) {
-      if (!on) throw new Cannot("Firefox can't be told to run no scripts once it runs");
+      if (on !== scripts) throw new Cannot("Firefox is told whether it runs scripts when it starts: withBrowser(…, { scripts: false })");
     },
     close: () => ask("browser.close").catch(() => {}),
   });

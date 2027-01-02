@@ -172,7 +172,8 @@ export async function webkit(profile, limit, until, { scripts }) {
     async size(width, height) {
       const rect = await call("GET", `${session}/window/rect`), [w, h] = (await run("[innerWidth, innerHeight]")).value;
       await call("POST", `${session}/window/rect`, { width: rect.width + width - w, height: rect.height + height - h });
-      await until("WebKit's window to have its size", async () => `${(await run("[innerWidth, innerHeight]")).value}` === `${[width, height]}`, 5000);
+      await until("WebKit's window to have its size", async () => `${(await run("[innerWidth, innerHeight]")).value}` === `${[width, height]}`, 5000)
+        .catch(async () => { throw new Cannot(`WebKitGTK's window gets to ${(await run("[innerWidth, innerHeight]")).value}, and not to ${[width, height]}`); });
     },
     cookies: () => call("GET", `${session}/cookie`),
     picture: () => call("GET", `${session}/screenshot`),
