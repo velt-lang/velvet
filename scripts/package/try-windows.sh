@@ -23,6 +23,8 @@ whole() {
     grep -qxF "$of" <<< "$says" || { echo "it doesn't say: $of"; return 1; }
   done
   for of in Velvet Velt wgpu-native; do grep -qx "$of" "$folder/LICENCES.txt" || { echo "no licence of $of"; return 1; }; done
+  # (An app without it runs, as the variant dev: that is right in a folder of builds, and wrong in a package.)
+  grep -qxE "[A-Za-z0-9_-]{1,64}" "$folder/velvet-variant" 2>/dev/null || { echo "it names no variant"; return 1; }
 }
 bad=0
 echo "$(basename "$archive"):"
