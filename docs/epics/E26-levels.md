@@ -615,7 +615,7 @@ step is a pull request.
   first `many` of a package. One can stop after 3, for games of Lamplight's size.
 - **A game without levels pays nothing:** it doesn't import the package. A test looks for its name in `hello`, as E20's does.
 
-## 11. Worlds that are made while one walks (a plan, nothing of it is built)
+## 11. Worlds that are made while one walks (step a is built, the rest is a plan)
 
 **Goal:** the next part of a world comes from a file, or a function of the game makes it up from a seed, and nobody in the game can tell which.
 First shown by a city without an end, another one for each seed, at 60 pictures a second at least: standing, walking, flying at 50 m/s.
@@ -641,7 +641,7 @@ const city = madeWorld("city", {
   ],
 });
 const level = openMade(city, { seed: 7, game, kinds, hand: null });     // a WorldLevel, as openShipped gives one
-async function street(ask: Ask): Promise<MadeCell> { … }               // ask: seed, version, i, k, side, taken. Only values
+async function street(ask: Ask): Promise<MadeThings> { … }             // ask: seed, version, i, k, side, x, z. Only values
 ```
 
 1. **A source of cells.** `WorldLevel` has one way in already: `fetch`, which fills a `Plot` that is wanted. A made cell comes in there, with
@@ -657,6 +657,7 @@ async function street(ask: Ask): Promise<MadeCell> { … }               // ask:
    picture of the flight above (5.8 ms). It becomes a slice of `make`, for files too.
 4. **Layers in place of far forms.** Each layer has its own size of square and its own distance: houses as plain blocks to 2 km, what is small in the street to 320 m.
    So nothing changes its form before one's eyes, and nothing pops at a layer's end: the haze closes before the houses end, and what is small grows in over its last metres. A layer is one of the grids that there are (64 m, 128, 256, …). Bodies come with the near layer alone.
+   What is seen farther than the ground doesn't wait for it, or the ground would be made as far out as the farthest house.
 5. **Loaded and made in one world.** `hand` is a shipped level, and **what is made by hand wins**: `ask.taken` lists its areas that meet the
    square, and the package leaves out what is made with its middle in one, land as well if it lies wholly inside. The land at the edge: the hand-made part ends at the
    heights that the rules give there, and the tool that ships it says where it doesn't, by more than 1 cm.
@@ -669,8 +670,8 @@ async function street(ask: Ask): Promise<MadeCell> { … }               // ask:
    products, roots, and Velt's own sine and cosine, as for `sow`. Not `pow`, `exp` or `log`, until a test on three systems says that they agree. A test
    holds the sum over the shipped bytes of 64 cells against one in the source, in the browser as well.
 9. **Names.** What is many is called by layer and place, `trees@1240,-715`, as what is sown is today; a thing with values of its own by its
-   square and a short word of the rules, `s12,-7.door2`. The same in each run, so a felled tree stays felled and an opened door open by the book as it is.
-10. **The book** says in its head of which world it is: `"made": { "seed": 7, "version": 1 }`. An older program keeps that word. A book of another seed is refused, in words.
+   square and a short word of the rules, `street.12,-7.door2`. The same in each run, so a felled tree stays felled and an opened door open by the book as it is.
+10. **The book** says in its head of which world it is: `"made": { "seed": 7, "version": 1 }`. An older program keeps that word. A book of another seed is refused, in words. A seed is a whole number up to 2^53.
 11. **A new version of the rules:** `ask.version` is the one that the saved game began with. Recommended: a game keeps its old rules for as long as it reads
     old saves. One that doesn't says so, and gets the new world: what has no thing of its name any more is forgotten, and nobody else is hit.
     Seams between old and new land (Minecraft [blends them](https://www.minecraft.net/en-us/article/minecraft-1-18-pre-release-1)) are left out.

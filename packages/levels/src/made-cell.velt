@@ -1,0 +1,164 @@
+// levels: `MadeCell`, what a function of the game makes up for one square of a world: on another thread, so all that it reads comes in an `Ask`.
+
+import { Quat, Vec3 } from "velvet/math";
+import { branch } from "./chance";
+import { isId } from "./file-parts";
+import { From, PieceLine, PieceRound, PieceRows, PieceSown } from "./ship-form";
+import { LevelError, short } from "./wrong";
+
+/** Which square is asked for. Only values: nothing of the game's goes along, and what the rules need besides is given by the game's own line. */
+export type Ask = {
+  readonly seed: i64;
+  /** Of the rules: the one that the saved game began with. */
+  readonly version: i64;
+  readonly layer: string;
+  /** All of its things are ground for others to stand on. */
+  readonly land: bool;
+  /** Which square along x and along z, how wide it is, and its corner with the least x and z. */
+  readonly i: i64;
+  readonly k: i64;
+  readonly side: f64;
+  readonly x: f64;
+  readonly z: f64;
+};
+
+/** How a thing stands: `turn` around the upright axis, in radians. */
+export type Poise = { readonly turn?: f64; readonly scale?: f64 };
+
+/** What `MadeCell.done` gives. */
+export type MadeThings = {
+  readonly rounds: readonly PieceRound[];
+  /** The names of the kinds, which the rounds have by number. */
+  readonly kinds: readonly string[];
+};
+
+/** What a shipped level can say: a seed of a thing that is one of many. */
+const SEEDS: i64 = 1 << 32;
+
+/** A seed for the square `i`, `k` of `seed`: for `part` and `branch`. Another `what` has nothing to do with the first. */
+export function squareSeed(seed: i64, i: i64, k: i64, what: i64 = 0): u64 {
+  return branch(branch(branch(seed as u64, what), i), k);
+}
+
+type Column = {
+  readonly kind: i64;
+  readonly x: f64[];
+  readonly y: f64[];
+  readonly z: f64[];
+  readonly rotations: Quat[];
+  readonly scales: f64[];
+  readonly seeds: i64[];
+};
+
+/**
+ * The things of one square, put in one by one. The middle of each has to be in the square: so each is made once, by whichever square it is in,
+ * and no square writes into another. Places are the world's.
+ */
+export class MadeCell {
+  readonly #ask: Ask;
+  readonly #kinds: string[] = [];
+  readonly #columns: Column[] = [];
+  readonly #lines: PieceLine[] = [];
+  readonly #ids: Set<string> = new Set();
+
+  constructor(ask: Ask) {
+    this.#ask = ask;
+  }
+
+  /**
+   * One of many: of a kind made by `many`, which has nothing of its own but `seed`, from 0 to 2^32, and all else as its kind has it. It is called by
+   * the layer and where it stands, `trees@1240,-715`: so a felled one stays felled.
+   */
+  many(kind: string, at: Vec3, seed: i64 = 1, how: Poise = {}): void {
+    if (this.#ask.land) {
+      throw new LevelError(`"${short(kind)}" is one of many, and can't be land`);
+    }
+    if (seed < 0 || seed > SEEDS) {
+      throw new LevelError(`"${short(kind)}" has the seed ${seed}: 0 to ${SEEDS} may be`);
+    }
+    const [rotation, scale] = this.#stand(kind, at, how);
+    const n = this.#kind(kind);
+    let column = this.#columns.find((c) => c.kind === n) ?? null;
+    if (column == null) {
+      column = { kind: n, x: [], y: [], z: [], rotations: [], scales: [], seeds: [] };
+      this.#columns.push(column);
+    }
+    column.x.push(at.x);
+    column.y.push(at.y);
+    column.z.push(at.z);
+    column.rotations.push(rotation);
+    column.scales.push(scale);
+    column.seeds.push(seed);
+  }
+
+  /**
+   * A thing with values of its own, a JSON object with those that differ from its kind's defaults. `name` is a short word that no other in this
+   * square and layer has, and the same each time: the book knows the thing by it, as `doors.12,-7.front`.
+   */
+  thing(name: string, kind: string, at: Vec3, values: string = "{}", how: Poise = {}): void {
+    const { layer, i, k } = this.#ask;
+    const id = `${layer}.${i},${k}.${name}`;
+    if (name === "" || !isId(id)) {
+      throw new LevelError(`"${short(name)}" can't name a thing`);
+    }
+    if (this.#ids.has(id)) {
+      throw new LevelError(`${short(id)} is there twice`);
+    }
+    if (!isObject(values)) {
+      throw new LevelError(`${short(id)} has values that are none: ${short(values)}`);
+    }
+    const [rotation, scale] = this.#stand(kind, at, how);
+    const _ = this.#ids.add(id);
+    this.#lines.push({
+      from: { file: 0, line: 0, id, parent: null },
+      kind: this.#kind(kind),
+      carries: false,
+      at,
+      rotation,
+      scale,
+      values,
+    });
+  }
+
+  done(): MadeThings {
+    const from: From = { file: 0, line: 0, id: this.#ask.layer, parent: null };
+    const rows = this.#columns.map((c): PieceRows => c);
+    const sown: PieceSown[] = rows.length === 0 ? [] : [{ from, rows }];
+    return { rounds: [{ lines: this.#lines, sown }], kinds: this.#kinds };
+  }
+
+  #stand(kind: string, at: Vec3, { turn = 0.0, scale = 1.0 }: Poise): [Quat, f64] {
+    const { x, z, side } = this.#ask;
+    // (Written so that NaN is outside.)
+    const inside = at.x >= x && at.x < x + side && at.z >= z && at.z < z + side;
+    if (!inside || !(Math.abs(at.y) < 1.0e9)) {
+      throw new LevelError(
+        `"${short(kind)}" at ${at.x}, ${at.y}, ${at.z} isn't in its square, which begins at ${x}, ${z} and is ${side} m wide`,
+      );
+    }
+    if (!(scale > 1.0e-6 && scale < 1.0e6) || !(Math.abs(turn) < 1.0e6)) {
+      throw new LevelError(`"${short(kind)}" is turned by ${turn} and ${scale} times as large`);
+    }
+    return [turn === 0.0 ? Quat.none : Quat.fromEuler(0.0, turn, 0.0), scale];
+  }
+
+  #kind(name: string): i64 {
+    const at = this.#kinds.indexOf(name) as i64;
+    if (at >= 0) {
+      return at;
+    }
+    this.#kinds.push(name);
+    return (this.#kinds.length as i64) - 1;
+  }
+}
+
+function isObject(json: string): bool {
+  if (json === "{}") {
+    return true;
+  }
+  try {
+    return JSON.parseValue(json).isObject();
+  } catch (_) {
+    return false;
+  }
+}
