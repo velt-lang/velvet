@@ -11,7 +11,7 @@ names=("$@"); named=$#
 if [ ${#names[@]} = 0 ]; then
   while read -r n; do names+=("$n"); done < <(sed -n 's/^  name: "\(.*\)",/\1/p' packages/*/package.velt apps/*/package.velt)
 fi
-out=$(mktemp -d); trap 'rm -rf "$out"' EXIT
+out=$(mktemp -d) || exit 1; trap 'rm -rf "$out"' EXIT
 # Whether each program of tests in log $1 told something; it is named there where it didn't.
 told() { [ "$cmd" != test ] || { perl scripts/silent.pl "$1" > "$1.told"; local all=$?; mv "$1.told" "$1"; return $all; }; }
 # The folder of package $1. (An app that is no member of the workspace isn't found by its name, so all run in their own.)

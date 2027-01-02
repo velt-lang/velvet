@@ -10,7 +10,7 @@ case $kind in
   *) needs="pulseaudio pactl parec" ;;
 esac
 for n in $needs; do command -v "$n" > /dev/null || { echo "no $n"; exit 77; }; done
-D=$(mktemp -d); export D KIND=$kind XDG_RUNTIME_DIR=$D XDG_CONFIG_HOME=$D/config XDG_STATE_HOME=$D/state
+D=$(mktemp -d) || exit 1; export D KIND=$kind XDG_RUNTIME_DIR=$D XDG_CONFIG_HOME=$D/config XDG_STATE_HOME=$D/state
 trap 'rm -rf "$D"' EXIT
 wait_for() { local n; for n in $(seq 100); do "$@" > /dev/null 2>&1 && return; sleep 0.05; done; echo "no answer: $*"; return 1; }
 down() { kill $(cat "$D/pids") 2> /dev/null; wait_for eval '! kill -0 $(cat "$D/pids")'; }

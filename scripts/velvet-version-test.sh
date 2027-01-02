@@ -2,7 +2,7 @@
 # scripts/velvet-version-test.sh: what velvet-version.pl refuses, what it lets through, and what it writes, in a small repository of its own.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1; script=$PWD/scripts/velvet-version.pl
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 bad=0
 new() { # A workspace with one member, and one app outside of it.
   rm -rf "$work/r"; mkdir -p "$work/r/apps/inside" "$work/r/apps/outside"; cd "$work/r" || exit 1

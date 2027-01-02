@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."; check=$PWD/scripts/layers.pl
 [ $# = 0 ] || check=$(cd "$(dirname "$1")" && pwd)/${1##*/}
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 cd "$work" && mkdir -p docs scripts || exit 1
 bad=0
 cat > docs/layers.md <<'PAGE'

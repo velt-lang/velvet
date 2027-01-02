@@ -9,7 +9,7 @@
 set -uo pipefail
 [ "$#" -ge 1 ] || { echo "usage: scripts/web/mutate.sh <package> [text]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")/../.." && pwd)
-work=$(mktemp -d)
+work=$(mktemp -d) || exit 1
 trap 'rm -rf "$work"' EXIT
 export here work package=$1
 export LIMIT=${LIMIT:-15}
@@ -27,7 +27,7 @@ tested() {
 one() {
   local row=$1 copy test
   test=${row##*| }
-  copy=$(mktemp -d "$work/XXXXXX")
+  copy=$(mktemp -d "$work/XXXXXX") || exit 1
   copied "$copy"
   ROW=$row perl -e '
     my ($file, $old, $new, $test) = map { s/^\s+|\s+$//gr } split / \|(?= |$)/, $ENV{ROW};

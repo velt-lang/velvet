@@ -5,7 +5,7 @@ set -uo pipefail
 if [ "$(uname -sm)" != "Darwin arm64" ]; then echo "skip: bare-traps.py reads programs of macOS on arm64 only"; exit 0; fi
 cd "$(dirname "$0")/.."; check=$PWD/scripts/bare-traps.py
 [ $# = 0 ] || check=$(cd "$(dirname "$1")" && pwd)/${1##*/}
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 cd "$work" || exit 1
 bad=0
 # Whole functions first: a trap after a branch or a call is one that a program ends itself with, as at an index that isn't there.

@@ -10,7 +10,7 @@ set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); sdk=$1 adb=${2:-adb}; failed=0
 case $("$adb" shell getprop ro.kernel.qemu | tr -d '\r') in 1) ;; *) echo "reader.sh: only for an emulator" >&2; exit 2 ;; esac
 platform=$sdk/platforms/android-36 tools=$(ls -d "$sdk"/build-tools/* | sort -V | tail -1)
-work=$(mktemp -d); at=/data/local/tmp/velvet-reader.jar
+work=$(mktemp -d) || exit 1; at=/data/local/tmp/velvet-reader.jar
 trap 'rm -rf "$work"; "$adb" shell rm -f $at' EXIT
 mkdir "$work/classes"
 with=$platform/uiautomator.jar:$platform/optional/android.test.base.jar

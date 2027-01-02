@@ -2,7 +2,7 @@
 # scripts/os-code-test.sh: os-code.sh passes what is in its place and finds what isn't, in a folder of its own.
 set -uo pipefail
 script=$(cd "$(dirname "$0")" && pwd)/os-code.sh
-top=$(mktemp -d); trap 'rm -rf "$top"' EXIT
+top=$(mktemp -d) || exit 1; trap 'rm -rf "$top"' EXIT
 bad=0
 # is <what> <system> <0: passes, 1: is found> <file> <its line>
 is() {

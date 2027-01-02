@@ -43,7 +43,7 @@ case "$(uname -s)" in
     fi ;;
   *) echo "memory: nobody has written yet how to ask $(uname -s) (look, in this file)" >&2; exit 2 ;;
 esac
-out=$(mktemp -d); app=
+out=$(mktemp -d) || exit 1; app=
 trap '[ -n "$app" ] && kill "$app" 2> /dev/null; rm -rf "$out"' EXIT
 scripts/limit.pl "${LIMIT_BUILD:-900}" velt build --release apps/hello/tools/memory.velt -o "$out/app" > "$out/build" 2>&1 || { tail -30 "$out/build"; exit 1; }
 # one <what> <name>: starts it, waits until it has drawn and its memory stayed within 0.3 MB for 3 s, keeps a line.
