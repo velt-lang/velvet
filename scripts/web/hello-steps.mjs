@@ -66,21 +66,43 @@ export default async function hello(hand) {
   const off = await hand.says();
   hand.check(`where the card is switched off it says that: ${off}`, off.includes("graphics or hardware acceleration is switched off"));
 
-  // A card that goes while the app runs. (`later`: so many ms more on the page's clock, as nobody waits a minute here.)
-  await hand.open(`globalThis.devices = []; globalThis.none = false; globalThis.later = 0; const now = performance.now.bind(performance); performance.now = () => now() + later;
-    const ask = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (...all) { const one = await ask.apply(this, all); devices.push(one); return one; };
-    const find = GPU.prototype.requestAdapter; GPU.prototype.requestAdapter = async function (...all) { return none ? null : find.apply(this, all); };`);
+  // A card that goes while the app runs. (`later`: so many ms more on the page's clock, as nobody waits a minute here. `dead`: each new one goes before the
+  // app has it. `asked`: how often for one.)
+  const watched = `globalThis.devices = []; globalThis.none = false; globalThis.dead = false; globalThis.later = 0; globalThis.asked = 0;
+    const now = performance.now.bind(performance); performance.now = () => now() + later;
+    const ask = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (...all) {
+      const one = await ask.apply(this, all); devices.push(one); if (dead) { one.destroy(); await one.lost; } return one; };
+    const find = GPU.prototype.requestAdapter; GPU.prototype.requestAdapter = async function (...all) { asked += 1; return none ? null : find.apply(this, all); };`;
+  const goes = (how = "") => hand.tab.evaluate(`later += 61000; ${how}; devices.at(-1).destroy(); 0`);
+  const back = async (what) => {
+    const before = await hand.seen(...count);
+    await hand.press(ADD, ROW);
+    await hand.other(before, ...count);
+    hand.check(what, true);
+  };
+  await hand.open(watched);
   await hand.started();
-  const zero = await hand.seen(...count);
-  await hand.tab.evaluate("devices[0].destroy(); 0");
+  await goes();
   await until("another card", () => hand.tab.evaluate("devices.length === 2"), 30000);
-  await hand.press(ADD, ROW);
-  await hand.other(zero, ...count);
-  hand.check("the app goes on with another card after its own went away", true);
-  await hand.tab.evaluate("none = true; devices[1].destroy(); 0");
+  await back("the app goes on with another card after its own went away");
+  await goes("dead = true; globalThis.from = [now(), asked]");
+  await until("some that go at once", () => hand.tab.evaluate("devices.length >= 6"), 30000);
+  const often = await hand.tab.evaluate("(asked - from[1]) / (now() - from[0]) * 1000");
+  hand.check(`where each new one goes at once it asks no oftener than five times a second: ${often.toFixed(1)}`, often < 5.5);
+  await hand.tab.evaluate("dead = false; 0");
+  await back("and goes on with the first that stays");
+  await goes("none = true");
   await until("the end", () => hand.tab.evaluate("later += 61000; document.querySelector('#app').hidden"), 30000);
   const gone = await hand.says();
-  hand.check(`and where none comes for a minute the page says so: ${gone}`, gone.includes("went away and didn't come back"));
+  hand.check(`where none comes for a minute the page says so: ${gone}`, gone.includes("went away and didn't come back"));
+
+  await hand.open(watched);
+  await hand.started();
+  await goes("none = true");
+  await until("the search for another", () => hand.tab.evaluate("asked >= 3"), 30000);
+  await hand.tab.evaluate("requestAnimationFrame = () => { throw new Error('another fault'); }; 0");
+  const other = await hand.says();
+  hand.check(`another fault meanwhile isn't called that: ${other}`, other.startsWith("This app has stopped because of a fault."));
 }
 
 /** The middle of the buttons "Add one" and "Take one", in points. */

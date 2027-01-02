@@ -66,7 +66,7 @@ export async function openDevice(patience = 10000, least = false) {
 export default function gpu(host) {
   const made = gpuHost(host.device, host.memory, { tells: host.tells, copied: host.copied, canvas: host.canvas, drawn: () => host.drawn?.(), free: () => host.free?.() });
   host.full = () => made.full;
-  host.fault = () => (made.lost ? GONE : undefined);
+  host.fault = () => (made.givenUp ? GONE : undefined);
   let number = 0;
   host.surface = () => (number ||= made.surface());
   return made.imports;
@@ -180,7 +180,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     return keep({ ...thing, kind, bytes });
   };
 
-  let [errors, error, lost, label] = [0, "", false, ""];
+  let [errors, error, lost, label, givenUp] = [0, "", false, "", false];
   let [generation, reopening, made, reopenError, least] = [1, null, null, "", false];
   const told = (what) => {
     errors += 1;
@@ -195,7 +195,8 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       next.lost.then(() => {
         if (made !== next) return;
         made = null;
-        startReplacement();
+        // (The next one is asked for when the program asks: it knows when that is enough.)
+        reopenError = "the new device is lost as well";
       });
     }, (why) => {
       reopenError = `${why?.message ?? why}`;
@@ -207,6 +208,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       if (thing.canvas !== undefined || thing.hostCanvas) {
         thing.own?.destroy();
         thing.own = null;
+        drop(thing.frame);
         thing.frame = 0;
         continue;
       }
@@ -234,10 +236,11 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     device = made;
     made = null;
     generation += 1;
-    lost = false;
+    [lost, givenUp] = [false, false];
     error = "";
     reopenError = "";
     timer = makeTimer();
+    [clock.names, clock.on, clock.busy] = [[], false, false];
     watch(device);
     return true;
   };
@@ -295,9 +298,10 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     const at = clock.names.push(name) * 2 - 2;
     return { querySet: timer.set, beginningOfPassWriteIndex: at, endOfPassWriteIndex: at + 1 };
   };
-  const readTimes = (names) => timer.read.mapAsync(GPUMapMode.READ, 0, names.length * 2 * STAMP).then(() => {
-    const at = Array.from(new BigUint64Array(timer.read.getMappedRange(0, names.length * 2 * STAMP)), Number);
-    timer.read.unmap();
+  const readTimes = (names, { read } = timer) => read.mapAsync(GPUMapMode.READ, 0, names.length * 2 * STAMP).then(() => {
+    if (read !== timer?.read) return; // of a device that is gone
+    const at = Array.from(new BigUint64Array(read.getMappedRange(0, names.length * 2 * STAMP)), Number);
+    read.unmap();
     // (Passes overlap, and the card waits between pieces: only the time that some pass had counts.)
     let [until, took] = [0, 0];
     names.map((name, i) => ({ name, from: at[i * 2], to: at[i * 2 + 1] })).sort((a, b) => a.from - b.from).forEach(({ name, from, to }) => {
@@ -313,9 +317,9 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     if (!timed || clock.busy) return;
     if (timer === null) {
       // (A browser that doesn't tell: until all is done, which is a little more.)
-      const since = performance.now();
+      const [since, of] = [performance.now(), device];
       clock.busy = true;
-      device.queue.onSubmittedWorkDone().then(() => ([clock.took, clock.busy] = [performance.now() - since, false]), () => {});
+      of.queue.onSubmittedWorkDone().then(() => of === device && ([clock.took, clock.busy] = [performance.now() - since, false]), () => {});
       return;
     }
     const names = clock.names;
@@ -471,6 +475,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       device.destroy();
       startReplacement();
     },
+    gpu_gives_up: () => void (givenUp = true),
     gpu_error: () => text(error),
     gpu_error_count: () => errors,
     gpu_adapter_name: () => text(device.velvetName),
@@ -779,7 +784,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
   imports.gpu_test_layer = no("gpu_test_layer");
   imports.gpu_test_least = (on) => { least = on !== 0; };
   imports.gpu_test_no_adapter = (on) => { testNoAdapter = on !== 0; };
-  imports.gpu_test_held = (kind) => kind === 0 ? held.buffers : held.textures;
+  imports.gpu_test_held = (kind) => [held.buffers, held.textures, things.size][kind];
   const surface = () => canvas === null ? 0 : keep({ canvas, hostCanvas: true });
   imports.gpu_test_surface = surface;
   for (const name of ["gpu_test_ghost", "gpu_test_ghost_read", "gpu_test_opaque", "gpu_test_gives_up"]) imports[name] = no(name);
@@ -789,7 +794,8 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     surface,
     /** The card has as many pictures as it may: the next one waits for `free`. (A lost one has none, and the program has to hear of it.) */
     get full() { return !lost && flying.full; },
-    get lost() { return lost; },
+    /** The program has stopped to ask for another card. */
+    get givenUp() { return lost && givenUp; },
     /** How many things the program has, and how many errors there were. */
     get things() { return things.size; },
     /** Bytes of the card's memory in its textures and its buffers. (Not the pictures of the canvas itself.) */
