@@ -35,6 +35,20 @@ ${AROUND_COLOUR}
 fn thinned(away: f32) -> f32 { return pow(10. / max(away, 10.), 1.6); }
 fn chance(n: f32) -> f32 { return fract(sin(n * 12.9898) * 43758.5453); }
 fn far_of(at: vec3f) -> f32 { return dot(eye[2], vec4f(at, 1.)); }
+// What share of the lamps' light comes from behind a place, as the eye sees it: so much of it comes through the blades.
+fn behind_(at: vec3f) -> f32 {
+  let to_eye = normalize(eye[3].xyz - at);
+  var sum = 0.001; var back = 0.;
+  for (var k = 0u; k < arrayLength(&lamps); k++) {
+    let to = lamps[k].xyz - at;
+    let far2 = dot(to, to);
+    if (far2 > 200.) { continue; }
+    let one = lamps[k].w / (far2 + 0.5);
+    let on = max(-dot(to, to_eye) / sqrt(far2 + 0.01), 0.);
+    sum += one; back += one * on * on;
+  }
+  return back / sum;
+}
 // What a place is lit by: as the ground under it where that is seen, else by the lamps near it, some of which would be hidden.
 fn lit(at: vec3f, pixel: vec2i, size: vec2i) -> f32 {
   if (all(pixel >= vec2i(0)) && all(pixel < size)) {
@@ -82,7 +96,8 @@ fn lit(at: vec3f, pixel: vec2i, size: vec2i) -> f32 {
   let many = f32(${TUFT}) * less;
   let count = u32(many) + select(0u, 1u, fract(own * 389.) < fract(many));
   if (count == 0u) { return; }
-  let light_ = lit(at, pixel, size);
+  var light_ = lit(at, pixel, size);
+  if (light_ > 0.02) { light_ *= 0.9 + 1.1 * behind_(at); }
   let colour = around_grass(grown);
   let first = atomicAdd(&counts.blades, count);
   for (var n = 0u; n < count; n++) {
@@ -143,7 +158,7 @@ fn blown(own: vec2f, at: vec2f, c: f32) -> vec2f {
 }`;
 
 export class Grass {
-  readonly #blades: Buffer = new Buffer(MOST * BLADE * 4, BufferUse.Storage);
+  readonly #blades: Buffer = new Buffer(MOST * BLADE * 4, BufferUse.Storage | BufferUse.Read);
   readonly #counts: Buffer = new Buffer(
     20,
     BufferUse.Storage | BufferUse.Indirect | BufferUse.Read,
@@ -154,7 +169,7 @@ export class Grass {
   readonly #done: Pipeline = Pipeline.compute(COUNTED, "done", "grass");
   readonly #drawn: Pipeline;
   /** Whether there may be any in this picture. */
-  #any: bool = false;
+  any: bool = false;
 
   constructor(format: i32) {
     this.#corners.writeU32(CORNERS);
@@ -172,7 +187,7 @@ export class Grass {
 
   /** None until the next `pick`. */
   none(): void {
-    this.#any = false;
+    this.any = false;
   }
 
   /**
@@ -188,7 +203,7 @@ export class Grass {
     lamps: GpuArray<f32>,
     trodden: GpuArray<f32>,
   ): void {
-    this.#any = true;
+    this.any = true;
     const pass = new ComputePass("grass");
     const [blades, counts] = [this.#blades, this.#counts];
     const all: Resource[] = [eye, map, even, where, light, lamps, trodden, blades, counts];
@@ -200,18 +215,16 @@ export class Grass {
 
   /** Those that were picked, as they stand in the wind now. */
   draw(pass: Pass, all: Resource[]): void {
-    if (!this.#any) {
-      return;
-    }
     pass.pipeline(this.#drawn);
     pass.bind(0, this.#drawn.bind(0, [...all, this.#blades]));
     pass.indices(this.#corners);
     pass.drawIndexedIndirect(this.#counts);
   }
 
-  /** How many blades were picked last, for tests. */
-  async count(): Promise<u32> {
-    return (await this.#counts.readU32Async(5))[1];
+  /** Those that were picked last, twelve numbers for each, for tests. */
+  async picked(): Promise<f32[]> {
+    const count = (await this.#counts.readU32Async(5))[1] as i64;
+    return count === 0 ? [] : await this.#blades.readAsync(count * BLADE);
   }
 
   dispose(): void {
