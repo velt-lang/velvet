@@ -11,7 +11,7 @@ const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
 const ui = resolve(process.argv[2]), packages = fileURLToPath(new URL("../../packages/", import.meta.url));
 const read = (file) => readFileSync(`${packages}${file}`, "utf8");
 // The page's signals and its core, in their packages beside `ui` once they have moved; before, files of `ui`.
-const pages = (name) => resolve(ui, `../../${name}/src/page`), at = (name, file) => (existsSync(`${pages(name)}/${file}.ts`) ? `${pages(name)}/${file}` : `${ui}/${file}`);
+const pages = (name) => resolve(ui, `../../${name}/browser`), at = (name, file) => (existsSync(`${pages(name)}/${file}.ts`) ? `${pages(name)}/${file}` : `${ui}/${file}`);
 const tests = read("reactive/tests/frame.test.velt"), paths = read("core/tests/own-path.test.velt").replace("../src/own-path", at("core", "own-path")).replace(/^import .*"velt\/test";$/m, "");
 const { outputFiles } = await build({
   stdin: { contents: `${tests}\n${paths}`.replace(/"\.\.\/src\/frame(\/objects)?"/g, JSON.stringify(at("reactive", "frame"))), resolveDir: ui, loader: "ts" }, bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning",

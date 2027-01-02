@@ -5,7 +5,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."; check=$PWD/scripts/function-casts.pl
 [ $# = 0 ] || check=$(cd "$(dirname "$1")" && pwd)/${1##*/}
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-cd "$work" && mkdir -p packages/{core,web-ssr,kit}/src packages/core/tests packages/core/src/page || exit 1
+cd "$work" && mkdir -p packages/{core,web-ssr,kit}/src packages/core/tests packages/core/browser || exit 1
 bad=0
 # <name> <the line it names, '' for nothing at all> <file> <its text>
 is() {
@@ -28,5 +28,5 @@ is "a function that casts what it gives is let be" '' $F 'const f = (x: any) => 
 is "a comment and a text are let be" '' $F $'// x as () => void\nconst s = "x as () => void"; /* y as\n() => void */'
 is "a test is let be" '' packages/core/tests/a.velt 'const f = x as () => void;'
 is "another package is let be" '' packages/kit/src/a.velt 'const f = x as () => void;'
-is "a package's half for a page is let be" '' packages/core/src/page/a.ts 'const f = x as () => void;'
+is "a package's half for a page is let be" '' packages/core/browser/a.ts 'const f = x as () => void;'
 exit $bad
