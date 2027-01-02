@@ -1,0 +1,428 @@
+// physics: while a great many are awake those that are nearly still are worked out in each third step only. Nobody may see it but by what it costs.
+
+import { Body, Shape, vec3, World } from "../src/lib";
+import { checkpoint, restore } from "./checkpoint";
+import { DT, floor } from "./help";
+import { describe, expect, it } from "velt/test";
+
+const BOX: Shape = Shape.box(1.0, 1.0, 1.0);
+
+/** `count` boxes in a row that lie still and never sleep, apart from each other. */
+function row(w: World, count: i64): Body[] {
+  const all: Body[] = [];
+  for (let i: i64 = 0; i < count; i++) {
+    all.push(w.add({ shape: BOX, position: vec3((i as f64) * 1.5, 0.5, 0.0), canSleep: false }));
+  }
+  return all;
+}
+
+function steps(w: World, count: i64): void {
+  for (let i: i64 = 0; i < count; i++) {
+    w.step(DT);
+  }
+}
+
+/** So many bodies the last step moved. */
+function moved(w: World): i64 {
+  let count: i64 = 0;
+  w.eachMoved((_) => {
+    count += 1;
+  });
+  return count;
+}
+
+describe("naps", () => {
+  it("are taken in two of three steps, and only while more are awake than was said", () => {
+    for (const [naps, sum] of [
+      [19, 20],
+      [20, 60],
+      [0, 60],
+    ] as [i64, i64][]) {
+      const w = new World({ naps });
+      floor(w);
+      const _ = row(w, 20);
+      steps(w, 40);
+      let all: i64 = 0;
+      for (let i = 0; i < 3; i++) {
+        w.step(DT);
+        all += moved(w);
+      }
+      expect(all).toBe(sum);
+    }
+  });
+
+  it("end at once for what is hit, or what lay on something that goes", () => {
+    for (let late: i64 = 0; late < 3; late++) {
+      const ways = ([0, 5] as i64[]).map((naps) => {
+        const w = new World({ naps });
+        floor(w);
+        const all = row(w, 10);
+        const top = w.add({ shape: BOX, position: vec3(0.0, 1.5, 0.0), canSleep: false });
+        // One comes slowly, and has long been near when it arrives.
+        const _ = w.add({
+          shape: BOX,
+          position: vec3(9.0, 0.5, 1.0 + 0.8 * (41.5 + (late as f64)) * DT),
+          velocity: vec3(0.0, 0.0, -0.8),
+          friction: 0.0,
+        });
+        steps(w, 40 + late);
+        w.remove(all[0]);
+        const _ = w.add({
+          shape: BOX,
+          position: vec3(4.5, 0.5, 1.2),
+          velocity: vec3(0.0, 0.0, -15.0),
+        });
+        steps(w, 3);
+        return [1.5 - w.position(top).y, -w.position(all[3]).z, -w.position(all[6]).z];
+      });
+      expect(ways[1][2]).toBeGreaterThan(ways[0][2] * 0.9);
+      expect(ways[0][2]).toBeGreaterThan(0.001);
+      // (As far in three steps as in a world without naps.)
+      expect(ways[1][0]).toBeGreaterThan(ways[0][0] * 0.9);
+      expect(ways[1][1]).toBeGreaterThan(ways[0][1] * 0.9);
+      expect(ways[0][0] > 0.005 && ways[0][1] > 0.1).toBe(true);
+    }
+  });
+
+  it("aren't taken by what is pushed steadily, hangs in a joint or flies", () => {
+    const w = new World({ naps: 5 });
+    floor(w);
+    const all = row(w, 10);
+    const flies = w.add({
+      shape: BOX,
+      position: vec3(0.0, 9.0, 0.0),
+      canSleep: false,
+      gravityScale: 0.0,
+    });
+    const _ = w.addJoint({ kind: "ball", a: all[7] });
+    steps(w, 40);
+    for (let i = 0; i < 3; i++) {
+      w.applySteadyForce(all[2], vec3(1.0, 0.0, 0.0));
+      w.step(DT);
+      const said: i64[] = [];
+      w.eachMoved((b) => {
+        said.push(b.index as i64);
+      });
+      expect(said.includes(all[2].index as i64)).toBe(true);
+      expect(said.includes(flies.index as i64)).toBe(true);
+      expect(said.includes(all[7].index as i64)).toBe(true);
+    }
+  });
+
+  it("pause for five seconds after fifteen", () => {
+    const w = new World({ naps: 5 });
+    floor(w);
+    const _ = row(w, 10);
+    const all: i64[] = [];
+    for (let i = 0; i < 1300; i++) {
+      w.step(DT);
+      all.push(moved(w));
+    }
+    const fewest = (from: number, to: number): i64 => all
+      .slice(from, to)
+      .reduce((least, n) => n < least ? n : least, 100 as i64);
+    expect(fewest(800, 890)).toBe(0);
+    expect(fewest(900, 1190)).toBe(10);
+    expect(fewest(1210, 1300)).toBe(0);
+  });
+
+  it("don't hold up what leans: it goes on to fall", () => {
+    const w = new World({ naps: 5 });
+    floor(w);
+    const _ = row(w, 10);
+    w.add({ type: "fixed", shape: BOX, position: vec3(0.0, 0.5, 9.0) });
+    // A plank that lies over the edge by a little more than its half.
+    const plank = w.add({ shape: Shape.box(2.0, 0.1, 0.5), position: vec3(0.505, 1.05, 9.0) });
+    steps(w, 300);
+    expect(w.position(plank).y).toBeLessThan(0.9);
+  });
+
+  it("leave a tower as it stands, also where some in it never nap", () => {
+    const w = new World({ naps: 5, substeps: 8 });
+    floor(w);
+    const all: Body[] = [];
+    for (let i = 0; i < 96; i++) {
+      const course = Math.floor((i / 4) as f64);
+      all.push(
+        w.add({
+          shape: Shape.box(0.98, 0.4, 0.8),
+          density: 2300.0,
+          canSleep: false,
+          position: vec3(((i % 4) as f64) + (course % 2.0) * 0.5, 0.2 + 0.4 * course, 0.0),
+        }),
+      );
+    }
+    // (Who is pushed never naps: at first all of them, until the tower has settled.)
+    const go = (count: i64, every: number): void => {
+      for (let n: i64 = 0; n < count; n++) {
+        for (let i = 0; i < all.length; i += every) {
+          w.applySteadyForce(all[i], vec3(0.01, 0.0, 0.0));
+        }
+        w.step(DT);
+      }
+    };
+    go(500, 1);
+    const at = all.map((b) => w.position(b));
+    go(600, 3);
+    const far = all.reduce((most, b, i) => Math.max(most, w.position(b).distanceTo(at[i])), 0.0);
+    console.log(`the tower went ${(far * 1000.0).toFixed(3)} mm`);
+    expect(far).toBeLessThan(0.0005);
+  });
+
+  it(
+    "don't slow what slides on without friction, or through a trigger with nothing around it",
+    () => {
+      for (const falls of [true, false]) {
+        const far = ([0, 5] as i64[]).map((naps) => {
+          const w = new World({ naps, gravity: vec3(0.0, falls ? -9.81 : 0.0, 0.0) });
+          floor(w);
+          const _ = row(w, 10);
+          w.add({
+            type: "fixed",
+            shape: Shape.box(8.0, 8.0, 8.0),
+            position: vec3(0.0, 4.0, 9.0),
+            trigger: !falls,
+          });
+          const slides = w.add({
+            shape: BOX,
+            position: vec3(0.0, falls ? 8.5 : 4.0, 9.0),
+            velocity: vec3(0.12, 0.0, 0.0),
+            friction: 0.0,
+          });
+          steps(w, 240);
+          return w.position(slides).x;
+        });
+        expect(far[0]).toBeGreaterThan(0.4);
+        expect(Math.abs(far[1] - far[0])).toBeLessThan(0.001);
+      }
+    },
+  );
+
+  it(
+    "don't hold what falls slowly through a trigger, or turns without friction or by a slow motor",
+    () => {
+      const ways = ([0, 5] as i64[]).map((naps) => {
+        const w = new World({ naps, gravity: vec3(0.0, -0.5, 0.0) });
+        floor(w);
+        const _ = row(w, 10);
+        w.add({
+          type: "fixed",
+          shape: Shape.box(4.0, 8.0, 4.0),
+          position: vec3(0.0, 4.0, 9.0),
+          trigger: true,
+        });
+        const falls = w.add({ shape: BOX, position: vec3(0.0, 6.0, 9.0), canSleep: false });
+        const turns = w.add({
+          shape: BOX,
+          position: vec3(6.0, 0.5, 9.0),
+          angularVelocity: vec3(0.0, 0.1, 0.0),
+          friction: 0.0,
+          canSleep: false,
+        });
+        const driven = w.add({ shape: BOX, position: vec3(12.0, 0.5, 9.0), friction: 0.0 });
+        w.addJoint({ kind: "hinge", a: driven, motorSpeed: 0.1, motorForce: 1.0e5 });
+        steps(w, 120);
+        return [
+          6.0 - w.position(falls).y,
+          ...[turns, driven].map((b) => w.rotation(b).turn().length()),
+        ];
+      });
+      console.log(ways.map((all) => all.map((n) => n.toFixed(4)).join(" ")).join(", with naps "));
+      expect(ways[0][0] > 0.9 && ways[0][1] > 0.19 && ways[0][2] > 0.15).toBe(true);
+      for (let i = 0; i < 3; i++) {
+        expect(Math.abs(ways[1][i] - ways[0][i])).toBeLessThan(0.001);
+      }
+    },
+  );
+
+  it("don't stop what drifts where nothing holds it, however slowly", () => {
+    for (const trigger of [true, false]) {
+      const far = ([0, 5] as i64[]).map((naps) => {
+        const w = new World({ naps, gravity: vec3(0.0, 0.0, 0.0) });
+        floor(w);
+        const _ = row(w, 10);
+        // In a trigger, or beside a wall that it doesn't touch.
+        w.add({
+          type: "fixed",
+          shape: trigger ? Shape.box(8.0, 8.0, 8.0) : Shape.box(8.0, 1.0, 1.0),
+          position: vec3(0.0, 4.0, trigger ? 9.0 : 7.99),
+          trigger,
+        });
+        const drifts = w.add({
+          shape: BOX,
+          position: vec3(0.0, 4.0, 9.0),
+          velocity: vec3(0.0009, 0.0, 0.0),
+          canSleep: false,
+        });
+        steps(w, 240);
+        return w.position(drifts).x;
+      });
+      expect(far[0]).toBeGreaterThan(0.0035);
+      expect(Math.abs(far[1] - far[0])).toBeLessThan(0.00001);
+    }
+  });
+
+  it("let nothing through that is moved by hand, and nothing hang where it goes away", () => {
+    for (let late: i64 = 0; late < 3; late++) {
+      for (const up of [0.4, -0.4]) {
+        const ways = ([0, 5] as i64[]).map((naps) => {
+          const w = new World({ naps });
+          floor(w);
+          const _ = row(w, 10);
+          const lift = w.add({
+            type: "kinematic",
+            shape: Shape.box(2.0, 0.2, 2.0),
+            position: vec3(0.0, 2.0, 9.0),
+            canSleep: false,
+          });
+          const [low, high] = [2.6, 3.6].map(
+            (y) => w.add({ shape: BOX, position: vec3(0.0, y, 9.0), canSleep: false }),
+          );
+          // (It was moved a little once, and is told in each step to stay: so it is awake, and no news for what is on it when it goes.)
+          for (let i: i64 = 0; i < 40 + late; i++) {
+            w.moveTo(lift, vec3(0.0, i < 5 ? 2.0 : 2.0001, 9.0));
+            w.step(DT);
+          }
+          let least = 1.0;
+          for (let i = 1; i <= 5; i++) {
+            w.moveTo(lift, vec3(0.0, 2.0 + up * (i as f64), 9.0));
+            w.step(DT);
+            least = Math.min(least, w.position(low).y - w.position(lift).y);
+          }
+          return [least, w.position(high).y - w.position(low).y, w.position(high).y];
+        });
+        if (up > 0.0) {
+          // Both are on it still, as without naps.
+          expect(ways[1][0]).toBeGreaterThan(ways[0][0] - 0.02);
+          expect(ways[1][1]).toBeGreaterThan(0.9);
+          expect(Math.abs(ways[1][2] - ways[0][2])).toBeLessThan(0.2);
+        } else {
+          // (A step later for each that lies on another: as sleepers do.)
+          expect(ways[1][2]).toBeLessThan(3.6 - 0.005);
+        }
+      }
+    }
+  });
+
+  it("don't begin again at once for what was shoved by hand", () => {
+    for (let late: i64 = 0; late < 3; late++) {
+      const ways = ([0, 5] as i64[]).map((naps) => {
+        const w = new World({ naps });
+        floor(w);
+        const _ = row(w, 10);
+        const plate = w.add({
+          type: "kinematic",
+          shape: Shape.box(0.2, 0.8, 0.8),
+          position: vec3(-0.9, 0.5, 9.0),
+        });
+        const crate = w.add({ shape: BOX, position: vec3(0.0, 0.5, 9.0), canSleep: false });
+        for (let i: i64 = 0; i < 40 + late; i++) {
+          w.moveTo(plate, vec3(i < 5 ? -0.9 : -0.9001, 0.5, 9.0));
+          w.step(DT);
+        }
+        // Right through it, in one step.
+        w.moveTo(plate, vec3(1.1, 0.5, 9.0));
+        steps(w, 4);
+        return w.position(crate).x;
+      });
+      expect(ways[0]).toBeGreaterThan(1.6);
+      expect(Math.abs(ways[1] - ways[0])).toBeLessThan(0.001);
+    }
+  });
+
+  it("miss no trigger that comes and goes around them", () => {
+    for (let late: i64 = 0; late < 3; late++) {
+      const said = ([0, 5] as i64[]).map((naps) => {
+        const w = new World({ naps });
+        floor(w);
+        const _ = row(w, 10);
+        steps(w, 40 + late);
+        const zone = w.add({
+          type: "fixed",
+          shape: Shape.box(2.0, 2.0, 2.0),
+          position: vec3(3.0, 1.0, 0.0),
+          trigger: true,
+        });
+        const all: string[] = [];
+        const hear = (): void => {
+          for (const e of w.events) {
+            if (e.trigger) {
+              all.push(e.begin ? "in" : "out");
+            }
+          }
+        };
+        w.step(DT);
+        hear();
+        w.remove(zone);
+        w.step(DT);
+        hear();
+        return all.join(" ");
+      });
+      expect(said[0].includes("in")).toBe(true);
+      expect(said[1]).toBe(said[0]);
+    }
+  });
+
+  it("go on as they were in a world that was put back", () => {
+    for (let late: i64 = 0; late < 3; late++) {
+      const w = new World({ naps: 5, threads: 1 });
+      floor(w);
+      const _ = row(w, 10);
+      steps(w, 40 + late);
+      const back = restore(checkpoint(w));
+      for (let i = 0; i < 7; i++) {
+        w.step(DT);
+        back.step(DT);
+        expect(moved(back)).toBe(moved(w));
+      }
+    }
+  });
+
+  it("end where a joint is put to one that has a motor", () => {
+    for (let late: i64 = 0; late < 3; late++) {
+      const turned = ([0, 5] as i64[]).map((naps) => {
+        const w = new World({ naps });
+        floor(w);
+        const all = row(w, 10);
+        steps(w, 40 + late);
+        const hinge = w.addJoint({
+          kind: "hinge",
+          a: all[4],
+          anchor: vec3(6.0, 0.5, 0.0),
+          axis: vec3(0.0, 1.0, 0.0),
+        });
+        w.setMotor(hinge, 2.0, 1.0e5);
+        steps(w, 20);
+        return w.angularVelocity(all[4]).length();
+      });
+      expect(turned[0]).toBeGreaterThan(1.0);
+      expect(Math.abs(turned[1] - turned[0])).toBeLessThan(0.1);
+    }
+  });
+
+  it("let a heap fall asleep, and not much later", () => {
+    const rest = ([0, 50] as i64[]).map((naps) => {
+      const w = new World({ naps, splitHeap: true });
+      floor(w);
+      for (let i = 0; i < 200; i++) {
+        w.add({
+          shape: BOX,
+          position: vec3(
+            ((i % 5) as f64) * 1.1 + ((i * 7 % 10) as f64) * 0.05,
+            0.6 + 1.1 * Math.floor((i / 25) as f64),
+            (Math.floor((i / 5) as f64) % 5.0) * 1.1,
+          ),
+        });
+      }
+      let count: i64 = 0;
+      while (w.awake > 0 && count < 3000) {
+        w.step(DT);
+        count += 1;
+      }
+      expect(w.awake).toBe(0);
+      return count;
+    });
+    console.log(`asleep after ${rest[0]} steps, and with naps after ${rest[1]}`);
+    expect((rest[1] as f64) < (rest[0] as f64) * 1.7).toBe(true);
+  });
+});

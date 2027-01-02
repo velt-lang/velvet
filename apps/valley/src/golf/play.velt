@@ -1,0 +1,279 @@
+// valley golf: what the player sees and hears. The hole alone decides the lie.
+import { Blend, CameraPose, Follow } from "velvet/3d/game";
+import { gpuGeneration, Texture } from "velvet/gpu";
+import { Quat, UP, Vec3, vec3 } from "velvet/math";
+import { Geometry, Material, Object3D, rgb, World } from "velvet/3d";
+import { Mixer, Sound } from "velvet/sound";
+import { Band, Hiss, level, RATE } from "../noise";
+import { Pool } from "../pool";
+import { AFTERNOON, DUSK } from "../air";
+import { SEES } from "../eye";
+import { Scene } from "../scene";
+import { Walk } from "../walk";
+import { Card } from "./card";
+import { Controls } from "./controls";
+import { Hole } from "./hole";
+import { Layout } from "./layout";
+import { enamel, placeOf, saucer } from "./saucer";
+import { shore } from "./shore";
+import { Steel } from "./steel";
+
+const FRONT = vec3(0.0, 0.0, -1.0);
+const X = vec3(1.0, 0.0, 0.0);
+
+function rattle(): Sound {
+  const noise = new Hiss(512);
+  const a = new Band();
+  const b = new Band();
+  const samples: f64[] = [];
+  for (let i: i64 = 0; i < ((RATE * 0.34) as i64); i++) {
+    const t = (i as f64) / RATE;
+    const v = noise.next();
+    const ring = a.next(v, 3640.0, 0.042) + b.next(v, 5170.0, 0.07);
+    samples.push((ring + v * 0.16 * Math.exp(-t * 250.0)) * Math.exp(-t * 21.0));
+  }
+  return new Sound(level(samples, 0.75), { rate: RATE });
+}
+
+/** From so many metres on the basket has a mark over it. */
+const FAR: f64 = 12.0;
+
+/** The pixel at which a place is seen; null behind the eye. */
+export function seenAt(eye: CameraPose, place: Vec3, width: f64, height: f64): {
+  x: f64;
+  y: f64;
+} | null {
+  const way = eye.rotation.inverse().rotate(place - eye.position);
+  if (way.z > -0.1) {
+    return null;
+  }
+  const one = height * 0.5 / (Math.tan(SEES * 0.5) * -way.z);
+  return { x: width * 0.5 + way.x * one, y: height * 0.5 - way.y * one };
+}
+
+/** What the disc in the hand and the line before it were placed by. */
+type Aim = { readonly lie: Vec3; readonly line: f64; readonly lift: f64; readonly bank: f64 };
+
+export class Play {
+  readonly controls: Controls;
+  readonly #seen: World;
+  readonly #all: Object3D;
+  readonly #pins: Steel[];
+  readonly #practice: Steel;
+  readonly #disc: Object3D;
+  readonly #enamel: Material[] = enamel();
+  #coat: i64 = 0;
+  /** Null: they are elsewhere. */
+  #aimed: Aim | null = null;
+  readonly #scene: Scene;
+  /** What was drawn last is seen from there. */
+  #eye: CameraPose | null = null;
+  readonly #line: Object3D[] = [];
+  readonly #blend: Blend = new Blend();
+  readonly #mixer: Mixer;
+  readonly #walk: Walk;
+  readonly #pool: Pool;
+  readonly #strike: Sound = rattle();
+  #follow: Follow | null = null;
+  #card: Card | null = null;
+  #quiet: i64 = 0;
+  #pointing: bool = false;
+
+  constructor(scene: Scene, walk: Walk, pool: Pool, mixer: Mixer, route: Layout) {
+    const course = shore(scene, walk, route);
+    this.#scene = scene;
+    scene.be(AFTERNOON);
+    this.#walk = walk;
+    this.#pool = pool;
+    const world = scene.world;
+    this.#mixer = mixer;
+    this.controls = new Controls(new Hole(course));
+    this.#seen = world;
+    const parent = world.add({});
+    this.#all = parent;
+    [this.#pins, this.#practice] = Steel.targets(
+      world,
+      parent,
+      course.holes.map((h) => h.pin),
+      course.practice,
+    );
+    this.#disc = world.add({ parent, geometry: saucer(), material: this.#enamel[0] });
+    const dot = Geometry.sphere(0.012, 8);
+    const chalk = new Material({ color: rgb(0xfff3cd) });
+    for (let i: i64 = 0; i < 14; i++) {
+      this.#line.push(world.add({ parent, geometry: dot, material: chalk, castsShadow: false }));
+    }
+  }
+
+  step(dt: f64): void {
+    // The raft and the stones share the walker's world. Only the walker waits.
+    this.#pool.step(dt);
+    this.#walk.step(dt, true);
+    const hole = this.controls.hole;
+    const moving = hole.moving;
+    this.controls.step();
+    if (moving && hole.result === "penalty") {
+      const { world } = hole.green;
+      const disc = hole.disc!;
+      this.#pool.splash(world.position(disc), world.velocity(disc).length());
+    }
+    if (this.#quiet > 0) {
+      this.#quiet--;
+    } else if (hole.impulse > 0.0 && hole.disc !== null) {
+      const p = hole.green.world.position(hole.disc!);
+      this.#mixer.play(this.#strike, {
+        volume: Math.min(1.0, hole.impulse * 2.0),
+        place: { x: p.x, y: p.y, z: p.z },
+        near: 3.0,
+        far: 40.0,
+      });
+      this.#quiet = 3;
+    }
+  }
+
+  /** In the colour of the disc that is held or thrown. */
+  #paint(disc: i64): void {
+    if (disc !== this.#coat) {
+      this.#coat = disc;
+      this.#seen.setMaterial(this.#disc, this.#enamel[disc]);
+    }
+  }
+
+  #stand(): CameraPose {
+    const { hand, hole } = this.controls;
+    this.#paint(hand.choice);
+    const turn = Quat.fromAxisAngle(UP, -hand.line);
+    const aim = turn * Quat.fromAxisAngle(X, hand.elevation);
+    const from = hole.lie + UP * 1.22;
+    const way = aim.rotate(FRONT);
+    const was = this.#aimed;
+    const { elevation: lift, bank, line } = hand;
+    // (To place a thing where it is counts as a move, and has all shadows around drawn again. That is wanted while the hand pulls: what the shadow maps
+    // keep is made without the disc then, under the hand, and not in the first pictures of its flight.)
+    if (
+      hand.held ||
+      was === null ||
+      was.line !== line ||
+      was.lift !== lift ||
+      was.bank !== bank ||
+      was.lie.distanceTo(hole.lie) > 0.0
+    ) {
+      this.#aimed = { lie: hole.lie, line, lift, bank };
+      this.#seen.setPlace(this.#disc, from, aim * Quat.fromAxisAngle(FRONT, bank));
+      for (let i: i64 = 0; i < (this.#line.length as i64); i++) {
+        this.#seen.setPosition(this.#line[i], from + way * (0.24 + 0.19 * (i as f64)));
+      }
+    }
+    const at = from - turn.rotate(FRONT) * 1.25 + UP * 0.46;
+    // (Lower for fingers: the disc is higher in the picture then, and there is room to pull it back.)
+    const pitch = hand.elevation * 0.45 - (this.controls.fingers.used ? 0.27 : 0.09);
+    return { position: at, rotation: turn * Quat.fromAxisAngle(X, pitch) };
+  }
+
+  #chase(t: f64, seconds: f64): CameraPose {
+    const hole = this.controls.hole;
+    const w = hole.green.world;
+    const disc = hole.disc!;
+    this.#paint(placeOf(hole.last!.disc.name));
+    const p = w.between(disc, t);
+    this.#aimed = null;
+    this.#seen.setPlace(this.#disc, p.position, p.rotation);
+    if (this.#follow === null) {
+      this.#follow = new Follow({
+        yaw: -hole.last!.release.heading,
+        distance: 2.6,
+        height: 0.14,
+        pitch: -0.23,
+        stiffness: 26.0,
+        verticalStiffness: 22.0,
+        lookAhead: 0.04,
+        drift: 0.35,
+      });
+      this.#blend.to(0.28);
+    }
+    return this.#follow!.draw(p.position, seconds, { speed: w.velocity(disc) });
+  }
+
+  /** Where the top of the basket is in the picture while one aims from so far that it is small; null: behind the eye, or near by. */
+  #marked(target: Texture): { x: f64; y: f64 } | null {
+    const { hole } = this.controls;
+    const eye = this.#eye;
+    if (eye === null || hole.disc !== null || hole.lie.distanceTo(hole.target) < FAR) {
+      return null;
+    }
+    return seenAt(eye, hole.target + UP * 1.55, target.width as f64, target.height as f64);
+  }
+
+  draw(t: f64, seconds: f64): CameraPose {
+    const pose = this.#view(t, seconds);
+    this.#eye = pose;
+    return pose;
+  }
+
+  #view(t: f64, seconds: f64): CameraPose {
+    const hole = this.controls.hole;
+    const aim = hole.disc === null;
+    if (aim && this.#follow !== null) {
+      this.#blend.to(hole.waiting ? 0.0 : 0.35);
+      this.#follow = null;
+    }
+    for (const [i, pin] of this.#pins.entries()) {
+      pin.draw(hole.green.pins[i], t, !hole.training && i === hole.scores.length);
+    }
+    this.#practice.draw(hole.green.practice, t);
+    const next = hole.following;
+    if (hole.result === "in" && !hole.training && next !== null) {
+      // Keep the scored basket in front and sight along the dots to the next mat.
+      if (!this.#pointing) {
+        this.#pointing = true;
+        this.#blend.to(0.35);
+      }
+      const start = hole.target + UP * 1.6;
+      const end = next.tee + UP * 0.2;
+      const way = (end - start).normalized();
+      for (const [i, dot] of this.#line.entries()) {
+        this.#seen.setVisible(dot, true);
+        this.#seen.setPosition(dot, start.lerp(end, ((i as f64) + 1.0) / 14.0));
+      }
+      const position = start - way * 2.0 + UP * 0.35;
+      const d = end - position;
+      const turn = Quat.fromAxisAngle(UP, Math.atan2(-d.x, -d.z));
+      const rotation = turn * Quat.fromAxisAngle(X, Math.atan2(d.y, Math.hypot(d.x, d.z)));
+      return this.#blend.on({ position, rotation }, seconds);
+    }
+    this.#pointing = false;
+    for (const dot of this.#line) {
+      this.#seen.setVisible(dot, aim && !hole.waiting);
+    }
+    const view = this.#blend.on(aim ? this.#stand() : this.#chase(t, seconds), seconds);
+    const p = view.position;
+    const floor = hole.course.floorAt(p.x, p.z) + 0.25;
+    return p.y < floor ? { position: vec3(p.x, floor, p.z), rotation: view.rotation } : view;
+  }
+
+  score(target: Texture, scale: f64, mouse: bool = true): void {
+    let card = this.#card;
+    if (card === null || card.device !== gpuGeneration()) {
+      card?.dispose();
+      card = new Card(target.format, this.controls);
+      this.#card = card;
+    }
+    const { hole, fingers } = this.controls;
+    const eye = this.#eye;
+    const disc =
+      eye === null || hole.disc !== null
+        ? null
+        : seenAt(eye, hole.lie + UP * 1.22, target.width as f64, target.height as f64);
+    fingers.sees(
+      disc === null ? null : { x: disc.x / scale, y: disc.y / scale },
+      (target.height as f64) / scale,
+    );
+    card.draw(target, scale, this.controls, mouse, this.#marked(target));
+  }
+
+  dispose(): void {
+    this.#card?.dispose();
+    this.#scene.be(DUSK);
+    this.#seen.remove(this.#all);
+  }
+}

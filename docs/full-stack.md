@@ -178,6 +178,9 @@ What is kept had its place in the file of the answers. It gets a file of its own
 that changes when the books go into a database. Requests come on several threads, so what they share lies behind a lock; under the lock stand plain
 lists and loops, and a book is made of them outside it. The shelf begins empty now.
 
+What is made once and only read after that, files from the disk or a list that never changes, needs no lock: put it in `shared(…)` before the functions that
+answer get it, `const FILES = shared(new Files("public"))`, and every request reads that one, without a copy of its own.
+
 **`scripts/outside/full/2/src/store.velt`**
 ```tsx
 import { defineInjectable } from "velvet/core";

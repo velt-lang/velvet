@@ -34,6 +34,8 @@ while [ $# -gt 1 ]; do
 done
 END
 chmod +x "$work/bin/server" "$work/bin/walk" "$work/bin/velt" || unready "they can't be run"
+# (Words of this test's own, which whoever starts it may have said for something else.)
+unset FIRST READY
 export RECORD=$work/record VELT_REGISTRY_TOKEN=secret VELT_PACKAGES=$work/velt/packages PATH="$work/bin:$PATH"
 # (Never the real one: it would publish.)
 hash -r; [ "$(command -v velt)" = "$work/bin/velt" ] || unready "another velt is found before the one that only writes down"

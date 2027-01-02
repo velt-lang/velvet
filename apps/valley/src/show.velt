@@ -1,7 +1,7 @@
 // valley: `show`, the walk in a window.
 
 import { frameStats, Part, StatsOverlay } from "velvet/devtools";
-import { Format, Surface, Texture, TextureUse } from "velvet/gpu";
+import { Format, gpuGeneration, Surface, Texture, TextureUse } from "velvet/gpu";
 import { acts, Loop } from "velvet/3d/game";
 import { App, Event, Key, Mods, PadButton, Window } from "velvet/platform";
 import { vec3 } from "velvet/3d";
@@ -9,6 +9,12 @@ import { Mixer } from "velvet/sound";
 import { Curtain } from "./curtain";
 import { Dawn } from "./dawn";
 import { Ears } from "./ears";
+import { togglesPlay } from "./golf/controls";
+import { Invitation } from "./golf/card";
+import { Layout, readCourse, sites } from "./golf/layout";
+import { Play } from "./golf/play";
+import { Room } from "./golf/room";
+import { status } from "./golf/score";
 import { Journal } from "./journal";
 import { Land } from "./land";
 import { Pool } from "./pool";
@@ -20,6 +26,12 @@ import { Sight } from "./sight";
 import { Walk } from "./walk";
 
 export type ShowOptions = {
+  /** Open on the first tee. P or the View button switches back to the walk. */
+  golf?: bool;
+  /** Says on the walk, until somebody plays or for some seconds, that there is a game. */
+  invites?: bool;
+  /** Where the course comes from, for tests: else from the app's files. */
+  course?: () => Promise<Layout>;
   width?: f64;
   height?: f64;
   visible?: bool;
@@ -35,14 +47,26 @@ export type ShowOptions = {
   silent?: bool;
   /** What of the valley is there now. */
   told?: (what: string) => void;
+  /** Each picture as it is drawn, before the window has it: for tests. */
+  drawn?: (target: Texture) => void;
   /** After each picture. */
   shown?: (win: Window, walk: Walk, scene: Scene, panel: Panel) => void;
 };
 
 /** Opens a window with the valley in it, until it is closed. */
+/** So long the walk says that one can play, in seconds. */
+const INVITES: f64 = 20.0;
+/** As far from the corner that is as far as it reaches, in points. */
+const INVITED = { across: 340.0, up: 100.0 };
+/** What there is to read in its place where the course couldn't be had. */
+const MISSES: [string, string] = [
+  "No disc golf this time",
+  "The course couldn't be loaded. The walk is all there.",
+];
+
 export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   const win = app.openWindow({
-    title: "Valley",
+    title: "Valley — loading",
     width: options.width ?? 1440.0,
     height: options.height ?? 900.0,
     minWidth: 320.0,
@@ -80,7 +104,20 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   const rest = new Rest();
   const land = await Land.made(rest);
   await done(0.08, "the land");
-  const scene = await Scene.made(land, options.bare ?? false, rest, settings.looks);
+  let route: Layout | null = null;
+  try {
+    route = await (options.course ?? readCourse)();
+  } catch (e) {
+    console.error(String(e));
+  }
+  const course = route;
+  const scene = await Scene.made(
+    land,
+    options.bare ?? false,
+    rest,
+    settings.looks,
+    course === null ? null : sites(course),
+  );
   await done(0.2, "what grows on it");
   const walk = await Walk.made(scene.land, scene.stones, scene.wood, rest, scene.built);
   const pool = new Pool(scene, walk);
@@ -118,6 +155,10 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   await done(1.0, "the shaders");
   curtain.dispose();
   clearInterval(asks);
+  // (From here on a key does something.)
+  win.setTitle("Valley");
+  let play: Play | null =
+    options.golf === true && course !== null ? new Play(scene, walk, pool, mixer, course) : null;
   // The screen's interval as the last `frame` event said it, also one that says that nobody sees the window.
   let screens = 1.0 / 60.0;
   const shown = options.shown ?? ((_, _w, _s, _p) => {});
@@ -141,14 +182,17 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   };
   // (That the window has the keyboard is heard some pictures after it is so.)
   let greeting = 1.0;
+  // Nobody can hold the mouse here, as in a browser: then it is taken as it comes.
+  let loose = false;
   // Who had the mouse has it again when the page is closed.
   let had = false;
   const open = (on: bool): void => {
     if (on) {
       had = win.pointerLocked || greeting > 0.0;
       win.lockPointer(false);
-      // (No key is down any more for the walk: it doesn't hear when it is let go.)
+      // A key or trigger may be released while only the page can hear it.
       walk.input.feed({ kind: "focus", focused: false });
+      play?.controls.cancel();
     } else if (had && win.focused) {
       win.lockPointer(true);
     }
@@ -156,10 +200,44 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     dawn.settings(on);
     panel.show(on);
   };
+  const room = new Room();
+  let title = "";
+  // Somebody would play, and there is no course: so long it still says so.
+  let missed = options.golf === true && course === null ? INVITES : 0.0;
+  // (Not while the walk is on: its title stays as it was made.)
+  const entitle = (): void => {
+    const now = play !== null ? status(play!.controls.hole) : missed > 0.0 ? "no course" : "";
+    if (now !== title) {
+      title = now;
+      win.setTitle(now === "" ? "Valley" : `Valley — ${now}`);
+    }
+  };
+  let inviting = options.invites === true && course !== null ? INVITES : 0.0;
+  // Whether it is there to be seen, and to be tapped.
+  const invites = (): bool => inviting > 0.0 && play === null && !dawn.playing && !panel.open;
+  let invitation: Invitation | null = null;
+  const invite = (target: Texture, seconds: f64): void => {
+    const sorry = missed > 0.0 && !panel.open;
+    if (!sorry && !invites()) {
+      return;
+    }
+    if (invitation === null || invitation!.device !== gpuGeneration()) {
+      invitation?.dispose();
+      invitation = sorry ? new Invitation(target.format, ...MISSES) : new Invitation(target.format);
+    }
+    invitation!.draw(target, win.scale);
+    [inviting, missed] = [inviting - seconds, missed - seconds];
+  };
   const loop = new Loop({
     step: (dt, _loop) => {
-      // (The walk rests while somebody chooses; wind and water go on.)
+      // The walk and the throw rest while somebody chooses.
       if (panel.open) {
+        return;
+      }
+      const match = play;
+      if (match !== null) {
+        match.step(dt);
+        ears.hear(walk);
         return;
       }
       pool.step(dt);
@@ -181,6 +259,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     lost: (gone) => {
       // (Nobody sees anything: as when the window loses the keyboard, and quiet.)
       walk.input.feed({ kind: "focus", focused: false });
+      play?.controls.cancel();
       mixer.all.paused = gone;
     },
     newCard: () => {
@@ -190,17 +269,22 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     beat: (interval) => settings.graphics.every(interval),
     draw: (t, seconds) => {
       follow();
+      entitle();
       const [width, height] = [pixels(win.width), pixels(win.height)];
       surface?.configure(width, height);
       if (surface === null && own === null) {
-        own = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+        own = Texture.create(width, height, Format.Bgra8, TextureUse.Target | TextureUse.Read);
       }
       const target = surface === null ? own : surface.acquire();
       if (target === null) {
         return false;
       }
       const at = panel.open ? 1.0 : t;
-      const pose = walk.draw(at, seconds, dawn.playing);
+      const match = play;
+      const pose =
+        match === null
+          ? walk.draw(at, seconds, dawn.playing)
+          : match.draw(at, panel.open ? 0.0 : seconds);
       dawn.draw(pose, at);
       ears.draw(camera.position, camera.rotation.rotate(vec3(0.0, 0.0, -1.0)));
       stats.part(Part.World);
@@ -208,20 +292,32 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
       pool.draw(at);
       scene.draw(camera.position, seconds, at);
       sight.render(target);
+      if (!panel.open) {
+        match?.score(target, win.scale, win.pointerLocked || loose);
+      }
+      invite(target, seconds);
       panel.draw(target, win.scale, sight.drawn(width, height), seconds, sight.renderer.tooMuch);
       stats.draw(target, win.scale);
+      options.drawn?.(target);
       surface?.present();
       dawn.presented();
       stats.end(true);
       if (surface !== null) {
+        // (Who may be about to play has the size that held for a throw, not the larger one that the walk could have.)
+        const flies = match?.controls.hole.moving ?? false;
+        const aim = screens * (settings.graphics.every(screens) as f64);
+        const size = sight.renderer.given.size as f64;
+        sight.renderer.steady =
+          match === null ? inviting > 0.0 : !room.after(size, seconds, aim, flies);
         sight.renderer.shown(seconds, screens);
+        settings.holds(sight.renderer.given.size as f64, seconds, flies);
       }
       // Who waited in front of it looks around at once; who does something else meanwhile keeps their mouse, and clicks.
       if (greeting > 0.0) {
         greeting -= seconds;
         if (win.focused) {
           greeting = 0.0;
-          win.lockPointer(true);
+          loose = !win.lockPointer(true);
         }
       }
       shown(win, walk, scene, panel);
@@ -263,7 +359,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
       return;
     }
     if (e.kind === "key" && e.key === Key.C) {
-      if (e.pressed && !e.repeat) {
+      if (play === null && e.pressed && !e.repeat) {
         const _ = dawn.toggle();
       }
       return;
@@ -284,11 +380,39 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     }
     // (The click that catches the mouse throws no stone.)
     const catches = e.kind === "mouseButton" && e.pressed && !win.pointerLocked;
-    if (!catches) {
-      walk.input.feed(e);
+    // (A tap on what invites to play, in the corner below at the left.)
+    const invited =
+      invites() &&
+      e.kind === "touch" &&
+      e.phase === "begin" &&
+      e.x < INVITED.across &&
+      e.y > win.height - INVITED.up;
+    if (course === null && !panel.open && togglesPlay(e)) {
+      missed = INVITES;
+      return;
+    }
+    if (course !== null && !panel.open && (togglesPlay(e) || invited)) {
+      inviting = 0.0;
+      if (play === null) {
+        dawn.cancel();
+        walk.input.feed({ kind: "focus", focused: false });
+        play = new Play(scene, walk, pool, mixer, course);
+      } else {
+        play!.dispose();
+        play = null;
+      }
+      return;
+    }
+    if (!catches || loose && play !== null) {
+      if (play === null) {
+        walk.input.feed(e);
+      } else {
+        play!.controls.event(e);
+      }
     }
     if (catches && win.focused) {
-      win.lockPointer(true);
+      // (A page gets it a moment after a click, or never: until then the pointer is taken as it comes.)
+      loose = !win.lockPointer(true);
     }
   };
   mixer.start({ silent: options.silent ?? false });
@@ -296,6 +420,8 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     await loop.run(win, event);
   } finally {
     await journal.save(walk, scene.lantern, pool);
+    play?.dispose();
+    invitation?.dispose();
     pool.dispose();
     ears.dispose();
     mixer.stop();
