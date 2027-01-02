@@ -23,7 +23,7 @@ first example.
 | [`velvet/web/ssr`](../packages/web-ssr/README.md) | the server's answer, written from them |
 | [`velvet/router`](../packages/router/README.md) and [`velvet/web/router`](../packages/web-router/README.md) | pages by their address, and links |
 
-## For both
+## For both of them
 
 | Package | For |
 |---|---|
@@ -32,7 +32,14 @@ first example.
 | [`velvet/use`](../packages/use/README.md) | a form: its fields, its rules, sending it once |
 | [`velvet/headless`](../packages/headless/README.md) | lists, tabs, dialogs, menus and tooltips without a look, for a look of your own |
 | [`velvet/core`](../packages/core/README.md) | components of your own that stand in a window and in a page |
-| [`velvet/files`](../packages/files/README.md) | the files that go along with an app or a game |
+
+## A window or a game
+
+(In a browser too, where the app runs there by `velvet/wasm`. They aren't for the script of a page of `velvet/web`.)
+
+| Package | For |
+|---|---|
+| [`velvet/files`](../packages/files/README.md) | the files that go along with the app |
 | [`velvet/sound`](../packages/sound/README.md) | sounds, and a mixer |
 
 ## A game

@@ -91,13 +91,13 @@ Velvet is young: names still change. "Yes" means that the tests and the apps of 
 
 | | macOS | Windows | Linux | In a browser | iPhone, iPad, Android |
 |---|---|---|---|---|---|
-| Tried on | Apple chips | Windows 11, x64 | x64, Wayland and X11; two real cards, NVIDIA and Intel | Chromium, Firefox and WebKitGTK, on Linux: [what works in which](docs/framework/browsers.md) | an iPad (M4), the simulator of an iPhone, a Pixel 9 Pro |
-| A window: text, lists, fields, dialogs, the kit | yes | yes | yes | new: small apps and the kit's gallery. It takes WebGPU, and was drawn in Chromium, and in Firefox behind a switch | on its way: a first app on the iPad and the Pixel; the kit's gallery in simulator and emulator |
-| 3D, physics, games | yes | yes; the first picture takes some seconds | yes | new: Lamplight, played by a robot in Chromium | on its way: Lamplight on the iPad |
+| Tried on | Apple chips | Windows 11, x64 | x64, Wayland and X11; two real cards, NVIDIA and Intel | on Linux alone: pages in Chromium, Firefox and WebKitGTK, windows in Chromium and a little in Firefox ([what works in which](docs/framework/browsers.md)) | an iPad (M4), the simulator of an iPhone, a Pixel 9 Pro XL |
+| A window: text, lists, fields, dialogs, the kit | yes | yes | yes | new: small apps and the kit's gallery. It takes WebGPU, and was drawn in Chromium, and in Firefox behind a switch | on its way: a first app on the iPad and the Pixel, a demo of things that move on the iPad; the kit's gallery in simulator and emulator |
+| 3D, physics, games | yes | yes; the first picture takes some seconds | yes | new: Lamplight, played by a robot in Chromium | on its way: Lamplight on the iPad, played there by a person; built for Android, not tried |
 | Sound | yes | yes | yes | new; nobody has listened yet | on its way |
 | Pages with a server | the server: yes | the server: yes | the server: yes | the page: yes, its script made in a checkout of this repository so far | not tried |
-| Screen readers | the system is told all it asks for; VoiceOver itself wasn't tried | the system is told of buttons and menus, not of fields; no reader was tried | tried with Orca | pages are HTML; a window in a page is told to the browser; no reader was tried | not proved |
-| Packed, to hand on | our own apps, and they start; not signed | our own apps, and they start; not signed | yes, tried on clean systems | a folder for any server | not yet |
+| Screen readers | buttons, fields and tables are told, as our tests ask for them by the system's own way; VoiceOver itself wasn't tried | the system is told of buttons and menus, not of fields; no reader was tried | tried with Orca | pages are HTML; a window in a page is told to the browser; no reader was tried | not proved |
+| Packed, to hand on | our own apps, and they start; not signed | our own apps, and they start; not signed | yes, tried on clean systems | a window: a folder with the page and its program, for any server with https; a page with its server: an archive for Linux | not yet |
 
 ## Working on Velvet itself
 
