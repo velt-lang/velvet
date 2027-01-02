@@ -68,19 +68,16 @@ export default async function valley(hand) {
   console.log(`first picture after ${await hand.started()} ms`);
   const all = round();
   hand.check("the table of throws has three holes", all.length === 3);
-  // (It loads behind a curtain, and hears no key meanwhile: each press that changes nothing is done again.)
-  await wait("the game", async () => {
-    await key("p", "KeyP");
-    for (let waits = 0; waits < 20; waits++) {
-      if (hand.faults.length > 0) return false;
-      if ((await title()).includes("Shore")) return true;
-      await new Promise((done) => setTimeout(done, 1000));
-    }
-    return false;
-  });
+  // (Its title says so as long as it loads behind a curtain, and hears no key.)
+  await wait("the valley", async () => (await title()) === "Valley");
   if (LATE) {
-    // (Until the game has given up greeting: a second of its pictures, however long they take.)
-    await tab.evaluate("new Promise((go) => { let n = 0; const next = () => ++n > 90 ? go(n) : requestAnimationFrame(next); next(); })");
+    // (The settings, there and back: with them the game gives up greeting, which else takes the pointer as soon as the page has the keyboard.)
+    await key("Tab", "Tab");
+    await key("Tab", "Tab");
+  }
+  await key("p", "KeyP");
+  await says("the game", (now) => now.includes("Shore"));
+  if (LATE) {
     await begin(WIDTH / 2, HEIGHT / 2);
     await mouse("mousePressed", "left", 1);
     await mouse("mouseReleased", "left");

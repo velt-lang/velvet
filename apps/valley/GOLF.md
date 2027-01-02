@@ -180,7 +180,7 @@ capsules make the ring. It can lift, shift and tip until it meets the pole.
 The links do not collide with each other. The wire tray has a solid floor.
 Use the impulse at the start of each contact for the sound.
 
-The [Mach 2 Pro](https://discgolf.com/wp-content/uploads/DGA-Mach-2-Pro-Spec-Sheet-2025.pdf)
+One [basket of a tournament's kind](https://discgolf.com/wp-content/uploads/DGA-Mach-2-Pro-Spec-Sheet-2025.pdf)
 has twelve inner and twelve outer chains. The [steel chain table](https://www.mostostal-met.com.pl/en/chains/technical)
 gives about 0.43 kg/m for 5 mm long links. We use that linear mass.
 We chose the rest without measurements of this basket. The outer and inner
