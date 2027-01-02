@@ -1,21 +1,17 @@
 // levels: `openShipped`, a level from the form a game ships it in: its cells are read as somebody comes near.
 
-import { Quat } from "velvet/math";
-import { Piece, pieceAside } from "./aside";
-import { BytesError } from "./bytes";
+import { pieceAside } from "./aside";
 import { Cell } from "./cells";
 import { Plot, Ways } from "./cell-work";
-import { Spread } from "./crop";
 import { Kind, withUnseen } from "./kind";
 import { Limits, LIMITS } from "./limits";
-import { Line, SOW } from "./line";
 import { Ground, Sower } from "./placing";
 import { CELLS, HEAD } from "./named";
 import { namesOf } from "./plan";
-import { Head, HeadCell, headFrom, PieceRows } from "./ship-form";
-import { Thrown } from "./sow";
+import { Head, HeadCell, headFrom } from "./ship-form";
+import { failed, Shelf, Unpacking } from "./unpack";
 import { Supply, WorldLevel } from "./world";
-import { LevelError, said, Wrong, Wrongs } from "./wrong";
+import { LevelError, said, Wrongs } from "./wrong";
 
 /** Bytes of a file by its name: `length` from `at` on, or all of it. `Files.read` of `velvet/files` is one. */
 export type Reading = (name: string, part: {
@@ -73,7 +69,7 @@ export async function openShipped<G>(
     p.owners = owners;
   });
   const fetch = (plot: Plot, ways: Ways<G>): void => {
-    const _ = load(name + CELLS, plot, small, ways, owners, sowers, read, limits);
+    const _ = load(plot, small, { file: name + CELLS, ways, owners, sowers }, read, limits);
   };
   return new WorldLevel<G>(
     file,
@@ -109,155 +105,24 @@ function plotOf(c: HeadCell): Plot {
  * without a word: no text gives such a file, and one that was damaged has another sum.)
  */
 async function load<G>(
-  file: string,
   plot: Plot,
   head: Head,
-  ways: Ways<G>,
-  owners: Map<string, Plot>,
-  sowers: ReadonlyMap<string, Sower>,
+  shelf: Shelf<G>,
   read: Reading,
   limits: Limits,
 ): Promise<void> {
   try {
     const { at, length } = plot;
-    const bytes = length === 0 ? [] : await read(file, { at, length });
+    const bytes = length === 0 ? [] : await read(shelf.file, { at, length });
     const piece = plot.wanted ? await pieceAside(bytes, plot, head, limits) : null;
     if (piece == null || !plot.wanted) {
       plot.loaded = "no";
       return;
     }
-    fill(plot, piece, head, ways, owners, sowers);
-    plot.loaded = "yes";
+    const kinds = head.kinds.map((k) => k.name);
+    plot.arrived = new Unpacking<G>({ rounds: piece.rounds, kinds, files: head.files }, shelf);
+    plot.loaded = "here";
   } catch (e) {
-    if (!plot.wanted) {
-      plot.loaded = "no";
-      return;
-    }
-    plot.loaded = "failed";
-    const { grid, i, k } = plot.cell;
-    const says = `the cell at ${i}, ${k} of grid ${grid} can't be read, and nothing of it is there: ${said(e)}`;
-    const told = new Wrongs();
-    told.add(new Wrong(file, 0, "", "", says));
-    ways.tell(told);
+    failed(plot, shelf, e);
   }
-}
-
-/** What a line says until it is made: `Ways.full` reads it then. */
-const NOTHING: JsonValue = JSON.parseValue("{}");
-
-/** Puts all of `piece` into `plot`; throws before that when another cell has one of its things. */
-function fill<G>(
-  plot: Plot,
-  piece: Piece,
-  head: Head,
-  ways: Ways<G>,
-  owners: Map<string, Plot>,
-  sowers: ReadonlyMap<string, Sower>,
-): void {
-  const { cell } = plot;
-  for (const { lines } of piece.rounds) {
-    for (const { from } of lines) {
-      const other = owners.get(from.id);
-      if (other != null && other !== plot) {
-        throw new BytesError(`${from.id} is in two cells`);
-      }
-    }
-  }
-  piece.rounds.forEach((r) => r.lines.forEach((l) => owners.set(l.from.id, plot)));
-  piece.rounds.forEach(({ lines, sown }, d) => {
-    const depth = d as i64;
-    lines.forEach((l) => {
-      const line = lineOf(l.from, head, head.kinds[l.kind].name, cell.land, NOTHING);
-      cell.add(line, depth);
-      plot.now.values.set(line.id, l.values);
-      plot.now.given.set(line.id, { line, at: l.at, rotation: l.rotation, scale: l.scale });
-      if (l.carries) {
-        ways.carry(line.id);
-      }
-    });
-    for (const { from, rows } of sown) {
-      const line = lineOf(from, head, SOW, false, NOTHING);
-      // (All kinds of the line in one, as from the text: so a name means the same.)
-      const at = new Map<string, i64[]>();
-      let first: i64 = 0;
-      for (const r of rows) {
-        const from = first;
-        at.set(head.kinds[r.kind].name, r.x.map((_, i) => from + (i as i64)));
-        first += r.x.length;
-      }
-      plot.sown.push({ line, spread: spreadOf(rows, sowers.get(from.id) ?? NOWHERE), depth, at });
-    }
-  });
-}
-
-function lineOf(
-  from: {
-    readonly file: i64;
-    readonly line: i64;
-    readonly id: string;
-    readonly parent: string | null;
-  },
-  head: Head,
-  kind: string,
-  land: bool,
-  json: JsonValue,
-): Line {
-  const { id, line, parent } = from;
-  return {
-    file: head.files[from.file],
-    line,
-    by: "",
-    id,
-    kind,
-    parent,
-    at: { x: 0.0, y: 0.0, z: 0.0 },
-    rotation: Quat.none,
-    scale: 1.0,
-    stands: false,
-    land,
-    json,
-  };
-}
-
-/** Of what no line says from where it is sown. */
-const NOWHERE: Sower = {
-  at: { x: 0.0, y: 0.0, z: 0.0 },
-  rotation: Quat.none,
-  scale: 1.0,
-  lift: 0.0,
-};
-
-function spreadOf(rows: readonly PieceRows[], base: Sower): Spread {
-  const r = {
-    x: rows.flatMap((r) => r.x),
-    y: rows.flatMap((r) => r.y),
-    z: rows.flatMap((r) => r.z),
-    rotations: rows.flatMap((r) => r.rotations),
-    scales: rows.flatMap((r) => r.scales),
-  };
-  // (Where they are as their line sees them, for their names. That may lean, and they stand on the ground: so by what one metre along its x
-  // and its z is over the ground. A line that stands upright like a wall has nothing there: then no name means any of them.)
-  const [along, across] = [
-    base.rotation.rotate({ x: base.scale, y: 0.0, z: 0.0 }),
-    base.rotation.rotate({ x: 0.0, y: 0.0, z: base.scale }),
-  ];
-  const whole = along.x * across.z - across.x * along.z;
-  const local = r.x.map((x, i): [f64, f64] => {
-    const [dx, dz] = [x - base.at.x, r.z[i] - base.at.z];
-    return [(dx * across.z - across.x * dz) / whole, (along.x * dz - dx * along.z) / whole];
-  });
-  const all: Thrown = {
-    kinds: [],
-    which: [],
-    x: local.map(([x]) => x),
-    z: local.map(([_, z]) => z),
-    turns: [],
-    sizes: [],
-    seeds: rows.flatMap((r) => r.seeds),
-    keys: [],
-    chosen: true,
-    steep: Infinity,
-    room: 100.0,
-  };
-  return new Spread(all, base, null, r);
 }

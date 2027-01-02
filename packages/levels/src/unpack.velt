@@ -1,0 +1,203 @@
+// levels (internal): `Unpacking`, which puts what has come of a cell into its plot, a part in each slice: it is the game's thread that does it, and
+// a full cell would hold a picture up.
+
+import { Quat } from "velvet/math";
+import { BytesError } from "./bytes";
+import { Arrived, Plot, Ways } from "./cell-work";
+import { Spread } from "./crop";
+import { Line, SOW } from "./line";
+import { Sower } from "./placing";
+import { From, PieceLine, PieceRound, PieceRows, PieceSown } from "./ship-form";
+import { Thrown } from "./sow";
+import { said, Wrong, Wrongs } from "./wrong";
+
+/** What has come of a cell, and by which names its numbers go: of the kinds, and of the text files that mistakes name. */
+export type Content = {
+  readonly rounds: readonly PieceRound[];
+  readonly kinds: readonly string[];
+  readonly files: readonly string[];
+};
+
+/** What all cells of a level share for it. */
+export type Shelf<G> = {
+  /** As mistakes name where the cells come from. */
+  readonly file: string;
+  readonly ways: Ways<G>;
+  /** Which cell each thing is in, of all that are in memory. */
+  readonly owners: Map<string, Plot>;
+  /** From where a line sows. */
+  readonly sowers: ReadonlyMap<string, Sower>;
+};
+
+/** So many lines go in at once: each is some entries in tables. */
+const LINES: i64 = 200;
+
+/** What a line says until it is made: `Ways.full` reads it then. */
+const NOTHING: JsonValue = JSON.parseValue("{}");
+
+export class Unpacking<G> implements Arrived {
+  readonly #content: Content;
+  readonly #shelf: Shelf<G>;
+  #begun: bool = false;
+  #depth: i64 = 0;
+  /** The next line of the round, and then what is sown. */
+  #line: i64 = 0;
+  #sown: i64 = 0;
+
+  constructor(content: Content, shelf: Shelf<G>) {
+    [this.#content, this.#shelf] = [content, shelf];
+  }
+
+  slice(plot: Plot): bool {
+    try {
+      if (!this.#begun) {
+        this.#begin(plot);
+        return false;
+      }
+    } catch (e) {
+      failed(plot, this.#shelf, e);
+      return true;
+    }
+    const { rounds } = this.#content;
+    if (this.#depth >= rounds.length) {
+      plot.loaded = "yes";
+      return true;
+    }
+    const { lines, sown } = rounds[this.#depth];
+    if (this.#line < lines.length) {
+      const to = this.#line + LINES;
+      lines.slice(this.#line, to).forEach((l) => this.#take(plot, l));
+      this.#line = to;
+    } else if (this.#sown < sown.length) {
+      this.#sow(plot, sown[this.#sown]);
+      this.#sown++;
+    } else {
+      [this.#depth, this.#line, this.#sown] = [this.#depth + 1, 0, 0];
+    }
+    return false;
+  }
+
+  /** Throws when another cell has one of its things: then none of them may come. */
+  #begin(plot: Plot): void {
+    this.#begun = true;
+    const { owners } = this.#shelf;
+    for (const { lines } of this.#content.rounds) {
+      for (const { from } of lines) {
+        const other = owners.get(from.id);
+        if (other != null && other !== plot) {
+          throw new BytesError(`${from.id} is in two cells`);
+        }
+      }
+    }
+    this.#content.rounds.forEach((r) => r.lines.forEach((l) => owners.set(l.from.id, plot)));
+  }
+
+  drop(plot: Plot): void {
+    const { owners } = this.#shelf;
+    for (const { from } of this.#content.rounds.flatMap((r) => r.lines)) {
+      if (owners.get(from.id) === plot) {
+        const _ = owners.delete(from.id);
+      }
+    }
+  }
+
+  #take(plot: Plot, l: PieceLine): void {
+    const { cell, now } = plot;
+    const line = this.#lineOf(l.from, this.#content.kinds[l.kind], cell.land);
+    cell.add(line, this.#depth);
+    now.values.set(line.id, l.values);
+    now.given.set(line.id, { line, at: l.at, rotation: l.rotation, scale: l.scale });
+    if (l.carries) {
+      this.#shelf.ways.carry(line.id);
+    }
+  }
+
+  #sow(plot: Plot, { from, rows }: PieceSown): void {
+    const line = this.#lineOf(from, SOW, false);
+    // (All kinds of the line in one, as from the text: so a name means the same.)
+    const at = new Map<string, i64[]>();
+    let first: i64 = 0;
+    for (const r of rows) {
+      const from = first;
+      at.set(this.#content.kinds[r.kind], r.x.map((_, i) => from + (i as i64)));
+      first += r.x.length;
+    }
+    const base = this.#shelf.sowers.get(from.id) ?? NOWHERE;
+    plot.sown.push({ line, spread: spreadOf(rows, base), depth: this.#depth, at });
+  }
+
+  #lineOf(from: From, kind: string, land: bool): Line {
+    const { id, line, parent } = from;
+    return {
+      file: this.#content.files[from.file],
+      line,
+      by: "",
+      id,
+      kind,
+      parent,
+      at: { x: 0.0, y: 0.0, z: 0.0 },
+      rotation: Quat.none,
+      scale: 1.0,
+      stands: false,
+      land,
+      json: NOTHING,
+    };
+  }
+}
+
+/** Nothing of `plot` comes, for `e`, and that is told; where nobody wants it any more it is forgotten without a word. */
+export function failed<G>(plot: Plot, shelf: Shelf<G>, e: unknown): void {
+  if (!plot.wanted) {
+    plot.loaded = "no";
+    return;
+  }
+  plot.loaded = "failed";
+  const { grid, i, k } = plot.cell;
+  const says = `the cell at ${i}, ${k} of grid ${grid} can't be read, and nothing of it is there: ${said(e)}`;
+  const told = new Wrongs();
+  told.add(new Wrong(shelf.file, 0, "", "", says));
+  shelf.ways.tell(told);
+}
+
+/** Of what no line says from where it is sown. */
+const NOWHERE: Sower = {
+  at: { x: 0.0, y: 0.0, z: 0.0 },
+  rotation: Quat.none,
+  scale: 1.0,
+  lift: 0.0,
+};
+
+function spreadOf(rows: readonly PieceRows[], base: Sower): Spread {
+  const r = {
+    x: rows.flatMap((r) => r.x),
+    y: rows.flatMap((r) => r.y),
+    z: rows.flatMap((r) => r.z),
+    rotations: rows.flatMap((r) => r.rotations),
+    scales: rows.flatMap((r) => r.scales),
+  };
+  // (Where they are as their line sees them, for their names. That may lean, and they stand on the ground: so by what one metre along its x
+  // and its z is over the ground. A line that stands upright like a wall has nothing there: then no name means any of them.)
+  const [along, across] = [
+    base.rotation.rotate({ x: base.scale, y: 0.0, z: 0.0 }),
+    base.rotation.rotate({ x: 0.0, y: 0.0, z: base.scale }),
+  ];
+  const whole = along.x * across.z - across.x * along.z;
+  const local = r.x.map((x, i): [f64, f64] => {
+    const [dx, dz] = [x - base.at.x, r.z[i] - base.at.z];
+    return [(dx * across.z - across.x * dz) / whole, (along.x * dz - dx * along.z) / whole];
+  });
+  const all: Thrown = {
+    kinds: [],
+    which: [],
+    x: local.map(([x]) => x),
+    z: local.map(([_, z]) => z),
+    turns: [],
+    sizes: [],
+    seeds: rows.flatMap((r) => r.seeds),
+    keys: [],
+    chosen: true,
+    steep: Infinity,
+    room: 100.0,
+  };
+  return new Spread(all, base, null, r);
+}
