@@ -27,7 +27,7 @@
   self.backgroundColor = UIColor.blackColor;
   _text = [[PhoneText alloc] initWithView:self];
   [self addSubview:_text];
-  [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class, UITraitPreferredContentSizeCategory.class ] withTarget:self action:@selector(wishes)];
+  [self registerForTraitChanges:@[ UITraitUserInterfaceStyle.class, UITraitPreferredContentSizeCategory.class, UITraitAccessibilityContrast.class ] withTarget:self action:@selector(wishes)];
   return self;
 }
 - (void)dealloc {
@@ -62,6 +62,7 @@
   keyboard = [[PhoneKeyboard alloc] initWithView:self];
   reader = [[PhoneReader alloc] initWithView:self];
   [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(wishes) name:UIAccessibilityReduceMotionStatusDidChangeNotification object:nil];
+  [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(wishes) name:UIAccessibilityReduceTransparencyStatusDidChangeNotification object:nil];
   [self setNeedsLayout];
 }
 

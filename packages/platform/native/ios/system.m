@@ -47,6 +47,14 @@ const vui_system *vui_os_system(void) {
 int32_t vui_os_less_motion(void) {
   return UIAccessibilityIsReduceMotionEnabled();
 }
+int32_t vui_os_less_transparency(void) {
+  return UIAccessibilityIsReduceTransparencyEnabled();
+}
+// ("Increase Contrast". A view has it among its traits, as it has dark colours.)
+int32_t vui_os_more_contrast(void) {
+  UITraitCollection *t = host_view.window ? host_view.traitCollection : UIScreen.mainScreen.traitCollection;
+  return t.accessibilityContrast == UIAccessibilityContrastHigh;
+}
 int32_t vui_os_dark(void) {
   UITraitCollection *t = host_view.window ? host_view.traitCollection : UIScreen.mainScreen.traitCollection;
   return t.userInterfaceStyle == UIUserInterfaceStyleDark;

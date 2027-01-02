@@ -115,6 +115,8 @@ static const step *steps(size_t *count) {
        play.scale * 1000 > mark + 500 && play.scale <= 3.5 && fabs(play.scale - vui_text_scale()) < 0.001);
   STEP("and the smallest", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryExtraSmall, play.scale < 1 && play.scale >= 0.5);
   STEP("and as usual again", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryLarge, play.scale == 1 && vui_text_scale() == 1);
+  STEP("the user wants more contrast, and the program hears it", v.window.traitOverrides.accessibilityContrast = UIAccessibilityContrastHigh, play.contrast == 1 && vui_more_contrast());
+  STEP("and no longer", v.window.traitOverrides.accessibilityContrast = UIAccessibilityContrastNormal, play.contrast == 0 && !vui_more_contrast());
   STEP("it rests: no picture for a second", , ({
     if (mark != play.pictures) mark = play.pictures, since = CACurrentMediaTime();
     CACurrentMediaTime() - since > 1;
