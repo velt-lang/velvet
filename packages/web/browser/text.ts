@@ -1,6 +1,6 @@
 // A text in the page, and what is asked of a part's nodes.
 
-import { Part, type N } from "./part";
+import { Part, type N } from "velvet/core/page/part";
 
 export const isText = (v: unknown): boolean => typeof v === "string" || typeof v === "number";
 

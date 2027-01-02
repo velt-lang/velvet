@@ -36,6 +36,14 @@ static XConfigureRequestEvent asked(void) {
   return e.xconfigurerequest;
 }
 
+// It is through with all that it was asked so far: else the next `asked` is given an old wish, and its answer may be at the
+// server before the program's new one, which is right to pass it over.
+static void is_done(void) {
+  XEvent e;
+  x_XSync(manager, False);
+  while (x_XPending(manager)) x_XNextEvent(manager, &e);
+}
+
 int main(void) {
   start_xvfb();
   vui_begin();
@@ -93,7 +101,7 @@ int main(void) {
   vui_window_set_visible(w, 1);
   x_XSync(display, False);
   x_XMapRaised(manager, of(w)->window);
-  x_XSync(manager, False);
+  is_done();
   vui_window_set_position(w, 90, 95);
   AT_ONCE("at 90,95; ");
   asked();

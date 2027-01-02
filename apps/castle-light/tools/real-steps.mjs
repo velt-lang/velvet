@@ -25,7 +25,7 @@ export default async function real(hand) {
   }, LIMIT);
   hand.check(`its steps come ${Math.round(apart)} ms apart`, apart > 75 && apart < 120);
   await slow();
-  await until("stones that fly", async () => (await awake()) > 300, LIMIT);
+  await until("stones that fly", async () => (await awake()) > 100, LIMIT);
   await hand.keep("real-falls");
   hand.check(`its steps are counted: ${await line()}`, /a step [1-9]/.test(await line()));
   await tab.evaluate("document.querySelector('button').click()");

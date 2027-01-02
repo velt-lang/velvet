@@ -1,7 +1,7 @@
 // Puts rows in their new order with as few moves as there can be.
 
 import { put } from "./nodes";
-import type { N } from "./part";
+import type { N } from "velvet/core/page/part";
 
 export interface Row {
   first: N;

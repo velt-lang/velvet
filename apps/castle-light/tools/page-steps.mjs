@@ -49,10 +49,28 @@ export default async function castle(hand) {
   await hand.wheel(W * 0.35, H * 0.36, -900);
   await until("it from nearer", async () => (await there()) && far(await squares([0, 0, 1, 1]), around) > 60, LIMIT);
   await hand.keep("castle-near");
-  const corner = (begins) => until(`"${begins}" in the corner`, () => tab.evaluate(`[...document.querySelectorAll("div")].some((d) => d.textContent.startsWith("${begins}"))`), LIMIT);
-  await corner("resting");
+  const rests = () => tab.evaluate(`[...document.querySelectorAll("div")].some((d) => d.textContent.startsWith("resting"))`);
+  // (Forty pictures after the last change, or after another size: a card in software takes its time.)
+  await until("rest, as the corner says", rests, LIMIT * 4);
   await hand.wheel(W * 0.35, H * 0.36, 300);
-  await until("no rest after a touch", () => tab.evaluate(`[...document.querySelectorAll("div")].every((d) => !d.textContent.startsWith("resting"))`), LIMIT);
+  await until("no rest after a touch", async () => !(await rests()), LIMIT);
+  const turns = (n) => tab.evaluate(`new Promise((go) => { let n = ${n}; const next = () => (n-- > 0 ? requestAnimationFrame(next) : go(0)); next(); })`);
+  const look = (is) => tab.evaluate(`globalThis.away = ${!is}; document.dispatchEvent(new Event("visibilitychange")); 0`);
+  await hand.open(`globalThis.away = true; Object.defineProperty(document, "hidden", { get: () => globalThis.away });
+    globalThis.given = 0; const { submit } = GPUQueue.prototype;
+    GPUQueue.prototype.submit = function (all) { globalThis.given += all.length > 0 ? 1 : 0; submit.call(this, all); };`);
+  await until("the page's buttons", () => tab.evaluate(`document.querySelectorAll("button").length >= 3`), LIMIT);
+  await turns(120);
+  hand.check("a page that is hidden from the start draws nothing", !(await tab.evaluate("globalThis.velvetFirst")));
+  await look(true);
+  await hand.started();
+  await look(false);
+  await turns(5); // (What was on its way.)
+  const given = await tab.evaluate("given");
+  await turns(60);
+  hand.check("nor does one that is hidden later", given > 0 && (await tab.evaluate("given")) === given);
+  await look(true);
+  await until("pictures again", async () => (await tab.evaluate("given")) > given, LIMIT);
   hand.check("the castle stands, breaks where it is hit, is built up again, and is seen from around and near", true);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 }
