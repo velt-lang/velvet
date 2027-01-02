@@ -38,8 +38,8 @@ const files = {
     b.onLoad({ filter: /.*/, namespace: "page" }, () => ({ contents: "export const storesOf = () => null;" }));
   },
 };
-/** Of what a page's script has none of: a target of Velt's, and a table's paths as texts. */
-const VELT_ONLY = ["view.test.velt", "listed.test.velt"];
+/** Of what a page's script has none of: a target of Velt's, a table's paths as texts, and tabs. */
+const VELT_ONLY = ["view.test.velt", "listed.test.velt", "tabs.test.velt"];
 let red = 0;
 for (const file of readdirSync(tests).filter((f) => f.endsWith(".test.velt") && !VELT_ONLY.includes(f)).sort()) {
   const { outputFiles } = await build({
