@@ -83,6 +83,8 @@ static int64_t wished(void) {
 int32_t vui_os_built_for(void) { return VUI_FOR_ANDROID; }
 int32_t vui_os_less_motion(void) { return wished() >> 32 & 1; }
 int32_t vui_os_dark(void) { return wished() >> 33 & 1; }
+int32_t vui_os_less_transparency(void) { return 0; } // no Android has a setting for it
+int32_t vui_os_more_contrast(void) { return wished() >> 34 & 1; }
 int32_t vui_os_accent(void) { return (int32_t)(uint32_t)wished(); }
 double vui_os_text_scale(void) {
   JNIEnv *e = vui_java();

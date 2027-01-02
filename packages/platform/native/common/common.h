@@ -105,7 +105,9 @@ extern vui_window *vui_windows; // the one shown in front first
 
 int32_t vui_os_begin(void);                  // an app begins; more than one may, one after another. 0: it can't
 const vui_system *vui_os_system(void);       // what windows are opened on; NULL: there is none
-int32_t vui_os_less_motion(void);            // as vui.h's, like the two after it; `vui_told_wishes` tells a change
+int32_t vui_os_less_motion(void);            // as vui.h's, like the four after it; `vui_told_wishes` tells a change
+int32_t vui_os_less_transparency(void);
+int32_t vui_os_more_contrast(void);
 int32_t vui_os_dark(void);
 int32_t vui_os_accent(void);
 // As vui.h's `vui_text_scale`, as the system has it: whatever it says, also nonsense, which `vui_text_scale_held` puts right.
