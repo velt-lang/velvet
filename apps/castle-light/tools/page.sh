@@ -9,8 +9,10 @@ echo "$said"
 out=${said##*$'\n'}
 app=$here/apps/castle-fall built=$here/apps/castle-fall/target/velt/castle-fall-web
 cd "$app"
-velt build --release --host velvet/wasm -o "$built"
+mkdir -p "$built"
+# (velvet/wasm is for programs of one thread.)
+velt build --release --target wasm32-unknown-unknown --threads -o "$built/program.wasm"
 mkdir -p "$out/fall"
-cp -R "$built/hosts" "$built/program.wasm" "$built/velt_web.mjs" "$built/velt_modules.mjs" "$app/src/worker.mjs" "$out/fall/"
+cp "$built/program.wasm" "$built/velt_web.mjs" "$built/velt_threads.mjs" "$app/src/worker.mjs" "$app/src/host.mjs" "$app/src/fall.mjs" "$out/fall/"
 echo "castle-fall: $(wc -c < "$out/fall/program.wasm" | tr -d ' ') bytes, $(gzip -9 -c "$out/fall/program.wasm" | wc -c | tr -d ' ') with gzip"
 echo "$out"

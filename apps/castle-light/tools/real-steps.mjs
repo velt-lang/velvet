@@ -12,9 +12,13 @@ export default async function real(hand) {
   await tab.send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: 1, mobile: false });
   // (When each step comes while the ball alone moves: the line in the corner says it too seldom.)
   await hand.open(`globalThis.came = []; const Ordinary = Worker; globalThis.Worker = class extends Ordinary {
-    constructor(...all) { super(...all); this.addEventListener("message", ({ data }) => (globalThis.awake = data.awake, globalThis.most = Math.max(globalThis.most ?? 0, data.awake), data.awake === 1 && came.push(performance.now()))); }
+    constructor(...all) { super(...all); this.addEventListener("message", ({ data }) => data.threads ? void (globalThis.threads = data.threads) : (globalThis.awake = data.awake, globalThis.most = Math.max(globalThis.most ?? 0, data.awake), data.awake === 1 && came.push(performance.now()))); }
     postMessage(order) { super.postMessage(order); globalThis.pace = order[0] === 3 ? order[1] : globalThis.pace; } };`);
   await until("the castle", async () => (await hand.look(0, 0, 0, 0)).colours > 1000, LIMIT);
+  // (VELVET_WEB_THREADS=1: the server sends the headers without which a browser shares no memory among workers.)
+  const threads = await until("the program beside the page", () => tab.evaluate("globalThis.threads"), LIMIT);
+  const may = process.env.VELVET_WEB_THREADS === "1" ? Math.max(Math.min((await tab.evaluate("navigator.hardwareConcurrency")) - 1, 4), 1) : 1;
+  hand.check(`${threads} of ${may} threads take part in a step`, threads === may);
   // Slow motion, while the ball alone is in the air: five times as long from step to step as in life.
   const aim = [W * 0.36, H * 0.5];
   hand.check("no button is where the ball is thrown", await tab.evaluate(`document.elementFromPoint(${aim}).tagName === "CANVAS"`));

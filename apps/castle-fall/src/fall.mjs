@@ -26,6 +26,7 @@ export default function fall(host) {
     return what;
   };
   return {
+    fall_begins: (threads) => port.postMessage({ threads }),
     fall_order: (ms) => new Promise((done) => {
       if (orders.length > 0) return void done(take());
       wake = done;
