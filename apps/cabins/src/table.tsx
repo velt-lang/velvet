@@ -9,7 +9,7 @@ import { All } from "./pages/all";
 import { One } from "./pages/cabin";
 import { Frame } from "./pages/frame";
 import { Front } from "./pages/front";
-import { all, cabin, home } from "./routes";
+import { all, booking, cabin, home, join, signIn, trip, trips } from "./routes";
 
 const Lost = component<{}>(
   () => () => (
@@ -23,6 +23,17 @@ const Lost = component<{}>(
   ),
 );
 
+/** Where the pages for booking and signing in will be. */
+const Soon = component<{}>(() => () => (
+  <main class="none wide">
+    <h1>This door isn't cut yet</h1>
+    <p>Booking and signing in are still being built. The cabins are all there.</p>
+    <Link class="more" to={all.to()}>
+      Back to the cabins
+    </Link>
+  </main>
+));
+
 const ALL = pages(
   [
     layout(
@@ -31,6 +42,11 @@ const ALL = pages(
         page(home, Front, { title: "Stillwater: log cabins by two lakes" }),
         page(all, All, { title: "Cabins at Stillwater" }),
         page(cabin, One, { title: ({ params }) => `${titled(params.slug)} at Stillwater` }),
+      page(booking, Soon, { title: "Soon at Stillwater" }),
+      page(trips, Soon, { title: "Soon at Stillwater" }),
+      page(trip, Soon, { title: "Soon at Stillwater" }),
+      page(signIn, Soon, { title: "Soon at Stillwater" }),
+      page(join, Soon, { title: "Soon at Stillwater" }),
       ],
       { missing: () => <Lost /> },
     ),
@@ -47,9 +63,10 @@ function titled(slug: string): string {
 }
 
 /** `browser`: what the page's script can do that a server can't. */
-export const App = component<{ browser?: Acts }>(({ props, provide }) => {
+export const App = component<{ browser?: Acts }>(({ props, provide, inject }) => {
   if (props.browser !== undefined) {
     provide(acts, props.browser);
   }
-  return () => <RouterProvider pages={ALL} />;
+  const { changes } = props.browser ?? inject(acts);
+  return () => <RouterProvider pages={ALL} change={(show, move) => changes(show, move)} />;
 });

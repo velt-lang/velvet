@@ -5,9 +5,10 @@ import { flag, number, oneOf, route, text } from "velvet/router";
 export type Sort = "ours" | "price" | "stars" | "guests";
 
 export const home = route("/");
-/** `place`: the beginning of a cabin's place. `most`: euros a night, 0 for any; `guests`, `beds`: as many at least. */
+/** `q`: words that its name, its place or its sentence has. `place`: the beginning of a cabin's place. `most`: euros a night, 0 for any; `guests`, `beds`: as many at least. */
 export const all = route("/cabins", {
   query: {
+    q: text(),
     place: text(),
     from: text(),
     to: text(),

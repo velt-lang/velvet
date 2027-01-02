@@ -15,8 +15,15 @@ export const PLACES: readonly string[] = [
   "Mossfall",
 ];
 
-function fits(card: Card, wanted: Wanted): boolean {
+/** Whether a cabin has each of these words somewhere in what its card says, however they are written. */
+function says(card: Card, words: readonly string[]): boolean {
+  const all = `${card.name} ${card.place} ${card.line}`.toLowerCase();
+  return words.every((word) => all.includes(word));
+}
+
+function fits(card: Card, wanted: Wanted, words: readonly string[]): boolean {
   return (
+    says(card, words) &&
     card.place.startsWith(wanted.place) &&
     card.guests >= wanted.guests &&
     (wanted.most <= 0 || card.night <= wanted.most) &&
@@ -29,7 +36,8 @@ function fits(card: Card, wanted: Wanted): boolean {
 
 /** A new list; those that are alike stay in our own order. */
 export function narrowed(cards: readonly Card[], wanted: Wanted): Card[] {
-  const found = cards.filter((card) => fits(card, wanted));
+  const words = wanted.q.toLowerCase().split(" ").filter((word) => word !== "");
+  const found = cards.filter((card) => fits(card, wanted, words));
   switch (wanted.sort) {
     case "price":
       return found.sort((a, b) => a.night - b.night);
