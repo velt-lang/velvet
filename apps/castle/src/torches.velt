@@ -1,0 +1,131 @@
+// castle: `Torches`, flames that are fixed to stones, or stand by themselves, and go where their stone goes.
+
+import { gpu, GpuCode, gpuCode, Vec3f, vec3f } from "velt/gpu";
+import { GpuArray, GpuFunction, GpuFunctionOptions } from "velvet/gpu";
+import type { Torch } from "castle-layout";
+import { LAMP } from "./lamps";
+import { turnedBack } from "./segment";
+import type { StoneTree } from "./stones";
+import { BLOCKED, looked, POSE } from "./tree";
+
+/** Numbers of a torch: its stone's from 1, or 0 for none; where its flame is from the stone's middle, along the stone's own axes; how strong it is. */
+export const TORCH: u32 = 5;
+
+/** The torches of a castle as these numbers. */
+export function torchesOf(all: readonly Torch[]): f32[] {
+  return all.flatMap(
+    (t): f32[] => [(t.stone + 1) as f32, t.x as f32, t.y as f32, t.z as f32, t.strong as f32],
+  );
+}
+
+/** The place of `own`, seen from the stone with the number `n` (from 1), in the world. */
+export function onStone(poses: readonly f32[], n: u32, own: Vec3f): Vec3f {
+  const k = (n - 1) * POSE;
+  // (Turned the other way round by the other quaternion.)
+  return (
+    turnedBack(-poses[k + 4], -poses[k + 5], -poses[k + 6], poses[k + 7], own.x, own.y, own.z) +
+    vec3f(poses[k], poses[k + 1], poses[k + 2])
+  );
+}
+
+/** A torch burns as long as what was up on its stone still looks up by so much (1: it stands as it stood). */
+const UPRIGHT: f32 = 0.6;
+/** So far above a flame (metres) nothing may lie. */
+const ROOM: f32 = 0.3;
+
+/**
+ * Each lamp where its torch is now. It goes out when its stone has fallen over, and burns again only with `anew` (1), which lights all that stand.
+ */
+@gpu
+export function carried(
+  lamps: f32[],
+  torches: readonly f32[],
+  poses: readonly f32[],
+  runs: u32,
+  anew: u32,
+): void {
+  for (let i: u32 = 0; i < runs; i++) {
+    const k = i * TORCH;
+    const n = torches[k] as u32;
+    let at = vec3f(torches[k + 1], torches[k + 2], torches[k + 3]);
+    // (What is out stays out, also when its stone rolls on and stands again.)
+    let burns = anew !== 0 || lamps[i * LAMP + 3] > 0.0;
+    if (n > 0) {
+      const own = at;
+      at = onStone(poses, n, own);
+      burns = burns && onStone(poses, n, own + vec3f(0.0, 1.0, 0.0)).y - at.y > UPRIGHT;
+    }
+    lamps[i * LAMP] = at.x;
+    lamps[i * LAMP + 1] = at.y;
+    lamps[i * LAMP + 2] = at.z;
+    lamps[i * LAMP + 3] = burns ? torches[k + 4] : 0.0;
+  }
+}
+
+export const CARRIED: GpuCode<typeof carried> = gpuCode(carried);
+
+/** Puts out what is buried: where a stone or a ball is in the flame or right over it. */
+@gpu
+export function buried(
+  lamps: f32[],
+  stones: readonly f32[],
+  low: readonly f32[],
+  middle: readonly f32[],
+  high: readonly f32[],
+  balls: readonly f32[],
+  runs: u32,
+): void {
+  for (let i: u32 = 0; i < runs; i++) {
+    const k = i * LAMP;
+    const flame = vec3f(lamps[k], lamps[k + 1], lamps[k + 2]);
+    const over = flame + vec3f(0.0, ROOM, 0.0);
+    if (looked(stones, low, middle, high, balls, flame, over) >= BLOCKED) {
+      lamps[k + 3] = 0.0;
+    }
+  }
+}
+
+export const BURIED: GpuCode<typeof buried> = gpuCode(buried);
+
+export class Torches {
+  /** The flames where they are now, for `Lighting`. */
+  readonly lamps: GpuArray<f32>;
+  /** As they were given, for `Brands`. */
+  readonly torches: GpuArray<f32>;
+  readonly #count: i64;
+  readonly #carried: GpuFunction<typeof carried>;
+  readonly #buried: GpuFunction<typeof buried>;
+  #anew: bool = true;
+
+  /** `torches`: five numbers for each (`TORCH`). */
+  constructor(torches: readonly f32[], options: GpuFunctionOptions = {}) {
+    this.#count = (torches.length as i64) / (TORCH as i64);
+    this.torches = new GpuArray<f32>(torches);
+    this.lamps = new GpuArray<f32>(this.#count * (LAMP as i64));
+    this.#carried = new GpuFunction(CARRIED, options);
+    this.#buried = new GpuFunction(BURIED, options);
+  }
+
+  follow(poses: GpuArray<f32>): void {
+    this.#carried.run([this.lamps, this.torches, poses, this.#count as u32, this.#anew ? 1 : 0]);
+    this.#anew = false;
+  }
+
+  /** What lies under the stones goes out: once `tree` has followed them. */
+  bury(tree: StoneTree): void {
+    const { stones, low, middle, high, balls } = tree;
+    this.#buried.run([this.lamps, stones, low, middle, high, balls, this.#count as u32]);
+  }
+
+  /** With the next `follow` all burn again. */
+  again(): void {
+    this.#anew = true;
+  }
+
+  dispose(): void {
+    this.lamps.dispose();
+    this.torches.dispose();
+    this.#carried.dispose();
+    this.#buried.dispose();
+  }
+}

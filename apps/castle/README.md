@@ -1,76 +1,53 @@
-# The tide gate · trial A
+# The tide gate
 
-A fixture for measuring a wall, before building the playable scene. In this folder, after
-selecting the repository's toolchain and installing the packages, the short native run is
+A castle of 10,000 loose stones on the edge of a salt marsh, in the light of 93 torches. Throw a ball of steel at it: what is near the blow comes down and
+takes its torches along, what it held up follows, the rest stands. No stone is glued, no model or picture is loaded: where each one lies, how worn it looks,
+the land, the water and the fire are made by code. The plan and what came of it: [E43](../../docs/epics/E43-castle.md).
 
-```sh
-velt run --release --backend cranelift bench/wall.velt shot wall 10 1
-```
+![The castle from above](../../docs/images/castle/above.jpg)
+![At the gate](../../docs/images/castle/gate.jpg)
+![A ball has struck the tall tower](../../docs/images/castle/falling.jpg)
 
-The arguments are the run, layout (`wall` or `stacks`), thousands of stones (1 through 10)
-and requested participants (1, 2, 4 or 8, including the caller). Compare both layouts at
-the same count. Use a fresh process for each timing. Only the time in `World.step` counts.
+**A press** throws a ball from where one looks at that place. **A drag** goes around the castle and over it, the wheel or two fingers come nearer to what they
+point at, two fingers shift it. On a page there are buttons: build it up again (in a window: the key R), slow motion, how fine the picture is (Auto, Best,
+High, Low), and how much the stones bounce (which builds the castle anew). The line in the corner says how long a picture and a step of the stones take.
 
-| Run | What it does |
+## Three projects
+
+| | |
 |---|---|
-| `shot` | Let gravity act for 120 ticks, fire and take 132 more ticks. Separate the tick of the first ball contact from the 120 ticks after it. |
-| `full` | Same shot, then keep stepping until everything sleeps, ball included, up to 16 seconds after firing. |
-| `minute` | One minute without a shot. Check sleep and every pose after sleep. |
-| `awake` | Same minute with sleeping disabled. Both minute runs report maximum drift from the pose at 30 seconds. |
-| `replay` | Run the shot against one thread in lockstep. Compare poses, speeds, spins, sleep and ordered events on every tick at full precision. |
-| `record` | Give an output path as a fifth argument. Save the poses for the lighting trial. |
+| `apps/castle` | What one sees and does: the light, the stones' look, the surroundings (`src/around`), the page. |
+| [`apps/castle-fall`](../castle-fall) | The stones as bodies of `velvet/3d/physics`. On a page a program of its own beside it, in a window a library. |
+| [`apps/castle-layout`](../castle-layout) | Where each stone lies, and each torch. |
 
-A zero sleep or rest tick means sleep was never observed in that interval.
-`awake` includes the ball once fired. The largest group counts stones joined by contacts,
-including sleeping ones. Compare it with the requested stone count before firing.
-Contact points and maximum overlap are snapshots at the named ticks. The shared floor
-and the ball never join two groups in that count. `dropped` counts stones a course or
-more below their starting height at that tick.
+They are outside of the packages' workspace, as an app of yours would be: they name each other by path and Velvet's packages by version.
 
-`runtime_workers` counts workers in the runtime. `lanes` is the number of pieces the
-solver made, zero when the caller did it alone. A split need not have kept all the
-workers busy. Run replay and recording separately from timings.
+## In a browser
 
-From the repository root, the one-thread baseline in a headless browser uses the same
-`shot wall 10 1` trial. It measures physics alone and draws nothing.
+It needs WebGPU. In the repository's root:
 
 ```sh
-LIMIT=600 scripts/web-test.sh apps/castle/bench/browser.velt
+source scripts/env.sh
+scripts/web/castle-page.sh                                   # says the page's folder last
+node scripts/web/serve.mjs <that folder> 8080 --threads      # then http://localhost:8080/
 ```
 
-## The whole castle
+`--threads` sends the two headers that a browser asks for before its workers may share memory (`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`). Then up to four threads share the work of a step. A server without them serves the same page: the stones fall
+on one thread, and the corner says so.
 
-All 10,000 stones of [castle-layout](../castle-layout), and one steel ball once they sleep: at a `wall`, at the tall tower's `foot`, from the
-sky onto the middle of that tower (`slant`) or down on the short one (`roof`). `stand` throws none. It says by part how many stones fell, and
-how far the furthest is from its place.
+## In a window
 
 ```sh
-velt run --release --backend cranelift bench/whole.velt foot 8 1
-velt run --release --backend cranelift bench/whole.velt slant 6 1 target/slant.bin
+cd apps/castle && velt install && velt run --release --backend cranelift
 ```
 
-Beside a recording lies `slant.bin.ball.txt`: a line for each frame with the middle of the ball, which is 3 m across in `slant` and 2.5 m else.
+There the steps are done between the pictures, one for each at most: where a great many stones fall both go slower. The page does them in a program of its own.
 
-It asks for eight small steps: with the four that are usual its towers of 30 and 42 courses tremble and never sleep.
+## Tests
 
-## Recording
-
-
-From this folder, with an existing output directory, for example
-
-```sh
-velt run --release --backend cranelift bench/wall.velt record wall 10 1 target/fall.bin
-```
-
-Keep the revision, command and SHA-256 beside the result, outside the source tree.
-All words in the file are little endian, without padding.
-
-| Order | Words |
-|---|---|
-| Header | Four u32 values giving version (1), stone count, frame count (133) and ticks/s (60), then three f32 values for the full width, height and depth in metres. Zero for the whole castle, whose stones differ: `castle-layout` has their sizes. |
-| Each frame | u32 tick starting at zero just before the shot. Then one record per stone. |
-| Each stone | u32 number starting at zero in order, then seven f32 values giving centre x y z and rotation x y z w from stone to world. Y points up. |
-
-The first tick begins at byte 28. A frame takes `4 + 32 * stones` bytes. The floor and
-ball have no records. Live drawing can replace the number with an awake flag and put it
-between centre and rotation. File precision is for pictures only.
+`velt test` in each of the three; castle-fall's take some minutes, as they let all the stones fall, and `node --test tests/*.test.mjs` there and in
+`apps/castle` holds the way between the page and its program. `scripts/web/castle-walk.sh`, in the repository's root, makes the page and walks through it in Chromium: a ball and a look
+around, the fall, fingers, a graphics card that goes, and that nothing is made later on.
+`velt run tools/pictures.velt <folder>` makes pictures without a window, `bench/light.velt` says what each pass costs the card, and castle-fall's
+`bench/whole.velt` what a step costs.
