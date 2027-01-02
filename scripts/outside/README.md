@@ -46,5 +46,20 @@ No path into the checkout is available to the app.
   The web app takes `icons` and `icons/web`. Its lock must be free of the window
   packages even when both entries are available in the registry.
 
+`scripts/outside-test.sh --window` does the same for `docs/window.md`, an app in a window. `steps.pl` holds that the page shows every line in which a step
+differs from the one before. Each step of `window/` is installed by version, checked and tested. Step 4 is walked through with its server, and once more
+where that is started only after the window has said that it isn't there. Step 6 is packed for Linux, unpacked elsewhere and started on a screen in memory,
+until its window is seen (`pack-window.sh`, `shown.sh`; where there is no `xvfb-run`, the trial says that it didn't start it).
+
+Packing asks for a Velt that links for older systems. A release does; the one of `scripts/framework-toolchain.sh` doesn't. So, once, from the checkout:
+
+```sh
+scripts/outside/link-kit.sh <new folder>                      # fetches Velt's source; says the name of the compiler it makes, which stays
+VELVET_TOOLCHAIN=<that name> scripts/outside-test.sh --window
+```
+
+`scripts/outside-test.sh` sets up the rest by itself. Before anything is installed or published, `start.sh` stops when a package, or a file in a folder above
+the trial, names another place for packages; the public registry is denied besides. `start-test.sh` shows that, and that no server outlives the trial.
+
 The guide for authors, `docs/extending.md`, shows the code of these packages. `perl scripts/outside/guide.pl`,
 which the trial runs first, fails when a block of code there is no longer in the file it names.
