@@ -2,7 +2,9 @@
 # scripts/outside/start-test.sh: start.sh with a velt that only writes down what it is asked: it publishes nothing when a package or a file above names
 # another place for packages, publishes to the trial's own registry alone, and leaves no server behind, whether that says nothing or the trial is stopped.
 set -uo pipefail
-cd "$(dirname "$0")/../.."; root=$PWD; work=$(mktemp -d); bad=0
+cd "$(dirname "$0")/../.." || exit 2
+root=$PWD bad=0
+work=$(mktemp -d) && [ -n "$work" ] || { echo "start-test: no new folder" >&2; exit 2; }
 trap 'rm -rf "$work"' EXIT
 source scripts/env.sh
 mkdir -p "$work/bin" "$work/velt/packages/http-server/src"
