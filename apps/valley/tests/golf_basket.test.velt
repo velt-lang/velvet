@@ -1,0 +1,224 @@
+// valley golf (internal): a putt has to hit, move the chains and come to rest supported.
+
+import { describe, expect, it } from "velt/test";
+import { UP, vec3, ZERO } from "velvet/math";
+import { Shape, World } from "velvet/3d/physics";
+import { Basket } from "../src/golf/basket";
+import { PUTTER } from "../src/golf/disc";
+import { launch } from "../src/golf/flight";
+import { attempt, settle, tick } from "../src/golf/putt";
+import { ring } from "../src/golf/strand";
+
+// Cross the line of the pole without touching the basket. Measure the last search interval.
+function interval(z: f64, speed: f64): f64 {
+  const w = new World({ gravity: ZERO, substeps: 2, threads: 1 });
+  const base = vec3(7.0, 3.0, -6.0);
+  const basket = new Basket(w, base);
+  const body = w.add({
+    shape: Shape.cylinder(0.107, 0.02),
+    position: base + vec3(0.0, 1.12, z),
+    velocity: vec3(speed, 0.0, 0.0),
+    linearDamping: 0.0,
+  });
+  const _ = tick(w, body, false, basket);
+  expect(Math.abs(w.position(body).x - base.x - speed / 60.0)).toBeLessThan(1.0e-8);
+  return (w.position(body).x - w.previousPosition(body).x) / speed;
+}
+
+describe("two rings of chains", () => {
+  it("searches at 480 Hz near the basket and 120 Hz away from it", () => {
+    expect(Math.abs(interval(0.49, 3.0) * 480.0 - 1.0)).toBeLessThan(1.0e-8);
+    expect(Math.abs(interval(0.8, 3.0) * 120.0 - 1.0)).toBeLessThan(1.0e-8);
+    expect(Math.abs(interval(0.8, 30.0) * 480.0 - 1.0)).toBeLessThan(1.0e-8);
+  });
+
+  it("has the competition opening and working support, with no sleeping work", () => {
+    const w = new World();
+    const basket = new Basket(w, ZERO);
+    expect(basket.strands.length).toBe(24);
+    expect(basket.rings.length).toBe(2);
+    for (const strand of basket.strands) {
+      expect(strand.parts.length).toBe(2);
+      expect(strand.pins.length).toBe(3);
+      const bottom = w.joint(strand.pins[2]).b;
+      expect(bottom === basket.rings[0] || bottom === basket.rings[1]).toBe(true);
+    }
+    const a = basket.strands[0].pin;
+    const b = basket.strands[12].pin;
+    expect(Math.abs(a.z - 0.2)).toBeLessThan(1.0e-8);
+    expect(b.x).toBeGreaterThan(0.03);
+    expect(b.z).toBeLessThan(0.16);
+    expect(Math.abs(basket.top - 1.33)).toBeLessThan(1.0e-8);
+    expect(Math.abs(basket.rim - 0.82)).toBeLessThan(1.0e-8);
+    expect(settle(w, 8)).toBe(true);
+    expect(w.awake).toBe(0);
+    for (let i: i64 = 0; i < 60; i++) {
+      w.step(1.0 / 60.0);
+    }
+    expect(w.awake).toBe(0);
+  });
+
+  it("lets the lower ring tip and shift until it touches the pole", () => {
+    const w = new World({ gravity: ZERO });
+    const lower = ring(w, ZERO, w.newGroup(), false);
+    const start = w.position(lower);
+    w.add({ type: "fixed", shape: Shape.capsule(0.025, 1.33), position: start });
+    w.applyImpulse(lower, vec3(0.15, 0.03, 0.0), start + vec3(0.06, 0.0, 0.0));
+    let shift = 0.0;
+    let tilt = 0.0;
+    for (let i: i64 = 0; i < 48; i++) {
+      w.step(1.0 / 480.0);
+      shift = Math.max(shift, w.position(lower).x);
+      tilt = Math.max(tilt, Math.abs(w.rotation(lower).rotate(UP).x));
+    }
+    expect(shift).toBeGreaterThan(0.02);
+    expect(shift).toBeLessThan(0.032);
+    expect(tilt).toBeGreaterThan(0.02);
+  });
+
+  it("lets the chains carry the ring back after it lifts", () => {
+    const w = new World();
+    const basket = new Basket(w, ZERO);
+    expect(settle(w, 8)).toBe(true);
+    const lower = basket.rings[0];
+    const y = w.position(lower).y;
+    // The hanging links share the impulse of a 175 g disc at 10 m/s.
+    w.applyImpulse(lower, UP * 1.75);
+    let peak = y;
+    for (let i: i64 = 0; i < 48; i++) {
+      w.step(1.0 / 480.0);
+      peak = Math.max(peak, w.position(lower).y);
+    }
+    expect(peak).toBeGreaterThan(y + 0.005);
+    expect(settle(w, 8)).toBe(true);
+    expect(Math.abs(w.position(lower).y - y)).toBeLessThan(0.005);
+  });
+
+  it("catches at a strand and halfway to the next from all twelve sides", () => {
+    for (let i: i64 = 0; i < 24; i++) {
+      const shot = attempt(i, 5.0, 0.0);
+      expect(shot.hit).toBeGreaterThan(0.0);
+      expect(shot.swing).toBeGreaterThan(0.01);
+      expect(shot.settled).toBe(true);
+      expect(shot.inTray).toBe(true);
+    }
+  });
+
+  it("holds some side putts and lets others out between the chains", () => {
+    let caught: i64 = 0;
+    let out: i64 = 0;
+    let grazed: i64 = 0;
+    // Sample a whole gap between two outer strands in 24 equal parts.
+    for (let i: i64 = 0; i < 24; i++) {
+      const turn = (i as f64) * Math.PI / 144.0;
+      const shot = attempt(0, 8.0, 0.15, turn);
+      expect(shot.hit).toBeGreaterThan(0.0);
+      if (shot.inTray) {
+        caught++;
+      } else if (shot.settled) {
+        out++;
+      }
+      const edge = attempt(0, 8.0, 0.25, turn);
+      if (edge.hit > 0.0) {
+        grazed++;
+      }
+      expect(edge.inTray).toBe(false);
+    }
+    expect(caught).toBeGreaterThan(3);
+    expect(out).toBeGreaterThan(3);
+    expect(grazed).toBeGreaterThan(0);
+  });
+
+  it("does not award a disc on the band or one still crossing the target", () => {
+    const w = new World();
+    const basket = new Basket(w, ZERO);
+    const top = w.add({ shape: Shape.cylinder(0.107, 0.02), position: UP * 1.44 });
+    expect(settle(w, 8)).toBe(true);
+    expect(w.position(top).y).toBeGreaterThan(1.4);
+    expect(basket.supports(top)).toBe(false);
+    const flying = w.add({
+      shape: Shape.cylinder(0.107, 0.02),
+      position: vec3(0.16, 1.0, 0.0),
+      velocity: vec3(0.0, 0.0, 2.0),
+    });
+    expect(basket.supports(flying)).toBe(false);
+  });
+
+  it("a disc cannot cross the pole, band, rim or tray bottom at 30 m/s", () => {
+    for (const height of [0.35, 1.37, 0.814]) {
+      const w = new World({ gravity: ZERO });
+      const basket = new Basket(w, ZERO);
+      const disc = launch(w, PUTTER, {
+        position: vec3(0.0, height, 0.571),
+        speed: 30.0,
+        elevation: 0.0,
+        heading: 0.0,
+        spin: -120.0,
+        nose: 0.0,
+        bank: 0.0,
+      });
+      const target = height < 0.5 ? basket.pole : height > 1.0 ? basket.band : basket.tray;
+      let hit = false;
+      for (let i: i64 = 0; i < 10; i++) {
+        w.step(1.0 / 120.0);
+        for (const e of w.events) {
+          if (e.begin && ((e.a === disc && e.b === target) || (e.b === disc && e.a === target))) {
+            hit = true;
+          }
+        }
+        expect(w.position(disc).z).toBeGreaterThan(0.0);
+      }
+      expect(hit).toBe(true);
+    }
+    const w = new World({ gravity: ZERO });
+    const target = new Basket(w, ZERO);
+    const falling = w.add({
+      shape: Shape.cylinder(0.107, 0.02),
+      velocity: UP * -30.0,
+      position: vec3(0.2, 0.8, 0.0),
+      continuous: true,
+    });
+    for (let j: i64 = 0; j < 8; j++) {
+      w.step(1.0 / 120.0);
+      expect(w.position(falling).y).toBeGreaterThan(target.rim - 0.21);
+    }
+  });
+
+  it("transfers impulse even when a fast disc gets past a moving strand", () => {
+    const w = new World();
+    const basket = new Basket(w, ZERO);
+    expect(settle(w, 8)).toBe(true);
+    const disc = launch(w, PUTTER, {
+      position: vec3(0.0, 1.15, 0.7),
+      speed: 30.0,
+      elevation: 0.0,
+      heading: 0.0,
+      spin: -120.0,
+      nose: 0.0,
+      bank: 0.0,
+    });
+    let taken = 0.0;
+    for (let i: i64 = 0; i < 8; i++) {
+      w.step(1.0 / 120.0);
+      taken += basket.strike(disc);
+    }
+    expect(taken).toBeGreaterThan(0.0);
+  });
+
+  it("supports three resting discs without jitter or a growing impulse", () => {
+    const w = new World();
+    const basket = new Basket(w, ZERO);
+    const discs = [0.0, 2.0 * Math.PI / 3.0, 4.0 * Math.PI / 3.0].map(
+      (a) => w.add({
+        shape: Shape.cylinder(0.107, 0.02, 32),
+        position: vec3(Math.cos(a) * 0.19, 0.72, Math.sin(a) * 0.19),
+        mass: PUTTER.mass,
+      }),
+    );
+    expect(settle(w, 8)).toBe(true);
+    for (const disc of discs) {
+      expect(w.position(disc).isFinite()).toBe(true);
+      expect(basket.supports(disc)).toBe(true);
+    }
+  });
+});

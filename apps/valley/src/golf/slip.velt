@@ -1,0 +1,112 @@
+// valley golf (internal): `Slip`, a small piece of interface over the picture. It is painted only when something in it changed.
+import { Element, Stage } from "velvet/native";
+import {
+  Bindings,
+  Buffer,
+  BufferUse,
+  Format,
+  Pass,
+  Pipeline,
+  submit,
+  Texture,
+  TextureUse,
+} from "velvet/gpu";
+import { CLEAR, Renderer } from "velvet/scene";
+
+const PUT = `
+@group(0) @binding(0) var image: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> corner: vec4f;
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  return vec4f(f32(v & 1u) * 2.0 - 1.0, 1.0 - f32(v >> 1u) * 2.0, 0.0, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  return textureLoad(image, vec2i(at.xy - corner.xy), 0);
+}`;
+
+/** What all slips of a picture are painted and put there with. */
+export class Ink {
+  readonly renderer: Renderer = new Renderer(Format.Rgba8);
+  readonly pipeline: Pipeline;
+
+  constructor(format: i32) {
+    this.pipeline = Pipeline.render(PUT, { strip: true, format, name: "valley/slip" });
+  }
+
+  dispose(): void {
+    this.renderer.dispose();
+  }
+}
+
+/** Where it lies, as shares of the room that is left beside it: 0 is the left or the top edge, 1 the other one. */
+export struct Spot {
+  readonly across: f64;
+  readonly down: f64;
+}
+
+export class Slip {
+  readonly #ink: Ink;
+  readonly #width: f64;
+  readonly #height: f64;
+  /** Where it lies; may be another with each picture. */
+  spot: Spot;
+  readonly #stage: Stage;
+  readonly #corner: Buffer = new Buffer(16, BufferUse.Uniform);
+  #texture: Texture | null = null;
+  #bindings: Bindings | null = null;
+
+  /** `width` and `height` in points. */
+  constructor(ink: Ink, width: f64, height: f64, spot: Spot, view: () => Element) {
+    this.#ink = ink;
+    this.#width = width;
+    this.#height = height;
+    this.spot = spot;
+    this.#stage = new Stage(width, height, 1.0, view);
+  }
+
+  /** `over`: its lower edge has its middle at this pixel, as far as it then is in the picture; else it lies where it was told at first. */
+  draw(target: Texture, scale: f64, over: { x: f64; y: f64 } | null = null): void {
+    const [wide, high] = [target.width as f64, target.height as f64];
+    const zoom = Math.min(scale, wide / this.#width, high / this.#height);
+    const [w, h] = [Math.ceil(this.#width * zoom) as i32, Math.ceil(this.#height * zoom) as i32];
+    this.#stage.resize(this.#width, this.#height, zoom);
+    const changed = this.#stage.update();
+    let texture = this.#texture;
+    const fits = texture !== null && texture.width === w && texture.height === h;
+    if (!fits) {
+      this.#bindings?.dispose();
+      texture?.dispose();
+      texture = Texture.create(w, h, Format.Rgba8, TextureUse.Target | TextureUse.Sampled);
+      this.#texture = texture;
+      this.#bindings = this.#ink.pipeline.bind(0, [texture, this.#corner]);
+    }
+    if (changed || !fits) {
+      this.#stage.frame();
+      this.#ink.renderer.render(this.#stage.scene, texture!, CLEAR);
+    }
+    const [right, low] = [Math.max(0.0, wide - (w as f64)), Math.max(0.0, high - (h as f64))];
+    const left = over === null ? right * this.spot.across : over.x - (w as f64) * 0.5;
+    const top = over === null ? low * this.spot.down : over.y - (h as f64);
+    const x = Math.floor(Math.max(0.0, Math.min(right, left))) as i32;
+    const y = Math.floor(Math.max(0.0, Math.min(low, top))) as i32;
+    this.#corner.write([x as f32, y as f32, 0.0, 0.0]);
+    const pass = new Pass({ name: "valley/slip", color: target });
+    pass.pipeline(this.#ink.pipeline);
+    pass.bind(0, this.#bindings!);
+    pass.scissor(
+      x,
+      y,
+      Math.min(w as f64, wide - (x as f64)) as i32,
+      Math.min(h as f64, high - (y as f64)) as i32,
+    );
+    pass.draw(4);
+    pass.end();
+    submit();
+  }
+
+  dispose(): void {
+    this.#stage.dispose();
+    this.#bindings?.dispose();
+    this.#texture?.dispose();
+    this.#corner.dispose();
+  }
+}

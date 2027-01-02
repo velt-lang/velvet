@@ -1,0 +1,203 @@
+// valley golf (internal): in the air until the centre returns through a horizontal plane.
+
+import { describe, expect, it } from "velt/test";
+import { degrees, UP, vec3, ZERO } from "velvet/math";
+import { Shape, World } from "velvet/3d/physics";
+import { DRIVER, MIDRANGE, PUTTER } from "../src/golf/disc";
+import { launch, Release } from "../src/golf/flight";
+import { Field, Toss } from "../src/golf/toss";
+import { carry, laboratory, Trial } from "../src/golf/trial";
+
+describe("a spinning disc", () => {
+  it("takes the angular impulse around the pitch axis without losing its axial spin", () => {
+    const w = new World({ gravity: ZERO, threads: 1 });
+    const body = launch(w, DRIVER, laboratory);
+    const n = w.rotation(body).rotate(UP);
+    const spin = w.angularVelocity(body);
+    expect(Math.abs(n.dot(spin) + 10.0 / 0.107)).toBeLessThan(1.0e-8);
+    const x = vec3(1.0, 0.0, 0.0);
+    const axial = 1.0 / w.spinBy(body, n).dot(n);
+    const across = 1.0 / w.spinBy(body, x).dot(x);
+    expect(axial).toBeGreaterThan(1.8 * across);
+    const torque = x * -0.02;
+    for (let i: i64 = 0; i < 240; i++) {
+      w.applyTorque(body, torque);
+      w.step(1.0 / 960.0);
+    }
+    const after = w.rotation(body).rotate(UP);
+    const omega = w.angularVelocity(body);
+    const momentum = omega * across + after * ((axial - across) * omega.dot(after));
+    expect(momentum.distanceTo(spin * axial + torque * 0.25)).toBeLessThan(0.00025);
+    expect(after.x).toBeGreaterThan(0.01);
+  });
+
+  it("turns right then fades left, with the opposite spin a mirror of every step", () => {
+    const a = new Trial(DRIVER, laboratory);
+    const b = new Trial(DRIVER, { ...laboratory, spin: -laboratory.spin });
+    while (!a.done) {
+      a.step();
+      b.step();
+      const p = a.point;
+      expect(b.point.distanceTo(vec3(-p.x, p.y, p.z))).toBeLessThan(1.0e-5);
+    }
+    expect(b.done).toBe(true);
+    expect(a.right).toBeGreaterThan(0.25);
+    expect(a.right - a.point.x).toBeGreaterThan(0.25);
+    // Figure 7b shows a finish about three metres left. Allow for the estimated drag and rim mass.
+    expect(Math.abs(a.point.x + 3.0)).toBeLessThan(3.0);
+  });
+
+  it("checks the three carries against the same published launch, at launch height", () => {
+    for (const disc of [PUTTER, MIDRANGE, DRIVER]) {
+      const t = carry(disc, laboratory);
+      const reference = disc.name === "driver" ? 63.0 : disc.name === "midrange" ? 54.0 : 49.0;
+      expect(Math.abs(t.range - reference)).toBeLessThan(reference * 0.15);
+      expect(t.highest).toBeGreaterThan(1.0);
+    }
+  });
+
+  it("damps a release wobble within a second while most of the spin remains", () => {
+    const t = new Trial(DRIVER, laboratory);
+    const w = t.world;
+    const initial = w.angularVelocity(t.body);
+    w.setAngularVelocity(t.body, initial + vec3(16.0, 0.0, 0.0));
+    let peak = 0.0;
+    for (let i: i64 = 0; i < 960; i++) {
+      t.step();
+      if (i >= 864) {
+        const axis = w.rotation(t.body).rotate(UP);
+        const spin = w.angularVelocity(t.body);
+        peak = Math.max(peak, spin.cross(axis).length());
+      }
+    }
+    expect(t.done).toBe(false);
+    expect(peak).toBeLessThan(2.0);
+    const rate = w.angularVelocity(t.body).length();
+    expect(rate).toBeLessThan(initial.length());
+    expect(rate).toBeGreaterThan(initial.length() * 0.9);
+  });
+
+  it("loses total mechanical energy in still air", () => {
+    const t = new Trial(DRIVER, laboratory);
+    const w = t.world;
+    const axis = w.rotation(t.body).rotate(UP);
+    const x = vec3(1.0, 0.0, 0.0);
+    const axial = 1.0 / w.spinBy(t.body, axis).dot(axis);
+    const across = 1.0 / w.spinBy(t.body, x).dot(x);
+    const energy = (): f64 => {
+      const normal = w.rotation(t.body).rotate(UP);
+      const spin = w.angularVelocity(t.body);
+      const v = w.velocity(t.body);
+      const move = w.mass(t.body) * (v.dot(v) * 0.5 - w.gravity.dot(w.position(t.body)));
+      const turn =
+        axial * spin.dot(normal) ** 2.0 + across * spin.cross(normal).dot(spin.cross(normal));
+      return move + turn * 0.5;
+    };
+    let before = energy();
+    while (!t.done) {
+      t.step();
+      const now = energy();
+      expect(now).toBeLessThan(before + 1.0e-8);
+      before = now;
+    }
+  });
+
+  it("a higher trim point gives more high speed turn with the same lift and drag", () => {
+    const shot = { ...laboratory, speed: 21.0, spin: -109.2, elevation: degrees(10.0) };
+    const stable = carry({ ...DRIVER, trim: 1.0 }, shot);
+    const turning = carry(DRIVER, shot);
+    expect(turning.right).toBeGreaterThan(stable.right + 1.0);
+  });
+
+  it("has room for a short first throw and a long drive", () => {
+    const shot = { ...laboratory, position: vec3(0.0, 1.4, 0.0), speed: 14.0, spin: -70.0 };
+    const first = carry(MIDRANGE, shot);
+    expect(first.range).toBeGreaterThan(20.0);
+    expect(first.range).toBeLessThan(61.0);
+    const drive = carry(DRIVER, {
+      ...shot,
+      speed: 26.0,
+      spin: -135.2,
+      elevation: degrees(10.0),
+      bank: degrees(-8.0),
+    });
+    expect(Math.abs(drive.range - 122.0)).toBeLessThan(25.0);
+    // More bank and spin at the same speed let the disc level out down the fairway.
+    const flat = carry(DRIVER, {
+      ...shot,
+      speed: 26.0,
+      spin: -156.0,
+      elevation: degrees(10.0),
+      bank: degrees(-16.0),
+    });
+    expect(-flat.point.z).toBeGreaterThan(110.0);
+    expect(Math.abs(flat.point.x)).toBeLessThan(15.0);
+  });
+
+  it("keeps the release repeatable and converges at half the step", () => {
+    const a = carry(DRIVER, laboratory);
+    const b = carry(DRIVER, laboratory);
+    const c = carry(DRIVER, laboratory, 32);
+    expect(a.point.distanceTo(b.point)).toBe(0.0);
+    expect(a.seconds).toBe(b.seconds);
+    expect(a.point.distanceTo(c.point)).toBeLessThan(0.5);
+  });
+
+  // On its edge on level grass, as fast as it rolls; `wall`: so far to the left, where its upper edge falls.
+  const rolls = (speed: f64, wall: f64 | null): [Toss, f64] => {
+    const world = new World({ threads: 1, substeps: 2 });
+    world.add({
+      type: "fixed",
+      shape: Shape.box(200.0, 1.0, 200.0),
+      position: UP * -0.5,
+      friction: 0.9,
+      restitution: 0.16,
+    });
+    if (wall !== null) {
+      const position = vec3(-wall - 0.5, 1.0, 0.0);
+      world.add({ type: "fixed", shape: Shape.box(1.0, 2.0, 40.0), position });
+    }
+    const field: Field = { wind: ZERO, floorAt: (_x, _z) => 0.0, shelter: (_x, _z) => 1.0 };
+    const release: Release = {
+      position: vec3(0.0, 0.108, 0.0),
+      speed,
+      heading: 0.0,
+      elevation: 0.0,
+      nose: 0.0,
+      bank: Math.PI / 2.0 - 0.02,
+      spin: -speed / 0.107,
+    };
+    const toss = new Toss(world, field, { disc: DRIVER, release });
+    toss.flying = false;
+    let seconds = 0.0;
+    while (seconds < 16.0 && world.isAwake(toss.body)) {
+      toss.step(1.0 / 120.0);
+      toss.step(1.0 / 120.0);
+      toss.lift();
+      seconds += 1.0 / 60.0;
+    }
+    return [toss, seconds];
+  };
+
+  it("rolls on its edge through the grass, tips over and lies, all within some seconds", () => {
+    const [toss, seconds] = rolls(12.0, null);
+    expect(toss.world.position(toss.body).length()).toBeGreaterThan(6.0);
+    expect(Math.abs(toss.world.rotation(toss.body).rotate(UP).y)).toBeGreaterThan(0.99);
+    expect(seconds).toBeGreaterThan(1.5);
+    expect(seconds).toBeLessThan(7.0);
+  });
+
+  it("doesn't stand on its edge like a coin", () => {
+    const [toss, seconds] = rolls(0.5, null);
+    expect(Math.abs(toss.world.rotation(toss.body).rotate(UP).y)).toBeGreaterThan(0.99);
+    expect(seconds).toBeLessThan(5.0);
+  });
+
+  it("comes to rest where it leans on something", () => {
+    for (const speed of [0.2, 1.0]) {
+      const [toss, seconds] = rolls(speed, 0.05);
+      expect(Math.abs(toss.world.rotation(toss.body).rotate(UP).y)).toBeLessThan(0.9);
+      expect(seconds).toBeLessThan(7.0);
+    }
+  });
+});
