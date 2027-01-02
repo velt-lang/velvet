@@ -74,7 +74,7 @@ typedef struct {
   double size[3], edges[4], keyboard;
   int32_t links; // that wait
   // As the program has it.
-  int32_t open, asks, takes_back, types, wrote;
+  int32_t open, asks, takes_back, types, wrote, tapped;
   // As the program was told. `sized`: it knows a size.
   int32_t paused, focused, sized;
   double told_size[3], covered[5]; // top, right, bottom, left, the keyboard
@@ -89,7 +89,7 @@ void vui_life_begin(vui_life *l);
 // Gives how many steps there are. The life is as it is after them already, so a step may lead to the next event.
 int32_t vui_life_told(vui_life *l, const vui_life_event *e, vui_step steps[VUI_STEPS]);
 
-// What the system's view has to know after each event: VUI_WANTS_… as bits. That of the text is told once.
+// What the system's view has to know after each event: VUI_WANTS_… as bits. That of the text and that of a tap are told once.
 int32_t vui_life_wants(vui_life *l);
 int32_t vui_life_draws(const vui_life *l); // a picture can be seen, and the card may be given something
 

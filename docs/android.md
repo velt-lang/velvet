@@ -54,7 +54,8 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
 - **The surface** goes with its size and edges in one call, so turning is one layout. What the system must have at once
   (`surfaceRedrawNeeded`) is drawn outside the `Choreographer`.
 - **The keyboard comes again by a tap.** Sent away by "back" it stays away until the person taps what they type into, also where that had the
-  focus all the while (`vui_window_ask_keyboard`), or the app goes on to another field.
+  focus all the while (`vui_window_ask_keyboard`), or the app goes on to another field. One that was
+  sent away as it began to come told no height, so nobody knows that it went: a tap asks the system anew each time (`VUI_WANTS_KEYBOARD_ANEW`).
 - **The keyboard's height** is told with its end and its length as it begins to move (Android 11 and later), or afterwards (Android 10).
 - **"Back"** is registered only while the app wants it: with a preview from Android 14 on, without one on 13; before that `onBackPressed`.
 - **The sound rests** (`Sound.java`, `sound.c`) behind another app, while a call or another app has the sound (the system's audio
