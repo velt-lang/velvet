@@ -3,12 +3,12 @@
 import type { Begun } from "./begins";
 import type { AsyncState, Keyed, Load, Loads } from "./data";
 import { target, type N } from "./part";
-import { owned, Owner } from "./owner";
+import { owned, Owner } from "velvet/reactive/page/owner";
 import { expose } from "./ref";
 import { errorScope, type ErrorScope } from "./scope";
-import { guarded } from "./scopes";
-import { Computed, Effect, Signal, unread } from "./signal";
-import { state } from "./state";
+import { guarded } from "velvet/reactive/page/scopes";
+import { Computed, Effect, Signal, unread } from "velvet/reactive/page/signal";
+import { state } from "velvet/reactive/page/state";
 import { inject, provide, type Injectable } from "./stores";
 import { watch } from "./watch";
 
