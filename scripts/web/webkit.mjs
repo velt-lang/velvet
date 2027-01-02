@@ -161,6 +161,7 @@ export async function webkit(profile, limit, until, { scripts }) {
       way = going.catch(() => {});
       return going;
     },
+    letGo: () => call("DELETE", `${session}/actions`),
     async actions(actions) {
       // (Its driver would make a mouse's click of it, and a test of fingers would say nothing.)
       if (actions.some((one) => one.parameters?.pointerType === "touch")) throw new Cannot("WebKitGTK's driver has no fingers");
@@ -169,7 +170,8 @@ export async function webkit(profile, limit, until, { scripts }) {
       return call("POST", `${session}/actions`, { actions });
     },
     /** (The window has a bar besides the page.) */
-    async size(width, height) {
+    async size(width, height, scale) {
+      if (scale !== 1) throw new Cannot("WebKitGTK has no other density of its pixels");
       const rect = await call("GET", `${session}/window/rect`), [w, h] = (await run("[innerWidth, innerHeight]")).value;
       await call("POST", `${session}/window/rect`, { width: rect.width + width - w, height: rect.height + height - h });
       await until("WebKit's window to have its size", async () => `${(await run("[innerWidth, innerHeight]")).value}` === `${[width, height]}`, 5000)

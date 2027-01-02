@@ -1,5 +1,6 @@
 // web: Firefox without a window, by WebDriver BiDi (https://w3c.github.io/webdriver-bidi/), which it speaks itself. For other-browsers.mjs.
-// $FIREFOX: where it is, when `firefox` isn't it. $FIREFOX_SAYS: a file for what it says itself. (Ubuntu's package `firefox` only fetches another: Mozilla's own is at https://www.mozilla.org/firefox/.)
+// $FIREFOX: where it is, when `firefox` isn't it. $FIREFOX_SAYS: a file for what it says itself.
+// $FIREFOX_WANTS: more of its settings, as JSON ({"dom.webgpu.enabled": true}: WebGPU on Linux, where it isn't finished and nobody has it by default). (Ubuntu's package `firefox` only fetches another: Mozilla's own is at https://www.mozilla.org/firefox/.)
 
 import { spawn } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
@@ -28,7 +29,7 @@ function valueOf(one) {
 
 /** Starts it with its own folder `profile`; `limit`: ms for each answer. */
 export async function firefox(profile, limit, until, { scripts }) {
-  writeFileSync(join(profile, "user.js"), Object.entries({ ...WANTS, "javascript.enabled": scripts }).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
+  writeFileSync(join(profile, "user.js"), Object.entries({ ...WANTS, "javascript.enabled": scripts, ...JSON.parse(process.env.FIREFOX_WANTS || "{}") }).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
   const child = spawn(process.env.FIREFOX || "firefox", ["--headless", "--no-remote", "--remote-debugging-port=0", "--profile", profile, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   let failed = null, heard = "", address = null;
   child.on("error", (error) => { failed = error; });
@@ -84,8 +85,9 @@ export async function firefox(profile, limit, until, { scripts }) {
       let late;
       await Promise.race([there, new Promise((_, reject) => { late = setTimeout(() => reject(new Error(`web-test: deadline waiting for Firefox to be at ${url}`)), limit); })]).finally(() => clearTimeout(late));
     },
+    letGo: () => ask("input.releaseActions", { context }),
     actions: (actions) => ask("input.performActions", { context, actions }),
-    size: (width, height) => ask("browsingContext.setViewport", { context, viewport: { width, height } }),
+    size: (width, height, devicePixelRatio) => ask("browsingContext.setViewport", { context, viewport: { width, height }, devicePixelRatio }),
     async cookies() {
       const SITE = { strict: "Strict", lax: "Lax", none: "None" };
       return (await ask("storage.getCookies")).cookies.map((one) => ({ name: one.name, httpOnly: one.httpOnly, secure: one.secure, sameSite: SITE[one.sameSite] }));

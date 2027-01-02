@@ -1,6 +1,6 @@
 // web: runs one built Velt module in Chromium: test.mjs <folder> <browser> <seconds>.
 
-import { until, withBrowser } from "./browser.mjs";
+import { Cannot, until, withBrowser } from "./browser.mjs";
 import { linesOf } from "./heard-lines.mjs";
 
 const [root, path, limitText = "60"] = process.argv.slice(2);
@@ -52,7 +52,7 @@ try {
         "Runner.heard": async () => ({ result: { value: linesOf((await send("Accessibility.getFullAXTree")).nodes).join("\n") } }),
       }[method];
       const answer = await (own ? own() : send(method, params)).then((r) => ({ id, ok: true, value: JSON.stringify(r.result?.value ?? null) }),
-        (error) => ({ id, ok: false, value: `${error.message}` }));
+        (error) => ({ id, ok: false, value: `${error instanceof Cannot ? "left out: " : ""}${error.message}` }));
       // (A page that is left meanwhile takes no answer: `ended` says so.)
       await evaluate(`velvetWebTest.answered(${JSON.stringify(answer)})`).catch(() => {});
     });
