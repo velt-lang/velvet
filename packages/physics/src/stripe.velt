@@ -1,6 +1,5 @@
-// physics (internal): one worker's part of a coloured heap. Its rows, even the two
-// for the floor, are private. Only the six numbers of a body that crosses between
-// workers need to travel. A colour has at most one writer of each such body.
+// physics (internal): one worker's blocks of a large heap. Each has private
+// rows. Only the six velocity components of a body also on the border travel.
 import { Rows } from "./rows";
 import { Vec3 } from "velvet/math";
 import { Backoff } from "velt/sync";
@@ -35,21 +34,16 @@ function write(board: shared<Board>, k: i64, v: Vec3): void {
   board.values[k + 2].store(v.z, "relaxed");
 }
 
-class Part {
-  from: i64 = 0;
-  to: i64 = 0;
-  readonly take: i32[] = [];
-  readonly give: i32[] = [];
-}
-
 export class Stripe {
   /** Body number in this lane, by body number in the step. */
   readonly local: i32[] = [];
-  readonly parts: Part[] = [];
   readonly board: shared<Board>;
-  /** One last phase takes the final velocities back to every copy. Thus all
-   * copies integrate the very same movement and damping in the next sweep. */
-  count: i64 = 0;
+  /** A helper exchanges these rows with the lead. On the lead this is
+   * the concatenation of all the helpers' lists in its own numbering. */
+  readonly cross: i32[] = [];
+  offset: i64 = 0;
+  /** End of the interior rows. On the lead the border follows them. */
+  end: i64 = 0;
   readonly #rests: Backoff = Backoff.create();
 
   constructor(board: shared<Board>) {
@@ -61,61 +55,62 @@ export class Stripe {
     for (let i: i64 = 0; i < bodies; i++) {
       this.local.push(-1);
     }
-    this.count = 0;
+    this.cross.length = 0;
+    this.offset = 0;
   }
 
-  open(first: i64): void {
-    if (this.count === (this.parts.length as i64)) {
-      this.parts.push(new Part());
-    }
-    const p = this.parts[this.count];
-    this.count += 1;
-    p.from = first;
-    p.to = first;
-    p.take.length = 0;
-    p.give.length = 0;
-  }
-
-  /** Each substep warms, solves with a spring, then without. One last sweep bounces. */
+  /** One rendezvous per sweep, including the final bounce. */
   phases(steps: i64): i64 {
-    return this.count * (3 * steps + 1);
+    return 3 * steps + 1;
   }
 
-  phase(rows: Rows, names: i32[], h: f64, steps: i64, turn: i64): void {
-    const [which, sweep] = [turn % this.count, turn / this.count];
-    const part = this.parts[which];
+  receive(rows: Rows): void {
     const [speed, board] = [rows.speed, this.board];
-    const bounce = sweep === 3 * steps;
-    if (which === 0 && !bounce) {
+    let k = this.offset;
+    for (const i of this.cross) {
+      speed[2 * i] = read(board, k);
+      speed[2 * i + 1] = read(board, k + 3);
+      k += 6;
+    }
+  }
+
+  #send(rows: Rows): void {
+    const [speed, board] = [rows.speed, this.board];
+    let k = this.offset;
+    for (const i of this.cross) {
+      write(board, k, speed[2 * i]);
+      write(board, k + 3, speed[2 * i + 1]);
+      k += 6;
+    }
+  }
+
+  inside(rows: Rows, h: f64, steps: i64, sweep: i64, lead: bool): void {
+    // Restore before moving. Both copies integrate the very same speed.
+    if (!lead && sweep > 0) {
+      this.receive(rows);
+    }
+    if (sweep < 3 * steps) {
       if (sweep % 3 === 0) {
         rows.accelerate();
       } else if (sweep % 3 === 2) {
         rows.move(h);
       }
     }
-    for (const i of part.take) {
-      const k = (names[i] as i64) * 6;
-      speed[2 * i] = read(board, k);
-      speed[2 * i + 1] = read(board, k + 3);
-    }
-    if (part.from !== part.to) {
-      if (bounce) {
-        rows.bounce(part.from, part.to);
-      } else if (sweep % 3 === 0) {
-        rows.warm(part.from, part.to);
-      } else {
-        rows.solve(h, sweep % 3 === 1, null, part.from, part.to);
-      }
-    }
-    for (const i of part.give) {
-      const k = (names[i] as i64) * 6;
-      write(board, k, speed[2 * i]);
-      write(board, k + 3, speed[2 * i + 1]);
+    push(rows, h, steps, sweep, 0, this.end);
+    if (!lead) {
+      this.#send(rows);
     }
   }
 
+  /** Only the caller, after the last worker has finished its interior. */
+  border(rows: Rows, h: f64, steps: i64, sweep: i64): void {
+    this.receive(rows);
+    push(rows, h, steps, sweep, this.end, rows.rows.length as i64);
+    this.#send(rows);
+  }
+
   /** A helper keeps its rows for the step. It never waits for a task to start. */
-  help(rows: Rows, names: i32[], h: f64, steps: i64): void {
+  help(rows: Rows, h: f64, steps: i64): void {
     const board = this.board;
     const end = this.phases(steps);
     for (let turn: i64 = 0; turn < end; turn++) {
@@ -131,8 +126,18 @@ export class Stripe {
           this.#rests.snooze();
         }
       }
-      this.phase(rows, names, h, steps, turn);
+      this.inside(rows, h, steps, turn, false);
       board.done.add(1);
     }
+  }
+}
+
+function push(rows: Rows, h: f64, steps: i64, sweep: i64, from: i64, to: i64): void {
+  if (sweep === 3 * steps) {
+    rows.bounce(from, to);
+  } else if (sweep % 3 === 0) {
+    rows.warm(from, to);
+  } else {
+    rows.solve(h, sweep % 3 === 1, null, from, to);
   }
 }

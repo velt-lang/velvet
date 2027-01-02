@@ -1,16 +1,14 @@
-// physics (internal): split the large island by colour. Build a worker's rows
-// in solve order and remember the inverse so contacts are still reported in order.
-import { Colours, SERIAL } from "./colours";
+// physics (internal): one owner per block. Inside each block and on the
+// border the order is the original contact order. Report in that order too.
+import { BLOCKS, Blocks } from "./blocks";
 import { Contacts } from "./contacts";
+import { Groups } from "./groups";
 import { Helpers } from "./helpers";
 import { Lane } from "./lane";
 import { Rows, Softs } from "./rows";
 import { NONE, Store } from "./store";
 import { Board, Stripe } from "./stripe";
 import { Backoff } from "velt/sync";
-
-/** Below this many patches per lane finish the remaining colours on the lead. */
-const GRAIN: i64 = 32;
 
 function slotOf(lane: Lane, own: Rows, body: i32): i32 {
   const local = lane.stripe!.local;
@@ -26,20 +24,18 @@ export class Paint {
   /** In original order: which lane has the patch, and which row of that lane. */
   readonly lane: i32[] = [];
   readonly row: i32[] = [];
-  readonly #patch: i32[] = [];
+  readonly #blocks: Blocks = new Blocks();
+  readonly #load: i64[] = new Array<i64>(BLOCKS).fill(0);
+  readonly #owner: i32[] = new Array<i32>(BLOCKS).fill(NONE);
   readonly #contact: i32[] = [];
-  readonly #colours: Colours = new Colours();
-  /** By body: who wrote it last and in which phase. */
-  readonly #writer: i32[] = [];
-  readonly #when: i32[] = [];
+  readonly #block: i32[] = [];
+  readonly #first: i32[] = [];
   readonly #board: shared<Board>;
   readonly #rests: Backoff = Backoff.create();
   readonly capacity: i64;
-  root: i32 = NONE;
   /** Includes the lead. A claimed lane is counted only after the lead took the unclaimed ones. */
   workers: i64 = 1;
   phases: i64 = 0;
-  #phase: i32 = 0;
 
   constructor(bodies: i64, workers: i64) {
     this.capacity = bodies;
@@ -52,126 +48,107 @@ export class Paint {
     }
   }
 
-  begin(own: Rows, root: i32): void {
-    this.root = root;
-    const n = own.light.length as i64;
-    this.#colours.begin(n - 1);
+  begin(s: Store, own: Rows, groups?: Groups, root: i32 = NONE): void {
+    this.#blocks.cut(s, BLOCKS, groups, root);
+    this.#load.fill(0);
+    this.#owner.fill(NONE);
     this.#contact.length = 0;
-    this.#patch.length = 0;
+    this.#block.length = 0;
+    this.#first.length = 0;
     this.lane.length = 0;
     this.row.length = 0;
-    this.#phase = 0;
-    this.#writer.length = 0;
-    this.#when.length = 0;
-    for (let i: i64 = 0; i < n; i++) {
-      this.#writer.push(NONE);
-      this.#when.push(NONE);
-    }
     for (const lane of this.all) {
+      lane.cost = 0;
       lane.rows.clear();
       lane.names.length = 0;
       lane.fault = "";
-      lane.stripe!.begin(n);
+      lane.stripe!.begin(own.light.length as i64);
       slotOf(lane, own, 0);
     }
   }
 
-  add(contacts: Contacts, k: i32, a: i32, b: i32, heap: bool): void {
+  add(contacts: Contacts, k: i32, a: i32, b: i32): void {
+    const block = this.#blocks.inside(a, b);
+    this.#block.push(block);
+    this.#contact.push(k);
+    this.#first.push(this.lane.length as i32);
     for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
-      this.#contact.push(k);
-      this.#patch.push(p);
       this.lane.push(0);
       this.row.push(0);
-      if (heap) {
-        this.#colours.add(a, b);
-      } else {
-        this.#colours.apart();
+      if (block !== NONE) {
+        this.#load[block] += 2 + (contacts.points[p] as i64);
       }
     }
   }
 
-  /** No exchange at the floor or between consecutive visits on the same thread.
-   * Each handoff has a single publisher and a reader in a strictly later phase. */
-  #visit(at: i64, own: Rows, body: i32): i32 {
-    const lane = this.all[at];
-    const slot = slotOf(lane, own, body);
-    if (own.light[body] > 0.0) {
-      const last = this.#writer[body];
-      if (last !== NONE && last !== (lane.id as i32)) {
-        const before = this.all[last].stripe!;
-        before.parts[this.#when[body]].give.push(before.local[body]);
-        lane.stripe!.parts[this.#phase].take.push(slot);
+  /** Largest first. Moving a whole block to another lane cannot change
+   * which pushes a body sees, even when only one thread is available. */
+  #assign(): void {
+    for (let left = BLOCKS; left > 0; left--) {
+      let next = NONE;
+      for (let b: i32 = 0; b < BLOCKS; b++) {
+        if (this.#owner[b] === NONE && (next === NONE || this.#load[b] > this.#load[next])) {
+          next = b;
+        }
       }
-    }
-    this.#writer[body] = lane.id as i32;
-    this.#when[body] = this.#phase;
-    return slot;
-  }
-
-  #open(): void {
-    for (const lane of this.all) {
-      lane.stripe!.open(lane.rows.rows.length as i64);
+      let least = this.all[0];
+      for (const lane of this.all) {
+        if (lane.cost < least.cost) {
+          least = lane;
+        }
+      }
+      this.#owner[next] = least.id as i32;
+      least.cost += this.#load[next];
     }
   }
 
   prepare(s: Store, contacts: Contacts, own: Rows, softs: Softs, scale: f64): void {
-    const c = this.#colours;
-    c.finish();
-    const count = this.all.length as i64;
-    for (let colour: i32 = 0; colour <= SERIAL; colour++) {
-      const start = c.start[colour] as i64;
-      const tail = colour === SERIAL || (c.start[colour + 1] as i64) - start < count * GRAIN;
-      const end = tail ? c.order.length as i64 : c.start[colour + 1] as i64;
-      if (start === end) {
-        break;
-      }
-      this.#open();
-      for (let j = start; j < end; j++) {
-        const i = c.order[j];
+    this.#assign();
+    const lead = this.all[0].stripe!;
+    for (const border of [false, true]) {
+      for (let i: i64 = 0; i < (this.#contact.length as i64); i++) {
+        const block = this.#block[i];
+        if ((block === NONE) !== border) {
+          continue;
+        }
+        const lane = this.all[border ? 0 : this.#owner[block]];
         const k = this.#contact[i];
-        const at = tail ? 0 : (j - start) * count / (end - start);
-        const lane = this.all[at];
-        const a = this.#visit(at, own, s.slot[s.body[contacts.a[k]]] + 1);
-        const b = this.#visit(at, own, s.slot[s.body[contacts.b[k]]] + 1);
-        this.lane[i] = at as i32;
-        this.row[i] = lane.rows.rows.length as i32;
-        lane.rows.touch(s, contacts, k, a, b, softs, scale, this.#patch[i]);
+        const a = slotOf(lane, own, s.slot[s.body[contacts.a[k]]] + 1);
+        const b = slotOf(lane, own, s.slot[s.body[contacts.b[k]]] + 1);
+        const from = lane.rows.rows.length as i32;
+        lane.rows.touch(s, contacts, k, a, b, softs, scale);
+        for (let j = from; j < (lane.rows.rows.length as i32); j++) {
+          const index = this.#first[i] + j - from;
+          this.lane[index] = lane.id as i32;
+          this.row[index] = j;
+        }
       }
-      for (const lane of this.all) {
-        lane.stripe!.parts[this.#phase].to = lane.rows.rows.length as i64;
-      }
-      this.#phase += 1;
-      if (tail) {
-        break;
-      }
-    }
-    this.#close(own);
-  }
-
-  /** After each sweep every local copy needs the same speed, including for
-   * moving between sweeps and for reading back slip in the original order. */
-  #close(own: Rows): void {
-    this.#open();
-    for (const lane of this.all) {
-      const stripe = lane.stripe!;
-      const finish = stripe.parts[this.#phase];
-      for (let i: i32 = 1; i < (lane.names.length as i32); i++) {
-        const b = lane.names[i];
-        if (this.#writer[b] !== (lane.id as i32) && own.light[b] > 0.0) {
-          finish.take.push(i);
-          const last = this.all[this.#writer[b]].stripe!;
-          const when = this.#when[b];
-          if (when !== NONE) {
-            last.parts[when].give.push(last.local[b]);
-            this.#when[b] = NONE;
-          }
+      if (!border) {
+        for (const lane of this.all) {
+          lane.stripe!.end = lane.rows.rows.length as i64;
         }
       }
     }
-    // Free flight still needs gravity and integration.
+
+    // Only the lead can hold a second writable copy. Lay the exchanges
+    // side by side, with a contiguous slice for each helper.
     for (let i: i32 = 1; i < (own.light.length as i32); i++) {
-      if (this.#writer[i] === NONE) {
-        slotOf(this.all[0], own, i);
+      const block = this.#blocks.block[i];
+      const at = block === NONE ? 0 : this.#owner[block];
+      if (lead.local[i] === NONE && this.all[at].stripe!.local[i] === NONE) {
+        slotOf(this.all[0], own, i); // Free flight.
+      }
+    }
+    for (let i: i64 = 1; i < (this.all.length as i64); i++) {
+      const lane = this.all[i];
+      const stripe = lane.stripe!;
+      stripe.offset = (lead.cross.length as i64) * 6;
+      for (let j: i32 = 1; j < (lane.names.length as i32); j++) {
+        const name = lane.names[j];
+        if (own.light[name] > 0.0 && lead.local[name] !== NONE) {
+          stripe.cross.push(j);
+          lead.cross.push(lead.local[name]);
+        }
       }
     }
   }
@@ -185,6 +162,10 @@ export class Paint {
       this.#parallel(helpers, h, steps);
     }
     for (const lane of all) {
+      // #keep reads the final slip from the lane that owns the patch.
+      if (lane.id !== 0) {
+        lane.stripe!.receive(lane.rows);
+      }
       lane.giveBack(own, 1);
     }
   }
@@ -205,9 +186,9 @@ export class Paint {
     all.push(lead);
     try {
       const end = lead.stripe!.phases(steps);
-      this.phases = end;
+      this.phases = 2 * end;
       for (let turn: i64 = 0; turn < end; turn++) {
-        lead.stripe!.phase(lead.rows, lead.names, h, steps, turn);
+        lead.stripe!.inside(lead.rows, h, steps, turn, true);
         if (turn === 0) {
           // A worker might be busy for the whole step. Take its stripe ourselves.
           helpers.take(all);
@@ -215,7 +196,7 @@ export class Paint {
         }
         for (let i: i64 = 1; i < (all.length as i64); i++) {
           const lane = all[i];
-          lane.stripe!.phase(lane.rows, lane.names, h, steps, turn);
+          lane.stripe!.inside(lane.rows, h, steps, turn, false);
         }
         const needed = (turn + 1) * (count - (all.length as i64));
         let spins = 0;
@@ -230,6 +211,7 @@ export class Paint {
         if (board.failed.load()) {
           break;
         }
+        lead.stripe!.border(lead.rows, h, steps, turn);
         board.go.store(turn + 1, "release");
       }
     } catch (e) {
