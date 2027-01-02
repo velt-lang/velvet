@@ -699,6 +699,10 @@ Mac (M4), 1920 x 1200 and its full size, and a real browser; median and dearest 
 | Memory of the world | 60 MB | the same within 5 % after 10 km there and back |
 | From the start to all that is seen | 0.5 s | |
 
+**Measured of step a** (`packages/levels/bench/made.velt`, Linux, release by Cranelift, a shared machine, four threads; kinds that do nothing): 21,000 things in
+500 squares, 16,000 of them houses with values of their own. All is there after 0.3 s, 0.13 with a curtain. The dearest `around` of 1,500 pictures is 1.3 ms at 50 m/s and at
+100; half of them cost 0.01. Nothing within 90 % was ever missing, and there and back it has as many squares as before.
+
 ### Steps
 
 | | What | Tests, each with its break |
