@@ -19,6 +19,8 @@ export const All = component<PageProps<typeof all>>(({ props, useData, computed 
       const [from, to] = days();
       return cabins.free({ from, to });
     },
+    // (Other days are another question: what was found stays until its answer is there.)
+    { keeps: true },
   );
   const found = computed(() => narrowed(free.value ?? [], props.query));
   const count = (): string => {
