@@ -11,11 +11,13 @@ export default async function real(hand) {
   await tab.send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: 1, mobile: false });
   // (When each step comes while the ball alone moves: the line in the corner says it too seldom.)
   await hand.open(`globalThis.came = []; const Ordinary = Worker; globalThis.Worker = class extends Ordinary {
-    constructor(...all) { super(...all); this.addEventListener("message", ({ data }) => data.awake === 1 && came.push(performance.now())); } };`, "#real");
+    constructor(...all) { super(...all); this.addEventListener("message", ({ data }) => data.awake === 1 && came.push(performance.now())); }
+    postMessage(order) { super.postMessage(order); globalThis.pace = order[0] === 3 ? order[1] : globalThis.pace; } };`, "#real");
   await until("the castle", async () => (await hand.look(0, 0, 0, 0)).colours > 1000, LIMIT);
   // Slow motion, while the ball alone is in the air: five times as long from step to step as in life.
   const slow = () => tab.evaluate("document.querySelectorAll('button')[1].click()");
   await slow();
+  await until("the worker told of it", () => tab.evaluate("globalThis.pace === 5"), LIMIT);
   await hand.press(W * 0.36, H * 0.52);
   const apart = await until("a ball in slow motion", async () => {
     const all = await tab.evaluate("came");
