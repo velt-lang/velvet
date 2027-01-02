@@ -25,14 +25,9 @@ export default async function castle(hand) {
   const button = (n) => tab.evaluate(`document.querySelectorAll("button")[${n}].click()`);
   // (One quality for all of it: with another size of its light the same castle looks a little different.)
   for (let n = 0; n < 2; n++) await button(2);
-  let before = new Array(64).fill(0);
-  await until("the castle, in a light that stays", async () => {
-    const now = (await there()) ? await squares(HIT) : before.map(() => 0);
-    const still = now[0] > 0 && far(now, before) < 4;
-    before = now;
-    await new Promise((done) => setTimeout(done, 500));
-    return still;
-  }, LIMIT);
+  // (Forty pictures after the last change, or after another size: a card in software takes its time.)
+  const rests = () => tab.evaluate(`[...document.querySelectorAll("div")].some((d) => d.textContent.startsWith("resting"))`);
+  await until("the castle, in a light that stays", async () => (await there()) && (await rests()), LIMIT * 4);
   await hand.keep("castle-stands");
   const [hit, elsewhere] = [await squares(HIT), await squares(ELSEWHERE)];
   await hand.press(W * 0.66, H * 0.385);
@@ -51,8 +46,6 @@ export default async function castle(hand) {
   await hand.wheel(W * 0.35, H * 0.36, -900);
   await until("it from nearer", async () => (await there()) && far(await squares([0, 0, 1, 1]), around) > 60, LIMIT);
   await hand.keep("castle-near");
-  const rests = () => tab.evaluate(`[...document.querySelectorAll("div")].some((d) => d.textContent.startsWith("resting"))`);
-  // (Forty pictures after the last change, or after another size: a card in software takes its time.)
   await until("rest, as the corner says", rests, LIMIT * 4);
   await hand.wheel(W * 0.35, H * 0.36, 300);
   await until("no rest after a touch", async () => !(await rests()), LIMIT);
