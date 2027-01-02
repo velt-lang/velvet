@@ -1,139 +1,250 @@
-// valley golf: the score stays readable in full screen. Repaint only when a number changes.
-import { rgb, scope, Scope, Signal, signal, Stage } from "velvet/native";
-import {
-  Bindings,
-  Format,
-  gpuGeneration,
-  Pass,
-  Pipeline,
-  submit,
-  Texture,
-  TextureUse,
-} from "velvet/gpu";
-import { CLEAR, Renderer } from "velvet/scene";
+// valley golf: what the player reads: where they are, what is in their hand, and the score card once a disc is in.
+import { Element, fade, rgb, scope, Scope, signal, Signal, SignalOf, Style } from "velvet/native";
+import { gpuGeneration, Texture } from "velvet/gpu";
 import { Controls } from "./controls";
-import { after, scores } from "./score";
+import { COLOURS } from "./saucer";
+import { after, called, Line, Sheet, sheet } from "./score";
+import { Ink, Slip } from "./slip";
 
-const HEIGHT = 166.0;
+const GOLD = rgb(0xffda86);
+const LIGHT = rgb(0xfffff5);
+const SOFT = rgb(0xbbd8cc);
+const PAPER: Style = { background: rgb(0x102627, 0.88), radius: 12.0, padding: 14.0, gap: 6.0 };
+const SMALL: Style = { color: SOFT, fontSize: 12.0, textWrap: "nowrap" };
+const WORDS: Style = { color: LIGHT, fontSize: 14.0, textWrap: "nowrap" };
+const POWER: f64 = 412.0;
 
-const PAINT = `
-@group(0) @binding(0) var card: texture_2d<f32>;
-@vertex fn vs(@builtin(vertex_index) v:u32)->@builtin(position) vec4f {
-  return vec4f(f32(v&1u)*2.0-1.0,1.0-f32(v>>1u)*2.0,0.0,1.0);
+/** All that the two small pieces say: a text each, so that only what differs is painted anew. */
+type Says = {
+  readonly place: Signal<string>;
+  readonly far: Signal<string>;
+  readonly count: Signal<string>;
+  readonly disc: Signal<i64>;
+  readonly name: Signal<string>;
+  readonly ratings: Signal<string>;
+  readonly tilt: Signal<string>;
+  readonly power: Signal<f64>;
+  readonly first: Signal<string>;
+  readonly second: Signal<string>;
+};
+
+function Where(s: Says): Element {
+  return (
+    <view style={{ padding: 14.0, align: "start" }}>
+      <view style={PAPER}>
+        <text style={{ color: GOLD, fontWeight: 600, fontSize: 18.0, textWrap: "nowrap" }}>
+          {s.place.value}
+        </text>
+        <text style={WORDS}>{s.far.value}</text>
+        <text style={SMALL}>{s.count.value}</text>
+      </view>
+    </view>
+  );
 }
-@fragment fn fs(@builtin(position) p:vec4f)->@location(0) vec4f {
-  return textureLoad(card,vec2i(p.xy),0);
-}`;
+
+function InHand(s: Says): Element {
+  return (
+    <view style={{ padding: 14.0 }}>
+      <view style={PAPER}>
+        {s.name.value !== "" && (
+          <view style={{ gap: 6.0 }}>
+            <view style={{ direction: "row", align: "center", gap: 9.0 }}>
+              <view
+                style={{
+                  width: 16.0,
+                  height: 16.0,
+                  radius: 8.0,
+                  background: rgb(COLOURS[s.disc.value]),
+                }}
+              />
+              <text style={{ ...WORDS, fontWeight: 600 }}>{s.name.value}</text>
+              <text style={{ ...SMALL, grow: 1.0 }}>{s.ratings.value}</text>
+              <text style={WORDS}>{s.tilt.value}</text>
+            </view>
+            <view style={{ height: 6.0, radius: 3.0, background: fade(LIGHT, 0.16) }}>
+              <view
+                style={{ height: 6.0, radius: 3.0, width: s.power.value * POWER, background: GOLD }}
+              />
+            </view>
+          </view>
+        )}
+        <text style={WORDS}>{s.first.value}</text>
+        <text style={SMALL}>{s.second.value}</text>
+      </view>
+    </view>
+  );
+}
+
+const CELL: Style = { width: 76.0, textAlign: "center", fontSize: 14.0, textWrap: "nowrap" };
+
+function row(name: string, cells: string[], now: i64, colour: Style): Element {
+  return (
+    <view style={{ direction: "row", align: "center" }}>
+      <text style={{ width: 52.0, ...SMALL }}>{name}</text>
+      {cells.map((c, i) => (
+        <text key={`${i}`} style={{ ...CELL, ...colour, fontWeight: i === now ? 700 : 400 }}>
+          {c}
+        </text>
+      ))}
+    </view>
+  );
+}
+
+function Table(title: string, { lines, par, total, relative }: Sheet, then: string): Element {
+  const now = lines.findIndex((l) => l.now) as i64;
+  const figures = (of: (l: Line) => string, all: string): string[] => [...lines.map(of), all];
+  return (
+    <view style={{ padding: 14.0, align: "center" }}>
+      <view style={{ ...PAPER, gap: 9.0, paddingX: 20.0 }}>
+        <view style={{ direction: "row", align: "baseline", justify: "between", gap: 20.0 }}>
+          <text style={{ color: GOLD, fontWeight: 700, fontSize: 24.0, textWrap: "nowrap" }}>
+            {title}
+          </text>
+          <text style={{ color: LIGHT, fontWeight: 600, fontSize: 18.0 }}>{relative}</text>
+        </view>
+        <view style={{ gap: 5.0 }}>
+          {row("", figures((l) => l.title, "Total"), now, { color: SOFT })}
+          {row("Par", figures((l) => `${l.par}`, `${par}`), now, { color: SOFT })}
+          {row("You", figures((l) => (l.score === null ? "–" : `${l.score}`), `${total}`), now, {
+            color: LIGHT,
+            fontSize: 18.0,
+          })}
+        </view>
+        <text style={WORDS}>{`Enter / A   ${then}`}</text>
+        <text style={SMALL}>R / X   Throw that one again     P / View   Walk</text>
+      </view>
+    </view>
+  );
+}
 
 export class Card {
   readonly #scope: Scope = scope();
+  readonly #says: Says;
   readonly #title: Signal<string>;
-  readonly #rows: Signal<string>;
-  readonly #details: Signal<string>;
-  readonly #hint: Signal<string>;
-  readonly #stage: Stage;
-  readonly #renderer = new Renderer(Format.Rgba8);
-  readonly #pipeline: Pipeline;
+  readonly #then: Signal<string>;
+  readonly #sheet: SignalOf<{ now: Sheet }>;
+  /** What the sheet was made of, to see when it is another. */
+  #made: string = "";
+  readonly #ink: Ink;
+  readonly #where: Slip;
+  readonly #hand: Slip;
+  readonly #table: Slip;
   readonly device: i32 = gpuGeneration();
-  #texture: Texture | null = null;
-  #bindings: Bindings | null = null;
 
-  constructor(format: i32) {
-    this.#pipeline = Pipeline.render(PAINT, { strip: true, format, name: "valley/score" });
-    this.#title = this.#scope.run(() => signal(""));
-    this.#rows = this.#scope.run(() => signal(""));
-    this.#details = this.#scope.run(() => signal(""));
-    this.#hint = this.#scope.run(() => signal(""));
-    this.#stage = new Stage(504.0, HEIGHT, 1.0, () => (
-      <view style={{ padding: 14.0 }}>
-        <view style={{ background: rgb(0x102627, 0.9), radius: 12.0, padding: 14.0, gap: 5.0 }}>
-          <text style={{ color: rgb(0xffda86), fontWeight: 600, fontSize: 18.0 }}>
-            {this.#title.value}
-          </text>
-          <text style={{ color: rgb(0xffeac3), fontSize: 14.0 }}>{this.#rows.value}</text>
-          <text style={{ color: rgb(0xfffff5), fontSize: 14.0 }}>{this.#details.value}</text>
-          <text style={{ color: rgb(0xbbd8cc), fontSize: 13.0 }}>{this.#hint.value}</text>
-          <text style={{ color: rgb(0xbbd8cc), fontSize: 12.0 }}>
-            T / Y   Practice or round     R / X   Repeat     P / View   Walk
-          </text>
-        </view>
-      </view>
-    ));
+  constructor(format: i32, play: Controls) {
+    const text = (): Signal<string> => signal("");
+    const says = this.#scope.run(
+      (): Says => ({
+        place: text(),
+        far: text(),
+        count: text(),
+        disc: signal<i64>(0),
+        name: text(),
+        ratings: text(),
+        tilt: text(),
+        power: signal<f64>(0.0),
+        first: text(),
+        second: text(),
+      }),
+    );
+    const [title, then] = this.#scope.run((): [Signal<string>, Signal<string>] => [text(), text()]);
+    const lines = this.#scope.run(() => signal<{ now: Sheet }>({ now: sheet(play.hole) }));
+    [this.#says, this.#title, this.#then, this.#sheet] = [says, title, then, lines];
+    const ink = new Ink(format);
+    this.#ink = ink;
+    this.#where = new Slip(ink, 330.0, 126.0, { across: 0.0, down: 0.0 }, () => Where(says));
+    this.#hand = new Slip(ink, 468.0, 132.0, { across: 0.0, down: 1.0 }, () => InHand(says));
+    const wide = 120.0 + 76.0 * ((play.hole.course.holes.length + 1) as f64);
+    this.#table = new Slip(
+      ink,
+      Math.max(wide, 400.0),
+      232.0,
+      { across: 0.5, down: 0.06 },
+      () => Table(title.value, lines.now, then.value),
+    );
   }
 
-  #words(play: Controls): void {
-    const { hand, hole } = play;
-    const metres = hole.lie.distanceTo(hole.target).toFixed(1);
-    const name =
-      hole.training
-        ? "Practice"
-        : `${hole.scores.length + 1}   ${hole.current.title}    ·    Par ${hole.current.par}`;
-    this.#rows.value = scores(hole);
-    const left = hole.result === "in" ? "" : `    ·    ${metres} m`;
-    this.#title.value = `${name}${left}    ·    Score ${hole.score}`;
-    const power = (100.0 * hand.power).toFixed(0);
-    const bank = (hand.bank * 180.0 / Math.PI).toFixed(0);
-    const pitch = (hand.elevation * 180.0 / Math.PI).toFixed(0);
-    const done =
-      hole.result === "in"
-        ? "In the basket"
-        : hole.result === "penalty" ? "Out of bounds  +1" : "New lie";
-    if (hole.disc !== null) {
-      this.#details.value = `${hole.moving ? "In play" : done}    ·    ${hole.throws} thrown    ·    ${hole.penalties} penalty`;
-      this.#hint.value = hole.moving ? "Wait for the disc to settle" : after(hole);
+  #place(play: Controls): void {
+    const { hole } = play;
+    const s = this.#says;
+    const { title, par } = hole.current;
+    s.place.value = hole.training ? "Practice" : `${hole.scores.length + 1}   ${title}`;
+    const to = (metres: f64): string => metres < 10.0 ? metres.toFixed(1) : metres.toFixed(0);
+    const disc = hole.disc;
+    if (hole.result === "in") {
+      s.far.value = "In the basket";
+    } else if (disc === null) {
+      const left = `${to(hole.lie.distanceTo(hole.target))} m to the basket`;
+      s.far.value = hole.training ? left : `Par ${par}   ·   ${left}`;
     } else {
-      const d = hand.bag[hand.choice];
-      this.#details.value = `${d.name}  ${d.speed}  ${d.glide}  ${d.turn}  ${d.fade}   ·   ${power}% power   ·   lift ${pitch}°   ·   bank ${bank}°`;
-      this.#hint.value =
-        !hole.ready
-          ? (hole.waiting ? "Repeating the release…" : "Settling the chains…")
-          : hand.held
-            ? "Pull back and release to throw    ·    Esc / B   Cancel"
-            : !hole.training && hole.throws === 0
-              ? `${hole.current.hint}   ·   Drag / RT + stick to throw`
-              : "1–3 / RB   Disc     Right / LB   Bank     Drag / RT + stick   Throw";
+      const at = hole.green.world.position(disc);
+      const [gone, left] = [at.distanceTo(hole.from), at.distanceTo(hole.target)];
+      s.far.value = `${to(gone)} m thrown   ·   ${to(left)} m to go`;
+    }
+    const throws = disc === null ? hole.throws + 1 : hole.throws;
+    const { penalties } = hole;
+    s.count.value =
+      penalties === 0
+        ? `Throw ${throws}`
+        : `Throw ${throws}   ·   ${penalties} penalt${penalties === 1 ? "y" : "ies"}`;
+  }
+
+  #inHand(play: Controls): void {
+    const { hand, hole } = play;
+    const s = this.#says;
+    const aims = hole.disc === null;
+    const d = hand.bag[hand.choice];
+    const degrees = (angle: f64): string => `${(angle * 180.0 / Math.PI).toFixed(0)}°`;
+    s.disc.value = hand.choice;
+    s.name.value = aims ? d.name : "";
+    s.ratings.value = `speed ${d.speed}   glide ${d.glide}   turn ${d.turn}   fade ${d.fade}`;
+    s.tilt.value = `lift ${degrees(hand.elevation)}   tilt ${degrees(hand.bank)}`;
+    s.power.value = hand.power;
+    if (!aims) {
+      s.first.value =
+        hole.result === "penalty"
+          ? "Out of bounds: one penalty throw"
+          : hole.result === "in" ? "In the basket" : "It lies";
+      s.second.value = `Enter / A   ${after(hole)}     R / X   Throw that one again`;
+    } else if (hand.held) {
+      s.first.value = "Pull back, and let go to throw";
+      s.second.value = "To the side: another line     Esc / B   Not yet";
+    } else {
+      s.first.value =
+        !hole.training && hole.throws === 0 ? hole.current.hint : "Hold the button and pull back";
+      s.second.value =
+        hole.throws === 0
+          ? "Hold left and pull: throw    Hold right: tilt    1 2 3: disc    T: practice"
+          : "1 2 3: disc     Hold right: tilt     T: practice     P: walk";
     }
   }
 
   draw(target: Texture, scale: f64, play: Controls): void {
-    this.#words(play);
-    const zoom = Math.min(scale, (target.width as f64) / 504.0, (target.height as f64) / HEIGHT);
-    const w = Math.ceil(504.0 * zoom) as i32;
-    const h = Math.ceil(HEIGHT * zoom) as i32;
-    this.#stage.resize(504.0, HEIGHT, zoom);
-    let tex = this.#texture;
-    const changed = this.#stage.update();
-    if (tex === null || tex.width !== w || tex.height !== h) {
-      this.#bindings?.dispose();
-      tex?.dispose();
-      tex = Texture.create(w, h, Format.Rgba8, TextureUse.Target | TextureUse.Sampled);
-      this.#texture = tex;
-      this.#bindings = this.#pipeline.bind(0, [tex]);
-    } else if (!changed) {
-      this.#put(target, w, h);
-      return;
+    const { hole } = play;
+    this.#place(play);
+    this.#where.draw(target, scale);
+    if (hole.result === "in" && !hole.training) {
+      const title = called(hole.score, hole.current.par);
+      const then = after(hole);
+      const made = `${hole.scores.join(" ")} ${hole.score}`;
+      if (made !== this.#made) {
+        this.#made = made;
+        this.#sheet.now = sheet(hole);
+      }
+      this.#title.value = hole.following === null ? "Round complete" : title;
+      this.#then.value = then;
+      this.#table.draw(target, scale);
+    } else if (!hole.moving) {
+      this.#inHand(play);
+      this.#hand.draw(target, scale);
     }
-    this.#stage.frame();
-    this.#renderer.render(this.#stage.scene, tex, CLEAR);
-    this.#put(target, w, h);
-  }
-
-  #put(target: Texture, w: i32, h: i32): void {
-    const pass = new Pass({ name: "valley/score", color: target });
-    pass.pipeline(this.#pipeline);
-    pass.bind(0, this.#bindings!);
-    pass.scissor(0, 0, w, h);
-    pass.draw(4);
-    pass.end();
-    submit();
   }
 
   dispose(): void {
-    this.#stage.dispose();
-    this.#renderer.dispose();
-    this.#bindings?.dispose();
-    this.#texture?.dispose();
-
+    this.#where.dispose();
+    this.#hand.dispose();
+    this.#table.dispose();
+    this.#ink.dispose();
     this.#scope.dispose();
   }
 }
