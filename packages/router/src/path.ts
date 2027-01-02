@@ -2,29 +2,41 @@
 
 import { ownPath } from "velvet/core";
 import { DEV } from "velvet/core/target";
+import { chained } from "./chain";
+import type { Chain } from "./chain";
 
 /**
- * `text`: what stands there, or the param's name. "rest": all that is left, one part at least. `written`: what is fixed as an address has it, with its "/", encoded once as
- * it never changes; "" for a param.
+ * `text`: what stands there, or the param's name. `sign`: of a param ":", and "*" when it takes all that is left, one part at least; of what is fixed that as an address has
+ * it, with its "/", encoded once as it never changes.
  */
-export type Part = {
-  readonly kind: "fixed" | "one" | "rest";
+export class Part {
+  readonly sign: string;
   readonly text: string;
-  readonly written: string;
-};
+
+  constructor(sign: string, text: string) {
+    this.sign = sign;
+    this.text = text;
+  }
+  get isFixed(): boolean {
+    return this.sign.startsWith("/");
+  }
+}
 
 const PARAM = /^:([A-Za-z_][A-Za-z0-9_]*)(\*?)$/;
 
 /** A route's path. It is made once, when the program starts, and never changes. */
 export class Form {
   readonly path: string;
-  readonly parts: readonly Part[];
+  readonly parts: Chain<Part> | null;
+  readonly count: number;
+  /** Whether the last takes all the rest. */
+  readonly rest: boolean;
   /**
    * The order of a table: in the same place what is fixed comes before a param, and a param before the rest. Two with the same one have the same
    * addresses.
    */
   readonly order: string;
-  /** Each part's kind and text with a "/" after it: one path begins as another does when its own begins with the other's. */
+  /** Each part's sign and text with a "/" after it: one path begins as another does when its own begins with the other's. */
   readonly #shape: string;
 
   /** Throws for what no route's path may be. */
@@ -42,11 +54,12 @@ export class Form {
       );
     }
     const parts: Part[] = [];
+    let rest = false;
     for (const part of path === "/" ? [] : path.slice(1).split("/")) {
       if (part === "") {
         throw why(DEV ? "has an empty part, or a \"/\" at its end" : "2");
       }
-      if (parts.at(-1)?.kind === "rest") {
+      if (rest) {
         throw why(DEV ? "has something after what takes all the rest" : "3");
       }
       const param = PARAM.exec(part);
@@ -60,19 +73,22 @@ export class Form {
                 : "has a pattern that isn't known: \":name\" is a whole part, \":name*\" all the rest",
           );
         }
-        parts.push({ kind: "fixed", text: part, written: `/${encodeURIComponent(part)}` });
+        parts.push(new Part(`/${encodeURIComponent(part)}`, part));
         continue;
       }
       const name = param[1];
-      if (parts.some((p) => p.kind !== "fixed" && p.text === name)) {
+      if (parts.some((p) => !p.isFixed && p.text === name)) {
         throw why(DEV ? `has two params "${name}"` : "5");
       }
-      parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name, written: "" });
+      rest = param[2] === "*";
+      parts.push(new Part(rest ? "*" : ":", name));
     }
-    this.parts = parts;
-    this.#shape = parts.map(({ kind, text }) => `${kind}${text}/`).join("");
+    this.parts = chained(parts);
+    this.count = parts.length;
+    this.rest = rest;
+    this.#shape = parts.map(({ sign, text }) => `${sign}${text}/`).join("");
     this.order = parts
-      .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
+      .map(({ sign, text }) => sign === "*" ? "~" : sign === ":" ? "}" : `!${text}`)
       .join("/");
   }
 
@@ -86,36 +102,37 @@ export class Form {
    * some after it.
    */
   read(of: readonly string[], more: boolean): Record<string, string> | null {
-    const { parts } = this;
-    if (!more && of.length > parts.length && parts.at(-1)?.kind !== "rest") {
+    if (!more && of.length > this.count && !this.rest) {
       return null;
     }
-    // (A loop of its own, without an object: a server asks many lines of the table that don't fit.)
-    for (let i: number = 0; i < parts.length; i++) {
-      if (i >= of.length || parts[i].kind === "fixed" && parts[i].text !== of[i]) {
+    // (No object before the first param: a server asks many lines of the table that don't fit.)
+    let found: Record<string, string> | null = null;
+    let i: number = 0;
+    for (let one = this.parts; one !== null; one = one.next) {
+      const { sign, text, isFixed } = one.it;
+      if (i >= of.length || isFixed && text !== of[i]) {
         return null;
       }
-    }
-    const found: Record<string, string> = {};
-    for (let i: number = 0; i < parts.length; i++) {
-      const { kind, text } = parts[i];
-      if (kind !== "fixed") {
-        const value = kind === "rest" ? of.slice(i).join("/") : of[i];
-        if (piecesOf(kind, value) === null) {
+      if (!isFixed) {
+        const value = sign === "*" ? of.slice(i).join("/") : of[i];
+        if (piecesOf(sign, value) === null) {
           return null;
         }
+        found ??= {};
         found[text] = value;
       }
+      i++;
     }
-    return found;
+    return found ?? {};
   }
 
   /** The path for these params, encoded. Throws where another address, or none, would come of it. */
   write(params: any): string {
     let path = "";
-    for (const { kind, text, written: fixed } of this.parts) {
-      if (fixed !== "") {
-        path += fixed;
+    for (let one = this.parts; one !== null; one = one.next) {
+      const { sign, text, isFixed } = one.it;
+      if (isFixed) {
+        path += sign;
       } else {
         // (Nothing is given for a path that wasn't written out where `route` was called: its type has no params then.)
         const value: any = params?.[text];
@@ -124,9 +141,9 @@ export class Form {
         }
         // (One part is most params: no list is made for it.)
         const written =
-          kind === "one"
+          sign === ":"
             ? encodeURIComponent(value as string)
-            : piecesOf(kind, value as string)?.map(encodeURIComponent).join("/");
+            : piecesOf(sign, value as string)?.map(encodeURIComponent).join("/");
         if (written === undefined) {
           throw this.#wrong(
             DEV ? `"${text}" has a "/" at its begin or end, or two side by side` : "7",
@@ -150,8 +167,8 @@ export class Form {
 }
 
 /** A param as parts of a path; null: none can have it. One rule for reading and for writing, or an address would be read that `to` can't write. */
-function piecesOf(kind: string, value: string): string[] | null {
-  const pieces = kind === "rest" ? value.split("/") : [value];
+function piecesOf(sign: string, value: string): string[] | null {
+  const pieces = sign === "*" ? value.split("/") : [value];
   return pieces.includes("") ? null : pieces;
 }
 

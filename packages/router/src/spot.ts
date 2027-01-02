@@ -15,8 +15,9 @@ export class Level {
 
   constructor(line: Line | null, all: Record<string, string>) {
     const own: Record<string, string> = {};
-    for (const { kind, text } of line?.route?.form.parts ?? []) {
-      if (kind !== "fixed") {
+    for (let one = line?.route?.form.parts ?? null; one !== null; one = one.next) {
+      const { text, isFixed } = one.it;
+      if (!isFixed) {
         own[text] = all[text];
       }
     }
@@ -42,7 +43,11 @@ export class Spot {
   /** `before`: where one is. What stays of it keeps what it was given, so that nobody hears of a change that is none. `followed`: see `Moves`. */
   constructor(found: Found, before: Spot | null, followed: boolean) {
     const { route, params, search, layouts, page } = found;
-    const levels: Level[] = [...layouts.map((l) => new Level(l, params)), new Level(page, params)];
+    const levels: Level[] = [];
+    for (let one = layouts; one !== null; one = one.next) {
+      levels.push(new Level(one.it, params));
+    }
+    levels.push(new Level(page, params));
     this.place = placeOf(found) ?? Place.lost(found.address);
     this.found = found;
     this.levels = levels;

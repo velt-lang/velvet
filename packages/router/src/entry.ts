@@ -2,6 +2,8 @@
 // types that they have checked; here a function of the table takes any, since a table holds those of all routes.
 
 import type { Child, StoreContext } from "velvet/core";
+import { chained } from "./chain";
+import type { Chain } from "./chain";
 import type { Answer } from "./guard";
 import type { AnyRoute } from "./route";
 
@@ -35,8 +37,9 @@ export class Line {
   /** Null: of an address that was. */
   readonly show: Show | null;
   readonly options: Said | undefined;
-  /** Of a layout; else null. */
-  readonly inside: (readonly Line[]) | null;
+  readonly isLayout: boolean;
+  /** Of a layout. */
+  readonly inside: Chain<Line> | null;
   /** Of an address that was; else null. */
   readonly to: To | null;
 
@@ -50,7 +53,8 @@ export class Line {
     this.route = route;
     this.show = show;
     this.options = options;
-    this.inside = inside;
+    this.isLayout = inside !== null;
+    this.inside = chained(inside ?? []);
     this.to = to;
   }
 }

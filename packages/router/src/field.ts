@@ -1,7 +1,34 @@
 // velvet/router: a route's query: what stands after the `?`, each value with its type. What can't be read is the usual value, never an error.
 
+import { chained } from "./chain";
+import type { Chain } from "./chain";
+
+/** A field whatever its value is, as a route holds it. */
+export abstract class AnyField {
+  /** The value that these texts say, all that the address has under the name; the usual one for none, and where it can't be read. */
+  abstract given(all: readonly string[]): any;
+  /** The texts that say it in an address: none for the usual one. */
+  abstract said(value: any): readonly string[];
+}
+
+/** A route's field under its name. */
+export class Asked {
+  readonly name: string;
+  readonly field: AnyField;
+
+  constructor(name: string, field: AnyField) {
+    this.name = name;
+    this.field = field;
+  }
+}
+
+/** `fields`: as the app gave them to `route`. */
+export function askedOf(fields: any): Chain<Asked> | null {
+  return chained(Object.keys(fields).map((name) => new Asked(name, fields[name] as AnyField)));
+}
+
 /** One value after the `?`: how it is read and written, and what it is when it isn't there or can't be read. That one isn't written. */
-export class Field<T> {
+export class Field<T> extends AnyField {
   readonly usual: T;
   /** `undefined`: it can't be read. All that the address has under the name, in its order, and one at least. */
   readonly read: (all: readonly string[]) => T | undefined;
@@ -12,9 +39,20 @@ export class Field<T> {
     read: (all: readonly string[]) => T | undefined,
     write: (value: T) => string[],
   ) {
+    super();
     this.usual = usual;
     this.read = read;
     this.write = write;
+  }
+  given(all: readonly string[]): any {
+    // (Not `??`: a field's value may be null.)
+    const value = all.length === 0 ? undefined : this.read(all);
+    return value === undefined ? this.usual : value;
+  }
+  said(value: any): readonly string[] {
+    const said = this.write(value as T);
+    const usual = this.write(this.usual);
+    return said.length === usual.length && said.every((x, i) => x === usual[i]) ? [] : said;
   }
 }
 
@@ -54,28 +92,13 @@ export function texts(): Field<readonly string[]> {
   return new Field<readonly string[]>([], (all) => all, (value) => [...value]);
 }
 
-/** One of the texts that a field may be, and those after it. */
-class Choice<T extends string> {
-  readonly value: T;
-  readonly next: Choice<T> | null;
-
-  constructor(value: T, next: Choice<T> | null) {
-    this.value = value;
-    this.next = next;
-  }
-}
-
 /** One of these; the first is the usual one: `oneOf<"title" | "year">("title", "year")`. (Velt doesn't find the type from two literals by itself yet.) */
 export function oneOf<const T extends string>(usual: T, ...others: T[]): Field<T> {
-  let all: Choice<T> | null = null;
-  for (const other of others) {
-    all = new Choice<T>(other, all);
-  }
-  const first = new Choice<T>(usual, all);
-  const read = (given: readonly string[]): T | undefined => {
-    for (let one: Choice<T> | null = first; one !== null; one = one.next) {
-      if (one.value === given[0]) {
-        return one.value;
+  const all = chained<T>([usual, ...others]);
+  const read = ([said]: readonly string[]): T | undefined => {
+    for (let one = all; one !== null; one = one.next) {
+      if (one.it === said) {
+        return one.it;
       }
     }
     return undefined;
@@ -89,37 +112,24 @@ export type QueryOf<Q> = { readonly [K in keyof Q]: Q[K] extends Field<infer T> 
 export type SomeOf<Q> = { readonly [K in keyof Q]?: Q[K] extends Field<infer T> ? T : never };
 
 /** `fields`: a route's; what is given has the same names. */
-export function readQuery(fields: any, search: string): Record<string, any> {
+export function readQuery(fields: Chain<Asked> | null, search: string): Record<string, any> {
   const found: Record<string, any> = {};
   const given = new URLSearchParams(search);
-  for (const name of Object.keys(fields)) {
-    const field: any = fields[name];
-    const all = given.getAll(name);
-    // (Not `??`: a field's value may be null.)
-    const value: any = all.length === 0 ? undefined : field.read(all);
-    found[name] = value === undefined ? field.usual : value;
+  for (let one = fields; one !== null; one = one.next) {
+    const { name, field } = one.it;
+    found[name] = field.given(given.getAll(name));
   }
   return found;
 }
 
 /** In the order of the route's fields, so that one place has one address; without what is as usual. */
-export function writeQuery(fields: any, values: any): string {
+export function writeQuery(fields: Chain<Asked> | null, values: any): string {
   const out = new URLSearchParams();
-  for (const name of Object.keys(fields)) {
+  for (let one = fields; one !== null; one = one.next) {
+    const { name, field } = one.it;
     // (Its own alone: in a page every object has a `constructor`, which nobody gave.)
     const value: any = Object.hasOwn(values, name) ? values[name] : undefined;
-    if (value === undefined) {
-      continue;
-    }
-    const field: any = fields[name];
-    const [said, usual]: [string[], string[]] = [
-      field.write(value) as string[],
-      field.write(field.usual) as string[],
-    ];
-    if (said.length === usual.length && said.every((x, i) => x === usual[i])) {
-      continue;
-    }
-    for (const x of said) {
+    for (const x of value === undefined ? [] : field.said(value)) {
       out.append(name, x);
     }
   }

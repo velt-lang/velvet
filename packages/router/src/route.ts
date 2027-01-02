@@ -1,8 +1,9 @@
 // velvet/router: `route`, the address of a page, with what is variable in it. An app's routes stand in a file without tags, which all its targets
 // share; which page shows one says each target's own table (pages.velt).
 
-import { Field, readQuery, writeQuery } from "./field";
-import type { QueryOf, SomeOf } from "./field";
+import type { Chain } from "./chain";
+import { askedOf, readQuery, writeQuery } from "./field";
+import type { Asked, QueryOf, SomeOf } from "./field";
 import { ownPath } from "velvet/core";
 import { DEV } from "velvet/core/target";
 import { Form } from "./path";
@@ -83,11 +84,11 @@ export abstract class AnyRoute {
 
 /** `A`: its params, `Q`: the fields of its query. What `route` gives has `to` beside it. */
 export abstract class Route<A, Q> extends AnyRoute {
-  readonly #query: Q;
+  readonly #query: Chain<Asked> | null;
 
   constructor(path: string, query: Q) {
     super(path);
-    this.#query = query;
+    this.#query = askedOf(query);
   }
   /**
    * (Its type is what says a route's params to the checkers: nothing else of a route names `A`, and no field may, as a route is a constant of a
