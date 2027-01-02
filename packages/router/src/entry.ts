@@ -28,8 +28,8 @@ export type Said = {
 /** What an app says of a tab. */
 export type TabSaid = {
   readonly title: string;
-  /** Made anew for each place that it is shown in. */
-  readonly icon?: () => Child;
+  /** Made anew for each place that it is shown in. `open`: one is in this tab. */
+  readonly icon?: (open: boolean) => Child;
 };
 /** What the table says for all of them. */
 export type Usual = {

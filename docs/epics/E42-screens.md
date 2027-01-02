@@ -1,7 +1,7 @@
 # E42: screens: how one page follows another, and what stands around them (a plan)
 
 **Folder:** `packages/native-router` (how a window shows the router's levels), one file of `packages/native` (following a finger), later
-`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** decided on 1 January 2027, as it stands here; part 1 is built but for the kit's own values (`pages` in `Adapt`); of parts 2 to 4 **the behaviour and the bar are built** (piece 1 in part 4: `velvet/headless/screens`, `velvet/kit/screens`, and the gallery's page "Screens"); tabs, lists and slots in `adapt` are planned and not built. **Stands on:** the router in a window and its
+`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** decided on 1 January 2027, as it stands here; part 1 is built but for the kit's own values (`pages` in `Adapt`); of parts 2 to 4 **the behaviour, the bar and the tabs are built** (pieces 1 and 2 in part 4: `velvet/router/tabs`, `velvet/headless/screens`, `velvet/kit/screens`, and the gallery's page "Screens"); lists and slots in `adapt` are planned and not built. **Stands on:** the router in a window and its
 kept pages ([E38](E38-router.md)), and the looks that adapt to where an app runs ([E9](E9-adapt.md)).
 
 **The question:** a phone has screens that slide, a swipe that leads back, a bar with a title, tabs. Is that something the phone's target has, or
@@ -228,12 +228,13 @@ where an app runs through `adapt`, as every look does ([E9](E9-adapt.md)): `adap
 | Slot | Draws | Is given |
 |---|---|---|
 | `bar` | the bar over one column | `title`, `canGoBack`, `back()`, `actions`, `scrolled` |
-| `tabs` | all of them, in whatever form | `tabs`, `form`, `scrolled`, `way` |
-| `tab` | one of them, in our row or strip | `title`, `icon`, `open`, `go()` |
+| `tabs` | all of them, in whatever form | `tabs`, `open`, `form`, `scrolled` |
+| `tab` | what is in one of ours; the press and what a reader hears stay | `title`, `icon`, `open`, `form` |
 | `frame` | how bar, tabs and columns are put together | the parts as they are made, and `state`, which is told what they cover |
 
-`scrolled` is how far the page that is seen is scrolled, and which way it went last, for a bar that shrinks. `way` is the movement from one tab to
-another as a spring from 0 to 1, for a mark that glides along. Both are followed by a style without a render.
+`scrolled` is how far the page that is seen is scrolled, and which way it went last, for a bar that shrinks. A mark that glides to the open tab is a
+`transition` of the design's own, by `open`. (A spring for it was planned, `way`; it would have said nothing more.) An `icon` is a function that is told
+whether its tab is open, so it may be full there and a line elsewhere.
 
 **Slots may come through `adapt` too, with piece 4** (`ios: { screens: { tabs: … } }`). So an app can have glass where people are used to it and our design
 elsewhere, and no component asks which system it is.
@@ -253,18 +254,13 @@ const GLASS: Style = {
 };
 
 const GlassTabs = component<{ of: ScreenTabs }>(({ props }) => () => {
-  const { tabs, scrolled } = props.of;
-  const small = scrolled.down;
+  const { tabs, open, scrolled } = props.of;
+  const small = scrolled?.down ?? false;
   return (
-    <view
-      role="navigation"
-      style={{
-        position: "absolute", left: small ? 52.0 : 16.0, right: small ? 52.0 : 16.0, bottom: 16.0,
-        height: small ? 46.0 : 62.0, radius: 31.0, direction: "row", padding: 5.0, glide: true, ...GLASS,
-      }}
-    >
+    <view role="navigation" label="Main" style={{ height: small ? 42.0 : 58.0, radius: 29.0, direction: "row", padding: 3.0, pointerEvents: "auto", ...GLASS }}>
+      <view style={{ ...MARK, translate: { x: open as f64 * 76.0 }, transition: { response: 0.35, damping: 0.8 } }} />
       {tabs.map((t) => (
-        <view key={t.title} role="link" label={t.title} current={t.open} focusable onPress={() => t.go()} style={t.open ? LIT : ONE}>
+        <view key={t.title} role="link" label={t.title} selected={t.open} focusable onPress={() => t.go()} style={ONE}>
           {t.icon}
           {!small && <text>{t.title}</text>}
         </view>
@@ -273,6 +269,8 @@ const GlassTabs = component<{ of: ScreenTabs }>(({ props }) => () => {
   );
 });
 
+<Screens float slots={{ tabs: (t) => <GlassTabs of={t} /> }}>…</Screens>
+// With piece 4, for one system alone:
 <ThemeProvider adapt={{ ...ADAPT, ios: { screens: { float: true, tabs: (s) => <GlassTabs of={s} /> } } }}>…</ThemeProvider>
 ```
 
@@ -287,9 +285,9 @@ How high the bar and the tabs are is measured, not said, so a design may change 
 as when it is large: else the page would move with it, which is a scroll up, and it would be large again.
 The same while it glides back to what it was. Heights in a design go by `t.unit`, so they grow with the person's text.
 
-What the system covers (a camera, the keyboard, the bar at the bottom) is no design's to know: `useScreen` takes the larger of the two at the sides and
-below, also with a `frame` of the app's own. Above, the design says it, for its bar may stand in the system's. Where a design says nothing, the system's
-edges are what counts.
+What the system covers (a camera, the keyboard, the bar at the bottom) is no design's to know: `useScreen` takes the larger of the two at each edge, also
+with a `frame` of the app's own. Of the system's only what isn't taken already counts: a bar or tabs that stand beside the pages lie in it themselves, and
+a frame of one's own says so with `state.covers(over, beside)`. Where a design says nothing, the system's edges are what counts.
 
 ### What glass can be today
 
@@ -302,13 +300,15 @@ black and over white, light and dark (a test in the gallery works it out); with 
 window gives the nearest full ground in place of glass, for every design at once, and `contrast` becomes something `adapt` can ask for.
 
 ![Both designs over the same pages, in the gallery](images/screens-running.png)
+![Both with tabs, narrow and wide, in the gallery](images/screens-tabs-running.png)
 
 **Not there:** light that is bent at the edge, and shapes that flow into one another. For that an app's own shader would have to be given what lies
 behind its element, which none is today. It is a piece of its own, in `velvet/scene`, and not promised here.
 
 ## 4. What is new underneath, and the pieces
 
-- **`velvet/router`:** `tab` and `list` in the table, and several histories in one router, of which one is seen.
+- **`velvet/router/tabs`:** `tab` in the table, and a list of pages for each in the one history that back walks (`tab-history.velt`): what lay before the
+  tabs, the first tab's, the open one's, and what lies over them. All tabs of an app stand in one layout, and each begins with a page without params.
 - **`velvet/native/router`:** a level that is under another may stand beside it. Both live already, so nothing is made anew when the form changes.
 - **A page for a browser:** `tab` and `list` are plain layouts there at first: each address works, and the browser's own history counts. What a browser
   gets of them is a module that only those pay for who write the words, as the router's script has no bytes to spare.
@@ -317,7 +317,8 @@ Each piece is green by itself, and each shows **the same table of pages in both 
 while it runs. What can only be done in our design is a fault of the piece.
 
 1. **(Built.)** The behaviour and the bar: title, back, buttons, `scrolled`, `float` and what is covered; the slots `bar` and `frame`.
-2. Tabs: the histories in the router, the slots `tabs` and `tab`, `way`.
+2. **(Built.)** Tabs: a list of pages for each in the router, the slots `tabs` and `tab`, and where they stand by the room there is. Left for later: a
+   reader hears the open tab as selected, as no system's word for "the current page" is in the platform's header yet.
 3. A list beside its page, and the widths.
 4. The slots in `adapt`.
 5. The shelf and its window show all of it; a phone, a tablet and a desk tried by hand.
