@@ -17,6 +17,13 @@ function round() {
   return new Function(`return ${table}`)();
 }
 
+/** Where the driver is seen in the lower half of the picture, in points: the middle of all that has its pink. Null: nowhere. */
+const DISC = `(() => { const c = document.querySelector("#app"); const s = devicePixelRatio; const top = c.height >> 1;
+  const { data } = c.getContext("2d").getImageData(0, top, c.width, c.height - top); let [n, x, y] = [0, 0, 0];
+  for (let i = 0; i < data.length; i += 4) if (data[i] > 190 && data[i + 1] < 110 && data[i + 2] > 80) {
+    n++; x += (i / 4) % c.width; y += top + Math.floor(i / 4 / c.width); }
+  return n < 20 ? null : [x / n / s, y / n / s]; })()`;
+
 export default async function valley(hand) {
   const { tab } = hand;
   const title = () => tab.evaluate("document.title");
@@ -96,13 +103,16 @@ export default async function valley(hand) {
   await says("the first tee again", (now) => now.includes("Shore: throw 1, "));
   const finger = (type, x, y) => tab.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
   await tab.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-  const before = (await hand.look(0, 0, 0, 0)).sum;
   await finger("touchStart", 60, 200);
   await finger("touchEnd");
-  await wait("a picture for fingers", async () => (await hand.look(0, 0, 0, 0)).sum !== before);
-  await new Promise((done) => setTimeout(done, 5000));
+  // (The view is still on its way from the last basket: a finger that comes down before the disc is there turns the aim.)
+  let last = null;
+  const disc = await wait("the disc before the finger", async () => {
+    const was = last;
+    last = await tab.evaluate(DISC);
+    return was !== null && last !== null && Math.hypot(last[0] - was[0], last[1] - was[1]) < 2 && last;
+  });
   await hand.keep("valley-finger");
-  const disc = [WIDTH / 2, HEIGHT * 0.68];
   await finger("touchStart", ...disc);
   for (let down = 10; down <= 60; down += 10) await finger("touchMove", disc[0], disc[1] + down);
   hand.check("nothing flies while the finger is down", (await title()).includes("throw 1, "));
