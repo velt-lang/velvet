@@ -3,7 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 check=$PWD/scripts/velt-rev.pl; bad=0
-at=$(mktemp -d); trap 'rm -rf "$at"' EXIT
+at=$(mktemp -d) || exit 1; trap 'rm -rf "$at"' EXIT
 now=$(printf 'a%.0s' {1..40}); old=$(printf 'b%.0s' {1..40})
 mkdir -p "$at/scripts" "$at/apps/one"
 echo "commit=$now # a comment" > "$at/scripts/framework-toolchain.sh"

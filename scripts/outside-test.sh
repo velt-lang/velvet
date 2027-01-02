@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/outside-test.sh --packages [new folder]: the separate trial with a local directory registry.
-# scripts/outside-test.sh --start | --full [new folder]: each step of docs/start.md or docs/full-stack.md, as scripts/outside/start.sh says.
+# scripts/outside-test.sh --start | --full | --window [new folder]: each step of docs/start.md, docs/full-stack.md or docs/window.md, as scripts/outside/start.sh says.
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
 # folder outside this one, in two parts:
 # - the app that README.md begins with, made as its part "Your own app" says it: its files and its commands are taken from there, word by
@@ -19,18 +19,18 @@ mode=checkout
 if [ "${1:-}" = --packages ]; then mode=packages; shift; fi
 if [ "${1:-}" = --start ]; then mode=start; shift; fi
 if [ "${1:-}" = --full ]; then mode=full; shift; fi
+if [ "${1:-}" = --window ]; then mode=window; shift; fi
 if [ $# = 0 ]; then top=$(mktemp -d); trap 'rm -rf "$top"' EXIT; else mkdir "$1"; top=$(cd "$1" && pwd); fi
 case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
-if [ "$mode" = start ]; then
-  bash "$root/scripts/outside/start.sh" "$root" "$top"
-  exit 0
-fi
-if [ "$mode" = full ]; then
-  bash "$root/scripts/outside/start.sh" "$root" "$top" full
-  exit 0
+if [ "$mode" = start ] || [ "$mode" = full ] || [ "$mode" = window ]; then
+  # (The compiler of this checkout, or the one that $VELVET_TOOLCHAIN names, and Velt's packages.)
+  source "$root/scripts/env.sh"
+  bash "$root/scripts/outside/start.sh" "$root" "$top" "$mode" & trial=$!
+  trap 'kill "$trial"; wait "$trial"; exit 143' INT TERM
+  wait "$trial" && exit 0 || exit $?
 fi
 if [ "$mode" = packages ]; then
   bash "$root/scripts/outside/packages.sh" "$root" "$top"
@@ -121,9 +121,14 @@ import type { LocalPackage } from "velt/package";
 export const local: LocalPackage = { dependencies: { "velvet/native": { path: "$root/packages/native" } } };
 P
 for a in "${apps[@]}"; do (cd apps && git ls-files -z -- "$a" | tar --null -T - -cf - | tar -C "$top/apps" -xf -); done
-of() { (cd "$top/apps/$1" && step "$1, install" velt install && step "$1, check" velt check); }
+# (What an app is built from that it makes itself, as tune does of the gallery beside it: its tools/copies.velt.)
+of() {
+  cd "$top/apps/$1" || return; step "$1, install" velt install || return
+  [ ! -e tools/copies.velt ] || step "$1, its copies" velt run tools/copies.velt || return
+  step "$1, check" velt check
+}
 # (All at once: limit.pl lets as many begin as there are places.)
-at=(); for a in "${apps[@]}"; do of "$a" & at+=($!); done
+at=(); for a in "${apps[@]}"; do (of "$a") & at+=($!); done
 bad=0; for p in "${at[@]}"; do wait "$p" || bad=1; done
 [ $bad = 0 ] || exit 1
 cd "$top/apps/$one"
@@ -138,10 +143,18 @@ those() {
 while read -r f; do [ -z "$f" ] || step "$one, $f" velt check "$f" < /dev/null; done <<< "$(those tools/*.velt bench/*.velt)"
 # (One a line, as a path may have a space in it.)
 with=(); while read -r v; do case $v in *=) ;; *) with+=("$v") ;; esac; done <<< "$looks"
+tests=(tests/*.test.velt)
+# (Those of tune that need its copies, so that `velt test` by itself doesn't take them: as in scripts/tune.sh.)
+if [ "$one" = tune ]; then
+  for f in tests/moves.velt tests/drops.velt tests/adds.velt; do
+    [ -f "$f" ] || { echo "FAIL outside: $one has no $f any more"; exit 1; }
+    tests+=("$f")
+  done
+fi
 while read -r f; do
   step "$one, $f" env ${with[@]+"${with[@]}"} velt test "$f" < /dev/null
   grep -q '^test result: ok' "$said/$(log "$one, $f")" || { echo "FAIL outside: no test in $f of $one ran"; exit 1; }
-done <<< "$(those tests/*.test.velt)"
+done <<< "$(those "${tests[@]}")"
 # In a browser ($WEB=1: some minutes, and Chromium): hello, from its folder alone, is built for one, opened, pressed and read.
 if [ "${WEB:-}" = 1 ]; then
   cd "$top/apps/hello"

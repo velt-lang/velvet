@@ -2,7 +2,7 @@
 # scripts/os-code-test.sh: os-code.sh passes what is in its place and finds what isn't, in a folder of its own.
 set -uo pipefail
 script=$(cd "$(dirname "$0")" && pwd)/os-code.sh
-top=$(mktemp -d); trap 'rm -rf "$top"' EXIT
+top=$(mktemp -d) || exit 1; trap 'rm -rf "$top"' EXIT
 bad=0
 # is <what> <system> <0: passes, 1: is found> <file> <its line>
 is() {
@@ -21,6 +21,10 @@ is "not in native/android, which has none" linux 1 native/android/a.c '#include 
 is "nor its fonts" linux 1 native/android/a.h '#include <fontconfig/fontconfig.h>'
 is "Apple's in native/mac" mac 0 native/mac/a.m '#import <Cocoa/Cocoa.h>'
 is "and nowhere else" mac 1 native/common/a.m '#import <Cocoa/Cocoa.h>'
+is "an iPhone's in native/ios" mac 0 native/ios/a.m '#import <UIKit/UIKit.h>'
+is "what both have as well" mac 0 native/ios/a.m '#import <QuartzCore/QuartzCore.h>'
+is "but not in the phones'" mac 1 native/phone/a.m '#import <UIKit/UIKit.h>'
+is "nor a Mac's windows in native/ios" mac 1 native/ios/a.m '#import <Cocoa/Cocoa.h>'
 is "Windows' in native/win" windows 0 native/win/a.c '#include <windows.h>'
 is "and nowhere else, however it is written" windows 1 native/common/a.c '#include <Windows.h>'
 exit $bad

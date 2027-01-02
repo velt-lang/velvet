@@ -2,6 +2,8 @@
 
 import { describe, expect, it } from "velt/test";
 import { defineInjectable } from "velvet/core";
+import type { DataKey } from "velvet/core";
+import { addLive } from "velvet/core/refresh";
 import { everyone } from "velvet/session";
 import { serverFn } from "../src/lib";
 import { handle, handlers } from "../src/server";
@@ -59,4 +61,82 @@ describe("a TestAsker", () => {
     expect((await tests.run(() => all.titles())).join()).toBe("Kindred,Emma");
     expect(mine.books.length).toBe(2);
   });
+
+  it(
+    "has what changed asked for anew, as a window that calls its server, and a server's own calls don't",
+    async () => {
+      const all = { add: serverFn<string, void>("add"), twice: serverFn<string, void>("twice") };
+      const own = handlers(all, {
+        add: handle(all.add, {
+          authorize: everyone,
+          handler: async () => {},
+          invalidates: (input): DataKey[] => [["books", input], null],
+        }),
+        twice: handle(all.twice, {
+          authorize: everyone,
+          handler: async ({ input }) => {
+            await all.add(input);
+          },
+        }),
+      });
+      const asked: string[] = [];
+      const end = addLive(() => '["books","7"]', () => {}, () => asked.push("7"));
+      try {
+        await new TestAsker(own).run(() => all.add("7"));
+        expect(asked.join()).toBe("7");
+        await new TestAsker(own).run(() => all.add("8"));
+        // (A function that calls another one is the server's: only what it names itself is told to who called it.)
+        await new TestAsker(own).run(() => all.twice("7"));
+        expect(asked.join()).toBe("7");
+      } finally {
+        end();
+      }
+    },
+  );
+
+  it(
+    "has the window ask anew, so that what it asks for may change something else too",
+    async () => {
+      const all = {
+        add: serverFn<void, void>("add"),
+        list: serverFn<void, number>("list"),
+        total: serverFn<void, number>("total"),
+      };
+      const own = handlers(all, {
+        add: handle(all.add, {
+          authorize: everyone,
+          handler: async () => {},
+          invalidates: () => ["list"],
+        }),
+        list: handle(all.list, {
+          authorize: everyone,
+          handler: async () => 1,
+          invalidates: () => ["total"],
+        }),
+        total: handle(all.total, { authorize: everyone, handler: async () => 1 }),
+      });
+      const asked: string[] = [];
+      const loads: Promise<number>[] = [];
+      const live = (name: string, ask: () => Promise<number>): () => void => addLive(
+        () => name,
+        () => {},
+        () => {
+          asked.push(name);
+          loads.push(ask());
+        },
+      );
+      const ends = [live("list", () => all.list()), live("total", () => all.total())];
+      try {
+        await new TestAsker(own).run(async () => {
+          await all.add();
+          for (let i = 0; i < loads.length; i++) {
+            const _ = await loads[i];
+          }
+        });
+        expect(asked.join()).toBe("list,total");
+      } finally {
+        ends.forEach((end) => end());
+      }
+    },
+  );
 });

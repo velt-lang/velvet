@@ -3,7 +3,7 @@
 # of its checks is taken out in a copy, and this test must notice it.
 set -uo pipefail
 script=$(cd "$(dirname "$0")" && pwd)/no-editor.sh
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/scripts" "$work/tools" "$work/apps/one" "$work/packages/tune/src/live"
 cd "$work" || exit 1
 git init -q . || exit 1

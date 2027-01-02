@@ -45,6 +45,8 @@ export const Caption = component<Props>(({ props }) => () => (
 ));
 ```
 
+A list with keys is written in a component's render. In such a package a `key` that a plain function gives its JSX is lost for now (`docs/velt-gaps.md`).
+
 A tag in such a file is refused when it is checked: the core has none.
 
 ### Slots, a model, and another package underneath

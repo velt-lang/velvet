@@ -2,7 +2,7 @@
 # scripts/same-headers-test.sh: same-headers.sh tells of either header that differs or is gone.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d) || exit 1; trap 'rm -rf "$tmp"' EXIT
 gpu=packages/gpu/native
 fresh() { rm -rf "$tmp/packages"; mkdir -p "$tmp/$gpu"; cp -R "$here/../$gpu/include" "$here/../$gpu/wgpu-native" "$tmp/$gpu/"; }
 told() { ! "$here/same-headers.sh" "$tmp" > /dev/null 2>&1; }

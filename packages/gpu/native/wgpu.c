@@ -110,8 +110,7 @@ static _Thread_local char error[4096]; // of this thread's last failure
 static char adapter_name[256], driver_name[256];
 static _Atomic int64_t errors;
 static _Atomic int lost;
-static int32_t generation;
-static int32_t encoders; // so far
+static int32_t generation, encoders; // how many so far, of devices and of these
 static int32_t has_clock; // whether passes can be timed
 // What is recorded with something of the device before is dropped, and `vgpu_submit` says so.
 static int32_t spoilt;
@@ -301,6 +300,7 @@ const char *vgpu_error(void) { return error; }
 int64_t vgpu_error_count(void) { return errors; }
 int32_t vgpu_lost(void) { return taken(); }
 int32_t vgpu_generation(void) { return generation; }
+void vgpu_gives_up(void) {} // a window has no words of its own
 void vgpu_lose(void) {
   if (lost) return;
   // What was drawn into a frame keeps it, until somebody sees that the GPU is done.

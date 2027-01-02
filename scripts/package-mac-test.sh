@@ -6,7 +6,7 @@ set -uo pipefail
 cd "$(dirname "$0")/.."
 # (Git Bash makes no link to a folder that isn't there, as /Applications isn't; nobody packs for a Mac there.)
 case "$(uname -s)" in MINGW*|MSYS*) echo "left out: a Mac's package has a symbolic link in it, which Git Bash can't make"; exit 0 ;; esac
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tools" "$work/out" "$work/root/scripts" "$work/source/apps/one"
 mkdir -p "$work/source/scripts/wgpu-native" "$work/source/packages/gpu"; cp packages/gpu/LICENCE-wgpu-native.txt "$work/source/packages/gpu/"
 cp scripts/wgpu-native/source.sh "$work/source/scripts/wgpu-native/"
