@@ -325,7 +325,8 @@ while it runs. What can only be done in our design is a fault of the piece.
 2. **(Built.)** Tabs: a list of pages for each in the router, the slots `tabs` and `tab`, and where they stand by the room there is. Left for later: a
    reader hears the open tab as selected, as no system's word for "the current page" is in the platform's header yet.
 3. **(Built.)** A list beside its page (`list` of `velvet/router/tabs`), each under its own bar, and the widths (`widths`, `listWidth`). A page's finger
-   that leads back is for one that lies over another: beside each other nothing moves.
+   that leads back is for one that lies over another: beside each other nothing moves. To be done: for a reader and for Tab each column ought to be one
+   piece, its bar and then its page; now both bars come first.
 4. The slots in `adapt`.
 5. The shelf and its window show all of it; a phone, a tablet and a desk tried by hand.
 6. In a browser.
