@@ -17,30 +17,55 @@ export type Course = Field & {
   readonly practice: Vec3;
   readonly stand: (at: Vec3) => Vec3 | null;
   readonly lost: (at: Vec3) => bool;
-  readonly fill: (world: World) => void;
+  /** What puts the solids into a world, in pieces that each take little of a step. */
+  readonly solids: readonly ((world: World) => void)[];
 };
 
 export class Green {
   readonly world: World = new World({ threads: 1, substeps: 2 });
-  readonly pins: Basket[];
-  readonly practice: Basket;
+  readonly pins: Basket[] = [];
+  readonly #course: Course;
+  #practice: Basket | null = null;
+  #built: i64 = 0;
   #left: i64 = 8 * 60;
 
   constructor(course: Course) {
-    course.fill(this.world);
-    this.pins = course.holes.map((h) => new Basket(this.world, h.pin));
-    this.practice = new Basket(this.world, course.practice);
+    this.#course = course;
   }
 
-  // Settle both rings in small pieces before accepting a release. Every replay starts here.
-  prepare(): bool {
-    for (let k: i64 = 0; k < 4 && this.world.awake > 0 && this.#left > 0; k++) {
-      this.#left--;
-      this.world.step(1.0 / 60.0);
+  /** There once the green is ready. */
+  get practice(): Basket {
+    return this.#practice!;
+  }
+
+  /**
+   * The next `pieces` of the work: what is solid, a basket, or a step in which the chains settle. True when a disc may be thrown. Every
+   * throw starts on a green of its own, made in the same order however it was cut up, so a replay lands on the same spot.
+   */
+  prepare(pieces: i64): bool {
+    const { world, pins } = this;
+    const { solids, holes, practice } = this.#course;
+    const all = solids.length as i64;
+    for (let k: i64 = 0; k < pieces; k++) {
+      if (this.#built < all) {
+        solids[this.#built++](world);
+      } else if (pins.length < holes.length) {
+        pins.push(new Basket(world, holes[pins.length].pin));
+      } else if (this.#practice === null) {
+        this.#practice = new Basket(world, practice);
+      } else if (world.awake > 0 && this.#left > 0) {
+        this.#left--;
+        world.step(1.0 / 60.0);
+      } else {
+        return true;
+      }
     }
-    return this.world.awake === 0 || this.#left === 0;
+    return false;
   }
 }
+
+/** So many pieces a step while the player waits for the green. */
+const AT_ONCE: i64 = 4;
 
 export type Result = "playing" | "landed" | "in" | "penalty";
 
@@ -49,6 +74,8 @@ export class Hole {
   // Only confirmed scores go here. The last putt may still be repeated.
   readonly scores: i64[] = [];
   green: Green;
+  /** The one for the next throw: made while this one is thrown. */
+  #next: Green;
   lie: Vec3;
   training: bool = false;
   throws: i64 = 0;
@@ -69,6 +96,7 @@ export class Hole {
     this.lie = course.holes[0].tee;
     this.#from = this.lie;
     this.green = new Green(course);
+    this.#next = new Green(course);
   }
 
   /** The disc that was thrown from this lie, also once it lies. */
@@ -116,7 +144,8 @@ export class Hole {
 
   #reset(at: Vec3): void {
     this.lie = at;
-    this.green = new Green(this.course);
+    this.green = this.#next;
+    this.#next = new Green(this.course);
     this.ready = false;
     this.#toss = null;
     this.#queued = null;
@@ -161,7 +190,7 @@ export class Hole {
   step(): void {
     this.impulse = 0.0;
     if (!this.ready) {
-      this.ready = this.green.prepare();
+      this.ready = this.green.prepare(AT_ONCE);
       const shot = this.#queued;
       if (this.ready && shot !== null) {
         this.#queued = null;
@@ -169,6 +198,7 @@ export class Hole {
       }
       return;
     }
+    const _ = this.#next.prepare(1);
     const toss = this.#toss;
     if (toss === null || !this.moving) {
       return;
