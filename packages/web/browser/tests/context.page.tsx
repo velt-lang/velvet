@@ -208,6 +208,25 @@ test("a watch follows what its source reads after its own `run`, and nothing tha
   same([said.length, asked], [2, 0]);
 });
 
+test("a watch hears at once of what its source reads only since its own `run`", async (root) => {
+  const said: string[] = [];
+  let all!: Record<"a" | "b", Signal<number>>;
+  await shown(component(({ signal, watch }) => {
+    const left = signal(true);
+    all = { a: signal(0), b: signal(10) };
+    watch(() => (left.value ? all.a.value : all.b.value), (now, before) => {
+      said.push(`${before} to ${now}`);
+      left.value = false;
+    });
+    return () => <p />;
+  }), root);
+  all.a.value = 1;
+  await settled();
+  all.b.value = 11;
+  await settled();
+  same(said, ["0 to 1", "10 to 11"]);
+});
+
 test("a watch goes on after an error in its `run`, which has been told of that value", async (root) => {
   const said: string[] = [];
   let n!: Signal<number>;
