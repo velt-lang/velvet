@@ -80,11 +80,13 @@ export const bookHandlers = handlers(books, {
 `shelf` is the app's own store, made with `defineInjectable` of `velvet/core`: a test can give another one. On a server it is made for each request, so what all of them share is
 made once and given out: `defineInjectable<Shelf>("shelf", () => KEPT)`. `users` is below, at "Who is signed in".
 
-**The server**, which gives each request to the app first (`serve` is `velt/net/http/server`'s, and `page` writes the app's page):
+**The server**, which gives each request to the app first (`serve` is `velt/net/http/server`'s, and `page` writes the app's page). `from` is
+the caller's address, which signing in can't do without:
 
 ```ts
 const app = createServerApp({ functions: [...bookHandlers, ...userHandlers], known: "https://books.example" });
-await serve({ port: 3000 }, async (request) => await app.answer(request) ?? await page(request));
+await serve({ port: 3000 }, async (request, info) =>
+  await app.answer(request, { from: info.remoteAddr.hostname }) ?? await page(request));
 ```
 
 A call is then `await books.add({ title: "Kindred" })`, wherever it stands.
@@ -144,13 +146,13 @@ address that isn't a function's (`/rpc/…`), and the page is written then.
 
 ## Who is signed in
 
-`velvet/session` has the cookie and the people:
+`velvet/session` has the cookie and who it stands for. `people` is a store of the app's own, as `shelf` is:
 
 ```ts
 export const session = defineSession<{ user: number }>({ keys: () => [process.env.SESSION_KEY!], at: () => KNOWN });
-export const users = defineAccess<User>(async ({ request }) => {
+export const users = defineAccess<User>(async ({ request, last }) => {
   const held = session.read(request);
-  return held === null ? null : await people.find(held.user);
+  return held === null ? null : await last.inject(people).find(held.user);
 });
 ```
 

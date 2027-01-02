@@ -134,9 +134,17 @@ of() {
 # (All at once: limit.pl lets as many begin as there are places.)
 # (Each file by itself: in one program they would be a page, a window and a game at once.)
 blocks() {
-  local f bad=0; cd "$top/apps/parts" || return; step "the docs' blocks, install" velt install || return
-  for f in $(find src -name '*.velt' | sort); do step "the docs' blocks, $f" velt check "$f" || bad=1; done
-  step "the docs' blocks, a test" velt test && return $bad
+  local f bad=0 n=0 tests=0 said_it; cd "$top/apps/parts" || return; step "the docs' blocks, install" velt install || return
+  while read -r f; do
+    n=$((n + 1))
+    case $f in
+      tests/*) tests=$((tests + 1)); said_it=$said/$(log "the docs' blocks, $f")
+        step "the docs' blocks, $f" velt test "$f" < /dev/null && grep -q '^test result: ok. [1-9]' "$said_it" || { echo "FAIL outside: no test of $f ran"; bad=1; } ;;
+      *) step "the docs' blocks, $f" velt check "$f" < /dev/null || bad=1 ;;
+    esac
+  done < programs
+  [ $n != 0 ] && [ $tests != 0 ] || { echo "FAIL outside: none of the docs' blocks was looked at"; return 1; }
+  return $bad
 }
 at=(); for a in "${apps[@]}"; do (of "$a") & at+=($!); done
 blocks & at+=($!)

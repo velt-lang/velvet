@@ -344,11 +344,11 @@ A button that opens a list of things to do. It has whether it is open, the item 
 list beside its button, closing it at a press elsewhere and putting the focus where the part says it belongs are the target's own.
 
 ```tsx
-// In a page and in a server's HTML (velvet/web). The list and its items are there only while it is open.
+// In a page and in a server's HTML (velvet/web). The list and its items are there only while it is open. `more` is a `ref<UiElement>()` of the setup.
 <Menu ids={["rename", "copy", "delete"]} model={open} label={(id) => NAMES[id]}
-  onChoose={(id) => act(id)} onClose={(why) => { if (why !== "tab") button.focus(); }} slots={{
+  onChoose={(id) => act(id)} onClose={(why) => { if (why === "chosen" || why === "escape") more.current?.focus(); }} slots={{
   button: (m) => (
-    <button id="more" aria-haspopup="menu" aria-expanded={m.open} aria-controls="more-menu"
+    <button ref={more} id="more" aria-haspopup="menu" aria-expanded={m.open} aria-controls="more-menu"
       onClick={() => m.toggle()} onKeyDown={(e) => { if (m.pressButton(e.key)) e.preventDefault(); }}>More</button>
   ),
   list: (f) => (

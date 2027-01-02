@@ -20,7 +20,7 @@ sub named {
   my $line = 1 + (substr($text, 0, $at) =~ tr/\n//);
   print "$file:$line: names $rev, and the compiler is $commit (scripts/framework-toolchain.sh)\n";
 }
-for my $file (sort(glob('packages/*/package.velt apps/*/package.velt apps/*/*/package.velt examples/*/package.velt'))) {
+for my $file (sort(glob('packages/*/package.velt apps/*/package.velt apps/*/*/package.velt examples/*/package.velt scripts/outside/*/package.velt'))) {
   my $text = text($file);
   # (An entry of its own braces: another package from Git has a commit of its own.)
   while ($text =~ /\{([^{}]*)\}/g) {
