@@ -48,7 +48,9 @@ export default async function valley(hand) {
     await mouse("mouseMoved", buttons === 1 ? "left" : buttons === 2 ? "right" : "none", buttons);
   };
   await tab.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0.5, mobile: false });
-  await hand.open();
+  // (Without the lock of the pointer, which a browser may refuse at any time: the free one has to do. A held one counts every movement, also those to
+  // where the next begins.)
+  await hand.open("Element.prototype.requestPointerLock = () => Promise.reject(new Error('refused'));");
   console.log(`first picture after ${await hand.started()} ms`);
   const all = round();
   hand.check("the table of throws has three holes", all.length === 3);
