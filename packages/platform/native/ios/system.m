@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../built_for.h"
 #include "../link.h"
 #include "../phone.h"
 #include "../phone/windows.h"
@@ -21,6 +22,7 @@ void vui_program_end(void) {}
 int32_t vui_os_begin(void) {
   return 1;
 }
+int32_t vui_os_built_for(void) { return VUI_FOR_IOS; }
 
 // --- The clipboard. The system shows the user who reads it, and asks first if they didn't paste just now by its own menu or keys (text.m's `paste:`).
 
