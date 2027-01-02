@@ -2,7 +2,7 @@
 # scripts/mutate-test.sh: what mutate.sh says of a break, on a package made for it with a line for each case.
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
-work=$(mktemp -d); copies=$(mktemp -d); trap 'rm -rf "$work" "$copies"' EXIT
+work=$(mktemp -d) || exit 1; copies=$(mktemp -d) || exit 1; trap 'rm -rf "$work" "$copies"' EXIT
 real=$(command -v velt); export real
 t=packages/tiny; mkdir -p "$work/$t/src" "$work/$t/tests" "$work/bin"
 export TMPDIR=$copies counts=$work/counts

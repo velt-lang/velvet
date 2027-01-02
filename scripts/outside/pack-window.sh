@@ -22,10 +22,13 @@ mkdir "$top/unpacked"; tar -xzf "$archive" -C "$top/unpacked"
 program=$(find "$top/unpacked" -type f -perm -u+x -name '*books*' | head -n 1)
 [ -n "$program" ] || fail "no program in $archive"
 if ldd "$program" | grep "not found" >> "$said"; then fail "the program asks for a library that isn't here"; fi
-# It starts, and is still there after a while: on a screen in memory, where there is one. (Without a server: it says so, and lives on.)
+# It starts, and draws its window: on a screen in memory, where there is one. (Its server is one that isn't there, whatever $BOOKS says here.)
 if command -v xvfb-run > /dev/null; then
-  (cd "$top/unpacked" && env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 800x900x24" timeout 15 "$program") >> "$said" 2>&1 && ended=0 || ended=$?
-  [ "$ended" = 124 ] || fail "the program ended by itself ($ended)"
-  echo "ok   start: $n-pack.txt: the unpacked program starts"
+  mkdir "$top/screen"
+  (cd "$top/unpacked" && env -u WAYLAND_DISPLAY BOOKS=http://127.0.0.1:9 "$root/scripts/limit.pl" 120 xvfb-run -a -s "-screen 0 800x900x24 -fbdir $top/screen" \
+    bash "$root/scripts/outside/shown.sh" "$program" "$top/screen") >> "$said" 2>&1 || fail "the unpacked program shows no window"
+  echo "ok   start: $n-pack.txt: the unpacked program shows its window"
+else
+  echo "note start: $n-pack.txt: packed and unpacked, but not started: there is no xvfb-run here"
 fi
 echo "ok   start: $n-pack.txt: ${archive##*/}"

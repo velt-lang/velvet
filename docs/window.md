@@ -73,8 +73,20 @@ async function main() {
 
 ## 2. Pages, and the way back
 
-An app has several pages, and one goes from one to the next. Each has a place, as on the web. `velvet/router` and `velvet/native/router` are two more lines in
-`package.velt`.
+An app has several pages, and one goes from one to the next. Each has a place, as on the web. That takes two more packages. In `package.velt`, the packages
+are these now:
+
+**`scripts/outside/window/2/package.velt`**
+```ts
+  dependencies: {
+    "velvet/native": "^0.1.0",
+    "velvet/kit": "^0.1.0",
+    "velvet/router": "^0.1.0",
+    "velvet/native/router": "^0.1.0",
+  },
+```
+
+Then `velt install` again, as each time when `package.velt` has changed.
 
 The places are in a file of their own, as every page may lead to every other. `:id` is a part that differs.
 
@@ -175,7 +187,20 @@ export const App = component(() => () => (
 
 ## 3. A form
 
-A new book has a title and a year. `useForm` holds what stands in the fields. `velvet/use` is one more line in `package.velt`.
+A new book has a title and a year. `useForm` holds what stands in the fields. It is in `velvet/use`, one more package:
+
+**`scripts/outside/window/3/package.velt`**
+```ts
+  dependencies: {
+    "velvet/native": "^0.1.0",
+    "velvet/kit": "^0.1.0",
+    "velvet/router": "^0.1.0",
+    "velvet/native/router": "^0.1.0",
+    "velvet/use": "^0.1.0",
+  },
+```
+
+`velt install`.
 
 The page has a file of its own. `rules` say what is wrong, and with which field. `add` is what happens when nothing is. In the page each field gets its
 `model`: it shows what the form has, and writes there. `Field.Root` keeps a field, its label and its error together, for the eye and for a screen reader.
@@ -249,8 +274,21 @@ export const book = route("/books/:id");
 export const newBook = route("/new");
 ```
 
-The list gets a button that leads there. It is written in the page and stands in the bar, as it is one of the page's own. These are `Home` and the table
-now. The file imports `Button` from `velvet/kit`, `ScreenActions` from `velvet/kit/screens`, `router` from `velvet/router`, and the new page and its place.
+The list gets a button that leads there. It is written in the page and stands in the bar, as it is one of the page's own. In
+`src/pages.velt` change what it imports, `Home`, and the table:
+
+**`scripts/outside/window/3/src/pages.velt`**
+```tsx
+import { component } from "velvet/native";
+import { Link } from "velvet/native/router";
+import { Button } from "velvet/kit";
+import { Screen, ScreenActions, Screens } from "velvet/kit/screens";
+import { layout, page, pages, router } from "velvet/router";
+import type { LayoutProps, PageProps } from "velvet/router";
+import { NewBookPage } from "./new-book";
+import { book, home, newBook } from "./routes";
+import { shelf } from "./shelf";
+```
 
 **`scripts/outside/window/3/src/pages.velt`**
 ```tsx
@@ -290,8 +328,24 @@ export const all = pages([
 
 ## 4. Functions on a server
 
-So far each window has books of its own. Now a server has them. The window calls it by functions with their types. `velvet/rpc`, `velvet/session` and
-`velt/net/http/server` are three more lines in `package.velt`, and `src/shelf.velt` goes.
+So far each window has books of its own. Now a server has them. The window calls it by functions with their types. Delete `src/shelf.velt`.
+Three more packages:
+
+**`scripts/outside/window/4/package.velt`**
+```ts
+  dependencies: {
+    "velvet/native": "^0.1.0",
+    "velvet/kit": "^0.1.0",
+    "velvet/router": "^0.1.0",
+    "velvet/native/router": "^0.1.0",
+    "velvet/use": "^0.1.0",
+    "velvet/rpc": "^0.1.0",
+    "velvet/session": "^0.1.0",
+    "velt/net/http/server": "^0.1.0",
+  },
+```
+
+`velt install`.
 
 One file has a line for each function. Window and server both have it. Between `<` and `>` stands what is sent and what comes back. The rules are here too: the
 form asks them, and the server asks them again.
@@ -592,7 +646,16 @@ it("adds a book, and shows it", async () => {
 ## 6. To hand on
 
 What the system knows about the app is in a file of its own, beside `package.velt`. The `id` is yours for ever: a domain of yours, turned round. `icon.png` is a
-square picture, 1,024 points wide. `velvet/app` stands under `devDependencies`, as only the packing needs it.
+square picture, 1,024 points wide. `velvet/app` stands under `devDependencies`, as only the packing needs it:
+
+**`scripts/outside/window/6/package.velt`**
+```ts
+    "velt/net/http/server": "^0.1.0",
+  },
+  devDependencies: { "velvet/app": "^0.1.0" },
+```
+
+`velt install`, and the file itself:
 
 **`scripts/outside/window/6/app.config.velt`**
 ```tsx
@@ -612,8 +675,8 @@ What is tried of that, and what isn't:
 
 | | |
 |---|---|
-| Linux, x86-64 | **The trial of this page does it:** the app of step 6, which knows nothing of this repository, is packed, unpacked in another folder, and starts there. |
-| Windows, `velt pack windows`; a Mac, `velt pack mac` | Written, and tried in parts with made-up programs. Nobody has packed an app from outside there yet, and nothing is signed. |
+| Linux, x86-64 | **The trial of this page does it:** the app of step 6, which knows nothing of this repository, is packed, unpacked in another folder, and shows its window there. (Where the trial finds no `xvfb-run`, it says that it didn't start it.) |
+| Windows, `velt pack windows`; a Mac, `velt pack mac` | Velvet's own apps are packed there, and start. No app from outside this repository has been yet, and nothing is signed. |
 | `velt pack` itself | The command comes with a coming Velt. Until then the packer in `velvet/app` is built and run from its file, as `scripts/outside/pack-window.sh` does it. It asks for a Velt that links for older systems, as a release does; `scripts/outside/link-kit.sh` makes one from source. |
 
 The server goes its own way: [`velt pack web`](start.md#to-another-machine) packs one. In `src/main.velt` the window then needs its address: `BOOKS`, or

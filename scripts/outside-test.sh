@@ -25,13 +25,12 @@ case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
-if [ "$mode" = start ]; then
-  bash "$root/scripts/outside/start.sh" "$root" "$top"
-  exit 0
-fi
-if [ "$mode" = full ] || [ "$mode" = window ]; then
-  bash "$root/scripts/outside/start.sh" "$root" "$top" "$mode"
-  exit 0
+if [ "$mode" = start ] || [ "$mode" = full ] || [ "$mode" = window ]; then
+  # (The compiler of this checkout, or the one that $VELVET_TOOLCHAIN names, and Velt's packages.)
+  source "$root/scripts/env.sh"
+  bash "$root/scripts/outside/start.sh" "$root" "$top" "$mode" & trial=$!
+  trap 'kill "$trial"; wait "$trial"; exit 143' INT TERM
+  wait "$trial" && exit 0 || exit $?
 fi
 if [ "$mode" = packages ]; then
   bash "$root/scripts/outside/packages.sh" "$root" "$top"
