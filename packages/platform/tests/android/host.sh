@@ -35,21 +35,19 @@ quiet() {
 # may keep a bar of its own, or none.)
 # (It is played so:) (It looks again when the display changes: hence the pixels a point.)
 camera=$("$adb" shell cmd overlay list | tr -d '\r' | sed -n 's/^\[.\] \(.*cutout\.emulation.*\)/\1/p' | head -1)
-# (On a fresh device the overlay comes some seconds after the word: waited for until the display itself has a cutout.)
-if [ -n "$camera" ]; then
-  "$adb" shell "cmd overlay enable --user 0 $camera; wm density 320; wm density reset"
-  until=$((SECONDS + ${DEADLINE:-40}))
-  until "$adb" shell dumpsys display | tr -d '\r' | grep -qE 'DisplayCutout\{insets=Rect\([0-9, -]*[1-9]'; do
-    [ $SECONDS -lt $until ] || { echo "FAIL the played camera doesn't come"; failed=1; break; }
-    sleep 0.3
-  done
-fi
+[ -z "$camera" ] || "$adb" shell "cmd overlay enable --user 0 $camera; wm density 320; wm density reset"
 "$adb" shell "am force-stop $app; settings put system accelerometer_rotation 0; settings put system user_rotation 0" >/dev/null
 step "begins once, with its size" 'begin.*focus 1.*size 3[0-9.]* x [78]|begin.*size 3[0-9.]* x [78].*focus 1' -- am start -n $main
 step "a finger, where it goes down and where it is lifted" 'finger 0: 1 at 1.*finger 0: 3 at 2' -- input swipe 300 600 600 1200 300
 step "turned: another size, the same app" 'size [78][0-9.]* x 3' 'begin|paused|no surface' -- settings put system user_rotation 1
 once "turned"
-[ -z "$camera" ] || if say | grep -Eq 'covered [0-9.]+ 0.0 0.0 [1-9]'; then echo "ok   the camera's edge turns along"; else echo "FAIL the camera's edge"; failed=1; fi
+# (On a fresh device the played camera comes some seconds after the word, and the app is told of it then.)
+edge() { say | grep -Eq 'covered [0-9.]+ 0.0 0.0 [1-9]'; }
+if [ -n "$camera" ]; then
+  until=$((SECONDS + ${DEADLINE:-40}))
+  until edge || [ $SECONDS -ge $until ]; do sleep 0.3; done
+  if edge; then echo "ok   the camera's edge turns along"; else echo "FAIL the camera's edge"; failed=1; fi
+fi
 step "turned back" 'size 3[0-9.]* x [78]' 'begin|paused' -- settings put system user_rotation 0
 once "turned back"
 step "behind: it pauses" 'focus 0.*paused 1' 'begin' -- input keyevent HOME
