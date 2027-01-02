@@ -1,0 +1,224 @@
+// castle-around: what lies over the picture is where it belongs: a flame before a wall and not behind it, a streak on the water and nowhere else.
+
+import { expect, it } from "velt/test";
+import { Format, GpuArray, hasGpu, Pass, Texture, TextureUse } from "velvet/gpu";
+import { vec3f } from "velt/gpu";
+import { Around } from "../src/around";
+import { mirrorsAt } from "../src/streaks";
+import { TIDE } from "../src/land";
+
+const SIZE: i32 = 64;
+/** The eye is at (0, 2, 10) and looks along -z: what is 10 m before it is 10 m high and wide in the picture. */
+const EYE: f32[] = [
+  2.0,
+  0.0,
+  0.0,
+  0.0,
+  0.0,
+  2.0,
+  0.0,
+  -4.0,
+  0.0,
+  0.0,
+  -1.0,
+  10.0,
+  0.0,
+  2.0,
+  10.0,
+  1.0,
+];
+const ROW: f32[] = [0.0, 5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+/** A picture of places: what stands `back` from the middle, with its number; with `lies` each pixel's place at the water's height. */
+function placesOf(back: f32, number: f32, lies: bool = false, level: f32 = TIDE): Texture {
+  const all: f32[] = [];
+  for (let y = 0; y < SIZE; y++) {
+    for (let x = 0; x < SIZE; x++) {
+      const a = ((x as f32 + 0.5) / (SIZE as f32) * 2.0 - 1.0) * 0.5;
+      const b = (1.0 - (y as f32 + 0.5) / (SIZE as f32) * 2.0) * 0.5;
+      const far = lies ? (b < 0.0 ? (level - 2.0) / b : 1000.0) : 10.0 - back;
+      all.push(a * far, 2.0 + b * far, 10.0 - far, lies && b >= 0.0 ? -1.0 : number);
+    }
+  }
+  const t = Texture.create(SIZE, SIZE, Format.Rgba32f, TextureUse.Sampled);
+  t.writeFloats(0, 0, SIZE, SIZE, all);
+  return t;
+}
+
+/** How bright the picture is with one lamp, from the row `top` down: in all, and its middle from the left and from above, in pixels. */
+async function bright(
+  a: Around,
+  where: Texture,
+  lamp: f32[],
+  now: f64,
+  top: i64 = 0,
+): Promise<[f64, f64, f64]> {
+  const [lamps, eye] = [new GpuArray<f32>(lamp), new GpuArray<f32>(EYE)];
+  const into = Texture.create(SIZE, SIZE, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  a.before(where, lamps, eye, now);
+  const depth = Texture.create(SIZE, SIZE, Format.Depth32f, TextureUse.Target);
+  const clear = { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+  const pass = new Pass({ color: into, clear, depth, clearDepth: 0.0, dropDepth: true });
+  a.over(pass, where, lamps, eye);
+  pass.end();
+  const got = await into.readAsync();
+  let [sum, x, y] = [0.0, 0.0, 0.0];
+  for (let i = top * (SIZE as i64) * 4; i < got.length; i += 4) {
+    const c = (got[i] as f64) + (got[i + 1] as f64) + (got[i + 2] as f64);
+    sum += c;
+    x += c * ((i / 4 % (SIZE as i64)) as f64);
+    y += c * ((i / 4 / (SIZE as i64)) as f64);
+  }
+  into.dispose();
+  depth.dispose();
+  return [sum, x / Math.max(sum, 1.0), y / Math.max(sum, 1.0)];
+}
+
+it("still water mirrors a flame where both angles are the same", () => {
+  const [flame, eye] = [vec3f(3.0, 6.0, -2.0), vec3f(-9.0, 30.0, 14.0)];
+  const at = mirrorsAt(flame, eye);
+  expect(at.y).toBe(TIDE);
+  const [a, b] = [flame - at, eye - at];
+  const [ua, ub] = [a.normalize(), b.normalize()];
+  expect(Math.abs(ua.y - ub.y) < 0.0001).toBe(true);
+  expect(Math.abs(ua.x + ub.x) < 0.0001 && Math.abs(ua.z + ub.z) < 0.0001).toBe(true);
+});
+
+it("a flame is seen before a wall and not behind it, and not when it is out", async () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU)");
+    return;
+  }
+  const a = new Around(1, ROW, Format.Rgba8);
+  const wall = placesOf(-1.0, 5.0);
+  const [there, x, y] = await bright(a, wall, [2.5, 2.0, 0.0, 9.0], 3.0);
+  expect(there > 2000.0).toBe(true);
+  // (2.5 m to the right of the middle, 16 of 64 pixels.)
+  expect(Math.abs(x - 48.0) < 2.0 && y > 24.0 && y < 33.0).toBe(true);
+  expect((await bright(a, wall, [2.5, 2.0, -3.0, 9.0], 3.0))[0]).toBe(0.0);
+  expect((await bright(a, wall, [2.5, 2.0, 0.0, 0.0], 3.0))[0]).toBe(0.0);
+  // It moves.
+  const later = await bright(a, wall, [2.5, 2.0, 0.0, 9.0], 3.4);
+  expect(later[0] === there && later[1] === x && later[2] === y).toBe(false);
+  wall.dispose();
+  a.dispose();
+});
+
+it("its streak lies on the water, below it, and not where a stone stands between", async () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU)");
+    return;
+  }
+  const a = new Around(1, ROW, Format.Rgba8);
+  a.plain = true;
+  // (The flame itself is in the upper half, which isn't looked at.)
+  const lamp: f32[] = [2.0, 5.0, -6.0, 9.0];
+  const [water, land] = [placesOf(0.0, -2.0, true), placesOf(0.0, 0.0, true)];
+  a.found.set([7]);
+  const [there, x, y] = await bright(a, water, lamp, 3.0, 32);
+  expect(there > 200.0).toBe(true);
+  expect(x > 34.0 && x < 42.0 && y > 36.0).toBe(true);
+  expect((await bright(a, land, lamp, 3.0, 32))[0]).toBe(0.0);
+  a.found.set([0x80000000]);
+  expect((await bright(a, water, lamp, 3.0, 32))[0]).toBe(0.0);
+  water.dispose();
+  land.dispose();
+  a.dispose();
+});
+
+it("dust hangs where a stone broke loose, and a plain picture has none", async () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU)");
+    return;
+  }
+  const a = new Around(1, ROW, Format.Rgba8);
+  const wall = placesOf(-4.0, 5.0);
+  const dark: f32[] = [0.0, 2.0, 30.0, 0.0];
+  const at = (high: f32): f32[] => [-2.5, high, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+  a.again(at(3.0));
+  a.step(at(3.0), 1.0);
+  expect((await bright(a, wall, dark, 1.0))[0]).toBe(0.0);
+  a.step(at(2.9), 1.02);
+  const [there, x, _] = await bright(a, wall, dark, 1.5);
+  expect(there > 1000.0).toBe(true);
+  // (2.5 m to the left.)
+  expect(Math.abs(x - 16.0) < 5.0).toBe(true);
+  expect((await bright(a, wall, dark, 7.5))[0]).toBe(0.0);
+  const _n = await bright(a, wall, dark, 1.5);
+  // Right before a whole hour, and after it.
+  a.step(at(2.9), 3599.0);
+  a.step(at(2.8), 3599.02);
+  expect((await bright(a, wall, dark, 3600.2))[0] > 1000.0).toBe(true);
+  for (const later of [3606.0, 7199.5, 7200.3]) {
+    expect((await bright(a, wall, dark, later))[0]).toBe(0.0);
+  }
+  a.step(at(2.8), 7300.0);
+  a.step(at(2.7), 7300.02);
+  expect((await bright(a, wall, dark, 7300.5))[0] > 1000.0).toBe(true);
+  a.plain = true;
+  expect((await bright(a, wall, dark, 7300.5))[0]).toBe(0.0);
+  wall.dispose();
+  a.dispose();
+});
+
+it(
+  "a ball's blow throws sparks for a moment from stone, and leaves a dent in the land alone",
+  async () => {
+    if (!hasGpu()) {
+      console.log("skipped (no GPU)");
+      return;
+    }
+    const a = new Around(1, ROW, Format.Rgba8);
+    const dark: f32[] = [0.0, 2.0, 30.0, 0.0];
+    /** One ball that comes down at 20 m a second at `x` and `z`, until it is `low` and stays there. */
+    const falls = (x: f32, z: f32, low: f32, now: f64): void => {
+      for (const [k, y] of [
+        low + 2.0,
+        low + 1.0,
+        low,
+        low + 0.01,
+        low + 0.02,
+        low + 0.02,
+      ].entries()) {
+        a.roll([x, y, z, 0.5, ...new Array<f32>(28).fill(0.0)], now + (k as f64) * 0.05);
+      }
+    };
+    const wall = placesOf(-3.0, 5.0);
+    falls(0.0, 0.0, 3.0, 1.0);
+    const sparks = await bright(a, wall, dark, 1.4);
+    a.plain = true;
+    const plain = await bright(a, wall, dark, 1.4);
+    a.plain = false;
+    const later = await bright(a, wall, dark, 9.0);
+    a.plain = true;
+    expect(sparks[0] > 1000.0).toBe(true);
+    expect(later[0]).toBe(0.0);
+    expect(plain[0]).toBe(0.0);
+    a.again(ROW);
+    // (At the lowest quality a dent is there as well, and it has no dust before it.)
+    falls(0.0, 0.0, 0.5, 20.0);
+    const bare = new Around(1, ROW, Format.Rgba8);
+    bare.plain = true;
+    /** How much darker a white picture gets where it shows `where`. */
+    const darker = async (of: Around, where: Texture): Promise<f64> => {
+      const [lamps, eye] = [new GpuArray<f32>(dark), new GpuArray<f32>(EYE)];
+      const into = Texture.create(SIZE, SIZE, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+      const depth = Texture.create(SIZE, SIZE, Format.Depth32f, TextureUse.Target);
+      of.before(where, lamps, eye, 30.0);
+      const clear = { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+      const pass = new Pass({ color: into, clear, depth, clearDepth: 0.0, dropDepth: true });
+      of.over(pass, where, lamps, eye);
+      pass.end();
+      const got = await into.readAsync();
+      return got.reduce((sum, n) => sum + 255.0 - (n as f64), 0.0);
+    };
+    const [land, stone] = [placesOf(0.0, 0.0, true, 0.0), placesOf(0.0, 5.0, true, 0.0)];
+    expect(await darker(bare, land)).toBe(0.0);
+    expect((await darker(a, land)) > 3000.0).toBe(true);
+    expect(await darker(a, stone)).toBe(0.0);
+    a.again(ROW);
+    expect(await darker(a, land)).toBe(0.0);
+    a.dispose();
+    bare.dispose();
+  },
+);

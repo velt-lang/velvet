@@ -1,0 +1,236 @@
+// castle-light: `Shown`, the light as colours in a window.
+
+import { AROUND_COLOUR } from "castle-around";
+import type { Around } from "castle-around";
+import type { Clear, GpuArray } from "velvet/gpu";
+import { Blend, Compare, Format, Pass, Pipeline, Texture, TextureUse } from "velvet/gpu";
+import type { Look } from "./drawn";
+import { Grain } from "./grain";
+import { STONE_LOOK } from "./stone_look";
+
+const SHADER = `
+@group(0) @binding(0) var light: texture_2d<f32>;
+@group(0) @binding(1) var where_: texture_2d<f32>;
+@group(0) @binding(2) var facing: texture_2d<f32>;
+@group(0) @binding(3) var mirror: texture_2d<f32>;
+@group(0) @binding(4) var<storage, read> eye: array<vec4f>;
+@group(0) @binding(5) var around_map: texture_2d<f32>;
+@group(0) @binding(6) var around_even: sampler;
+@group(0) @binding(7) var<storage, read> around_now: array<vec4f>;
+@group(0) @binding(8) var<storage, read> poses: array<vec4f>;
+@group(0) @binding(9) var<storage, read> rest: array<vec4f>;
+@group(0) @binding(10) var<storage, read> halves: array<f32>;
+@group(0) @binding(11) var grain_tones: texture_2d<f32>;
+@group(0) @binding(12) var grain_slopes: texture_2d<f32>;
+@group(0) @binding(13) var grain_over: sampler;
+${AROUND_COLOUR}
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2. - 1., 0., 1.);
+}
+// What is lit, as a colour: of the ground (0), a stone by its number, the sky (below 0) or a ball.
+fn coloured(number: f32, light: f32, up: f32, moon: f32) -> vec3f {
+  let dusk = vec3f(0.05, 0.072, 0.125);
+  if (number < 0.) { return dusk * (1.3 - 0.6 * clamp(up, 0., 1.)); }
+  // (Each stone is a little different, by its number.)
+  let own = fract(sin(number * 12.9898) * 43758.5453);
+  var colour = mix(vec3f(0.42, 0.38, 0.33), vec3f(0.62, 0.56, 0.48), own);
+  if (number == 0.) { colour = vec3f(0.34, 0.36, 0.30); }
+  if (number >= 1000000.) { colour = vec3f(0.3); }
+  return colour * (light * vec3f(1., 0.55, 0.23) * 1.7 + dusk * (0.45 + 0.35 * up + 1.1 * moon));
+}
+${STONE_LOOK}
+fn mirrors(p: vec2i) -> vec3f {
+  let m = textureLoad(mirror, p, 0);
+  return coloured(m.x, m.y, m.w, 0.4 * max(m.w, 0.)) + m.z * vec3f(9., 5., 2.2);
+}
+// The pixel itself, or the one beside it where it is a stone's and alone among four that all look another way: in a wall the edge of a stone's top lies just in the wall's
+// plane, and is seen here and there, as a card places corners by 256ths of a pixel.
+fn one_of(p: vec2i) -> vec2i {
+  let last = vec2i(textureDimensions(facing)) - 1;
+  let q = clamp(p + vec2i(-1, 0), vec2i(0), last);
+  let same = textureLoad(facing, q, 0).xyz;
+  let alone = dot(same, textureLoad(facing, p, 0).xyz) < 0.9 &&
+    dot(same, textureLoad(facing, clamp(p + vec2i(1, 0), vec2i(0), last), 0).xyz) > 0.9 &&
+    dot(same, textureLoad(facing, clamp(p + vec2i(0, -1), vec2i(0), last), 0).xyz) > 0.9 &&
+    dot(same, textureLoad(facing, clamp(p + vec2i(0, 1), vec2i(0), last), 0).xyz) > 0.9;
+  return select(p, q, alone && textureLoad(where_, p, 0).w > 0. && textureLoad(where_, q, 0).w > 0.);
+}
+fn colour_at(at: vec2f) -> vec4f {
+  let p = one_of(vec2i(at));
+  let number = textureLoad(where_, p, 0).w;
+  let light = textureLoad(light, p, 0).x;
+  // (The last of the day, from one side and without shadows: so a stone has sides where no torch is.)
+  let n = textureLoad(facing, p, 0).xyz;
+  let lamp = stone_lamp(textureLoad(where_, p, 0).xyz, light, number, n);
+  var c = coloured(number, light, n.y, max(dot(n, vec3f(-0.62, 0.55, 0.56)), 0.));
+  if (textureLoad(facing, p, 0).w > 1.5) {
+    // Wood, black from the fire.
+    c *= vec3f(0.3, 0.24, 0.2);
+  } else if (number > 0. && number < 1000000.) {
+    c = stone_look(number, textureLoad(where_, p, 0).xyz, n, light, lamp);
+  }
+  if (number >= 1000000.) {
+    // Steel: what it mirrors, a little darker, with the flames in it.
+    let size = f32(textureDimensions(mirror).y);
+    let on = vec2f(dot(n, normalize(eye[0].xyz)), -dot(n, normalize(eye[1].xyz))) * 0.5 + 0.5;
+    let q = clamp(on * size - 0.5, vec2f(0.), vec2f(size - 1.001));
+    let first = vec2i(floor(q)) + vec2i(i32(number - 1000000.) * i32(size), 0);
+    let part = fract(q);
+    c = (mix(mix(mirrors(first), mirrors(first + vec2i(1, 0)), part.x),
+      mix(mirrors(first + vec2i(0, 1)), mirrors(first + vec2i(1, 1)), part.x), part.y)) * vec3f(0.82, 0.84, 0.88) + c * 0.06;
+  }
+  if (number <= 0.) {
+    let on = (at / vec2f(textureDimensions(where_)) * 2. - 1.) * vec2f(1., -1.);
+    let way = normalize(eye[2].xyz + eye[0].xyz * (on.x / dot(eye[0].xyz, eye[0].xyz)) + eye[1].xyz * (on.y / dot(eye[1].xyz, eye[1].xyz)));
+    c = aroundColour(number, textureLoad(where_, p, 0).xyz, n, light, eye[3].xyz, way, around_now[0]);
+  }
+  // (Water is marked: it is what goes on where the rest is kept.)
+  return vec4f(around_toned(c), select(1., 0., number == -2.));
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f { return vec4f(colour_at(at.xy).rgb, 1.); }
+@fragment fn marked(@builtin(position) at: vec4f) -> @location(0) vec4f { return colour_at(at.xy); }`;
+
+/** A picture that was kept, and its water as it is now. */
+const AGAIN = `
+@group(0) @binding(0) var kept: texture_2d<f32>;
+@group(0) @binding(1) var where_: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read> eye: array<vec4f>;
+@group(0) @binding(3) var around_map: texture_2d<f32>;
+@group(0) @binding(4) var around_even: sampler;
+@group(0) @binding(5) var<storage, read> around_now: array<vec4f>;
+${AROUND_COLOUR}
+@vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2. - 1., 0., 1.);
+}
+@fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+  let was = textureLoad(kept, vec2i(at.xy), 0);
+  if (was.a > 0.5) { return was; }
+  let place = textureLoad(where_, vec2i(at.xy), 0).xyz;
+  let c = around_water(place, eye[3].xyz, normalize(place - eye[3].xyz), around_now[0].x);
+  return vec4f(around_toned(c), 1.);
+}`;
+
+const DARK: Clear = { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+
+/** What a picture is made of: the lamps' light in each pixel, what is seen there, what the balls mirror, the lamps, and the eye's numbers. */
+export type Seen = {
+  readonly light: Texture;
+  readonly look: Look;
+  readonly mirror: Texture;
+  readonly lamps: GpuArray<f32>;
+  readonly eye: GpuArray<f32>;
+  /** Of each stone where it is, and where it was in the whole castle (eight numbers); and half of its sides (three). */
+  readonly poses: GpuArray<f32>;
+  readonly rest: GpuArray<f32>;
+  readonly halves: GpuArray<f32>;
+};
+
+export class Shown {
+  readonly #pipeline: Pipeline;
+  /** The same with its water marked, to be kept. */
+  readonly #marked: Pipeline;
+  readonly #again: Pipeline;
+  readonly #format: i32;
+  readonly #grain: Grain = new Grain();
+  /** The last picture without what lies over it, once it is shown again; null: it isn't of this one. */
+  #kept: Texture | null = null;
+  #isKept: bool = false;
+  /** Whether that was for a picture without blades of grass. */
+  #isPlain: bool = false;
+  #depth: Texture | null = null;
+
+  /** `format`: the window's. */
+  constructor(format: i32 = Format.Bgra8) {
+    this.#format = format;
+    const made = (code: string, fragment: string, name: string): Pipeline => Pipeline.render(code, {
+      vertex: "vs",
+      fragment,
+      name,
+      format,
+      blend: Blend.None,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.Always,
+      depthWrite: false,
+    });
+    this.#pipeline = made(SHADER, "fs", "shown");
+    this.#marked = made(SHADER, "marked", "shown");
+    this.#again = made(AGAIN, "fs", "shown again");
+  }
+
+  /** `of`: as large as `into`. */
+  draw(into: Texture, of: Seen, around: Around): void {
+    this.#isKept = false;
+    const pass = this.#colours(into, of, around, this.#pipeline);
+    around.over(pass, of.look.where, of.lamps, of.eye);
+    pass.end();
+  }
+
+  /** The same picture once more, where nothing in it has changed but the time of `around`: its colours are worked out once for all of them. */
+  again(into: Texture, of: Seen, around: Around): void {
+    const kept = this.#keptFor(into);
+    if (!this.#isKept || this.#isPlain !== around.plain) {
+      this.#colours(kept, of, around, this.#marked).end();
+      [this.#isKept, this.#isPlain] = [true, around.plain];
+    }
+    const { look, lamps, eye } = of;
+    const pass = this.#pass("shown again", into);
+    pass.pipeline(this.#again);
+    pass.bind(0, this.#again.bind(0, [kept, look.where, eye, ...around.bound]));
+    pass.draw(3);
+    around.over(pass, look.where, lamps, eye);
+    pass.end();
+  }
+
+  #colours(into: Texture, of: Seen, around: Around, by: Pipeline): Pass {
+    const { light, look, mirror, eye, poses, rest, halves } = of;
+    const pass = this.#pass("shown", into);
+    pass.pipeline(by);
+    pass.bind(
+      0,
+      by.bind(0, [
+        light,
+        look.where,
+        look.facing,
+        mirror,
+        eye,
+        ...around.bound,
+        poses,
+        rest,
+        halves,
+        ...this.#grain.bound,
+      ]),
+    );
+    pass.draw(3);
+    return pass;
+  }
+
+  /** With a depth for what lies over the picture: only grass has one. */
+  #pass(name: string, into: Texture): Pass {
+    const { width, height } = into;
+    let depth = this.#depth;
+    if (depth === null || depth.width !== width || depth.height !== height) {
+      depth?.dispose();
+      depth = Texture.create(width, height, Format.Depth32f, TextureUse.Target);
+      this.#depth = depth;
+    }
+    return new Pass({ name, color: into, clear: DARK, depth, clearDepth: 0.0, dropDepth: true });
+  }
+
+  #keptFor({ width, height }: Texture): Texture {
+    const last = this.#kept;
+    if (last !== null && last.width === width && last.height === height) {
+      return last;
+    }
+    last?.dispose();
+    const use = TextureUse.Target | TextureUse.Sampled;
+    const next = Texture.create(width, height, this.#format, use);
+    [this.#kept, this.#isKept] = [next, false];
+    return next;
+  }
+
+  dispose(): void {
+    this.#grain.dispose();
+    this.#kept?.dispose();
+    this.#depth?.dispose();
+  }
+}

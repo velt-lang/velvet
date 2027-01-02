@@ -1,0 +1,278 @@
+// castle-around: `Around`, all that is around the castle, for whoever draws it.
+
+import {
+  Blend,
+  Compare,
+  Format,
+  GpuArray,
+  GpuFunction,
+  Pass,
+  Pipeline,
+  Sampler,
+  Texture,
+  TextureUse,
+} from "velvet/gpu";
+import type { Resource } from "velvet/gpu";
+import { Dust, PUFFS } from "./dust";
+import { FAR, Grass } from "./grass";
+import { Ground } from "./ground";
+import { BURSTS, DENTS, EACH, Hits } from "./hits";
+import { DENTED, DUSTY, FLAMES, MORE, PUFFED, SPARKLE, SPARKS, STREAKS, STRUCK } from "./over";
+import { ASKED, RAY } from "./streaks";
+import type { asked } from "./streaks";
+
+/** The flames' time begins anew each hour: a float has no room for more. */
+const HOUR: f64 = 3600.0;
+
+/** So many balls there may be. */
+const BALLS: i64 = 8;
+
+/** Something of four corners for each instance, over the picture, and behind the grass that stands before it. */
+function sheets(code: string, name: string, format: i32, blend: i32 = Blend.Over): Pipeline {
+  return Pipeline.render(code, {
+    vertex: "vs",
+    fragment: "fs",
+    name,
+    format,
+    blend,
+    strip: true,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: false,
+  });
+}
+
+export class Around {
+  /** For each lamp the ray that is to be traced, and whether something was in its way (castle-light's `StoneTree.trace`). */
+  readonly rays: GpuArray<f32>;
+  readonly found: GpuArray<u32>;
+  /** Without sparks and dust. */
+  plain: bool = false;
+  readonly #count: i64;
+  readonly #ground: Ground = new Ground();
+  readonly #even: Sampler = new Sampler();
+  readonly #time: GpuArray<f32> = new GpuArray<f32>(4);
+  readonly #asked: GpuFunction<typeof asked> = new GpuFunction(ASKED);
+  readonly #dust: Dust;
+  readonly #puffs: GpuArray<f32>;
+  readonly #flames: Pipeline;
+  readonly #sparks: Pipeline;
+  readonly #streaks: Pipeline;
+  readonly #puffed: Pipeline = Pipeline.render(PUFFED, {
+    vertex: "vs",
+    fragment: "fs",
+    name: "dust",
+    format: Format.Rgba16f,
+    blend: Blend.Over,
+    strip: true,
+  });
+  readonly #dusty: Pipeline;
+  readonly #grass: Grass;
+  readonly #hits: Hits;
+  readonly #bursts: GpuArray<f32>;
+  readonly #dents: GpuArray<f32>;
+  readonly #struck: Pipeline;
+  readonly #dented: Pipeline;
+  #glows: bool = false;
+  #isSown: bool = false;
+  readonly #prints: GpuArray<f32>;
+  /** The dust, a quarter as wide and high as the picture. */
+  #cloud: Texture | null = null;
+  #now: f64 = 0.0;
+  /**
+   * In the first picture all is drawn that there is, also the dust that hangs nowhere and the grass that is too far away: what a card needs for a thing it
+   * makes when that is drawn for the first time, and later one would see the picture wait for it, just as a ball comes down.
+   */
+  #begins: bool = true;
+
+  /** `lamps`: how many; `poses`: of the stones at the beginning, eight numbers for each; `format`: the window's. `before`: one whose card is gone: its dust and dents go on. */
+  constructor(
+    lamps: i64,
+    poses: readonly f32[],
+    format: i32 = Format.Bgra8,
+    before: Around | null = null,
+  ) {
+    this.#count = lamps;
+    this.rays = new GpuArray<f32>(lamps * (RAY as i64));
+    this.found = new GpuArray<u32>(lamps);
+    this.#dust = before === null ? new Dust(poses) : before.#dust;
+    this.#hits = before === null ? new Hits(BALLS) : before.#hits;
+    this.#bursts = new GpuArray<f32>(this.#hits.bursts);
+    this.#dents = new GpuArray<f32>(this.#hits.dents);
+    this.#puffs = new GpuArray<f32>(this.#dust.puffs);
+    this.#grass = new Grass(format);
+    this.#struck = sheets(STRUCK, "sparks of a blow", format);
+    this.#dented = sheets(DENTED, "dents", format);
+    this.#prints = new GpuArray<f32>(this.#dust.prints);
+    this.#flames = sheets(FLAMES, "flames", format);
+    this.#sparks = sheets(SPARKLE, "sparks", format);
+    this.#streaks = sheets(STREAKS, "streaks", format);
+    this.#dusty = Pipeline.render(DUSTY, {
+      vertex: "vs",
+      fragment: "fs",
+      name: "dust over it",
+      format,
+      blend: Blend.Over,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.Always,
+      depthWrite: false,
+    });
+  }
+
+  /** Land and water, into the pass that the stones are drawn in (`Ground.draw`). `eye`: 16 numbers, as of castle-light's `Eye`. */
+  ground(pass: Pass, eye: GpuArray<f32>): void {
+    this.#ground.draw(pass, eye);
+  }
+
+  /** What `AROUND_COLOUR` is bound to, in this order: `around_map`, `around_even` and `around_now`. */
+  get bound(): Resource[] {
+    return [this.#ground.map, this.#even, this.#time];
+  }
+
+  /** The stones have moved: where they break loose and land there is dust. `now`: seconds. */
+  step(poses: readonly f32[], now: f64): void {
+    // (At the lowest quality as well: what fell then lies in the grass that comes back later.)
+    if (this.#dust.step(poses, now)) {
+      this.#puffs.set(this.#dust.puffs);
+      this.#prints.set(this.#dust.prints);
+    }
+  }
+
+  /** The balls are at `balls` (four numbers each, `BALLS` of them): where one strikes there are sparks or a dent, and dust. */
+  roll(balls: readonly f32[], now: f64): void {
+    const all = this.#hits.step(balls, now);
+    for (const { at, way, hard, land } of all) {
+      this.#dust.struck([at.x, at.y, at.z], [way.x, way.y, way.z], hard, land ? 2.2 : 0.0, now);
+    }
+    if (all.length > 0) {
+      this.#puffs.set(this.#dust.puffs);
+      this.#prints.set(this.#dust.prints);
+      this.#dents.set(this.#hits.dents);
+    }
+  }
+
+  /** The castle is whole again. */
+  again(poses: readonly f32[]): void {
+    this.#dust.again(poses);
+    this.#hits.again();
+    this.#dents.set(this.#hits.dents);
+    this.#puffs.set(this.#dust.puffs);
+    this.#prints.set(this.#dust.prints);
+  }
+
+  /** The eye, which is `high` up, or the light is another one: the grass near it is picked anew. `light`: of each pixel of `where`. */
+  sow(where: Texture, light: Texture, lamps: GpuArray<f32>, eye: GpuArray<f32>, high: f64): void {
+    // (From high above its colour on the ground is enough, and nothing is asked at all.)
+    this.#isSown = !this.plain;
+    if (this.plain || (high > FAR && !this.#begins)) {
+      this.#grass.none();
+      return;
+    }
+    this.#grass.pick(eye, this.#ground.map, this.#even, where, light, lamps, this.#prints);
+  }
+
+  /** Eye or lamps are others now: `rays` are made anew, for whoever traces them into `found`. */
+  look(lamps: GpuArray<f32>, eye: GpuArray<f32>): void {
+    this.#asked.run([this.rays, lamps, eye, this.#count as u32]);
+  }
+
+  /** Before the picture's last pass: the time in seconds, and the dust, where there is any. `where`: of each pixel the place and the number. */
+  before(where: Texture, lamps: GpuArray<f32>, eye: GpuArray<f32>, now: f64): void {
+    this.#now = now;
+    const w = Math.max((where.width / 4) as f64, 1.0) as i32;
+    const h = Math.max((where.height / 4) as f64, 1.0) as i32;
+    this.#time.set([
+      (now % HOUR) as f32,
+      w as f32,
+      this.#dust.age(now) as f32,
+      this.#grown ? FAR as f32 : 0.0,
+    ]);
+    this.#glows = (this.#hits.age(now) || this.#begins) && !this.plain;
+    if (this.#glows) {
+      this.#bursts.set(this.#hits.bursts);
+    }
+    // (Made for the picture's size also where there is no dust: not when a ball lands.)
+    let cloud = this.#cloud;
+    if (cloud === null || cloud.width !== w || cloud.height !== h) {
+      cloud?.dispose();
+      cloud = Texture.create(w, h, Format.Rgba16f, TextureUse.Target | TextureUse.Sampled);
+      this.#cloud = cloud;
+    }
+    if (!this.dusty) {
+      return;
+    }
+    const pass = new Pass({
+      name: "dust",
+      color: cloud,
+      clear: { r: 0.0, g: 0.0, b: 0.0, a: 0.0 },
+    });
+    pass.pipeline(this.#puffed);
+    pass.bind(0, this.#puffed.bind(0, [eye, this.#time, where, lamps, this.#puffs]));
+    pass.draw(4, PUFFS as i32);
+    pass.end();
+  }
+
+  /** Whether `sow` is due though neither eye nor light is another one: last time it was for a picture without grass. */
+  get isBare(): bool {
+    return !this.plain && !this.#isSown;
+  }
+
+  /** Whether there are blades of grass in the picture. */
+  get #grown(): bool {
+    return !this.plain && this.#grass.any;
+  }
+
+  /** Whether dust hangs in the air. */
+  get dusty(): bool {
+    return !this.plain && (this.#begins || this.#dust.seen(this.#now));
+  }
+
+  /** In the picture's last pass, over all: grass, streaks on the water, dust, flames and sparks. The pass has a depth (Depth32f) that is 0 far away. */
+  over(pass: Pass, where: Texture, lamps: GpuArray<f32>, eye: GpuArray<f32>): void {
+    const all: Resource[] = [eye, this.#time, where, lamps];
+    const count = this.#count as i32;
+    const own: Resource[] = [eye, this.#time, where];
+    if (this.#begins || this.#hits.dents[2] > 0.0) {
+      pass.pipeline(this.#dented);
+      pass.bind(0, this.#dented.bind(0, [...own, this.#dents]));
+      pass.draw(4, DENTS as i32);
+    }
+    if (this.#grown) {
+      this.#grass.draw(pass, own);
+    }
+    pass.pipeline(this.#streaks);
+    pass.bind(0, this.#streaks.bind(0, [...all, this.found]));
+    pass.draw(4, count);
+    pass.pipeline(this.#flames);
+    pass.bind(0, this.#flames.bind(0, all));
+    pass.draw(4, count);
+    if (!this.plain) {
+      pass.pipeline(this.#sparks);
+      pass.bind(0, this.#sparks.bind(0, all));
+      pass.draw(4, count * SPARKS + MORE);
+    }
+    if (this.#glows) {
+      pass.pipeline(this.#struck);
+      pass.bind(0, this.#struck.bind(0, [...own, this.#bursts]));
+      pass.draw(4, BURSTS as i32 * EACH);
+    }
+    const cloud = this.#cloud;
+    if (this.dusty && cloud !== null) {
+      pass.pipeline(this.#dusty);
+      pass.bind(0, this.#dusty.bind(0, [cloud, this.#even]));
+      pass.draw(3);
+    }
+    this.#begins = this.#begins && this.plain;
+  }
+
+  dispose(): void {
+    this.#ground.dispose();
+    this.#cloud?.dispose();
+    this.#asked.dispose();
+    this.#grass.dispose();
+    for (const a of [this.#bursts, this.#dents, this.#time, this.#puffs, this.#prints, this.rays]) {
+      a.dispose();
+    }
+    this.found.dispose();
+  }
+}

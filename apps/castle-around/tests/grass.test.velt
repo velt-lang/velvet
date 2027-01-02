@@ -1,0 +1,264 @@
+// castle-around: grass stands where the land says that it grows, near the eye and in the picture; it sways, hides behind what is before it, is pressed flat
+// where a stone came down, and from high above there is none.
+
+import { expect, it } from "velt/test";
+import { Format, GpuArray, hasGpu, Pass, Sampler, Texture, TextureUse } from "velvet/gpu";
+import { Around } from "../src/around";
+import { FAR, Grass, MOST } from "../src/grass";
+import { Ground } from "../src/ground";
+import { heightAt, landAt } from "../src/land";
+
+const SIZE: i32 = 96;
+/** The place in the marsh before the castle with the most grass around it. */
+const [X, Z]: [f32, f32] = meadow();
+
+function meadow(): [f32, f32] {
+  let [most, mx, mz]: [f32, f32, f32] = [0.0, 0.0, 0.0];
+  for (let z: f32 = 20.0; z < 50.0; z += 1.0) {
+    for (let x: f32 = -40.0; x < 40.0; x += 1.0) {
+      let sum: f32 = 0.0;
+      for (let k: i64 = 0; k < 25; k++) {
+        sum += landAt(x + ((k % 5) as f32 - 2.0) * 0.7, z + ((k / 5) as f32 - 2.0) * 0.7).w;
+      }
+      if (sum > most) {
+        [most, mx, mz] = [sum, x, z];
+      }
+    }
+  }
+  return [mx, mz];
+}
+
+/** An eye at the meadow's height and `up`, `back` behind its middle, that looks along -z. */
+function eyeAt(up: f32, back: f32): f32[] {
+  const [y, z] = [heightAt(X, Z) + up, Z + back];
+  return [2.0, 0.0, 0.0, -2.0 * X, 0.0, 2.0, 0.0, -2.0 * y, 0.0, 0.0, -1.0, z, X, y, z, 1.0];
+}
+
+/** Everywhere the same place and number. */
+function placesOf(z: f32, number: f32): Texture {
+  const all = new Array<f32>((SIZE * SIZE * 4) as i64).fill(0.0);
+  for (let i: i64 = 0; i < all.length; i += 4) {
+    [all[i], all[i + 1], all[i + 2], all[i + 3]] = [X, 0.0 as f32, z, number];
+  }
+  const t = Texture.create(SIZE, SIZE, Format.Rgba32f, TextureUse.Sampled);
+  t.writeFloats(0, 0, SIZE, SIZE, all);
+  return t;
+}
+
+const DARK: f32[] = [X, 3.0, Z, 0.0];
+
+it(
+  "stands on the land where that has grass, near the eye, and flat where something came down",
+  async () => {
+    if (!hasGpu()) {
+      console.log("skipped (no GPU)");
+      return;
+    }
+    const [grass, ground, even] = [new Grass(Format.Rgba8), new Ground(), new Sampler()];
+    const [sky, lamps] = [placesOf(0.0, -1.0), new GpuArray<f32>(DARK)];
+    const light = Texture.create(SIZE, SIZE, Format.R32f, TextureUse.Sampled | TextureUse.Target);
+    const pick = async (eye: f32[], prints: f32[]): Promise<f32[]> => {
+      const trodden = new GpuArray<f32>(prints);
+      grass.pick(new GpuArray<f32>(eye), ground.map, even, sky, light, lamps, trodden);
+      return await grass.picked();
+    };
+    const eye = eyeAt(1.5, 4.0);
+    const all = await pick(eye, [0.0, 0.0, 0.0, 0.0]);
+    expect(all.length > 12 * 500).toBe(true);
+    for (let k: i64 = 0; k < all.length; k += 12) {
+      const [x, y, z, high] = [all[k], all[k + 1], all[k + 2], all[k + 3]];
+      // (Between the points of the map it is a few centimetres off.)
+      expect(Math.abs(y - heightAt(x, z)) < 0.12 && high > 0.0 && high < 1.5).toBe(true);
+      expect(Math.hypot(x - eye[12], z - eye[14]) < FAR + 0.5).toBe(true);
+      // (Before the eye, and none beside the picture or behind it.)
+      expect(z < eye[14]).toBe(true);
+      const near = [
+        landAt(x, z).w,
+        landAt(x + 0.3, z).w,
+        landAt(x - 0.3, z).w,
+        landAt(x, z + 0.3).w,
+        landAt(x, z - 0.3).w,
+      ];
+      expect(near.some((w) => w > 0.02)).toBe(true);
+    }
+    /** How high those are in the mean that stand around the meadow's middle. */
+    const mean = (of: f32[]): f64 => {
+      let [sum, n] = [0.0, 0.0];
+      for (let k: i64 = 0; k < of.length; k += 12) {
+        if (Math.hypot(of[k] - X, of[k + 2] - Z) < 0.5) {
+          [sum, n] = [sum + (of[k + 3] as f64), n + 1.0];
+        }
+      }
+      return sum / Math.max(n, 1.0);
+    };
+    const pressed = await pick(eye, [X, Z, 1.2, 0.0]);
+    expect(mean(all) > 0.1 && mean(pressed) < mean(all) * 0.6).toBe(true);
+    // Further away there are fewer to the metre, and wider ones.
+    const far = await pick(eyeAt(1.5, 24.0), [0.0, 0.0, 0.0, 0.0]);
+    const around = (of: f32[]): f32[] => {
+      const wide: f32[] = [];
+      for (let k: i64 = 0; k < of.length; k += 12) {
+        if (Math.hypot(of[k] - X, of[k + 2] - Z) < 1.0) {
+          wide.push(of[k + 7]);
+        }
+      }
+      return wide;
+    };
+    const [a, b] = [around(all), around(far)];
+    expect(b.length > 0 && b.length * 2 < a.length).toBe(true);
+    expect(Math.max(...b) > Math.max(...a)).toBe(true);
+    grass.dispose();
+    ground.dispose();
+  },
+);
+
+it(
+  "sways before the sky, is hidden by a wall, and isn't there from above and at the lowest quality",
+  async () => {
+    if (!hasGpu()) {
+      console.log("skipped (no GPU)");
+      return;
+    }
+    const around = new Around(1, [0.0, 5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], Format.Rgba8);
+    const light = Texture.create(SIZE, SIZE, Format.R32f, TextureUse.Sampled | TextureUse.Target);
+    const depth = Texture.create(SIZE, SIZE, Format.Depth32f, TextureUse.Target);
+    const into = Texture.create(SIZE, SIZE, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const lamps = new GpuArray<f32>(DARK);
+    around.found.set([0x80000000]);
+    /** The picture's green. `sown`: picked anew, by an eye that is so `high` up. */
+    const seen = async (where: Texture, now: f64, sown: bool, high: f64): Promise<u8[]> => {
+      const eye = new GpuArray<f32>(eyeAt(1.0, 4.0));
+      if (sown) {
+        around.sow(where, light, lamps, eye, high);
+      }
+      around.before(where, lamps, eye, now);
+      const clear = { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+      const pass = new Pass({ color: into, clear, depth, clearDepth: 0.0, dropDepth: true });
+      around.over(pass, where, lamps, eye);
+      pass.end();
+      return (await into.readAsync()).filter((_, i) => i % 4 === 1);
+    };
+    const green = (of: u8[]): i64 => of.filter((n) => n > 8).length;
+    const [sky, wall] = [placesOf(0.0, -1.0), placesOf(Z + 3.9, 5.0)];
+    const there = await seen(sky, 1.0, true, 2.0);
+    expect(green(there) > 300).toBe(true);
+    const later = await seen(sky, 1.7, false, 2.0);
+    expect(green(later) > 300 && later.some((n, i) => n !== there[i])).toBe(true);
+    expect(green(await seen(wall, 1.0, true, 2.0))).toBe(0);
+    expect(green(await seen(sky, 1.0, true, FAR + 1.0))).toBe(0);
+    expect(green(await seen(sky, 1.0, true, 2.0))).toBe(green(there));
+    around.plain = true;
+    // (At rest nothing is picked anew, and it comes back as it was.)
+    expect(green(await seen(sky, 1.0, false, 2.0))).toBe(0);
+    around.plain = false;
+    expect(green(await seen(sky, 1.0, false, 2.0))).toBe(green(there));
+    around.plain = true;
+    expect(green(await seen(sky, 1.0, true, 2.0))).toBe(0);
+    around.dispose();
+  },
+);
+
+it(
+  "hides a flame that is behind it and not one before it, and is hidden by a stone right before it",
+  async () => {
+    if (!hasGpu()) {
+      console.log("skipped (no GPU)");
+      return;
+    }
+    const around = new Around(1, [0.0, 5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], Format.Rgba8);
+    const light = Texture.create(SIZE, SIZE, Format.R32f, TextureUse.Sampled | TextureUse.Target);
+    const depth = Texture.create(SIZE, SIZE, Format.Depth32f, TextureUse.Target);
+    const into = Texture.create(SIZE, SIZE, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+    const eye = new GpuArray<f32>(eyeAt(0.5, 4.0));
+    around.found.set([0x80000000]);
+    const seen = async (where: Texture, lamp: f32[], grown: bool): Promise<u8[]> => {
+      const lamps = new GpuArray<f32>(lamp);
+      around.sow(where, light, lamps, eye, grown ? 2.0 : FAR + 1.0);
+      around.before(where, lamps, eye, 1.0);
+      const clear = { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
+      const pass = new Pass({ color: into, clear, depth, clearDepth: 0.0, dropDepth: true });
+      around.over(pass, where, lamps, eye);
+      pass.end();
+      return await into.readAsync();
+    };
+    const sky = placesOf(0.0, -1.0);
+    /** Of the pixels of a flame at `z` the share that the grass takes little or nothing from. */
+    const left = async (z: f32): Promise<f64> => {
+      const lamp = [X, heightAt(X, Z) + 0.15, z, 5.0];
+      const [alone, both] = [await seen(sky, lamp, false), await seen(sky, lamp, true)];
+      let [all, same] = [0.0, 0.0];
+      for (let i: i64 = 0; i < alone.length; i += 4) {
+        if (alone[i] > 200) {
+          all += 1.0;
+          same += (alone[i] as f64) - (both[i] as f64) < 40.0 ? 1.0 : 0.0;
+        }
+      }
+      expect(all > 20.0).toBe(true);
+      return same / all;
+    };
+    const [before, behind] = [await left(Z + 3.0), await left(Z - 2.0)];
+    console.log(`left of a flame before it ${before.toFixed(2)}, behind it ${behind.toFixed(2)}`);
+    expect(before > 0.8 && behind < 0.7).toBe(true);
+    // A wall through the meadow: as the land's own it lets a blade be that begins right behind it, as a stone it doesn't.
+    const green = (of: u8[]): i64 => of.filter((n, i) => i % 4 === 1 && n > 8).length;
+    const ground = green(await seen(placesOf(Z, 0.0), DARK, true));
+    const stone = green(await seen(placesOf(Z, 5.0), DARK, true));
+    console.log(`green before the land ${ground}, before a stone ${stone}`);
+    expect(stone > 0 && stone < ground).toBe(true);
+    around.dispose();
+  },
+);
+
+it("is never more than there is room for, and each time the same", async () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU)");
+    return;
+  }
+  const [grass, ground, even] = [new Grass(Format.Rgba8), new Ground(), new Sampler()];
+  const [sky, lamps] = [placesOf(0.0, -1.0), new GpuArray<f32>(DARK)];
+  const light = Texture.create(SIZE, SIZE, Format.R32f, TextureUse.Sampled | TextureUse.Target);
+  const none = new GpuArray<f32>([0.0, 0.0, 0.0, 0.0]);
+  const pick = async (eye: f32[]): Promise<f32[]> => {
+    grass.pick(new GpuArray<f32>(eye), ground.map, even, sky, light, lamps, none);
+    return await grass.picked();
+  };
+  let most: i64 = 0;
+  for (let z: f32 = -40.0; z < 75.0; z += 12.0) {
+    for (let x: f32 = -50.0; x < 50.0; x += 12.0) {
+      // (Twice as much to each side as the castle's picture has.)
+      const y = heightAt(x, z) + 1.6;
+      const wide: f32[] = [
+        0.9,
+        0.0,
+        0.0,
+        -0.9 * x,
+        0.0,
+        0.9,
+        0.0,
+        -0.9 * y,
+        0.0,
+        0.0,
+        -1.0,
+        z,
+        x,
+        y,
+        z,
+        1.0,
+      ];
+      const count = ((await pick(wide)).length as i64) / 12;
+      most = count > most ? count : most;
+    }
+  }
+  console.log(`${most} blades at most, of ${MOST}`);
+  expect(most > 5000 && most < MOST).toBe(true);
+  /** Each blade as a text, in an order that isn't the one in which the card came to them. */
+  const blades = (of: f32[]): string[] => Array.from(
+    { length: (of.length as i64) / 12 },
+    (_, n) => of.slice((n as i64) * 12, (n as i64) * 12 + 12).join(),
+  ).sort();
+  const [a, b] = [blades(await pick(eyeAt(1.5, 6.0))), blades(await pick(eyeAt(1.5, 6.0)))];
+  expect(a.length > 500 && a.length === b.length).toBe(true);
+  expect(a.every((one, n) => one === b[n])).toBe(true);
+  grass.dispose();
+  ground.dispose();
+});
