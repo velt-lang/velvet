@@ -93,9 +93,24 @@ async function proxy(tell, folder) {
   return Object.assign(server, { coming });
 }
 
+/** Whether a process was started for this browser's folder: that name is in its surroundings, is made for one run, and no other process has it. Not known is no. */
+function isOf(pid, profile) {
+  try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`XDG_DATA_HOME=${profile}`); } catch { return false; }
+}
+
+/** Ends the browser whose number is in `file`. By then the number can be another process's, or nobody's: only one that is known to be this browser is ended. */
+export function endStarted(file, profile, kill = process.kill) {
+  const said = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+  const pid = /^[0-9]{1,9}$/.test(said) ? Number(said) : 0;
+  if (pid > 1 && isOf(pid, profile)) try { kill(pid, "SIGKILL"); } catch { /* it has just ended by itself */ }
+}
+
 export async function webkit(profile, limit, until, { scripts }) {
   const binary = process.env.WEBKIT || PLACES.find(existsSync);
   if (!binary) throw new Error("web-test: no WebKitGTK was found: apt-get install webkit2gtk-driver");
+  // (The driver starts the browser, and leaves it when it dies itself. So the browser writes its number down. First of all: if this can't be written, nothing runs yet.)
+  const started = join(profile, "browser.pid"), starts = join(profile, "browser.sh");
+  writeFileSync(starts, `#!/bin/sh\necho $$ > "${started}"\nexec "${binary}" "$@"\n`, { mode: 0o755 });
   const driver = { tell: () => {} }, between = await proxy((...all) => driver.tell(...all), profile);
   const env = { ...process.env, XDG_DATA_HOME: profile, XDG_CACHE_HOME: profile, XDG_CONFIG_HOME: profile, GSETTINGS_BACKEND: "memory", no_proxy: "", NO_PROXY: "" };
   let port = 0, failed = null;
@@ -112,14 +127,10 @@ export async function webkit(profile, limit, until, { scripts }) {
     if (answer.value?.error) throw new Error(`web-test: WebKit: ${path.split("/").slice(3).join("/")}: ${answer.value.message || answer.value.error}`);
     return answer.value;
   };
-  // (The driver starts the browser, and leaves it when it dies itself. So the browser writes its number down.)
-  const started = join(profile, "browser.pid"), starts = join(profile, "browser.sh");
-  writeFileSync(starts, `#!/bin/sh\necho $$ > "${started}"\nexec "${binary}" "$@"\n`, { mode: 0o755 });
   const end = () => {
     between.close();
     between.closeAllConnections();
-    const pid = existsSync(started) ? Number(readFileSync(started, "utf8")) : 0;
-    if (Number.isInteger(pid) && pid > 1) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended with its driver, as it should */ }
+    endStarted(started, profile);
   };
   let session, over = false;
   try {

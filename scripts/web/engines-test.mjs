@@ -1,10 +1,12 @@
 // web: whether what other-browsers.mjs says in another engine's words does there what it does in Chromium: a small page writes down what it gets. Without it a test
 // could pass in an engine in which its press, its finger or its `scripts: false` never came. usage: BROWSER=firefox node engines-test.mjs
 
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cannot, until, withBrowser } from "./browser.mjs";
+import { endStarted, webkit } from "./webkit.mjs";
 
 const path = process.env.BROWSER, folder = mkdtempSync(join(tmpdir(), "velvet-engines-"));
 writeFileSync(join(folder, "index.html"), `<!doctype html><title>no script ran</title><body style="margin:0"><button id="b" style="width:100px;height:40px">b</button><input id="i"><script src="page.js"></script>`);
@@ -46,7 +48,42 @@ const open = async (tab) => {
   await until("the page", () => tab.evaluate("location.pathname === '/index.html' && document.readyState === 'complete'"), 10000);
 };
 
+/** What of WebKit's is ended afterwards: the browser of this very run, and no other process that has its number by then. */
+async function ends() {
+  const file = join(folder, "browser.pid"), wait = ["-e", "console.log(1); setInterval(() => {}, 1000)"];
+  const [ours, others] = [folder, `${folder}-another`].map((XDG_DATA_HOME) => spawn(process.execPath, wait, { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, XDG_DATA_HOME } }));
+  try {
+    await Promise.all([ours, others].map((child) => new Promise((runs) => child.stdout.once("data", runs))));
+    const ended = (text) => {
+      const all = [];
+      writeFileSync(file, text);
+      endStarted(file, folder, (...one) => all.push(one.join(" ")));
+      return all;
+    };
+    same("the browser of this run is ended", ended(`${ours.pid}\n`), [`${ours.pid} SIGKILL`]);
+    same("a number that is another's by now is left alone", ended(`${others.pid}\n`), []);
+    for (const text of ["", "0", "1", "-1", `-${ours.pid}`, `${ours.pid} ${ours.pid}`, "a"]) same(`"${text.replaceAll(ours.pid, "n")}" is no number of a browser`, ended(text), []);
+    const over = new Promise((gone) => ours.once("exit", gone));
+    ours.kill("SIGKILL");
+    await over;
+    same("one that has ended is left alone", ended(`${ours.pid}\n`), []);
+  } finally { ours.kill("SIGKILL"); others.kill("SIGKILL"); }
+}
+/** A browser whose folder can't be written to. */
+async function unwritten() {
+  const nowhere = join(folder, "nowhere");
+  same("a folder that can't be written is an error", await webkit(nowhere, 5000, until, { scripts: true }).then(() => "it runs", (error) => error.code), "ENOENT");
+  const left = readdirSync("/proc").filter((pid) => /^[0-9]+$/.test(pid)).filter((pid) => {
+    try { return readFileSync(`/proc/${pid}/environ`, "utf8").includes(nowhere); } catch { return false; }
+  });
+  same("  and leaves nothing running", left, []);
+}
+
 try {
+  if (path === "webkit") {
+    await ends();
+    await unwritten();
+  }
   await use(true, async (tab) => {
     const told = [];
     tab.on("Page.loadEventFired", () => told.push("loaded"));
