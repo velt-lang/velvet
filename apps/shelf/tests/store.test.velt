@@ -1,11 +1,18 @@
 // shelf: what is kept, question by question.
 
+import { randomBytes } from "velt/crypto";
+import { hexEncode } from "velt/encoding";
+import { existsSync, mkdirSync, rmSync } from "velt/fs";
+import { tmpdir } from "velt/os";
 import { describe, expect, it } from "velt/test";
-import { SESSION_LASTS, SESSIONS_FOR_ONE, Store } from "../src/server/store";
+import { SqlStore } from "../src/server/sql";
+import { SESSION_LASTS, SESSIONS_FOR_ONE } from "../src/server/store";
+import type { Store } from "../src/server/store";
+import { KINDS, opened } from "./stores";
 
 /** One with ann, ben and three books of ann's. */
-async function filled(): Promise<Store> {
-  const store = await Store.open(1);
+async function filled(kind: string): Promise<Store> {
+  const store = await opened(kind, 1);
   store.addPerson("ann", "kept-a");
   store.addPerson("ben", "kept-b");
   const ann = store.person("ann")!;
@@ -15,114 +22,191 @@ async function filled(): Promise<Store> {
   return store;
 }
 
-describe("people", () => {
-  it("have a name once, as it is written, and their kept password is nobody else's", async () => {
-    const store = await filled();
-    expect(store.addPerson("ann", "another")).toBeNull();
-    expect(store.addPerson("Ann", "kept-A")?.name).toBe("Ann");
-    expect(store.passwordOf("ann")).toBe("kept-a");
-    expect(store.passwordOf("carl")).toBeNull();
-    expect(store.person("carl")).toBeNull();
-    // What stands in for nobody's password is a kept text as any other, and no two shelves have the same.
-    expect(store.nobody.startsWith("pbkdf2-sha256$1$")).toBe(true);
-    expect((await Store.open(1)).nobody === store.nobody).toBe(false);
-  });
-
-  it("are signed in by an id of chance, each time another, until it ends", async () => {
-    const store = await filled();
-    const ann = store.person("ann")!;
-    const [first, second] = [store.begin(ann.id), store.begin(ann.id)];
-    expect(first === second || first.length !== 32).toBe(false);
-    expect(store.who(first)?.name).toBe("ann");
-    store.end(first);
-    expect(store.who(first)).toBeNull();
-    expect(store.who(second)?.name).toBe("ann");
-    for (const none of ["", "0", first.toUpperCase(), `${second} `]) {
-      expect(store.who(none)).toBeNull();
+/** What one thread of several does to one shelf, `times` over: signs ann in, adds a book of its own, tries a name that all want, and lends one book and takes it back. */
+async function busy(store: Store, me: number, book: number, times: number): Promise<string[]> {
+  const ann = store.person("ann")!.id;
+  const said: string[] = [];
+  for (let i = 0; i < times; i++) {
+    store.begin(ann);
+    said.push(`book ${store.addBook(`Made by ${me}, ${i}`, 2000, ann).id}`);
+    if (store.addPerson(`guest ${i}`, `kept ${me}`) !== null) {
+      said.push(`guest ${i}`);
     }
-  });
-
-  it(
-    "are signed in for as long as the cookie lasts and no longer, also with a copy of it",
-    async () => {
-      const store = await filled();
-      const ann = store.person("ann")!;
-      const begun = 1000000;
-      const kept = store.begin(ann.id, begun);
-      expect(store.who(kept, begun + SESSION_LASTS - 1)?.name).toBe("ann");
-      expect(store.who(kept, begun + SESSION_LASTS)).toBeNull();
-      // What is too old goes when somebody signs in, whoever: the list doesn't keep it.
-      expect(store.sessions).toBe(1);
-      const bens = store.begin(store.person("ben")!.id, begun + SESSION_LASTS);
-      expect(store.sessions).toBe(1);
-      expect(store.who(bens, begun + SESSION_LASTS)?.name).toBe("ben");
-    },
-  );
-
-  it(
-    "have so many sessions each and no more: with one more, the oldest of their own ends",
-    async () => {
-      const store = await filled();
-      const [ann, ben] = [store.person("ann")!, store.person("ben")!];
-      const bens = store.begin(ben.id, 1);
-      const all: string[] = [];
-      for (let i = 0; i < SESSIONS_FOR_ONE + 2; i++) {
-        all.push(store.begin(ann.id, 2 + i));
+    if (store.lend(book, "ben") === "lent") {
+      said.push("lent");
+      if (!store.back(book)) {
+        said.push("lost");
       }
-      expect(store.sessions).toBe(SESSIONS_FOR_ONE + 1);
-      const still = all.map((id) => (store.who(id, 100) === null ? "-" : "a")).join("");
-      expect(still).toBe(`--${"a".repeat(SESSIONS_FOR_ONE)}`);
-      // Somebody else's isn't touched by it.
-      expect(store.who(bens, 100)?.name).toBe("ben");
-    },
-  );
-});
+    }
+  }
+  return said;
+}
 
-describe("books", () => {
-  it("are found by a text in their title, which is a text and nothing else", async () => {
-    const store = await filled();
-    const found = (filter: string): string => store
-      .books(filter)
-      .map((book) => book.title)
-      .join("|");
-    expect(found("")).toBe("Kindred|100% Wolf|A_Z of Cats");
-    expect(found("  kin ")).toBe("Kindred");
-    expect(found("%")).toBe("100% Wolf");
-    expect(found("_")).toBe("A_Z of Cats");
-    expect(found("0%")).toBe("100% Wolf");
-    expect(found("a_z")).toBe("A_Z of Cats");
-    expect(found("K%d")).toBe("");
-    expect(found("A.Z")).toBe("");
-    expect(found("' OR 1=1 --")).toBe("");
+for (const kind of KINDS) {
+  describe(`what several threads do at once (${kind})`, () => {
+    it("is all done, each thing once", async () => {
+      const store = await filled(kind);
+      const [book] = store.books("kindred");
+      const [threads, times] = [4, 100];
+      const all: string[] = [];
+      const working: Promise<string[]>[] = [];
+      for (let me = 0; me < threads; me++) {
+        working.push(spawn(busy(store, me, book.id, times)));
+      }
+      for (const said of await Promise.all(working)) {
+        all.push(...said);
+      }
+      const count = (word: string): number => all.filter((it) => it.startsWith(word)).length;
+      // Every book has a number of its own and is there; every name went to one of those who wanted it.
+      expect(new Set<string>(all.filter((it) => it.startsWith("book"))).size).toBe(threads * times);
+      expect(store.books("made by").length).toBe(threads * times);
+      expect(count("guest")).toBe(times);
+      // Who lent it had it to take back, and it stands on the shelf again.
+      expect(count("lent") > 0).toBe(true);
+      expect(count("lost")).toBe(0);
+      expect(store.book(book.id)?.holder).toBeNull();
+      expect(store.sessions).toBe(SESSIONS_FOR_ONE);
+    });
   });
 
-  it("are given out as things of the asker's own", async () => {
-    const store = await filled();
-    const [first] = store.books("kindred");
-    first.title = "Changed";
-    first.holder = 7;
-    const again = store.book(first.id)!;
-    expect(`${again.title} ${again.holder}`).toBe("Kindred null");
-    again.owner = 99;
-    expect(store.book(first.id)?.owner === 99).toBe(false);
+  describe(`people (${kind})`, () => {
+    it("have a name once, as it is written, and their kept password is nobody else's", async () => {
+      const store = await filled(kind);
+      expect(store.addPerson("ann", "another")).toBeNull();
+      expect(store.addPerson("Ann", "kept-A")?.name).toBe("Ann");
+      expect(store.passwordOf("ann")).toBe("kept-a");
+      expect(store.passwordOf("carl")).toBeNull();
+      expect(store.person("carl")).toBeNull();
+      // What stands in for nobody's password is a kept text as any other, and no two shelves have the same.
+      expect(store.nobody.startsWith("pbkdf2-sha256$1$")).toBe(true);
+      expect((await opened(kind, 1)).nobody === store.nobody).toBe(false);
+    });
+
+    it("are signed in by an id of chance, each time another, until it ends", async () => {
+      const store = await filled(kind);
+      const ann = store.person("ann")!;
+      const [first, second] = [store.begin(ann.id), store.begin(ann.id)];
+      expect(first === second || first.length !== 32).toBe(false);
+      expect(store.signed(first)?.name).toBe("ann");
+      store.end(first);
+      expect(store.signed(first)).toBeNull();
+      expect(store.signed(second)?.name).toBe("ann");
+      for (const none of ["", "0", first.toUpperCase(), `${second} `]) {
+        expect(store.signed(none)).toBeNull();
+      }
+    });
+
+    it(
+      "are signed in for as long as the cookie lasts and no longer, also with a copy of it",
+      async () => {
+        const store = await filled(kind);
+        const ann = store.person("ann")!;
+        const begun = 1000000;
+        const kept = store.begin(ann.id, begun);
+        expect(store.signed(kept, begun + SESSION_LASTS - 1)?.name).toBe("ann");
+        expect(store.signed(kept, begun + SESSION_LASTS)).toBeNull();
+        // What is too old goes when somebody signs in, whoever: the list doesn't keep it.
+        expect(store.sessions).toBe(1);
+        const bens = store.begin(store.person("ben")!.id, begun + SESSION_LASTS);
+        expect(store.sessions).toBe(1);
+        expect(store.signed(bens, begun + SESSION_LASTS)?.name).toBe("ben");
+      },
+    );
+
+    it(
+      "have so many sessions each and no more: with one more, the oldest of their own ends",
+      async () => {
+        const store = await filled(kind);
+        const [ann, ben] = [store.person("ann")!, store.person("ben")!];
+        const bens = store.begin(ben.id, 1);
+        const all: string[] = [];
+        for (let i = 0; i < SESSIONS_FOR_ONE + 2; i++) {
+          all.push(store.begin(ann.id, 2 + i));
+        }
+        expect(store.sessions).toBe(SESSIONS_FOR_ONE + 1);
+        const still = all.map((id) => (store.signed(id, 100) === null ? "-" : "a")).join("");
+        expect(still).toBe(`--${"a".repeat(SESSIONS_FOR_ONE)}`);
+        // Somebody else's isn't touched by it.
+        expect(store.signed(bens, 100)?.name).toBe("ben");
+      },
+    );
   });
 
-  it("are lent to somebody else who is there, once, and come back", async () => {
-    const store = await filled();
-    const [book] = store.books("kindred");
-    expect(store.lend(9999, "ben")).toBe("no such book");
-    expect(store.lend(book.id, "carl")).toBe("no such person");
-    // (Nobody lends to themselves.)
-    expect(store.lend(book.id, "ann")).toBe("no such person");
-    expect(store.back(book.id)).toBe(false);
-    expect(store.lend(book.id, "ben")).toBe("lent");
-    expect(store.lend(book.id, "ben")).toBe("out already");
-    const ben = store.person("ben")!;
-    expect(store.book(book.id)?.holder).toBe(ben.id);
-    expect(store.names([ben.id, book.owner, 12345]).size).toBe(2);
-    expect(store.names([ben.id]).get(ben.id)).toBe("ben");
-    expect(store.back(book.id)).toBe(true);
-    expect(store.book(book.id)?.holder).toBeNull();
-    expect(store.back(9999)).toBe(false);
+  describe(`books (${kind})`, () => {
+    it("are found by a text in their title, which is a text and nothing else", async () => {
+      const store = await filled(kind);
+      const found = (filter: string): string => store
+        .books(filter)
+        .map((book) => book.title)
+        .join("|");
+      expect(found("")).toBe("Kindred|100% Wolf|A_Z of Cats");
+      expect(found("  kin ")).toBe("Kindred");
+      expect(found("%")).toBe("100% Wolf");
+      expect(found("_")).toBe("A_Z of Cats");
+      expect(found("0%")).toBe("100% Wolf");
+      expect(found("a_z")).toBe("A_Z of Cats");
+      expect(found("K%d")).toBe("");
+      expect(found("A.Z")).toBe("");
+      expect(found("' OR 1=1 --")).toBe("");
+    });
+
+    it("are given out as things of the asker's own", async () => {
+      const store = await filled(kind);
+      const [first] = store.books("kindred");
+      first.title = "Changed";
+      first.holder = 7;
+      const again = store.book(first.id)!;
+      expect(`${again.title} ${again.holder}`).toBe("Kindred null");
+      again.owner = 99;
+      expect(store.book(first.id)?.owner === 99).toBe(false);
+    });
+
+    it("are lent to somebody else who is there, once, and come back", async () => {
+      const store = await filled(kind);
+      const [book] = store.books("kindred");
+      expect(store.lend(9999, "ben")).toBe("no such book");
+      expect(store.lend(book.id, "carl")).toBe("no such person");
+      // (Nobody lends to themselves.)
+      expect(store.lend(book.id, "ann")).toBe("no such person");
+      expect(store.back(book.id)).toBe(false);
+      expect(store.lend(book.id, "ben")).toBe("lent");
+      expect(store.lend(book.id, "ben")).toBe("out already");
+      const ben = store.person("ben")!;
+      expect(store.book(book.id)?.holder).toBe(ben.id);
+      expect(store.names([ben.id, book.owner, 12345]).size).toBe(2);
+      expect(store.names([ben.id]).get(ben.id)).toBe("ben");
+      expect(store.back(book.id)).toBe(true);
+      expect(store.book(book.id)?.holder).toBeNull();
+      expect(store.back(9999)).toBe(false);
+    });
+  });
+}
+
+describe("a shelf in a file", () => {
+  it("is made with its tables at the first start, and is all there at the next", async () => {
+    const folder = `${tmpdir()}/shelf-${hexEncode(randomBytes(8))}`;
+    mkdirSync(folder);
+    const file = `${folder}/shelf.db`;
+    try {
+      const first = await SqlStore.open(file, 1);
+      expect(existsSync(file)).toBe(true);
+      const [ann, ben] = [first.addPerson("ann", "kept-a")!, first.addPerson("ben", "kept-b")!];
+      const book = first.addBook("Ærlig Öl", 1979, ann.id);
+      const session = first.begin(ann.id);
+      expect(first.lend(book.id, "ben")).toBe("lent");
+      first.close();
+      const next = await SqlStore.open(file, 1);
+      expect(next.addPerson("ann", "another")).toBeNull();
+      expect(next.passwordOf("ann")).toBe("kept-a");
+      expect(next.signed(session)?.name).toBe("ann");
+      expect(
+        next.books("æRLIG ö").map((it) => `${it.title} ${it.year} ${it.holder === ben.id}`),
+      ).toEqual(["Ærlig Öl 1979 true"]);
+      // Numbers go on where they were.
+      expect(next.addBook("Emma", 1815, ann.id).id > book.id).toBe(true);
+      next.close();
+    } finally {
+      rmSync(folder, { recursive: true });
+    }
   });
 });

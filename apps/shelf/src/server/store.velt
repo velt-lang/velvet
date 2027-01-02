@@ -1,14 +1,6 @@
-// shelf (its server alone): what is kept: people, books, who has which, and who is signed in. In memory under one lock, until the pinned Velt has a database:
-// then this one file becomes SQL, with its schema beside it and its values by `?` alone, and nothing else of the app changes. So every question that the app has
-// is a method here, and none of them hands out a thing that it keeps.
-//
-// Under the lock there are loops and plain functions alone, no function handed to another (`find`, `map`): the compiler lets nothing run there that could be
-// any function of the program.
-
-import { randomBytes } from "velt/crypto";
-import { hexEncode } from "velt/encoding";
-import { defineInjectable } from "velvet/core";
-import { hashPassword } from "./passwords";
+// shelf (its server alone): what is kept: people, books, who has which, and who is signed in. Every question that the app has is a method here, and none
+// of them hands out a thing that the store keeps. Two keep it: memory.velt, under one lock, and sql.velt, in a file of SQLite; the server's main program
+// says which (open.velt), and nothing else of the app knows. Nothing of the framework is in these three files: they are tried by themselves.
 
 export type Person = { id: number; name: string };
 /** A book as it is kept: its owner and its holder by their numbers. */
@@ -20,263 +12,44 @@ export type Kept = {
   holder: number | null;
 };
 
-type Row = { id: number; name: string; password: string };
-
-/** Somebody signed in: who, and since when, in milliseconds. */
-type Signed = { person: number; begun: number };
-
 /** How long a session lasts on the server, in milliseconds: as long as its cookie, two weeks. A kept copy of the cookie ends with it. */
 export const SESSION_LASTS = 1209600000;
 /** So many sessions one person has at a time, one for each browser: with one more, their oldest ends. */
 export const SESSIONS_FOR_ONE = 10;
 
-class Rows {
-  people: Row[] = [];
-  books: Kept[] = [];
-  /** Who is signed in, by the id that their cookie holds. */
-  sessions: Map<string, Signed> = new Map<string, Signed>();
-  next: number = 1;
-}
-
-/** Where the person of this name stands; -1: nobody has it. Names are compared as they are written. */
-function named(rows: Rows, name: string): i64 {
-  for (let i: i64 = 0; i < rows.people.length; i++) {
-    if (rows.people[i].name === name) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/** Where the person of this number stands; -1: there is none. */
-function numbered(rows: Rows, id: number): i64 {
-  for (let i: i64 = 0; i < rows.people.length; i++) {
-    if (rows.people[i].id === id) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/**
- * The sessions that go when `person` begins one more at `now`: all that are too old, whoever's, and the oldest of this person's own past what one may have.
- * (Their ids first, then they go: nothing is taken out of what is being gone through.)
- */
-function outdated(rows: Rows, person: number, now: number): string[] {
-  const old: string[] = [];
-  const own: string[] = [];
-  for (const id of rows.sessions.keys()) {
-    const it = rows.sessions.get(id);
-    if (it === undefined || it.begun + SESSION_LASTS <= now) {
-      old.push(id);
-    } else if (it.person === person) {
-      own.push(id);
-    }
-  }
-  for (let i: i64 = 0; i <= (own.length as i64) - SESSIONS_FOR_ONE; i++) {
-    old.push(own[i]);
-  }
-  return old;
-}
-
-/** Where the book of this number stands; -1: there is none. */
-function bookAt(rows: Rows, id: number): i64 {
-  for (let i: i64 = 0; i < rows.books.length; i++) {
-    if (rows.books[i].id === id) {
-      return i;
-    }
-  }
-  return -1;
-}
-
-/** A book as a thing of the asker's own. */
-function copied(book: Kept): Kept {
-  return {
-    id: book.id,
-    title: book.title,
-    year: book.year,
-    owner: book.owner,
-    holder: book.holder,
-  };
-}
-
 /** How lending a book ended. */
 export type Lent = "lent" | "no such book" | "no such person" | "out already";
 
-export class Store {
-  /** (Requests come from several threads.) */
-  readonly #rows: shared<Mutex<Rows>> = shared(new Mutex<Rows>(new Rows()));
+export interface Store {
   /** What a password is compared with when nobody has the name: it takes as long as a real one, and fits none. */
   readonly nobody: string;
-
-  private constructor(nobody: string) {
-    this.nobody = nobody;
-  }
-  /** `rounds`: for the passwords; fewer only in a test. */
-  static async open(rounds?: i64): Promise<Store> {
-    return new Store(await hashPassword(hexEncode(randomBytes(16)), rounds));
-  }
   /** Null: the name is taken. */
-  addPerson(name: string, password: string): Person | null {
-    const id = this.#rows.with((rows): number => {
-      if (named(rows, name) >= 0) {
-        return 0;
-      }
-      const made = rows.next;
-      rows.next += 1;
-      rows.people.push({ id: made, name, password });
-      return made;
-    });
-    return id === 0 ? null : { id, name };
-  }
+  addPerson(name: string, password: string): Person | null;
   /** What is kept for the name's password; null: nobody has the name. */
-  passwordOf(name: string): string | null {
-    return this.#rows.with((rows): string | null => {
-      const at = named(rows, name);
-      return at < 0 ? null : rows.people[at].password;
-    });
-  }
-  person(name: string): Person | null {
-    const id = this.#rows.with((rows): number => {
-      const at = named(rows, name);
-      return at < 0 ? 0 : rows.people[at].id;
-    });
-    return id === 0 ? null : { id, name };
-  }
+  passwordOf(name: string): string | null;
+  person(name: string): Person | null;
   /**
    * A new session for somebody, whatever they had: its id is chance, and what the cookie holds. Those that are too old go now, and this person's oldest when
-   * they have as many as one may: so the list doesn't grow with every signing in. `now`: the time, in milliseconds; a test says its own.
+   * they have as many as one may: so the list doesn't grow with every signing in. `at`: the time, in milliseconds; a test says its own.
    */
-  begin(person: number, now: number = Date.now()): string {
-    const id = hexEncode(randomBytes(16));
-    this.#rows.with((rows) => {
-      for (const old of outdated(rows, person, now)) {
-        rows.sessions.delete(old);
-      }
-      rows.sessions.set(id, { person, begun: now });
-    });
-    return id;
-  }
-  /** Whose session it is; null: it has ended, is too old, or never was. */
-  who(session: string, now: number = Date.now()): Person | null {
-    const [id, name] = this.#rows.with((rows): [number, string] => {
-      const it = rows.sessions.get(session);
-      if (it === undefined || now >= it.begun + SESSION_LASTS) {
-        return [0, ""];
-      }
-      const at = numbered(rows, it.person);
-      return at < 0 ? [0, ""] : [rows.people[at].id, rows.people[at].name];
-    });
-    return id === 0 ? null : { id, name };
-  }
-  /** How many sessions are kept, for a test. */
-  get sessions(): number {
-    return this.#rows.with((rows): number => rows.sessions.size);
-  }
-  /** Signed out: the cookie that somebody may have kept is nobody's from now on. */
-  end(session: string): void {
-    this.#rows.with((rows) => {
-      rows.sessions.delete(session);
-    });
-  }
-  addBook(title: string, year: number, owner: number): Kept {
-    const id = this.#rows.with((rows): number => {
-      const made = rows.next;
-      rows.next += 1;
-      rows.books.push({ id: made, title, year, owner, holder: null });
-      return made;
-    });
-    return { id, title, year, owner, holder: null };
-  }
+  begin(person: number, at?: number): string;
   /**
-   * The books whose title has `filter` in it, whatever its letters' case; all of them for "". The filter is a text and nothing else: `%` and `_` in it are the signs
-   * themselves. (In SQL that is `LIKE ? ESCAPE '\'` with those two and the backslash escaped in the value.)
+   * Whose session it is; null: it has ended, is too old, or never was. (2027-01-01, a gap of Velt: not called `who`. As a method of an interface that name
+   * makes the compiler refuse velvet/session, which gives a function by its name to a property `who`.)
    */
-  books(filter: string): Kept[] {
-    const wanted = filter.trim().toLowerCase();
-    return this.#rows.with((rows): Kept[] => {
-      const found: Kept[] = [];
-      for (const book of rows.books) {
-        if (wanted === "" || book.title.toLowerCase().includes(wanted)) {
-          found.push(copied(book));
-        }
-      }
-      return found;
-    });
-  }
-  book(id: number): Kept | null {
-    const found = this.#rows.with((rows): Kept[] => {
-      const at = bookAt(rows, id);
-      return at < 0 ? [] : [copied(rows.books[at])];
-    });
-    return found.length === 0 ? null : found[0];
-  }
+  signed(session: string, at?: number): Person | null;
+  /** How many sessions are kept, for a test. */
+  readonly sessions: number;
+  /** Signed out: the cookie that somebody may have kept is nobody's from now on. */
+  end(session: string): void;
+  addBook(title: string, year: number, owner: number): Kept;
+  /** The books whose title has `filter` in it, whatever its letters' case; all of them for "". The filter is a text and nothing else: `%` and `_` in it are the signs themselves. */
+  books(filter: string): Kept[];
+  book(id: number): Kept | null;
   /** The names of these people, by their numbers. */
-  names(ids: number[]): Map<number, string> {
-    const pairs = this.#rows.with((rows): [number, string][] => {
-      const found: [number, string][] = [];
-      for (const row of rows.people) {
-        if (ids.includes(row.id)) {
-          found.push([row.id, row.name]);
-        }
-      }
-      return found;
-    });
-    return new Map<number, string>(pairs);
-  }
-  /** Lends a book to somebody by name. Whether the asker may is asked before (`allows`); that it isn't out already is looked at under the same lock as the change. */
-  lend(book: number, to: string): Lent {
-    return this.#rows.with((rows): Lent => {
-      const [at, person] = [bookAt(rows, book), named(rows, to)];
-      if (at < 0) {
-        return "no such book";
-      }
-      const kept = rows.books[at];
-      // (Nobody lends to themselves.)
-      if (person < 0 || rows.people[person].id === kept.owner) {
-        return "no such person";
-      }
-      if (kept.holder !== null) {
-        return "out already";
-      }
-      kept.holder = rows.people[person].id;
-      return "lent";
-    });
-  }
+  names(ids: number[]): Map<number, string>;
+  /** Lends a book to somebody by name. Whether the asker may is asked before (`allows`); that it isn't out already is looked at in one step with the change. */
+  lend(book: number, to: string): Lent;
   /** The book stands on its owner's shelf again. False: there is none, or it wasn't out. */
-  back(book: number): boolean {
-    return this.#rows.with((rows): boolean => {
-      const at = bookAt(rows, book);
-      if (at < 0 || rows.books[at].holder === null) {
-        return false;
-      }
-      rows.books[at].holder = null;
-      return true;
-    });
-  }
+  back(book: number): boolean;
 }
-
-/** The program's one shelf, once it is open. (Behind a lock: requests come from several threads.) */
-class Opened {
-  store: Store | null = null;
-}
-
-const OPENED = shared(new Mutex<Opened>(new Opened()));
-
-/** The server's main program says which shelf it is, once, before it listens. */
-export function openShelf(store: Store): void {
-  OPENED.with((opened) => {
-    opened.store = store;
-  });
-}
-
-/** The shelf as a request's functions find it: the program's one; a test gives its own (`TestAsker.give`). */
-export const shelf = defineInjectable<Store>("shelf", (): Store => {
-  const store = OPENED.with((opened): Store | null => opened.store);
-  if (store === null) {
-    throw new Error(
-      "the shelf isn't open yet: the server's main program opens it before it listens",
-    );
-  }
-  return store;
-});

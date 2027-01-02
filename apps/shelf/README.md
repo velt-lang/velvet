@@ -15,14 +15,17 @@ SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 then `http://localhost:3000`. What the program reads from its surroundings stands at the top of `src/server/main.velt`.
 
 `SHELF_PEOPLE` is for trying alone: a password on a command line stays in the shell's history and in the list of what runs on the machine. People
-with passwords of their own come with the database, and with a page to join.
+with passwords of their own come with a page to join.
+
+`SHELF_DB=shelf.db` keeps people, books and who is signed in in that file, which is made with its tables at the first start; set `SHELF_KEYS` with it, or the
+cookies of the run before are nobody's. Without it all is in memory and begins anew with each start. The file holds the kept passwords: let nobody read it but the
+server's own user, and never lay it in the folder that is handed out.
 
 **`package.velt` is the one file written for this repository.** `"workspace"` as a version means "the package of that name beside me"; in a folder
 of your own each of those lines names the framework's version, `"velvet/web": "0.7.0"`, and so does `version`. Velt's server is named by a commit
 because it is in no registry before Velt 0.7.0; after that it is a version too.
 
-**What it doesn't have yet:** the shelf is kept in memory and begins anew with each start (`src/server/store.velt` is the one file that changes when
-it goes into a database); there is no window beside it. There is no router either: two pages are told apart
+**What it doesn't have yet:** there is no window beside it. There is no router either: two pages are told apart
 by hand in `src/server/site.velt`, which shows how little is needed; a third page is the moment for `velvet/web/router`.
 
 ## How it looks
@@ -46,8 +49,9 @@ folder can't do by itself yet: the compiler that this repository is pinned to bu
 
 1. **The lines** (`src/lines.ts`): every function of the server as one line with the type of what goes in and what comes out, and the rules a type
    can't say (`bookRules`). The page and the server both import this file, and it imports nothing of the server.
-2. **The store** (`src/server/store.velt`) with its tests: people, books, who has which. No request, no session: plain calls. A filter is a text and
-   nothing else; `%` and `_` in it find themselves.
+2. **The store** (`src/server/store.velt` says what it is asked) with its tests: people, books, who has which. No request, no session: plain calls. A filter
+   is a text and nothing else; `%` and `_` in it find themselves. Two keep it, and every test runs against both: `memory.velt`, and `sql.velt` in a file of SQLite,
+   whose every step is one statement, as requests are answered on several threads over one connection.
 3. **Passwords** (`src/server/passwords.velt`), two functions and a file of their own, tested against published vectors.
 4. **Who it is** (`src/server/users.velt`): the session and what `users.signedIn` means.
 5. **The answers** (`src/server/answers.velt`): for each line who may call it (`authorize`), what a caller may do to this very thing (`allows`), the
@@ -90,7 +94,7 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
   variable the key lasts for one run and everybody is signed out at the next start: set it, with at least 32 bytes of chance each, the first signs.
   The cookie holds an id of a list that the server keeps: signing out ends it at once, also for a copy of the cookie; it ends by itself after two
   weeks, on the server too; and a person has ten at a time, the oldest goes with the eleventh.
-- **How much.** Nothing bounds how many books one person adds: an example keeps them in memory, and whoever may sign in can fill it. Give each
+- **How much.** Nothing bounds how many books one person adds: whoever may sign in can fill the memory or the disk. Give each
   person a number of them, or the shelf a size, before strangers get accounts.
 - **What somebody typed** goes back into a page as a text, never as markup, and a password goes back nowhere: only the fields a function names in
   `refill` are filled in again.
