@@ -637,9 +637,10 @@ test("while an app holds a change, the focus and the scrolling stay where they a
   shows[0]();
   await settled();
   same([document.activeElement?.id, scrollY, location.pathname], ["in", 0, "/shop/auto"]);
-  const entries = history.length;
-  // (The field has `autofocus`, which the browser sees to itself with its next picture where nothing has the focus then.)
+  // (The field has `autofocus`, which the browser sees to itself with its next picture where nothing has the focus then. Firefox also takes the
+  // oldest place of a full history away a little after a new one came.)
   await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
+  const entries = history.length;
   (document.activeElement as HTMLElement).blur();
   shows[0]();
   await settled();
