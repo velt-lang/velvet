@@ -141,7 +141,8 @@ address that isn't a function's (`/rpc/…`), and the page is written then.
   one who asked for the page, and through everything a call from outside goes through.
 - **A window or a phone** says once where the server is, before the first call:
   `connectTo({ url: "https://books.example", version, cookies })` from `velvet/rpc/connect`. `cookies` keeps who is signed in between two starts,
-  in a place of the system's for secrets. Only https, but for the machine itself. `patience` (30 seconds) and `largest` (8 MB of an answer) can
+  in a place of the system's for secrets. Its two functions may be called from any thread: what they change themselves goes behind a lock
+  (`shared(new Mutex(…))`), or into a file. Only https, but for the machine itself. `patience` (30 seconds) and `largest` (8 MB of an answer) can
   be said there.
 
 ## Who is signed in
