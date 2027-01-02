@@ -200,7 +200,7 @@ try {
         await wait(`${title} in the list`, `[...document.querySelectorAll("#books a")].some((a) => a.textContent === "${title}")`);
       }
       const titles = '[...document.querySelectorAll("#books a")].map((a) => a.textContent).join()';
-      await tab.evaluate('window.rows = [...document.querySelectorAll("#books li")]; window.least = 9; new MutationObserver(() => { window.least = Math.min(window.least, document.querySelectorAll("#books li").length); }).observe(document.querySelector("#books"), { childList: true }); document.querySelector("#q").focus()');
+      await tab.evaluate('window.row = [...document.querySelectorAll("#books li")].find((row) => row.textContent.startsWith("Persepolis")); window.least = 9; new MutationObserver(() => { window.least = Math.min(window.least, document.querySelectorAll("#books li").length); }).observe(document.querySelector("#books"), { childList: true }); document.querySelector("#q").focus()');
       // Letter by letter, and no answer before all are typed: each question waits here. Two books have "pers", and "perse" is one of them alone.
       const held = new Map(), ended = new Set();
       await tab.send("Network.enable");
@@ -224,7 +224,7 @@ try {
       await tab.send("Fetch.disable");
       await tab.evaluate('fetch("/books.css").then((answer) => answer.text())');
       await answered();
-      must(await tab.evaluate('window.rows.includes(document.querySelector("#books li")) && window.least === 1'), "the list was empty in between, or its rows were made anew");
+      must(await tab.evaluate('window.row === document.querySelector("#books li") && window.least === 1'), "the list was empty in between, or its rows were made anew");
       await fill("#q", "x".repeat(101));
       await wait("too many letters said, and no old count", 'document.querySelector("#count").textContent === "A hundred letters at most." && document.querySelector("#books li") === null');
       await fill("#q", "emma");
