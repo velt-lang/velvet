@@ -40,11 +40,11 @@ export class Table {
   constructor(entries: readonly Line[]) {
     const rows: Row[] = [];
     const missing: Row[] = [];
-    take(entries, [], rows, missing);
-    this.#rows = [
+    take(entries, Object.freeze([] as Line[]), rows, missing);
+    this.#rows = Object.freeze([
       ...rows.sort((a, b) => a.route.form.order < b.route.form.order ? -1 : 1),
       ...missing.sort((a, b) => b.route.form.parts.length - a.route.form.parts.length),
-    ];
+    ]);
   }
 
   /** By way of all that were. An address that is sent on and on is one that nobody has. */
@@ -124,7 +124,7 @@ function take(
       }
     }
     if (inside !== null) {
-      const around = [...layouts, entry];
+      const around = Object.freeze([...layouts, entry]);
       if (route !== null && entry.options?.missing !== undefined) {
         missing.push({ entry, route, layouts: around });
       }
