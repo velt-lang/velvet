@@ -1,5 +1,5 @@
 // platform, in a browser: what a screen reader hears of the window (vui.h's `vui_window_heard`). A canvas says nothing to one. So beside it stands the
-// program's tree once more, as elements that nobody sees, each where its thing is drawn, with the web's own words for what it is: velvet-a11y's are
+// program's tree once more, as elements that nobody sees, each where its thing is drawn, with the web's own words for what it is: velvet/a11y's are
 // the same. A reader finds them, and what it presses there is told to the program.
 //
 // No browser tells whether there is a reader. So the program is asked for its tree always, once the browser has nothing else to do after the window
@@ -10,7 +10,7 @@ const [HEARD, ASK] = [31, 32];
 const EVERY = 0.2;
 /** What may be asked for (VUI_ASK_...). */
 const [PRESS, FOCUS, STEP, SET_NUMBER, OPEN, CLOSE, SHOW, MENU] = [1, 2, 4, 8, 64, 128, 256, 1024];
-/** velvet-a11y's format (packages/a11y/src/bytes.velt), and its roles in their order (role.velt). */
+/** velvet/a11y's format (packages/a11y/src/bytes.velt), and its roles in their order (role.velt). */
 const VERSION = 3;
 const ROLES = ("alert alertdialog application article button cell checkbox columnheader combobox dialog document form grid gridcell group heading img " +
   "link list listbox listitem log main menu menubar menuitem menuitemcheckbox menuitemradio meter navigation none option paragraph progressbar radio " +
@@ -122,7 +122,7 @@ heardHost.page = (page, program) => {
   program.told = {
     take(bytes) {
       const update = read(bytes);
-      if (update === null) return void console.error("velvet: what screen readers are to hear is of another version of velvet-a11y");
+      if (update === null) return void console.error("velvet: what screen readers are to hear is of another version of velvet/a11y");
       for (const [id, it] of update.nodes) {
         const old = nodes.get(id);
         const e = made(it);
@@ -277,7 +277,7 @@ function saysOf(it, named) {
   };
 }
 
-/** An update as velvet-a11y writes it; null: of another version. */
+/** An update as velvet/a11y writes it; null: of another version. */
 function read(bytes) {
   const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let at = 0;

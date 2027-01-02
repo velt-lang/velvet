@@ -1,0 +1,188 @@
+// native (internal): what a window's loop does with its stage: for each event, and at the end of a turn.
+//
+// Objects and arrays in the state are changed without telling, so somebody has to look, and with
+// thousands of them that takes a while. It is done when it matters, once for all that ran before:
+// - before an event that comes in the same turn as another: its handlers meet what the last one's made;
+// - at the end of the turn, for timers and answers from the network too;
+// - before a frame is drawn, always: it may come in the same turn as what it has to show.
+
+import { appRan, tellsRuns } from "velvet/reactive";
+import { Event, Key, Mods } from "velvet/platform";
+import { elements } from "./element";
+import { clocks } from "./later";
+import { meter, Part } from "./meter";
+import { motions } from "./motions";
+import { Stage } from "./stage";
+
+/** One that no keyboard has. */
+const NO_KEY: i32 = -1;
+
+/** A loop that calls `handle` and `endTurn` runs from now on, or no longer: then every flush looks. */
+export function inTurns(on: bool): void {
+  tellsRuns(on);
+}
+
+/** All that ran in a turn has: true when a frame is to be asked for. */
+export function endTurn(stage: Stage): bool {
+  // What ran in it nobody can tell for certain (docs/velt-gaps.md), so each turn looks.
+  appRan();
+  meter.to(Part.App);
+  const due = stage.update(false);
+  meter.rest(due);
+  return due;
+}
+
+/** Whether `e` is something that the user does to the app. */
+function isUsers(e: Event): bool {
+  switch (e.kind) {
+    case "mouseMove":
+    case "mouseLeave":
+    case "mouseButton":
+    case "scroll":
+    case "pinch":
+    case "touch":
+    case "drop":
+    case "key":
+    case "edit":
+    case "text":
+    case "compose":
+    case "clipboard":
+    case "ask":
+    case "focus":
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** Its clock stands, or stood until now. True: `e` isn't for the app, and what of it has to be known afterwards is kept. */
+function isMissed(e: Event, stage: Stage): bool {
+  const { later } = stage;
+  if (later.still) {
+    if (isUsers(e)) {
+      later.missed.add(e);
+      return true;
+    }
+    return false;
+  }
+  clocks.goes(later);
+  later.missed.tell((m) => {
+    const _ = handle(m, stage);
+  });
+  return false;
+}
+
+/** Gives `stage` an event: true when a frame is to be drawn at once. */
+export function handle(e: Event, stage: Stage, out: ((back: bool) => void) | null = null): bool {
+  // (One look at a flag, as this is in the way of every event: which window it was is asked behind that.)
+  if (clocks.held && isMissed(e, stage)) {
+    return false;
+  }
+  meter.to(Part.App);
+  if (meter.on) {
+    if (e.kind === "frame") {
+      meter.begin(stage.later.of(e.time), e.interval);
+    } else if (e.kind === "resize" || e.kind === "focus") {
+      meter.begin(stage.clock(), 0.0);
+    }
+  }
+  if (e.kind === "frame" || e.kind === "resize" || e.kind === "focus") {
+    // It is drawn at once. A timer that ran in this turn belongs in it, and nobody says that one did.
+    appRan();
+  }
+  stage.update(false);
+  switch (e.kind) {
+    case "resize":
+      stage.resize(e.width, e.height, e.scale);
+      // At once: the OS shows the window's new size when this event is done.
+      return true;
+    case "frame":
+      return stage.update();
+    case "focus":
+      stage.active = e.focused;
+      if (e.entered !== undefined) {
+        stage.enter(e.entered === "last");
+      } else if (e.focused && out !== null) {
+        stage.comeBack();
+      }
+      return true;
+    case "lessMotion":
+      motions.less(e.on);
+      break;
+    case "mouseMove":
+      stage.pointerMoved(e.x, e.y, e.mods, stage.later.of(e.time));
+      break;
+    case "mouseLeave":
+      stage.pointerLeft();
+      break;
+    case "mouseButton":
+      if (!(meter.wantsPresses && meter.press(e.pressed, e.button, stage.hit(e.x, e.y), e.mods))) {
+        stage.pointerButton(
+          e.pressed,
+          e.x,
+          e.y,
+          e.mods,
+          e.button,
+          e.clicks,
+          stage.later.of(e.time),
+        );
+      }
+      break;
+    case "scroll":
+      stage.scrolled(e);
+      break;
+    case "touch":
+      stage.touch(e.finger, e.phase, e.x, e.y, e.mods, stage.later.of(e.time));
+      break;
+    case "key":
+      if (!e.pressed) {
+        stage.keyUp(e.key);
+      } else if (meter.key(e.key, e.repeat, e.mods)) {
+        // (It is none for the stage: what is down there stays so.)
+        stage.keyUp(NO_KEY);
+      } else {
+        const taken = stage.keyDown(
+          e.key,
+          e.repeat,
+          e.mods,
+          e.alone ?? 0,
+          e.shifted ?? 0,
+          out !== null,
+        );
+        if (!taken && out !== null && e.key === Key.Tab) {
+          stage.leave();
+          out((e.mods & Mods.Shift) !== 0);
+        }
+      }
+      break;
+    case "edit":
+      stage.edit(e.command);
+      break;
+    case "text":
+      stage.text(e.text, e.replace ?? null);
+      break;
+    case "compose":
+      stage.compose(e.text, e.selection, e.clause ?? null, e.replace ?? null);
+      break;
+    case "transparent":
+      stage.window.setTransparent(e.on);
+      // Also when no element asks: what is behind them all is another.
+      elements.dirty = true;
+      break;
+    case "drop":
+      stage.drop(e.phase, e.x, e.y, e.paths);
+      break;
+    case "heard":
+      stage.listened(e.on, e.every);
+      break;
+    case "ask":
+      const _ = stage.ask(e.id, e.ask, { which: e.which, x: e.x, y: e.y, text: e.text });
+      break;
+    case "clipboard":
+      stage.pasted(e.text);
+      break;
+    default:
+      break;
+  }
+  return false;
+}

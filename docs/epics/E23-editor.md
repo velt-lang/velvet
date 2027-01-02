@@ -266,7 +266,7 @@ list by hand.
 With the plugin `levelView` of `packages/level-view` a `.level.json` opens in the code editor with a picture of the level beside its text. Both
 are one document: the picture shows what the text says and has nothing of its own to save or to undo.
 
-It is in the list of `apps/code` (`src/plugins.velt`). Its own tests have it in the frame of the editor, `velvet-workbench`.
+It is in the list of `apps/code` (`src/plugins.velt`). Its own tests have it in the frame of the editor, `velvet/workbench`.
 
 - **Flying:** with the right button down the pointer looks around and W A S D, Q and E fly, with Shift faster. The wheel goes ahead, the
   middle button shoves, F goes to what is chosen. Without the right button W, E, R and G are the handles' and all other letters the app's.
@@ -397,7 +397,7 @@ it compiles wherever it is put.
 
 - Before the child's line, with its indentation; as the last one before `</view>`; `<view />` becomes `<view>…</view>`. Then
   `velt fmt`, if the file was in that form before.
-- The import: the name goes into the `import { … } from "velvet-kit"` that is there, or a new line comes below the last import.
+- The import: the name goes into the `import { … } from "velvet/kit"` that is there, or a new line comes below the last import.
   If the file has another thing of that name, nothing is written, and the panel says so.
 - The same care as for a value: the file is read again, the parent must be there for sure, and afterwards the reader must find
   every other tag with its values as before, and one more.

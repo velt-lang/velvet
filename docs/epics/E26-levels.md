@@ -215,7 +215,7 @@ its default counts`. They are a list, `level.wrong`, shown in development. A bui
 One piece for each cell, and a head for the level, made from the text and its groups. **The tool is the game's own:** only the game
 knows its kinds, how large they are and how high its ground is. So the package has `buildLevel(name, { game, kinds })`, and a game a
 program of five lines that calls it without a window. `list`, `join` and `update` need no kinds, and are the package's program,
-`velvet-levels`.
+`velvet/scene3d/levels`.
 
 - **The head**, loaded whole: format, the cells with their boxes, sizes and needs, the ids of all things that a link names, with their
   kinds, and the coarse forms (section 4). Goal: under 1 MB for 100,000 things, of which few are linked.
@@ -592,7 +592,7 @@ Games are saved with it, so these words stay what they are:
 
 ## 10. The steps
 
-The package is `packages/levels`, `velvet-levels`, on `velvet-math` (and later `velvet-threads`) alone; the tool is a program in it. Each
+The package is `packages/levels`, `velvet/scene3d/levels`, on `velvet/math` (and later `velvet/threads`) alone; the tool is a program in it. Each
 step is a pull request.
 
 | Step | What | To see or measure | Tests that hold it | What can't be changed any more after it |
@@ -614,7 +614,7 @@ step is a pull request.
   The plan knows how many things of a kind it has, also those that are sown, before the first is made: `world.reserve(plan.count("stone"))`
   makes the physics' room at once. With that, and eight shapes for all stones in place of one each, 4,395 stones take 2,055 bytes each, not
   3,314, and are laid in 12.9 ms, not 34.9 (Linux, release by Cranelift, medians). A world of cells has no such number: the game says one.
-- **What waits for others:** step 5 begins with a folder of files and takes packs when #314 has them. Forests of `velvet-plants` are the
+- **What waits for others:** step 5 begins with a folder of files and takes packs when #314 has them. Forests of `velvet/scene3d/plants` are the
   first `many` of a package. One can stop after 3, for games of Lamplight's size.
 - **A game without levels pays nothing:** it doesn't import the package. A test looks for its name in `hello`, as E20's does.
 
