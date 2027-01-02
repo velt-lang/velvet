@@ -20,6 +20,15 @@ static DWORD setting(const wchar_t *key, const wchar_t *name, DWORD none) {
 int32_t vui_os_dark(void) {
   return !setting(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme", 1);
 }
+// "Transparency effects", turned off, beside the one for dark.
+int32_t vui_os_less_transparency(void) {
+  return !setting(L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"EnableTransparency", 1);
+}
+// "Contrast themes": colours that the user picked for everything. They are not followed yet, only that there is a wish for contrast.
+int32_t vui_os_more_contrast(void) {
+  HIGHCONTRASTW all = {.cbSize = sizeof all};
+  return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof all, &all, 0) && (all.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
 // Not read yet: Windows has it as UISettings.TextScaleFactor (1 to 2.25), and tells a change by TextScaleFactorChanged.
 double vui_os_text_scale(void) { return 1; }
 // Kept as 0xAABBGGRR. (Its neighbour ColorizationColor is mixed with others.)

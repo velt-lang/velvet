@@ -175,9 +175,13 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
 
   // --- The keyboard on the screen.
 
-  void keyboard(boolean up, boolean textChanged) {
+  // `anew`: the user tapped what they type into. One that is there already stays as it is; the system may have taken it away unheard.
+  void keyboard(boolean up, boolean anew, boolean textChanged) {
     if (textChanged) typing.changed(getContext().getSystemService(InputMethodManager.class));
-    if (up == keyboardUp) return;
+    if (up == keyboardUp) {
+      if (up && anew && hasWindowFocus()) getContext().getSystemService(InputMethodManager.class).showSoftInput(this, 0);
+      return;
+    }
     keyboardUp = up;
     show();
   }
