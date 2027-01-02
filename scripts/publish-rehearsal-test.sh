@@ -198,6 +198,9 @@ cp "$tmp/record" "$tmp/gathered/record.txt"; as_own rev-parse HEAD > "$tmp/gathe
 before || bad "before.sh refuses what is right: $(cat "$tmp/said")"
 set_here=1 no 'set here: VELT_REGISTRY_TOKEN'; grep -q very-secret "$tmp/said" && bad "before.sh shows a token"
 echo x > "$tmp/package.local.velt"; no 'package.local.velt is in force'; rm "${tmp:?}/package.local.velt"
+echo '*package.local.velt' >> "$tmp/own/.git/info/exclude"
+for at_it in "" packages/use/; do echo x > "$tmp/own/${at_it}package.local.velt"; no 'package.local.velt'; rm "${tmp:?}/own/${at_it}package.local.velt"; done
+mkdir "$tmp/own/apps"; echo x > "$tmp/own/apps/package.local.velt"; before || bad "the apps' own local file is refused: $(cat "$tmp/said")"
 echo x > "$tmp/own/new"; no "isn't the commit as it is"; rm "${tmp:?}/own/new"
 echo x > "$tmp/own/packages/use/c-headers.json"; before || bad "what velt publish makes itself is refused: $(cat "$tmp/said")"
 as_own commit -q --allow-empty -m two; no 'and the last rehearsal had'; as_own rev-parse HEAD > "$tmp/gathered/commit.txt"
