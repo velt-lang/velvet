@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# scripts/framework-toolchain.sh [--full] [--again]: builds the Velt that the framework's packages need, from its public source, and links it under a name
+# scripts/framework-toolchain.sh [--full] [--linker] [--again]: builds the Velt that the framework's packages need, from its public source, and links it under a name
 # of its own, `velvet-` and the commit's first four letters. The one called `velvet` stays as it is. When the right one is there it does nothing. scripts/env.sh takes it
 # from then on, on a branch that has this file; $VELVET_TOOLCHAIN names another.
 # It may run in the background while one works: it is built with the least priority, and nothing changes before it is ready.
 # --full: the compiler as Velt's releases have it; it checks and builds a little faster and takes longer to make. (The runtime, which goes into every program, is
 # always as in a release, so what is measured with it counts.) --again: builds it though it is there.
+# --linker: with Velt's own linker, as its releases have it: `velt pack` takes no other. That is LLVM's, built once for its version and kept in
+# ~/.cache/velt: half an hour more, cmake and 6 GB more of room. A compiler that is there without it is built again.
 # Velt's own packages of that commit (its packages/, and nothing else of its source) are kept in the compiler's folder: velt/net/http/server is in no registry
 # before Velt 0.7.0. scripts/env.sh names them. Where the compiler is there without them, only they are fetched.
 # Needs: Linux or macOS, rustup, clang 16 or newer, git, 6 GB of room. $VELVET_BUILT: the folder where it is built and stays (~/.cache/velvet/toolchains).
@@ -13,8 +15,8 @@ commit=42d93977c23872f90067e469f7f7a9f1264483be # another one: here, and where s
 source_of=https://github.com/velt-lang/velt
 name=velvet-${commit:0:4}
 root=$(cd "$(dirname "$0")/.." && pwd)
-full='' again=''
-for a in "$@"; do case $a in --full) full=1 ;; --again) again=1 ;; *) echo "framework-toolchain: what is $a?" >&2; exit 2 ;; esac; done
+full='' again='' linker=''
+for a in "$@"; do case $a in --full) full=1 ;; --linker) linker=1 ;; --again) again=1 ;; *) echo "framework-toolchain: what is $a?" >&2; exit 2 ;; esac; done
 say() { echo "framework-toolchain: $*"; }
 stop() { say "$*" >&2; exit 1; }
 begun=$SECONDS
@@ -44,6 +46,7 @@ fetch_packages() {
   mv "$part/packages" "$1/packages"
   rm -rf "$at" "$part"
 }
+if [ -n "$linker" ] && [ ! -e "$(linked)/lib/velt/lld" ]; then again=1; fi
 if [ -z "$again" ] && command -v velt > /dev/null && right; then
   say "$name is there: $(version)"
   where=$(linked)
@@ -53,9 +56,10 @@ if [ -z "$again" ] && command -v velt > /dev/null && right; then
   fi
   exit 0
 fi
-for tool in git cargo rustup clang; do command -v $tool > /dev/null || stop "there is no $tool (README.md, \"Velt\", says what building it takes)"; done
+for tool in git cargo rustup clang ${linker:+cmake}; do command -v $tool > /dev/null || stop "there is no $tool (README.md, \"Velt\", says what building it takes)"; done
 room=$(df -Pk "$built" | awk 'NR == 2 { print int($4 / 1048576) }')
-[ "$room" -ge 6 ] || stop "only $room GB of room in $built, and it takes 6"
+needs=6; [ -z "$linker" ] || needs=12
+[ "$room" -ge $needs ] || stop "only $room GB of room in $built, and it takes $needs"
 # (One at a time: whoever comes second waits for nothing and says so.)
 work=$built/$name.work
 mkdir "$work" 2> /dev/null || stop "$work is there: another one is building, or one was stopped; in that case delete it"
@@ -86,7 +90,17 @@ else
   cp target/quick/release/velt target/release/velt
 fi
 done_with "the compiler"
-quiet scripts/package.sh --skip-build --no-bundled-linker --no-archive
+if [ -n "$linker" ]; then
+  quiet cargo build --release -p velt_link --bin velt-kit
+  # (Velt's script lays this one's runtime beside the linker too, where it is built.)
+  if [ "$(uname -sm)" = "Linux x86_64" ]; then
+    quiet rustup target add wasm32-wasip1
+    quiet cargo build --release -p velt_support --target wasm32-wasip1
+  fi
+  quiet env LLD_WORK="$work/lld" scripts/package.sh --skip-build --no-musl --no-archive
+else
+  quiet scripts/package.sh --skip-build --no-bundled-linker --no-archive
+fi
 done_with "its programs and std"
 
 rm -rf "${built:?}/$name"
