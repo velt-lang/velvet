@@ -56,9 +56,29 @@ velt run
 
 opens its window. `velt dev` in place of `velt run` keeps it open and brings in what you save; `velt build --release` makes the fast one.
 
+## And a page
+
+A page's component is written the same way, with HTML's tags:
+
+```tsx
+import { component } from "velvet/web";
+
+export const Count = component<{}>(({ signal }) => {
+  const pressed = signal(0);
+  return () => (
+    <button id="count" onClick={() => { pressed.value += 1; }}>
+      Pressed {pressed.value} times
+    </button>
+  );
+});
+```
+
+The server writes it as `<button id="count">Pressed 0 times</button>`, so it can be read before any script is there. Then the page's script, made from this same
+file, takes that button over as it stands, and a press counts. [The first hour](docs/start.md) makes the whole of it, server and all.
+
 ## Where it goes on
 
-- **[A page in a browser](docs/start.md)**, the first hour: a component, a server, pages by their address, functions on the server that are called with their types.
+- **[A page in a browser](docs/start.md)**, the first hour: a server, pages by their address, functions on the server that are called with their types.
 - **[An app in a window](docs/window.md)**: pages with a way back, a form, a server, a test, and the app packed.
 - **[A whole app](docs/full-stack.md)**: what is kept, signing in, each person's own things.
 - **[A package of your own](docs/extending.md)**: components for every target or for one, and C where the system is asked.

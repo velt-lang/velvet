@@ -14,6 +14,9 @@ mkdir "$VELT_REGISTRY" "$VELT_HOME" "$top/said" "$top/publish"
 [ -n "${VELT_PACKAGES:-}" ] || { echo "start: Velt's own packages aren't on this machine (scripts/framework-toolchain.sh fetches them)" >&2; exit 2; }
 
 perl "$root/scripts/outside/guide.pl" "$root/$page"
+# (README.md shows the component of the first step, which step 2 takes over in a page.)
+[ "$guide" != start ] || diff <(awk '/^## / { on = $0 == "## And a page" } on && /^```/ { in_it = !in_it; next } on && in_it' "$root/README.md") \
+  "$root/scripts/outside/start/1/src/count.velt" || { echo "start: README.md's page isn't scripts/outside/start/1/src/count.velt" >&2; exit 2; }
 
 step() {
   local log="$top/said/$1.txt"; shift
