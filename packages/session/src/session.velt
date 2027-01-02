@@ -25,9 +25,10 @@ export type SessionOptions = {
    * `__Host-session` and `Secure`. Never what a request says of itself, as anybody can write that.
    */
   at?: () => string;
-  /** Said outright, whatever `at` is. false: also over http. Never on a server that others reach. */
-  secure?: boolean;
 };
+
+/** What the browser calls a cookie, and whether it keeps it to https. Asked once in each operation, so that the name, what is signed and `Secure` go together. */
+type Named = { cookie: string; secure: boolean };
 
 /**
  * `defineSession<{ user: number }>({ keys: () => [process.env.SESSION_KEY!] })`, at the top of a module.
@@ -59,11 +60,12 @@ export class Session<T> {
 
   /** What the browser calls it. A server whose cookie is `Secure` takes none that isn't: it looks for this name alone. */
   get cookie(): string {
-    return this.secure ? `__Host-${this.name}` : this.name;
+    return this.named().cookie;
   }
-  private get secure(): boolean {
-    const { secure, at } = this.options;
-    return secure ?? (at === undefined || !isOwnMachine(at()));
+  private named(): Named {
+    const { at } = this.options;
+    const secure = at === undefined || !isOwnMachine(at());
+    return { cookie: secure ? `__Host-${this.name}` : this.name, secure };
   }
 
   /**
@@ -71,8 +73,8 @@ export class Session<T> {
    * it was changed. An app that reads it by itself, and not by `defineAccess`, has to say `Cache-Control: private` for its page by itself as well. It is the cookie that came with the request: what `write` has put into the answer counts from the next one on.
    */
   read(request: Request): T | null {
-    const cookie = this.cookie;
-    const keys = this.keys();
+    const { cookie } = this.named();
+    const keys = this.keys(cookie);
     const begin = `${cookie}=`;
     for (const part of (request.headers.get("cookie") ?? "").split(";")) {
       const pair = part.trim();
@@ -90,39 +92,40 @@ export class Session<T> {
     }
     return null;
   }
-  /** Puts it into an answer's headers: `HttpOnly; Secure; SameSite=Lax; Path=/`. A new one at each signing in, whatever was there. */
+  /** Puts it into an answer's headers: `HttpOnly; SameSite=Lax; Path=/`, and `Secure` but where `at` is http on one's own machine. A new one at each signing in, whatever was there. */
   write(headers: Headers, value: T): void {
-    const [key] = this.keys();
+    const named = this.named();
+    const { cookie } = named;
+    const [key] = this.keys(cookie);
     const ends = Math.floor(Date.now() / 1000) + this.lasts;
-    const text = signed(this.cookie, key, ends as i64, write<T>(value));
-    const size = this.cookie.length + text.length + 1;
+    const text = signed(cookie, key, ends as i64, write<T>(value));
+    const size = cookie.length + text.length + 1;
     if (size > LARGEST) {
       throw new Error(
-        `session: \`${this.cookie}\` would have ${size} bytes, and a browser keeps ${LARGEST}: put an id in it`,
+        `session: \`${cookie}\` would have ${size} bytes, and a browser keeps ${LARGEST}: put an id in it`,
       );
     }
-    this.put(headers, text, this.lasts);
+    this.put(headers, named, text, this.lasts);
   }
   /**
    * Has the browser or the app forget it. Whoever has a copy of the cookie is still that one until its time is over: to put somebody out at once takes a list on the server, and
    * an entry's id in the session.
    */
   end(headers: Headers): void {
-    this.put(headers, "", 0);
+    this.put(headers, this.named(), "", 0);
   }
 
-  private keys(): string[] {
+  private keys(cookie: string): string[] {
     const keys = this.options.keys();
-    checkKeys(this.cookie, keys);
+    checkKeys(cookie, keys);
     return keys;
   }
-  private put(headers: Headers, text: string, age: number): void {
-    const secure = this.secure ? "; Secure" : "";
+  private put(headers: Headers, { cookie, secure }: Named, text: string, age: number): void {
     // Whatever was said before: a cache between would give the cookie to whoever asks next.
     headers.set("Cache-Control", "no-store");
     headers.append(
       "Set-Cookie",
-      `${this.cookie}=${text}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Lax${secure}`,
+      `${cookie}=${text}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}`,
     );
   }
 }
