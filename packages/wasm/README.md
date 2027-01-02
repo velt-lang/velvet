@@ -2,7 +2,7 @@
 
 The page in which an app of `velvet/native` runs in a browser. There is nothing to import: Velt builds an app for it.
 
-**Runs on:** browsers with WebGPU, at an https address or on the machine itself. New: tested in Chromium alone.
+**Runs on:** browsers with WebGPU, at an https address or on the machine itself. New: [which browsers were tried](https://github.com/velt-lang/velvet/blob/main/docs/framework/browsers.md).
 
 ```sh
 velt add velvet/wasm

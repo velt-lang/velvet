@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Called by outside-test.sh --start, and with a third word "full" by --full: the app of docs/start.md, or the one of docs/full-stack.md which goes on
-# from it (scripts/outside/full, asked by full-page.mjs), as somebody has it who begins; with "window", by --window, that of docs/window.md. Velvet's packages and Velt's server are published to a
+# from it (scripts/outside/full, asked by full-page.mjs), as somebody has it who begins; with "window", by --window, that of docs/window.md, and with "game", by --game, that of docs/game.md. Velvet's packages and Velt's server are published to a
 # folder of the trial's own and installed by version; then each step of the page is checked, and the server is run and asked. No registry server, nothing
 # of the user's cache, no path into the checkout. (The window's step comes with outside-test.sh --packages, which publishes what a window needs.)
 set -euo pipefail
 root=$1
 top=$2
 guide=${3:-start}
-case $guide in start) page=docs/start.md ;; full) page=docs/full-stack.md ;; window) page=docs/window.md; WINDOW=1 ;; esac
+case $guide in start) page=docs/start.md ;; full) page=docs/full-stack.md ;; window) page=docs/window.md; WINDOW=1 ;; game) page=docs/game.md; WINDOW=1 ;; esac
 export VELT_REGISTRY="$top/registry" VELT_BUILD_CACHE="$top/cache" VELT_HOME="$top/home"
 readonly VELT_REGISTRY VELT_HOME
 # (Nor the public registry, whatever a package says, nor anybody's word for it.)
@@ -40,6 +40,8 @@ steps=$([ "$guide" = start ] && echo "1 2 3 4" || (cd "$root/scripts/outside/$gu
 if [ -n "${WINDOW:-}" ]; then
   names="$names a11y layout threads wasm gpu app platform text scene native"
   if [ "$guide" = start ]; then steps="$steps 5"; else names="reactive core router session use rpc headless a11y layout threads wasm gpu app platform text scene native native-router kit"; fi
+  # (A game has no element and no page.)
+  if [ "$guide" = game ]; then names="app math threads fine files media gpu platform 3d physics ragdoll game figure sound"; fi
   case "$(uname -s)/$(uname -m)" in
     MINGW*/x86_64|MSYS*/x86_64) host=x86_64-pc-windows-msvc ;;
     Linux/x86_64) host=x86_64-unknown-linux-gnu ;;
@@ -76,7 +78,7 @@ for name in $names http-server; do
   (cd "$top/publish/$name" && step "install-$name" install && step "publish-$name" publish)
 done
 
-[ "$guide" = window ] || (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL start: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
+[ "$guide" = window ] || [ "$guide" = game ] || (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL start: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
 free_port() { node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })'; }
 # What a step of docs/window.md is asked beside its tests, in its folder: the window without a screen over its server, and without one; and the last one is packed.
 # What a step has started and is still there: ended with it, however it ends.
@@ -129,6 +131,16 @@ window_step() {
   if [ -f app.config.velt ] && [ "$(uname -s)" = Linux ]; then bash "$root/scripts/outside/pack-window.sh" "$root" "$top" "$n" || bad=1; fi
   return "$bad"
 }
+# <n>: the game of step n is started, and draws its window: on a screen in memory, where there is one.
+game_step() {
+  local n=$1 said=$top/said/$1-shown.txt
+  step "$n-build" build -o "$top/step$n.game" || return 1
+  if ! command -v xvfb-run > /dev/null; then echo "note start: $n-shown.txt: built, but not started: there is no xvfb-run here"; return; fi
+  mkdir "$top/screen$n"
+  if env -u WAYLAND_DISPLAY "$root/scripts/limit.pl" 120 xvfb-run -a -s "-screen 0 1000x640x24 -fbdir $top/screen$n" \
+    bash "$root/scripts/outside/shown.sh" "$top/step$n.game" "$top/screen$n" > "$said" 2>&1; then echo "ok   start: $n-shown.txt"
+  else echo "FAIL start: $said" >&2; tail -n 20 "$said" >&2; return 1; fi
+}
 # <n> <port>: the step's app as it goes onto a server: its own files built for release, in a folder with what the page says goes along and nothing else.
 on_a_server() {
   local n=$1 port=$2 to=$top/server$1 said=$top/said/$1-server.txt
@@ -159,6 +171,7 @@ one_step() {
     step 5-window run src/unseen.velt && grep -qF 'window: the shared component counted a press' "$top/said/5-window.txt" || { echo "FAIL start: step 5's window" >&2; tail -n 20 "$top/said/5-window.txt" >&2; bad=1; }
   fi
   if [ "$guide" = window ]; then window_step "$n"; exit $?; fi
+  if [ "$guide" = game ]; then game_step "$n"; exit $?; fi
   # The server, at a port that is free here (the page says 3000; only this copy says another), and its page in a browser.
   port=$(free_port)
   for file in src/server.velt src/known.velt; do [ ! -f "$file" ] || sed -i.bak "s/3000/$port/g" "$file"; done

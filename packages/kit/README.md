@@ -2,7 +2,7 @@
 
 Components with a look for a window of `velvet/native`, light and dark, by the roles of a theme: buttons, fields, tables, trees, dates, colours, toasts.
 
-**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new and tested in Chromium alone.
+**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new ([which browsers were tried](https://github.com/velt-lang/velvet/blob/main/docs/framework/browsers.md)).
 
 ```sh
 velt add velvet/native
@@ -30,3 +30,5 @@ async function main() {
   await run({ title: "likes", width: 320.0, height: 120.0 }, () => <Likes />);
 }
 ```
+
+[All components and what each takes](https://github.com/velt-lang/velvet/blob/main/docs/kit.md).

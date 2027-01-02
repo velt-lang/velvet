@@ -3,7 +3,7 @@
 Windows, input, the clipboard, gamepads and the event loop of each system, in Velt's words. `velvet/native` opens its windows with it; a game that draws
 everything itself uses it directly.
 
-**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new and tested in Chromium alone.
+**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new ([which browsers were tried](https://github.com/velt-lang/velvet/blob/main/docs/framework/browsers.md)).
 
 ```sh
 velt add velvet/platform

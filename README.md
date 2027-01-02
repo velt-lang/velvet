@@ -79,10 +79,10 @@ file, takes that button over as it stands, and a press counts. [The first hour](
 ## Where it goes on
 
 - **[A page in a browser](docs/start.md)**, the first hour: a server, pages by their address, functions on the server that are called with their types.
-- **[An app in a window](docs/window.md)**: pages with a way back, a form, a server, a test, and the app packed.
+- **[An app in a window](docs/window.md)**: pages with a way back, a form, a server, a test, and the app packed. In lists: [styles and events](docs/styles.md), [the kit's components](docs/kit.md).
 - **[A whole app](docs/full-stack.md)**: what is kept, signing in, each person's own things.
 - **[A package of your own](docs/extending.md)**: components for every target or for one, and C where the system is asked.
-- **Games:** [Lamplight](apps/game) is the one to read.
+- **[A game](docs/game.md)**: a ground, somebody who walks, coins, a sound, settings. [Lamplight](apps/game) is a whole one to read.
 - **[Which package is for what](docs/packages.md)**, in a line each: windows, pages, 3D, physics, levels, particles, water and crowds.
 
 ## What works where
@@ -98,6 +98,11 @@ Velvet is young: names still change. "Yes" means that the tests and the apps of 
 | Pages with a server | the server: yes | the server: yes | the server: yes | the page: yes, its script made in a checkout of this repository so far | not tried |
 | Screen readers | buttons, fields and tables are told, as our tests ask for them by the system's own way; VoiceOver itself wasn't tried | the system is told of buttons and menus, not of fields; no reader was tried | tried with Orca | pages are HTML; a window in a page is told to the browser; no reader was tried | not proved |
 | Packed, to hand on | our own apps, and they start; not signed | our own apps, and they start; not signed | yes, tried on clean systems | a window: a folder with the page and its program, for any server with https; a page with its server: an archive for Linux | not yet |
+
+**Not yet, on any of them:** the system's dialog to save a file (one to open is there), a second window for an app of components, a menu bar of the app's own, an icon in the tray. A form or a function of
+`velvet/rpc` takes no files, and keeps no connection open (WebSocket). What a server keeps is up to the app, and no database comes with Velvet: [which file of an app changes for one](docs/full-stack-more.md#10-what-comes).
+
+**In your editor:** Velt's [extension for VS Code](https://marketplace.visualstudio.com/items?itemName=andtii.velt); for others, `velt lsp` is the language server.
 
 ## Working on Velvet itself
 

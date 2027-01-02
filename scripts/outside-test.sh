@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # scripts/outside-test.sh --packages [new folder]: the separate trial with a local directory registry.
-# scripts/outside-test.sh --start | --full | --window [new folder]: each step of docs/start.md, docs/full-stack.md or docs/window.md, as scripts/outside/start.sh says.
+# scripts/outside-test.sh --start | --full | --window | --game [new folder]: each step of docs/start.md, docs/full-stack.md, docs/window.md or docs/game.md, as scripts/outside/start.sh says.
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
-# folder outside this one, in two parts:
+# folder outside this one, in three parts:
 # - the app that README.md begins with, made as its part "Your first app" says it: its files and its commands are taken from there, word by
 #   word, but for `velt run`, for which it is checked, built, and drawn off the screen. Where a registry has the packages for its reader, a
 #   package.local.velt leads to packages/ here (--packages and --start install by version);
@@ -10,6 +10,8 @@
 #   them that leads to packages/. Each is installed and checked with its tests. One is built too, another one with each commit, and one file of its
 #   tests is run and one of its tools or benches checked, by turns as well: all tests of the largest take ten minutes. With $APP (its
 #   folder's name) it is that one, with all of them. An import by a path out of it is to be refused.
+# - the blocks of code in the packages' pages, in docs/framework and in docs/kit.md that are only a part of something, each in a program (outside/parts.pl), and
+#   the first examples of the packages that aren't published, which publish-rehearsal.sh leaves out.
 # With $WEB=1 hello is also built for a browser and opened there.
 # Nothing of scripts/env.sh is there but the compiler; only tests with pictures get its fonts, as the pictures kept were made with them.
 # A minute or two; the first time more, for our C and the graphics library, which takes Rust.
@@ -21,12 +23,13 @@ if [ "${1:-}" = --packages ]; then mode=packages; shift; fi
 if [ "${1:-}" = --start ]; then mode=start; shift; fi
 if [ "${1:-}" = --full ]; then mode=full; shift; fi
 if [ "${1:-}" = --window ]; then mode=window; shift; fi
+if [ "${1:-}" = --game ]; then mode=game; shift; fi
 if [ $# = 0 ]; then top=$(mktemp -d); trap 'rm -rf "$top"' EXIT; else mkdir "$1"; top=$(cd "$1" && pwd); fi
 case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
-if [ "$mode" = start ] || [ "$mode" = full ] || [ "$mode" = window ]; then
+if [ "$mode" = start ] || [ "$mode" = full ] || [ "$mode" = window ] || [ "$mode" = game ]; then
   # (The compiler of this checkout, or the one that $VELVET_TOOLCHAIN names, and Velt's packages.)
   source "$root/scripts/env.sh"
   bash "$root/scripts/outside/start.sh" "$root" "$top" "$mode" & trial=$!
@@ -130,6 +133,7 @@ import type { LocalPackage } from "velt/package";
 export const local: LocalPackage = { dependencies: { "velvet/native": { path: "$root/packages/native" } } };
 P
 for a in "${apps[@]}"; do (cd apps && git ls-files -z -- "$a" | tar --null -T - -cf - | tar -C "$top/apps" -xf -); done
+perl "$root/scripts/outside/parts.pl" "$top/apps/parts" "$root" || { echo "FAIL outside: the docs' blocks"; exit 1; }
 # (Of a file of Velt the compiler says that it takes something out of the app's folder; of its other scripts nobody would.)
 for a in "${apps[@]}"; do perl "$root/scripts/outside/reaches.pl" "$top/apps/$a" || { echo "FAIL outside: $a takes something out of its folder"; exit 1; }; done
 # (What an app is built from that it makes itself, as tune does of the gallery beside it: its tools/copies.velt.)
@@ -139,7 +143,37 @@ of() {
   step "$1, check" velt check
 }
 # (All at once: limit.pl lets as many begin as there are places.)
+# (Each file by itself: in one program they would be a page, a window and a game at once.)
+blocks() {
+  local f bad=0 n=0 tests=0 said_it; cd "$top/apps/parts" || return; step "the docs' blocks, install" velt install || return
+  while read -r f; do
+    n=$((n + 1))
+    case $f in
+      tests/*) tests=$((tests + 1)); said_it=$said/$(log "the docs' blocks, $f")
+        step "the docs' blocks, $f" velt test "$f" < /dev/null && grep -q '^test result: ok. [1-9]' "$said_it" || { echo "FAIL outside: no test of $f ran"; bad=1; } ;;
+      *) step "the docs' blocks, $f" velt check "$f" < /dev/null || bad=1 ;;
+    esac
+  done < programs
+  [ $n != 0 ] && [ $tests != 0 ] || { echo "FAIL outside: none of the docs' blocks was looked at"; return 1; }
+  return $bad
+}
+# The first example of a package that isn't published: no rehearsal of publishing takes it alone, so it is checked here.
+firsts() {
+  local p name to needs bad=0 n=0
+  for p in $(cd "$root" && grep -l '^  private: true,' packages/*/package.velt); do
+    name=$(basename "$(dirname "$p")") to=$top/apps/first-$(basename "$(dirname "$p")"); n=$((n + 1)); mkdir "$to"
+    perl "$root/scripts/publish/first-example.pl" "$root/packages/$name" "$to" > "$to/commands" || { echo "FAIL outside: the first example of $name"; bad=1; continue; }
+    needs=$(sed -n "s#^add .*\(velvet/[a-z0-9/-]*\)\$#\"\1\": \"^$number\",#p" "$to/commands" | sort -u | tr '\n' ' ')
+    NEEDS=$needs perl -pi -e 's/^\};$/  dependencies: { $ENV{NEEDS}},\n};/' "$to/package.velt"
+    (cd "$to" && step "the first example of $name, install" velt install && step "the first example of $name" velt check) || bad=1
+  done
+  [ $n != 0 ] || { echo "FAIL outside: no package is private any more: this goes"; return 1; }
+  return $bad
+}
+number=$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")
 at=(); for a in "${apps[@]}"; do (of "$a") & at+=($!); done
+blocks & at+=($!)
+firsts & at+=($!)
 bad=0; for p in "${at[@]}"; do wait "$p" || bad=1; done
 [ $bad = 0 ] || exit 1
 cd "$top/apps/$one"
