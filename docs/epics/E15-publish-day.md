@@ -11,7 +11,8 @@ the machine that runs it. **A published version is never replaced and never goes
 | A page made from the installed packages alone is opened in a browser by the rehearsal: it takes over what the server wrote, and a press counts | the rehearsal does it. Until then `DAY=1` is red, whatever else is right |
 | The name `velvet` is ours: who first publishes a package under it owns it and all below | the owner has said with which account |
 | The eight private packages: [what each lacks](#what-stays-private) | decided on 2 January: none of them goes out with the first release |
-| README.md, `docs/start.md` and `docs/extending.md` say how Velvet is installed from the registry | the text lies ready on a branch: it goes out in step 9 |
+| Each published package's own README.md is right for the day: **it goes out with the package and can't be changed after.** Eight say today that a page's half is made from a checkout | `perl scripts/publish/until.pl --packages` finds nothing. `DAY=1` is red until then |
+| README.md, `docs/start.md`, `docs/window.md` and the others say how Velvet is installed from the registry | README.md lies ready on a branch. What else has to change then, with file and line: `perl scripts/publish/until.pl`. All of it goes out in step 9 |
 
 **What the public registry takes** (Velt, 2 January): no libraries. A package with C names an address in a release of its own (`native.prebuilt`), and `velt publish` fetches each library from there and
 writes its sum into the package. So nobody who installs Velvet needs a compiler for C. 16 MiB an archive, 512 KiB a README; for an account 100 versions and 500 MiB a UTC day: **our 50
@@ -30,8 +31,8 @@ packages go out twice in a day and not three times.** The rehearsal holds all fo
 | 5 | **The owner:** the release `v0.7.0` of this repository, at the frozen commit, with the 21 files | `perl scripts/publish/released.pl . 0.7.0 <folder>`: fetches each address without an account, and holds it against the folder | the release can be taken away, as long as nothing is published that names it |
 | 6 | The last rehearsal, on the machine that publishes, in a fresh checkout of the frozen commit: `DAY=1 RELEASE=<folder> scripts/publish-rehearsal.sh`. All is as in step 7, but for the registry, which is this machine's | green. It leaves in the folder `record.txt`, each package and the sum of what was sent, and `commit.txt` | all |
 | 7 | **The owner. For good:** [the commands](#the-commands), in that checkout. Nobody touches it until it is over | `record.pl` says "50 of 50 packages are there" | `velt yank` hides a version and leaves it there |
-| 8 | On each system, in an empty folder with an empty cache, from the public registry: README's counter and its window; a page that a server writes, and a press on it; a small game | all three are right | as 7 |
-| 9 | README.md and the guides go out, then it is told | | |
+| 8 | On each system, in an empty folder with an empty cache, from the public registry: README's first app and its window (the rehearsal has installed and built it by version); a page that a server writes, and a press on it; a small game | all three are right | as 7 |
+| 9 | README.md and the guides go out, then it is told | `perl scripts/publish/until.pl` finds nothing | a text can be mended |
 
 ## The commands
 

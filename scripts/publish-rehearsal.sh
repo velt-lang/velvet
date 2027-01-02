@@ -155,6 +155,22 @@ began=$SECONDS
 export ROOT=$root TOP=$top
 printf '%s\n' ${ONLY:-$public} | xargs -P "${JOBS:-2}" -I NAME bash "$root/scripts/publish/alone.sh" NAME || bad=1
 echo "     each package alone: $((SECONDS - began)) s"
+# And the app that the repository's README.md begins with, by version, as the day's step 8 has it from the public registry. (A window isn't opened: outside-test.sh draws it.)
+first_app() {
+  local home=$top/first-home
+  mkdir "$home" "$top/first-app"
+  perl "$root/scripts/outside/first-app.pl" "$root/README.md" "$top/first-app" > "$top/said/first-app.txt" || return 1
+  (cd "$top/first-app" && VELT_HOME=$home quiet first-app-install install && VELT_HOME=$home quiet first-app-build build) || return 1
+  perl "$root/scripts/publish/locked.pl" "$top/first-app/velt.lock.json" "$first" > "$top/said/first-app-lock.txt" || { cat "$top/said/first-app-lock.txt" >&2; return 1; }
+  rm -rf "${home:?}" "${top:?}/first-app/target"
+}
+if first_app; then echo "ok   README.md's first app, by version"
+else echo "FAIL README.md's first app" >&2; bad=1; fi
+# (A README.md goes out with its package and is never changed again.)
+if ! perl "$root/scripts/publish/until.pl" --packages "$root" > "$top/said/until.txt"; then
+  if [ -n "${DAY:-}" ]; then word=FAIL bad=1; else word=OPEN; fi
+  sed "s/^/$word true only before the day: /" "$top/said/until.txt"
+fi
 
 if [ -n "${RELEASE:-}" ]; then
   [ $bad = 0 ] || exit 1

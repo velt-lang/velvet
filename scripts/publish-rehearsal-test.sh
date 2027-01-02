@@ -232,6 +232,28 @@ for part in '# velvet/use' 'Runs on' 'velt add velvet/use' '```ts'; do
 done
 whole; sed -i.bak 's/^velt add velvet.two$/velt publish/' "$tmp/package/README.md"; example && bad "a README.md's \"velt publish\" would be run"
 
+# The repository's own README.md: its first app, and what makes that another one.
+first() { rm -rf "${tmp:?}/app"; perl "$here/outside/first-app.pl" "${1:-$tmp/README.md}" "${tmp:?}/app" > "${tmp:?}/said" 2>&1; }
+first "$here/../README.md" || bad "README.md's first app is refused: $(cat "$tmp/said")"
+[ "$(cat "$tmp/said")" = "$(printf 'install\nrun')" ] && grep -q '<Counter />' "$tmp/app/src/main.velt" && grep -q 'velvet/native' "$tmp/app/package.velt" || bad "another first app than README.md's"
+for change in 's/^velt run$/velt publish/' 's/^velt install$//' 's/const Counter/const Other/' 's/name: "counter"/name: "other"/' 's/^## Your first app/## An app/'; do
+  sed "$change" "$here/../README.md" > "$tmp/README.md"; first && bad "README.md is taken after $change"
+  grep -q '^first-app: README.md' "$tmp/said" || bad "$change is refused for another reason: $(head -c 300 "$tmp/said")"
+done
+
+# What is true only before the day, in a README.md that is published, in one that isn't, and in a guide.
+mkdir -p "$tmp/texts/packages/use" "$tmp/texts/packages/own" "$tmp/texts/docs"
+echo '  name: "velvet/use",' > "$tmp/texts/packages/use/package.velt"; echo '  private: true,' > "$tmp/texts/packages/own/package.velt"
+until_() { perl "$here/publish/until.pl" "$@" "$tmp/texts" > "$tmp/said"; }
+echo 'Runs here.' > "$tmp/texts/packages/use/README.md"; echo 'Made from a checkout of Velvet'"'"'s repository.' > "$tmp/texts/packages/own/README.md"
+until_ --packages || bad "told of a private package: $(cat "$tmp/said")"
+printf 'One.\nIt is made from a checkout\nof Velvet'"'"'s repository.\n' > "$tmp/texts/packages/use/README.md"
+until_ --packages && bad "silent on a sentence that goes on in the next line"
+grep -q '^packages/use/README.md:2: ' "$tmp/said" || bad "another place than the one: $(cat "$tmp/said")"
+echo 'Runs here.' > "$tmp/texts/packages/use/README.md"; echo 'The command comes with a coming Velt.' > "$tmp/texts/docs/start.md"
+until_ --packages || bad "told of a guide before the day"
+until_ && bad "silent on a guide"
+
 # 4. A lock where one stayed.
 lock() { echo "{\"packages\":{\"velvet/use\":{\"version\":\"$1\"},\"velvet/two\":{\"version\":\"0.7.1\"}}}" > "$tmp/lock.json"; }
 lock 0.7.1; perl "$here/publish/locked.pl" "$tmp/lock.json" 0.7.1 > /dev/null || bad "told of a lock that is right"
