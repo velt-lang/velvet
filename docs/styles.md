@@ -13,6 +13,7 @@ What the types' words stand for:
 
 - `AutoComplete`: `"current-password" | "new-password" | "one-time-code"`
 - `Cursor`: `"default" | "pointer" | "text" | "crosshair" | "grab" | "grabbing" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "not-allowed" | "copy" | "context-menu"`
+- `EnterKeyHint`: `"go" | "search" | "send" | "next" | "done"`
 - `Fit`: `"fill" | "contain" | "cover" | "none" | "scale-down"`
 - `InputMode`: `"text" | "decimal" | "numeric" | "tel" | "search" | "email" | "url"`
 - `InputType`: `"text" | "password" | "email" | "url" | "tel" | "search" | "number"`
@@ -134,7 +135,7 @@ What the types' words stand for:
 
 ### What moves from one value to the next
 
-`transition={{}}` in a style is a spring that suits most; or it says how:
+`transition: {}` in a style is a spring that suits most; or it says how:
 
 | | Takes | |
 |---|---|---|
@@ -283,7 +284,6 @@ And `<input>` alone. One line. "password": a dot is seen for each letter, nothin
 | `heard` | `bool` | Something further in was called with it already, and didn't stop it: a press on a button in a row that can be pressed is the button's, if the row says so. |
 | `about` | `Place \| null` | `onFocusIn`, `onFocusOut`: what got the focus or lost it. `onPress` of something in a custom element, asked for by a screen reader: that thing, as nothing points at it. |
 | `next` | `Place \| null` | `onBlur`, `onFocusOut`: what has the focus now; null: nothing in the window. |
-| `captor` | `Place \| null` |  |
 | `stop()` | `void` | The elements around this one don't get the event, and what it would do by itself isn't done. |
 | `release()` | `void` | In `onDrag`: the twin of `capture`. The drag ends here, and `onDragEnd` hears of it; a finger goes on with what scrolls under it, in the same touch. (For a mouse the drag is over.) |
 | `capture()` | `void` | In `onPointerDown`: this element alone gets the pointer until that button is up again, wherever it goes, out of the window too. (A drag does so by itself.) A finger that is captured never scrolls. In `onLongPress` it is the same from there on. |
