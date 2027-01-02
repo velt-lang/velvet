@@ -76,6 +76,9 @@ const hear = () => {
   );
 };
 
+/** For velvet/rpc's page half: `counts` says whether the answer still does, no more once the form was begun again. */
+type Sends = (values: unknown, counts: () => boolean) => Promise<unknown>;
+
 const NO_FIELDS = "useForm: no `first` values";
 
 const at = <T extends { field: string }>(all: T[], name: string) => all.find((i) => i.field === name);
@@ -159,7 +162,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     }
     pending.value = true;
     try {
-      const got = await options.send(sent);
+      const got = await (options.send as Sends)(sent, () => mine === round);
       if (mine !== round) return;
       result.value = [got];
       done.value = true;

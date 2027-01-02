@@ -28,12 +28,12 @@ test("the five states, with the value and the error of each", async (root) => {
   same(said, ["idle - -", "pending - -", "ready A -", "refreshing A -", "errored A no", "pending A no", "ready B -", "idle - -"]);
 });
 
-test("with `keeps` what was found stays when the key is another one, until the newest answer is there", async (root) => {
+test("with `keepPrevious` what was found stays when the key is another one, until the newest answer is there", async (root) => {
   const outside = new Outside(), said: string[] = [];
   let key!: Signal<string | null>;
   await shown(component(({ signal, useData }) => {
     key = signal<string | null>("a");
-    const data = useData(() => key.value, outside.ask, { keeps: true });
+    const data = useData(() => key.value, outside.ask, { keepPrevious: true });
     return () => {
       said.push(states(data));
       return <p>{data.match({ pending: (): Child => "waits", error: (e): Child => e.message, ready: (v): Child => v })}</p>;
@@ -165,6 +165,39 @@ test("a load whose answer never came asks for itself once the page is read to it
   // And nobody waits for the server from now on.
   await shown(component(() => () => <Waits keys={["c"]} outside={outside} seen={[]} />), root.appendChild(document.createElement("div")));
   same(outside.asked.length, 2);
+  delete page.wait;
+  delete page.late;
+});
+
+test("with `keepPrevious` what was found is asked for anew while the server still sends the next, and a switch away from it goes on", async (root) => {
+  const outside = new Outside(), through = writing();
+  let data!: AsyncState<string>, key!: Signal<string>;
+  page.wait = { b: 1, c: 1 };
+  page.late = () => {};
+  await shown(component(({ signal, useData }) => {
+    key = signal("a");
+    data = useData(() => key.value, outside.ask, { keepPrevious: true });
+    return () => <p>{states(data)}</p>;
+  }), root);
+  const now = async () => { await settled(); return [root.textContent, (data as unknown as { there: boolean }).there, outside.asked.length]; };
+  outside.asked[0].answer("A");
+  same(await now(), ["ready A -", true, 1]);
+  key.value = "b";
+  same(await now(), ["refreshing A -", false, 1]);
+  page.data.b = "B";
+  page.late("");
+  same(await now(), ["ready B -", true, 1]);
+  key.value = "c";
+  same(await now(), ["refreshing B -", false, 1]);
+  // Away before it is there: the server's answer is nobody's.
+  key.value = "d";
+  same(await now(), ["refreshing B -", false, 2]);
+  page.data.c = "C";
+  page.late("");
+  same(await now(), ["refreshing B -", false, 2]);
+  outside.asked[1].answer("D");
+  same(await now(), ["ready D -", true, 2]);
+  through();
   delete page.wait;
   delete page.late;
 });
