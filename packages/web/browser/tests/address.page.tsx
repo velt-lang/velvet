@@ -626,6 +626,9 @@ test("by chance: the page, its place and the browser's address agree once all is
 test("while an app holds a change, the focus and the scrolling stay where they are; then they go to the new page, once", async (root) => {
   const shows: (() => void)[] = [], seen: string[] = [];
   history.replaceState(null, "", "/shop/");
+  // (By the calls: a browser says how long its history is a little later, and a new place may take others' away.)
+  let pushes = 0;
+  history.pushState = (...all: [unknown, string, (string | URL | null)?]) => { pushes++; History.prototype.pushState.apply(history, all); };
   const end = await shown(component(() => () => <RouterProvider pages={table} base="/shop/" change={(show) => { shows.push(show); }} />), root);
   r.afterEach(({ to, way }) => { seen.push(`${way} ${to.href}`); });
   const one = root.querySelector<HTMLElement>("#one")!;
@@ -637,14 +640,13 @@ test("while an app holds a change, the focus and the scrolling stay where they a
   shows[0]();
   await settled();
   same([document.activeElement?.id, scrollY, location.pathname], ["in", 0, "/shop/auto"]);
-  // (The field has `autofocus`, which the browser sees to itself with its next picture where nothing has the focus then. Firefox also takes the
-  // oldest place of a full history away a little after a new one came.)
+  // (The field has `autofocus`, which the browser sees to itself with its next picture where nothing has the focus then.)
   await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
-  const entries = history.length;
   (document.activeElement as HTMLElement).blur();
   shows[0]();
   await settled();
-  same([document.activeElement?.id, history.length - entries, seen], ["", 0, ["push /auto"]]);
+  delete (history as any).pushState;
+  same([document.activeElement?.id, pushes, seen], ["", 1, ["push /auto"]]);
   await gone(() => history.back());
   // (The browser has its address already; what is on the screen is the page of before.)
   same([shows.length, location.pathname, root.querySelector("#in") !== null, r.place.href, r.pending], [2, "/shop/", true, "/auto", true]);
