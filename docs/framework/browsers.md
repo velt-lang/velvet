@@ -35,7 +35,7 @@ not tried, and neither is any browser on Android.
 | A window in a page | Chromium | Firefox | WebKitGTK |
 |---|---|---|---|
 | Without WebGPU the page says so in a sentence | works | works | works |
-| Drawing | works | `hello` draws with Firefox's own switch for WebGPU on Linux, which isn't finished and is off; nothing else tried | has no WebGPU |
+| Drawing | works | `hello` and the kit's gallery draw with Firefox's own switch for WebGPU on Linux, which isn't finished and is off: 13 of its pages looked at, and its button, field and wheel | has no WebGPU |
 | Text: its width, its lines, a font that comes late | works | works | works |
 | An app's files | works | works | works |
 | The router's page: links, back and forward | works | works | works |
@@ -43,8 +43,8 @@ not tried, and neither is any browser on Android.
 | Holding the pointer | works | works; how far the mouse goes left out | works; how far the mouse goes left out |
 | Pictures | works | open, see below | open, see below |
 | Composing by an input method, what a screen reader hears | works | left out | left out |
-| Sound | works | not tried: the machine has no sound | not tried: the same |
-| Gamepads, threads | not in this table yet | not tried | not tried |
+| Sound: silent until the first press, then to the sample, the app's FLAC and MP3, a minute without drift or gap (13 tests) | works | works | works |
+| Gamepads, made up in the page: no real one was there | works | works | works |
 
 ## What is different
 
@@ -58,10 +58,17 @@ not tried, and neither is any browser on Android.
 - **Firefox on Linux has no WebGPU**, and neither has Firefox on a Mac with an Intel processor or on Android ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/GPU#browser_compatibility)). Chrome has it from 113 on Windows, Mac and
   ChromeOS, from 121 on Android and from 144 on Linux with newer Intel cards; Safari from 26.
 
+- **Threads.** The castle's page is the only one of ours that has some: its stones fall in a second program, on several threads where the server sends `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`. Tried by hand:
+  in Firefox (with its switch for WebGPU) they fall on three threads with the headers, and on one without, which the page says. In WebKitGTK, without WebGPU, only that second program was tried: on one thread without the headers.
+  With them it never starts and nothing says so, as WebKitGTK calls the page isolated and has no `SharedArrayBuffer`: so ask for that, and not for `crossOriginIsolated`. Nothing is known of Safari by this.
+- **A worker that a worker starts** sometimes never runs in Firefox: 1 to 8 times in 120, with a script of one line. Started by the page it always did (150 times). Start workers from the page.
+
 ## Trying it yourself
 
-`scripts/web/engines.sh firefox webkit` runs the first table but for the hostile texts (`ATTACK=1` adds them). `BROWSER=firefox` or `BROWSER=webkit` works for each test alone. It takes Mozilla's own
+`scripts/web/engines.sh firefox webkit` runs the first table but for the hostile texts (`ATTACK=1` adds them). `BROWSER=firefox` or `BROWSER=webkit` works for each test alone. `scripts/web/no-webgpu.mjs` and `scripts/web/gallery-short-steps.mjs` are
+what was done without WebGPU and with the gallery; how to start them stands in each. It takes Mozilla's own
 [Firefox](https://www.mozilla.org/firefox/linux/) (`$FIREFOX` says where it is), and for WebKit Ubuntu's package `webkit2gtk-driver` and a screen (`xvfb-run -a`).
+Firefox starts sound only on a machine that has some, and without it the app goes on unheard: PulseAudio with `module-null-sink` is enough. The other two have a stand-in of their own.
 
 ## How others do it
 
