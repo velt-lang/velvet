@@ -1,0 +1,158 @@
+// In the app's folder, after tools/fetch-people.sh:
+// velt run tools/walker.velt [people folder]
+// velt run tools/walker.velt --soles <output prefix> [people folder]
+import { writeFileSync } from "velt/fs";
+import { FigureKind } from "velvet-figure";
+import { Game } from "velvet-game";
+import { encodePng } from "velvet-golden";
+import { DeviceLostError, Format, reopenGpu, Surface, Texture, TextureUse } from "velvet-gpu";
+import { App, Key, Window } from "velvet-platform";
+import { Renderer } from "velvet-scene3d";
+import { Note } from "../src/note";
+import { loadPeople } from "../src/people";
+import { Lane, RATE } from "./lane";
+
+class View {
+  readonly #surface: Surface;
+  readonly #renderer = new Renderer();
+  readonly #note = new Note("F  Feet or whole figure     S  Slow motion     Space  Pause");
+  #shown: f64 = -1.0;
+
+  constructor(win: Window) {
+    this.#surface = new Surface(win.surfaceHandle);
+  }
+
+  draw(win: Window, lane: Lane): bool {
+    const tenth = Math.round(lane.speed * 10.0);
+    if (tenth !== this.#shown) {
+      this.#shown = tenth;
+      win.setTitle(`Dolls   ·   ${(tenth / 10.0).toFixed(1)} m/s`);
+    }
+    const width = Math.max(1.0, Math.round(win.width * win.scale));
+    const height = Math.max(1.0, Math.round(win.height * win.scale));
+    try {
+      this.#surface.configure(width as i32, height as i32);
+      const frame = this.#surface.acquire();
+      if (frame === null) {
+        return false;
+      }
+      this.#renderer.render(lane.scene, lane.camera, frame);
+      this.#note.paint(frame, win.scale);
+      this.#surface.present();
+      return true;
+    } catch (e) {
+      if (!(e instanceof DeviceLostError)) {
+        throw e;
+      }
+      reopenGpu();
+      return false;
+    }
+  }
+
+  dispose(): void {
+    this.#note.dispose();
+    this.#renderer.dispose();
+    this.#surface.dispose();
+  }
+}
+
+async function watch(app: App, kind: FigureKind): Promise<void> {
+  const win = app.openWindow({ title: "Dolls", width: 1280.0, height: 800.0 });
+  const view = new View(win);
+  const lane = new Lane(kind);
+  const game = new Game({ rate: RATE, picture: () => view.draw(win, lane) });
+  game.use(lane);
+  try {
+    await game.run(win, (e) => {
+      if (e.kind !== "key" || !e.pressed || e.repeat) {
+        return;
+      }
+      if (e.key === Key.F) {
+        lane.close = !lane.close;
+      } else if (e.key === Key.S) {
+        game.loop.speed = game.loop.speed === 1.0 ? 0.25 : 1.0;
+      } else if (e.key === Key.Space) {
+        game.loop.paused = !game.loop.paused;
+      }
+      game.loop.redraw();
+    });
+  } finally {
+    view.dispose();
+    win.close();
+  }
+}
+
+// A side view at the pace where the ordinary ankle test missed the support.
+// Keep the camera level so the edge behind the foot marks exactly y = 0.
+async function soles(kind: FigureKind, prefix: string): Promise<void> {
+  const lane = new Lane(kind);
+  lane.close = true;
+  const renderer = new Renderer({ format: Format.Rgba8 });
+  const frame = Texture.create(1920, 1080, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  try {
+    const marks = [0.02, 0.18, 0.4, 0.64, 0.8];
+    let started = false;
+    let next = 0;
+    for (let i = 0; i < 10 * RATE && next < marks.length; i++) {
+      const was = lane.walker.stride.phase;
+      lane.move(1.9, 1.0 / RATE);
+      const phase = lane.walker.stride.phase;
+      if (phase < was) {
+        if (started) {
+          break;
+        }
+        started = true;
+      }
+      // Ignore the first cycle, when the figure is leaving its standing pose.
+      if (!started || phase >= 1.0 || phase < marks[next]) {
+        continue;
+      }
+      lane.draw(1.0, 0.0);
+      await renderer.prepare(lane.scene, lane.camera);
+      renderer.render(lane.scene, lane.camera, frame);
+      const path = `${prefix}-${next + 1}.png`;
+      writeFileSync(path, encodePng({ width: 1920, height: 1080, pixels: frame.read() }));
+      console.log(path, phase, lane.feet.planted(0));
+      next += 1;
+    }
+    if (next !== marks.length) {
+      throw new Error("could not see a full left step");
+    }
+  } finally {
+    renderer.dispose();
+    frame.dispose();
+    lane.dispose();
+  }
+}
+
+// Load the model on the same thread that will draw and dispose it.
+async function play(app: App | null, folder: string | null, prefix: string): Promise<void> {
+  const people = await loadPeople(1, folder);
+  if (people.length === 0) {
+    throw new Error("fetch the people with tools/fetch-people.sh or give their folder");
+  }
+  const person = people[0];
+  try {
+    if (app === null) {
+      await soles(person, prefix);
+    } else {
+      await watch(app, person);
+    }
+  } finally {
+    person.model.disposeImages();
+  }
+}
+
+async function main() {
+  const stills = (process.argv[2] ?? "") === "--soles";
+  const folder = process.argv.at(stills ? 4 : 2) ?? null;
+  if (stills) {
+    const prefix = process.argv[3] ?? "";
+    if (prefix === "") {
+      throw new Error("give a filename prefix after --soles");
+    }
+    await play(null, folder, prefix);
+  } else {
+    await App.run(async (app) => await play(app, folder, ""));
+  }
+}

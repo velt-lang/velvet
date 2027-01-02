@@ -1,14 +1,52 @@
-// Time the ordinary player alone, for comparison before and after a change to layers.
-// Build the same file against both revisions and run the two executables in turns.
-import { Quat, vec3 } from "velvet-math";
+// With no argument, time the ordinary player alone for comparison across revisions.
+// Pass "stride" for three crowds in turns, "stride mixed" for one clip against two,
+// or "shoes" and optionally a walker's .glb for the cost on 25 near walkers.
+import { Quat, UP, vec3 } from "velvet-math";
 import { dummy } from "velvet-ragdoll";
-import { Animator, World } from "velvet-scene3d";
+import {
+  Animator,
+  Clip,
+  Feet,
+  findBones,
+  findStride,
+  loadGltf,
+  Soles,
+  Stride,
+  StrideClip,
+  Track,
+  World,
+} from "velvet-scene3d";
 import { FigureKind } from "../src/lib";
 
 const COUNT = 200;
 const DT = 1.0 / 60.0;
 
-function main() {
+async function main() {
+  if ((process.argv[2] ?? "") === "shoes") {
+    shoes(new FigureKind(dummy()), "dummy");
+    const file = process.argv[3] ?? "";
+    if (file !== "") {
+      const model = await loadGltf(file);
+      try {
+        const walk = model.clips.find((clip) => clip.name.startsWith("walk "));
+        if (walk === undefined) {
+          throw new Error("give a walker with a walk clip named with its pace");
+        }
+        const stand = model.clips.find((clip) => clip.name === "stand");
+        shoes(
+          new FigureKind(model, { walk, stand, pace: parseFloat(walk.name.slice(5)) }),
+          "imported",
+        );
+      } finally {
+        model.disposeImages();
+      }
+    }
+    return;
+  }
+  if ((process.argv[2] ?? "") === "stride") {
+    compare((process.argv[3] ?? "") === "mixed");
+    return;
+  }
   const { model, walk, pace } = new FigureKind(dummy());
   const world = new World();
   const crowd: Animator[] = [];
@@ -37,4 +75,143 @@ function main() {
   console.log(
     `${COUNT} walkers without layers, step and picture: best ${times[0]} ms, median ${mid} ms`,
   );
+}
+
+const WALKERS = 100;
+
+// The dummy has straight keys. Halve their times without changing the step length.
+function quicker(walk: Clip, metres: f64): StrideClip {
+  const tracks: Track[] = [];
+  for (const { node, moves, between, times, values } of walk.tracks) {
+    const half = times.map((t) => (t * 0.5) as f32);
+    tracks.push({ node, moves, between, times: half, values });
+  }
+  const clip = new Clip("quick", tracks);
+  return { clip, left: 0.0, right: clip.duration * 0.5, metres };
+}
+
+type Mode = "clip" | "stride" | "linked" | "mixed" | "plane" | "treads";
+
+// Keep the same walk and phase offsets. Only the mixed group walks faster.
+class Crowd {
+  readonly world: World = new World();
+  readonly players: Animator[] = [];
+  readonly strides: Stride[] = [];
+  readonly times: f64[] = [];
+  readonly distance: f64;
+
+  constructor(kind: FigureKind, mode: Mode, count: i64 = WALKERS, marks: StrideClip | null = null) {
+    const body = findBones(kind.model);
+    const soles = mode === "plane" || mode === "treads" ? new Soles(body) : null;
+    const { walk, pace } = kind;
+    const mixed = mode === "mixed";
+    const rate = mixed ? 1.5 : 1.0;
+    this.distance = pace * rate * DT;
+    // The two contacts in moves.velt are half a cycle apart.
+    const cycle: StrideClip =
+      marks ?? {
+        clip: walk,
+        left: 0.0,
+        right: walk.duration * 0.5,
+        metres: pace * walk.duration * 0.5,
+      };
+    const rows: StrideClip[] = mixed ? [cycle, quicker(walk, cycle.metres)] : [cycle];
+    for (let i: i64 = 0; i < count; i++) {
+      const player = new Animator(this.world, kind.model.addTo(this.world));
+      const from = walk.duration * (i as f64) / (count as f64);
+      const feet = new Feet(body, kind.metre);
+      if (mode !== "clip") {
+        const gait = player.add(new Stride(body, rows, { stand: kind.stand }));
+        if (from > 0.0) {
+          gait.walked(pace * from, from / rate);
+        }
+        if (mode !== "stride") {
+          feet.follow(gait);
+        }
+        this.strides.push(gait);
+      } else {
+        const _ = player.play(walk, { from });
+      }
+      feet.begin((at) => ({ height: 0.0, normal: UP }));
+      if (soles !== null) {
+        feet.fit(soles, { plane: mode === "plane" });
+      }
+      const _ = player.add(feet);
+      this.players.push(player);
+    }
+  }
+
+  time(kind: FigureKind, tick: i64): f64 {
+    const distance = this.distance;
+    const z = -(tick as f64) * distance;
+    const start = performance.now();
+    for (const gait of this.strides) {
+      gait.walked(distance, DT);
+    }
+    for (const [j, player] of this.players.entries()) {
+      player.moveTo(vec3(j * 2.0, 0.0, z), kind.ahead);
+      player.advance(DT);
+      player.show(0.5);
+    }
+    const elapsed = performance.now() - start;
+    this.world.update();
+    return elapsed;
+  }
+
+  report(label: string): void {
+    const sorted = this.times.toSorted((a, b) => a - b);
+    const half = Math.floor(sorted.length / 2.0);
+    const mid = (sorted[half - 1] + sorted[half]) * 0.5;
+    console.log(`${this.players.length} walkers, ${label}: best ${sorted[0]} ms, median ${mid} ms`);
+  }
+}
+
+function measure(kind: FigureKind, crowds: Crowd[]): void {
+  // Both orders for two crowds, all six for three. Leave out the first second.
+  const n = crowds.length as i64;
+  for (let i: i64 = 0; i < 660; i++) {
+    for (let j: i64 = 0; j < n; j++) {
+      const crowd = crowds[(i + (i % 2 === 0 ? j : n - j)) % n];
+      const elapsed = crowd.time(kind, i);
+      if (i >= 60) {
+        crowd.times.push(elapsed);
+      }
+    }
+  }
+  console.log("Plane, one step and one picture halfway between steps");
+}
+
+function shoes(kind: FigureKind, label: string): void {
+  const body = findBones(kind.model);
+  const marks = label === "dummy" ? null : findStride(body, kind.walk);
+  const pair = new Soles(body);
+  for (const [i, sole] of [pair.left, pair.right].entries()) {
+    const single = sole.points.length - sole.mixed.length;
+    console.log(`${label} shoe ${i}, single ${single}, mixed ${sole.mixed.length}`);
+  }
+  const linked = new Crowd(kind, "linked", 25, marks);
+  const plane = new Crowd(kind, "plane", 25, marks);
+  const separate = new Crowd(kind, "treads", 25, marks);
+  measure(kind, [linked, plane, separate]);
+  linked.report("linked feet");
+  plane.report("linked feet with soles, one ground sample");
+  separate.report("linked feet with soles, three ground samples");
+}
+
+function compare(mixed: bool): void {
+  const kind = new FigureKind(dummy());
+  const linked = new Crowd(kind, "linked");
+  if (mixed) {
+    const blend = new Crowd(kind, "mixed");
+    measure(kind, [linked, blend]);
+    linked.report("Stride + Feet.follow, walk");
+    blend.report("Stride + Feet.follow, halfway to twice the pace");
+    return;
+  }
+  const plain = new Crowd(kind, "clip");
+  const gait = new Crowd(kind, "stride");
+  measure(kind, [plain, gait, linked]);
+  plain.report("walk clip + Feet");
+  gait.report("Stride + Feet");
+  linked.report("Stride + Feet.follow");
 }

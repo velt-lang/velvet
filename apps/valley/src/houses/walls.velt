@@ -1,0 +1,194 @@
+// valley (internal): walls of logs that cross at the corners, with openings for a door and windows, and what is set into those.
+
+import { Quat, Vec3, vec3 } from "velvet-math";
+import { Chance } from "./chance";
+import { Lamp, Part, part } from "./parts";
+
+/** How thick a log is, and how much higher the next one lies: it is hollowed a little to fit. */
+export const LOG: f64 = 0.22;
+export const RISE: f64 = 0.2046;
+/** So far the logs go on beyond a corner. */
+export const BEYOND: f64 = 0.25;
+/** Of an opening's frame. */
+const FRAME: f64 = 0.04;
+
+/** An opening: its middle along the wall, its lower and upper edge, and how wide it is. */
+export type Opening = {
+  readonly along: f64;
+  readonly low: f64;
+  readonly high: f64;
+  readonly wide: f64;
+  readonly door: bool;
+};
+
+/**
+ * One wall: where the middle of it stands, how it is turned (its own x runs along it, z out of the house), how far it goes from its middle to
+ * the corners, and how much lower its first log lies, as those of two walls that cross lie half a log apart.
+ */
+export type Wall = {
+  readonly at: Vec3;
+  readonly turn: f64;
+  readonly half: f64;
+  readonly lower: f64;
+  readonly openings: readonly Opening[];
+};
+
+/** How high the middle of a wall's log `k` is. */
+function logAt(wall: Wall, k: i64): f64 {
+  return LOG * 0.5 + (k as f64) * RISE - wall.lower;
+}
+
+/** The joint between two logs that is nearest to a height: there an opening begins and ends, so that no log is cut along. */
+export function jointNear(lower: f64, high: f64): f64 {
+  const first = LOG * 0.5 - RISE * 0.5 - lower;
+  return first + Math.round((high - first) / RISE) * RISE;
+}
+
+function rotationOf(wall: Wall): Quat {
+  return Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), wall.turn);
+}
+
+/** What the openings leave of a log from -`half` to `half`, as pairs of from and to. */
+function leftOf(half: f64, high: f64, openings: readonly Opening[]): { from: f64; to: f64 }[] {
+  const cuts = openings.filter((o) => high > o.low && high < o.high);
+  cuts.sort((a, b) => a.along < b.along ? -1.0 : 1.0);
+  const left: { from: f64; to: f64 }[] = [];
+  let from = -half;
+  for (const o of cuts) {
+    left.push({ from, to: o.along - o.wide * 0.5 });
+    from = o.along + o.wide * 0.5;
+  }
+  left.push({ from, to: half });
+  return left.filter((l) => l.to - l.from > 0.05);
+}
+
+/** The logs of a wall: `count` of them, each as long as `halfAt` lets it be at its height. */
+export function logs(wall: Wall, count: i64, halfAt: (high: f64) => f64, chance: Chance): Part[] {
+  const parts: Part[] = [];
+  const rotation = rotationOf(wall);
+  for (let k: i64 = 0; k < count; k++) {
+    const y = logAt(wall, k);
+    const half = Math.min(wall.half + BEYOND, halfAt(y));
+    if (half < 0.15) {
+      break;
+    }
+    const thick = LOG * chance.number(0.97, 1.05);
+    // Each second one lies the other way round, as a trunk is thinner at its top.
+    const turned =
+      k % 2 === 0 ? rotation : rotation * Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), Math.PI);
+    for (const { from, to } of leftOf(half, y, wall.openings)) {
+      const at = wall.at + rotation.rotate(vec3((from + to) * 0.5, y, 0.0));
+      parts.push(
+        part("log", at, vec3(to - from, thick, thick), {
+          rotation: turned,
+          seed: chance.number(0.0, 1.0e6) as i64,
+          weather: Math.max(0.15, 0.75 - y * 0.2),
+        }),
+      );
+    }
+  }
+  return parts;
+}
+
+/** The room behind a window is the same one in all forms of the house. */
+function roomOf(wall: Wall, along: f64): i64 {
+  return Math.round(9.0e4 + wall.at.z * 1000.0 + wall.at.x * 3000.0 + along * 700.0) as i64;
+}
+
+/** A window's four panes, or a door's boards, `deep` behind the logs' outer sides. */
+function filled(
+  o: Opening,
+  put: (at: Vec3, size: Vec3, stuff: "board" | "pane" | "dark") => void,
+): void {
+  const middle = (o.low + o.high) * 0.5;
+  const [wide, high] = [o.wide - FRAME * 2.0, o.high - o.low - FRAME * 2.0];
+  if (!o.door) {
+    put(vec3(o.along, middle, LOG * 0.5 - 0.12), vec3(wide, high, 0.012), "pane");
+    put(vec3(o.along, middle, LOG * 0.5 - 0.105), vec3(0.03, high, 0.03), "board");
+    put(vec3(o.along, middle, LOG * 0.5 - 0.105), vec3(wide, 0.03, 0.03), "board");
+    return;
+  }
+  const count: i64 = 5;
+  const each = wide / (count as f64);
+  for (let i: i64 = 0; i < count; i++) {
+    const x = o.along - wide * 0.5 + ((i as f64) + 0.5) * each;
+    put(vec3(x, middle, LOG * 0.5 - 0.10), vec3(each - 0.004, high, 0.04), "board");
+  }
+  for (const y of [o.low + 0.35, o.high - 0.4]) {
+    put(vec3(o.along, y, LOG * 0.5 - 0.07), vec3(wide - 0.08, 0.13, 0.025), "board");
+  }
+  put(vec3(o.along + wide * 0.5 - 0.09, middle, LOG * 0.5 - 0.05), vec3(0.03, 0.16, 0.05), "dark");
+}
+
+/** What is set into a wall's openings: a frame as deep as the wall, boards around it outside, and a window or a door. */
+export function fittings(wall: Wall, chance: Chance): Part[] {
+  const parts: Part[] = [];
+  const rotation = rotationOf(wall);
+  const put = (at: Vec3, size: Vec3, stuff: "board" | "pane" | "dark"): void => {
+    const any = chance.number(0.0, 1.0e6) as i64;
+    const seed = stuff === "pane" ? roomOf(wall, at.x) : any;
+    const place = wall.at + rotation.rotate(at);
+    parts.push(
+      part(stuff, place, size, { rotation, seed, weather: stuff === "board" ? 0.45 : 0.0 }),
+    );
+  };
+  for (const o of wall.openings) {
+    const middle = (o.low + o.high) * 0.5;
+    const tall = o.high - o.low;
+    for (const side of [-1.0, 1.0]) {
+      const x = o.along + side * (o.wide - FRAME) * 0.5;
+      put(vec3(x, middle, 0.0), vec3(FRAME, tall, LOG + 0.02), "board");
+      put(vec3(x + side * 0.06, middle, LOG * 0.5 + 0.02), vec3(0.11, tall + 0.05, 0.025), "board");
+      const y = middle + side * (tall - FRAME) * 0.5;
+      put(vec3(o.along, y, 0.01), vec3(o.wide, FRAME, LOG + 0.04), "board");
+    }
+    put(vec3(o.along, o.high + 0.05, LOG * 0.5 + 0.028), vec3(o.wide + 0.3, 0.12, 0.03), "board");
+  }
+  for (const o of wall.openings) {
+    filled(o, put);
+  }
+  return parts;
+}
+
+/** What light comes out of a wall's windows: outwards, and down to the ground some steps before it. */
+export function lampsOf(wall: Wall): Lamp[] {
+  const rotation = rotationOf(wall);
+  return wall.openings
+    .filter((o) => !o.door)
+    .map(
+      (o): Lamp => ({
+        at: wall.at + rotation.rotate(vec3(o.along, (o.low + o.high) * 0.5, LOG * 0.5 + 0.1)),
+        way: rotation.rotate(vec3(0.0, -0.55, 0.835)).normalized(),
+      }),
+    );
+}
+
+/** A wall as one box as high as its logs, with a flat board for each opening, and a pane with its bars on it. */
+export function wallFar(wall: Wall, count: i64): Part[] {
+  const rotation = rotationOf(wall);
+  const [low, high] = [logAt(wall, 0) - LOG * 0.5, logAt(wall, count - 1) + LOG * 0.5];
+  const first = LOG * 0.5 - RISE * 0.5 - wall.lower;
+  const size = vec3((wall.half + BEYOND) * 2.0, high - low, LOG * 0.9);
+  const parts = [
+    part("wall", wall.at + vec3(0.0, (low + high) * 0.5, 0.0), size, {
+      rotation,
+      seed: Math.round(first * 1000.0) as i64,
+      weather: 0.5,
+    }),
+  ];
+  for (const o of wall.openings) {
+    const middle = (o.low + o.high) * 0.5;
+    const tall = o.high - o.low;
+    const at = wall.at + rotation.rotate(vec3(o.along, middle, 0.0));
+    const board = vec3(o.wide + 0.15, tall + 0.08, LOG + 0.06);
+    parts.push(part("board", at, board, { rotation, weather: 0.45 }));
+    if (!o.door) {
+      const pane = vec3(o.wide - FRAME * 2.0, tall - FRAME * 2.0, LOG + 0.075);
+      parts.push(part("pane", at, pane, { rotation, seed: roomOf(wall, o.along) }));
+      for (const bar of [vec3(0.03, pane.y, LOG + 0.10), vec3(pane.x, 0.03, LOG + 0.10)]) {
+        parts.push(part("board", at, bar, { rotation, weather: 0.45 }));
+      }
+    }
+  }
+  return parts;
+}

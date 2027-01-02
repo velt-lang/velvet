@@ -7,8 +7,11 @@
 #include "../device.h"
 
 typedef struct vsnd_pipewire vsnd_pipewire;
-// NULL: the service doesn't run, or it has nothing to play on (it may only be there for video).
-vsnd_pipewire *vsnd_pipewire_open(vsnd_output *o);
+// NULL: the service doesn't run, or it has nothing to play on (it may only be there for video). `answers`: it runs. Where it
+// doesn't, the library may write to the terminal each time: so don't ask often.
+vsnd_pipewire *vsnd_pipewire_open(vsnd_output *o, int *answers);
+// Another number once the service was started, or ended, since the last. It asks the library nothing.
+uint64_t vsnd_pipewire_place(void);
 int32_t vsnd_pipewire_start(vsnd_pipewire *p);
 int32_t vsnd_pipewire_gone(vsnd_pipewire *p);
 double vsnd_pipewire_latency(vsnd_pipewire *p);

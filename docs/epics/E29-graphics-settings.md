@@ -3,7 +3,7 @@
 **Goal:** a game looks as good as the card it runs on allows, and runs as fast as its screen, without its author measuring cards and
 without the player having to know what a shadow map is. Who wants to choose by hand can choose each thing.
 
-**Status:** a plan; nothing is built. Names may change until piece 1 is merged. **Folder:** `packages/scene3d`; plants read the same
+**Status:** the valley has a page of its own with levels, values by hand and `most` (`apps/valley/src/settings.velt`); it takes its lines from the engine's `Graphics` (pieces 1 and 3). **Folder:** `packages/scene3d`; plants read the same
 object. **First users:** the valley (E28) and the city (`apps/neon`).
 
 **Why now:** at 2560 by 1440 and 4 samples the valley takes about 41 to 43 ms a picture on an M4, where 60 a second leave 16.7. No single
@@ -34,7 +34,7 @@ const wood = new Forest(world, { graphics, … });
 
 graphics.level = "medium";                        // all of it
 graphics.set({ shadows: "low", mirrors: "off" }); // these by hand, on top of the level
-graphics.set({ shadows: null });                  // as the level says again
+graphics.set({ shadows: null });                  // as the level says
 graphics.now.shadows;                             // what holds
 ```
 
@@ -43,17 +43,17 @@ So its values are steps or factors, and never the scene's own metres. A renderer
 
 | Setting | Values | What it changes | Costs mainly | Seen |
 |---|---|---|---|---|
-| `size` | 0.5 to 1 | the 3D picture beside its target (`Renderer.scale`) | card, by pixels | at once |
+| `size` | "auto", 0.5 to 1 | the 3D picture beside its target (`Renderer.scale`) | card, by pixels | at once |
 | `smoothing` | `off`, `samples` (4), later `time` | edges | card, memory | when its shaders are ready |
 | `shadows` | `off`, `low`, `medium`, `high` | pixels of a map (1024, 2048), how many maps, a factor on the reach | card, memory; draw calls | at once |
 | `softShadows` | on, off | edges as wide as the light is large (`Light.size`) | card | when ready |
 | `occlusion` | `off`, `low`, `high` | ambient occlusion: `high` is today's, worked out at half the picture's size; `low` is new, with fewer looks around | card | when ready |
-| `mirrors` | `off` (the sky only), `low`, `high` | a factor on their size, and their samples | card; draw calls | when ready |
+| `mirrors` | `off` (the sky only), `low`, `medium`, `high` | a factor on their size: 0.5, 0.7, 1 | card; draw calls | at once |
 | `bloom` | on, off | the light around what is bright | card | when ready |
 | `plants` | 0.5 to 1.5 | how far leaves, ferns and grass are drawn, and how dense | triangles | at once |
 | `detail` | 0.5 to 2 | `fineError`, and where simpler forms begin | triangles | at once |
 | `textures` | `low`, `medium`, `high` | the largest size kept on the card, `fineMemory`, sharpness at a slant | memory | as they are read again |
-| `most` | pictures a second: the screen's, or a half, a third … of it | how often one is drawn | heat, battery | at once |
+| `aim` | pictures a second: 30, 60, the screen's, or any number between | how often one is drawn, and how small `size` may get for it | heat, battery | at once |
 
 - **No restart and no long stop.** A value that needs other shaders holds only when they are made: until then the picture stays as it was,
   not half of each. `Renderer.prepare` and `Unready` do that work today; new is that `samples` can change after the renderer is made.
@@ -61,11 +61,39 @@ So its values are steps or factors, and never the scene's own metres. A renderer
   of today costs nothing that could be measured; shafts of light in it, once there are any, get a setting.
 - Text and menus have no part in it: they are drawn at full size, always.
 
+**What is built** (piece 1, `packages/scene3d/src/graphics.velt`): `size`, `smoothing`, `occlusion`, `mirrors`, `bloom`, `detail`.
+
+- Graphics only take away. `size` is a factor on `Renderer.scale`, `detail` divides `fineError`, and a renderer with 1 sample keeps 1; a camera without bloom has none, whatever is chosen.
+- Nobody calls anything after a choice: each renderer made with the object sees it at its next picture. What needs no shader is in that picture: size, mirrors, detail, and all that is
+  only taken away. Smoothing, and bloom or occlusion that comes back, are there once their shaders are made; until then the picture has what it had, and nothing else waits for them.
+  So a size that moves by itself in every picture holds nothing up. The last choice wins.
+- `Graphics.now` is what is chosen, `Renderer.given` what the picture has, and `Renderer.waits` says that shaders are being made: a page then says "getting ready".
+- What can't be made is said once, and the old picture stays.
+- `Graphics.changes` counts the choices. `scene3d` knows no signals, so a page that is made of components keeps that number in one of its own.
+
+## 1b. A game's own settings
+
+How far ferns reach, how many people walk in a street: only the game knows. It puts such a setting into the same object, and then a level sets it, the page shows it, and
+what is kept has it, all in one list.
+
+```ts
+const graphics = new Graphics({
+  own: [{ name: "valley.trees", values: ["near", "far"], costs: ["triangles"], levels: { low: "near", medium: "near", high: "far", highest: "far" } }],
+});
+graphics.of("valley.trees");  // the game reads it, and does what it says
+```
+
+- **Its name has a dot**, or making the object throws. The engine's names never have one, so a setting that the engine gets later can't be one of a game's.
+- Each level needs a value for it. `when: "ready"` says that it takes the game a while; when it is there the game knows, and `Renderer.waits` is about the renderer alone.
+- `graphics.kept` is the level and what was set by hand, plain data for `persist`. `restore` takes it back, and leaves out one by one what there isn't any more;
+  `Graphics.read` gives it from a file's text, also from a damaged one.
+
 ## 2. Levels
 
-`low`, `medium`, `high`, `highest`: each is a plain table with a value for every setting. A game changes some values
-(`new Graphics({ levels: { low: { plants: 0.7 } } })`) or adds a level with a name of its own. What is set by hand lies on top and stays when the
-level changes. A first draft, to be looked at in both games before it holds:
+`low`, `medium`, `high`, `highest`: each is a plain table with a value for every setting. A game gives its own instead, with names of its own
+(`new Graphics({ level: "fine", levels: { quick: {…}, fine: {…} } })`), in the order in which they are stepped through; one without a value for a setting doesn't compile. What is set by hand lies on top
+until a level is chosen, also the one that is on: that takes all of it back, as one change. (A game that wants the other keeps `graphics.kept.hand` and sets it again.) A first guess: neither is it measured on the Mac and the PC, nor looked at in both games.
+Until occlusion has a `low`, `medium` has none:
 
 | | `low` | `medium` | `high` | `highest` |
 |---|---|---|---|---|
@@ -92,13 +120,32 @@ has stairs and is soft at once, so shadows, mirrors and occlusion go first. No s
 
 ## 4. By itself, while it runs
 
-`graphics.aim = 60` with bounds (`from: 0.6, to: 1`): the 3D picture gets smaller when the card is too slow and larger when it has time. `null` turns it off,
-and then `size` holds. Its core is there: `Pace` (`scene3d/src/pace.velt`), which the city and the valley use; the city's own is gone. What it holds to:
+The size is "auto" until a person chooses one: the 3D picture gets smaller when the card is too slow and larger when it has time (`Pace`, `scene3d/src/pace.velt`, which each renderer has for itself).
+
+```ts
+const graphics = new Graphics({ auto: { from: 0.6, to: 1, start: 0.73 } }); // the game's bounds; a level may have others (`autos`)
+graphics.aim = "screen";                     // 60 at first: as many pictures a second as whoever plays wishes
+if (frames % graphics.every(interval) === 0) // one picture for so many of the screen's
+renderer.shown(seconds, interval);           // after each picture that was shown
+```
+
+- **The aim is a wish and no quality:** a line of its own in `graphics.settings`, that no level says and none takes back. It is kept with the rest.
+- **What isn't drawn is left out evenly.** `every` says how many of the screen's pictures there are to one of the game's: 2 for 60 on a screen of 120. Where the aim is no whole part of the
+  screen's rate it is the next that is more: 72 for 60 on a screen of 144. On a slower screen than the aim it is the screen's own.
+- **A size chosen by hand stays,** also when the aim is missed.
+- **The bounds go with what is chosen.** Something set by hand to more than the level has moves the least size up to that of the first level that has as much: the shadows of a high
+  level aren't drawn in the coarse picture of a low one. The size goes on from where it is.
+- **It says when it is too much.** `renderer.tooMuch`: pictures were late for two seconds, the card is why, and the size can't get smaller, or was chosen. A page of settings says so.
+- **Time that isn't the game's says nothing:** a window that nobody sees, a level that is loaded, a machine that slept, shaders that are made. Nor does the second after it.
+- The city doesn't use it yet: it draws into a smaller picture of its own and colours that, with a `Pace` of its own.
+
+What `Pace` holds to:
 
 - **Quicker down than up.** Down after a quarter of a second of slow pictures, up only after some seconds. A step up that had to be taken back
   isn't tried again for twice as long each time: that, and a gap between the two limits, keeps it from swinging.
 - **A bad beginning is made up for in seconds.** The first second isn't judged, nor the one after a pause or a change of the window's size. After it had to get smaller
   it tries again soon, and while tries are kept two sizes at a time. Only a try that failed makes the next one wait longer, also one that was too much within 20 seconds.
+- **Straight back after a heavy moment:** to the size that had held before it, in one step and no further, as each change is a jolt through the whole picture.
 - **The card's own time counts, not the picture's.** When the processor is what is late, a smaller picture helps nobody.
 - **A card that rests runs slower.** With little to do its clock goes down and its times go up: half the size took an M4 13.5 ms with rests between the pictures and 9.5 without. So
   the card's times never say that there is no room for more. It gets larger only by trying, and back at the first late picture; its times count only once pictures are late, for then it is busy.
@@ -119,6 +166,8 @@ leaves goes, and a smaller picture can be enlarged better than from one alone. I
 
 Known faults, each with a scene in the tests: trails behind what moves in front of leaves, thin twigs that come and go, a softer picture while walking, water and mirrors that smear.
 **One is ours alone:** Velvet draws only when something changes. A still picture isn't done after one: it goes on for some 8 to 16 and then rests, and a test counts them.
+
+How it is to be done, with the order of the work: [the design](E29-smoothing.md).
 
 It is our own code, the same on all three systems. MetalFX, DLSS, FSR 2 and XeSS want the same inputs (colour, depth, movement, the shift), so one of them can take the last step's place later; none is planned.
 

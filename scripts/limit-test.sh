@@ -64,6 +64,8 @@ END
     ln -s "$work/veltc" "$work/(veltc)"
     is "a compiler that is ending is known as one" 0 'has them' perl "$limit" 40 "$work/(veltc)" -e '$x = q(x) x (300 * 1048576); print qq(has them\n); sleep 4'
     is "so is a program that a compiler is just starting" 0 'has them' perl "$limit" 40 "$work/velt-compile" -e '$x = q(x) x (300 * 1048576); print qq(has them\n); sleep 4'
+    cp "$work/veltc" "$work/opt"
+    is "so is LLVM's own" 0 'has them' perl "$limit" 40 "$work/opt" -e '$x = q(x) x (300 * 1048576); print qq(has them\n); sleep 4'
     is "but one that takes more than a compiler may is ended" 125 'too large: [0-9]+ MB \(.*veltc' env VELVET_COMPILER_MEMORY=0.25 perl "$limit" 40 "$work/(veltc)" -e '$x = q(x) x (300 * 1048576); sleep 30'
     is "the time's end ends all" 124 'killed after 3s' perl "$limit" 3 sh -c 'sleep 40 & echo $! > "$0"; wait' "$work/pid"
     left() { kill -0 "$(cat "$work/pid")" 2> /dev/null; }

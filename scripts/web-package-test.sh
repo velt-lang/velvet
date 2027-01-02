@@ -7,15 +7,32 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 source "$here/scripts/env.sh"
 source_dir="${WEB_PACKAGE_TEST_ROOT:-$here/packages}/$package"
 [ -d "$source_dir/tests" ] || { echo "web-package-test: no tests for $package" >&2; exit 2; }
-tmp=$(mktemp -d)
+# (By its real path: a Mac's lies behind a link, through which the files of a workspace don't build, velt #8124.)
+tmp=$(cd "$(mktemp -d)" && pwd -P)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/packages" "$tmp/scripts/web"
-cp -R "$source_dir" "$tmp/packages/$package"
+# (With the packages of ours that it names, and those that they name.)
+bring() {
+  [ -d "$tmp/packages/$1" ] || [ ! -d "$2" ] && return
+  cp -R "$2" "$tmp/packages/$1"
+  local other
+  for other in $(grep -o '"velvet-[a-z0-9-]*": "workspace"' "$2/package.velt" 2>/dev/null | sed 's/"velvet-\([a-z0-9-]*\)".*/\1/'); do
+    bring "$other" "$here/packages/$other"
+  done
+}
+bring "$package" "$source_dir"
 cp "$here/scripts/web/test.velt" "$tmp/scripts/web/test.velt"
 # (The version of all packages stands there, and each of them only says so.)
-sed 's|^  members: .*|  members: ["packages/*"],|' "$here/velt.workspace.velt" > "$tmp/velt.workspace.velt"
+perl -0pe 's|\bmembers: \[[^\]]*\]|members: ["packages/*"]|' "$here/velt.workspace.velt" > "$tmp/velt.workspace.velt"
 if [ "${WEB_BROWSER_TEST:-0}" = 1 ]; then
-  cp "$here/scripts/web/gpu-browser.test.velt" "$tmp/packages/$package/tests/gpu-browser.test.velt"
+  cp "$here/scripts/web/$package-"*.velt "$tmp/packages/$package/tests/"
+  # (Files of an app, for tests that read some; or else what lies in folders beside the package's tests.)
+  app="$here/scripts/web/$package-app"
+  if [ ! -d "$app" ]; then
+    app="$tmp/app"; mkdir -p "$app/assets"
+    find "$source_dir/tests" -mindepth 1 -maxdepth 1 -type d -exec cp -R {} "$app/assets/" \;
+  fi
+  export VELVET_WEB_ASSETS="$app"
 fi
 while IFS= read -r -d '' source; do
   rewritten="$source.rewritten"
@@ -40,6 +57,8 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
   sed 's|"velt/test"|"../../../scripts/web/test"|' "$source" > "$rewritten"
   mv "$rewritten" "$source"
   printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
+  export VELVET_WEB_NO_LIST=0; [[ $name != *no-list* ]] || VELVET_WEB_NO_LIST=1
+  export VELVET_WEB_LEAVE=0; [[ $name != *-leave.* ]] || VELVET_WEB_LEAVE=1
   if [ "$needs_gpu" = 1 ]; then
     output=$(VELVET_TEST_RESULT=1 VELVET_WEB_GPU=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)
   else

@@ -1,0 +1,309 @@
+// valley (internal): `Settings`, what somebody chose of how the valley looks: the engine's graphics settings with the valley's own among them, how
+// often a picture is drawn, and full screen. Here they get a player's words, for the page that shows them (`page.velt`).
+
+import { persist, signal, Signal, SignalOf } from "velvet";
+import {
+  Graphics,
+  GraphicsKept,
+  GraphicsSetting,
+  GraphicsValue,
+  GraphicsValues,
+} from "velvet-scene3d";
+import { rateOf } from "./beat";
+import { graphicsOf, looksOn } from "./levels";
+import { FINE, Looks, QUICK } from "./looks";
+
+/** What is kept for the next start, in names: a later valley may know better numbers. */
+export type Kept = {
+  level: string;
+  /** What was set by hand, by the setting's name. */
+  hand: Record<string, GraphicsValue>;
+  /** Pictures a second, or "screen" (`Graphics.aim`). */
+  aim: GraphicsValue;
+  fullScreen: bool;
+};
+
+export const FIRST: Kept = { level: QUICK.name, hand: {}, aim: 60.0, fullScreen: false };
+
+/** The choices of whoever plays here; `folder`: another place than the system's, for tests. */
+export function keptSettings(folder?: string): SignalOf<Kept> {
+  return persist<Kept>("velvet-valley", FIRST, { folder });
+}
+
+/** A value, as the program has it and as one reads it. */
+export type Choice = { readonly value: string; readonly words: string };
+
+const SWITCH: readonly string[] = ["Off", "On"];
+const REACHES: readonly string[] = ["Near", "Medium", "Far", "Farthest"];
+
+/** The lines of the page in their order, and what they and their values are called. (No bloom: the valley has none.) */
+const WORDS: readonly [string, string, readonly string[]][] = [
+  ["size", "Picture size, %", ["Auto", "50", "60", "70", "80", "90", "100"]],
+  ["smoothing", "Smooth edges", SWITCH],
+  ["occlusion", "Shade in corners", SWITCH],
+  ["mirrors", "Reflections in water", ["Off", "Faint", "Medium", "Clear"]],
+  ["valley.shadows", "Shadows reach", REACHES],
+  ["valley.softShadows", "Edges of shadows", ["Sharp", "Soft"]],
+  ["valley.trees", "Detailed trees", REACHES],
+  ["valley.ferns", "Ferns reach", REACHES],
+  ["valley.grass", "Grass reaches", REACHES],
+  ["detail", "Detail of rocks", ["Rough", "Low", "Medium", "Fine", "Finest"]],
+];
+const LEVEL_WORDS: readonly string[] = ["Quick", "Medium", "Fine", "Highest"];
+
+/** What all settings read and change. (An object of its own: a setting that held `Settings`, which holds it, would never be freed.) */
+class State {
+  readonly graphics: Graphics;
+  readonly kept: SignalOf<Kept>;
+  /** Pictures that the screen shows in a second. */
+  readonly rate: Signal<i64> = signal<i64>(60);
+  /** Counts the choices: what the page follows, as `Graphics` is no signal. */
+  readonly version: Signal<i64> = signal<i64>(0);
+  /** The names of those that are chosen and not seen yet, each between two spaces. */
+  readonly waiting: Signal<string> = signal("");
+  /** Counts the changes that the picture has to follow. */
+  changes: i64 = 0;
+  looks: Looks;
+
+  constructor(kept: SignalOf<Kept>) {
+    this.kept = kept;
+    this.graphics = graphicsOf(QUICK.name);
+    this.graphics.restore({ level: kept.level, hand: kept.hand, aim: kept.aim });
+    this.looks = looksOn(this.graphics);
+  }
+
+  choose(name: string, value: GraphicsValue): void {
+    if (name === "level") {
+      this.graphics.level = `${value}`;
+    } else {
+      this.graphics.choose(name, value);
+    }
+    this.changed();
+  }
+
+  changed(): void {
+    const { level, hand, aim } = this.graphics.kept;
+    [this.kept.level, this.kept.hand, this.kept.aim] = [level, hand, aim ?? "screen"];
+    this.looks = looksOn(this.graphics);
+    this.changes += 1;
+    this.version.value += 1;
+  }
+}
+
+/** One line of the page: what it is called, what can be chosen, and what is. */
+export class Setting {
+  readonly name: string;
+  readonly words: string;
+  readonly #choices: () => readonly Choice[];
+  readonly #value: () => string;
+  readonly #choose: (value: string) => void;
+  readonly #byHand: () => bool;
+  readonly #waits: () => bool;
+
+  constructor(
+    name: string,
+    words: string,
+    how: {
+      choices: () => readonly Choice[];
+      value: () => string;
+      choose: (value: string) => void;
+      byHand?: () => bool;
+      waits?: () => bool;
+    },
+  ) {
+    [this.name, this.words] = [name, words];
+    [this.#choices, this.#value, this.#choose] = [how.choices, how.value, how.choose];
+    this.#byHand = how.byHand ?? (() => false);
+    this.#waits = how.waits ?? (() => false);
+  }
+
+  get choices(): readonly Choice[] {
+    return this.#choices();
+  }
+
+  get value(): string {
+    return this.#value();
+  }
+
+  /** Not from the level; on the level's own line: some of them aren't. */
+  get byHand(): bool {
+    return this.#byHand();
+  }
+
+  /** It is chosen, but what it takes is still being made. */
+  get waits(): bool {
+    return this.#waits();
+  }
+
+  choose(value: string): void {
+    // (The level that is on, chosen again, takes back what was set by hand.)
+    if (value !== this.value || (this.name === "level" && this.byHand)) {
+      this.#choose(value);
+    }
+  }
+
+  /** So many further, but not past an end; `round`: from the last to the first. */
+  step(by: i64, round: bool = false): void {
+    const { choices } = this;
+    const n = choices.length as i64;
+    const to = (choices.findIndex((c) => c.value === this.value) as i64) + by;
+    const at = round ? (to + n) % n : Math.min(Math.max(to as f64, 0.0), (n - 1) as f64) as i64;
+    this.choose(choices[at].value);
+  }
+}
+
+/** The line of one of `Graphics.settings`, in these words. */
+function lineOf(
+  row: GraphicsSetting,
+  words: string,
+  called: readonly string[],
+  state: State,
+): Setting {
+  const { name, values } = row;
+  const { graphics, version, waiting } = state;
+  const choices = values.map((v, i): Choice => ({ value: `${v}`, words: called[i] ?? `${v}` }));
+  const isLevel = name === "level";
+  return new Setting(name, words, {
+    choices: () => choices,
+    value: () => {
+      const _ = version.value;
+      return isLevel ? graphics.level : `${graphics.of(name)}`;
+    },
+    choose: (to) => state.choose(name, values.find((v) => `${v}` === to)!),
+    byHand: () => {
+      const _ = version.value;
+      const hand = Object.keys(graphics.kept.hand);
+      return isLevel ? hand.length > 0 : hand.includes(name);
+    },
+    waits: () => waiting.value.includes(` ${name} `),
+  });
+}
+
+export class Settings {
+  readonly #state: State;
+  /** What was seen last of the scene's own, and the choices that were it. */
+  #seen: Looks;
+  #before: GraphicsKept;
+  /** In the order of the page: the level, what it says, and the screen. */
+  readonly all: readonly Setting[];
+
+  /** `kept`: `keptSettings()`; without it nothing is kept. */
+  constructor(kept: SignalOf<Kept> = signal<Kept>({ ...FIRST })) {
+    const state = new State(kept);
+    this.#state = state;
+    this.#seen = state.looks;
+    this.#before = state.graphics.kept;
+    const rows = state.graphics.settings;
+    this.all = [
+      lineOf(rows[0], "Quality", LEVEL_WORDS, state),
+      ...WORDS.map(
+        ([name, words, called]) => lineOf(rows.find((r) => r.name === name)!, words, called, state),
+      ),
+      new Setting("aim", "Pictures a second", {
+        choices: () => partsOf(everyOn(state)).map(
+          (n): Choice => ({ value: `${n}`, words: `${rateOf(state.rate.value, n)}` }),
+        ),
+        value: () => `${everyOn(state)}`,
+        choose: (to) => {
+          // (All that the screen shows, or a whole part of it: that its number is odd, as 82.5 of 165, is no matter.)
+          const n = parseInt(to) as f64;
+          state.choose("aim", n === 1.0 ? "screen" : (state.rate.value as f64) / n);
+        },
+      }),
+      new Setting("fullScreen", "Full screen", {
+        choices: () => SWITCH.map((words): Choice => ({ value: words.toLowerCase(), words })),
+        value: () => kept.fullScreen ? "on" : "off",
+        choose: (to) => {
+          kept.fullScreen = to === "on";
+          state.changes += 1;
+        },
+      }),
+    ];
+  }
+
+  /** For the renderer. */
+  get graphics(): Graphics {
+    return this.#state.graphics;
+  }
+
+  /** Another number whenever something was chosen: the picture then follows. */
+  get changes(): i64 {
+    return this.#state.changes;
+  }
+
+  /** What the scene is to have; the same object until something is chosen. */
+  get looks(): Looks {
+    return this.#state.looks;
+  }
+
+  get fullScreen(): bool {
+    return this.#state.kept.fullScreen;
+  }
+
+  /** The setting of that name. */
+  of(name: string): Setting {
+    return this.all.find((s) => s.name === name)!;
+  }
+
+  /** L: from `quick` to `fine`, and from anything else to `quick`. */
+  turn(): void {
+    const { level, hand } = this.#state.graphics.kept;
+    const plain = level === QUICK.name && Object.keys(hand).length === 0;
+    this.#state.choose("level", plain ? FINE.name : QUICK.name);
+  }
+
+  /** The window went to full screen or out of it, whoever wanted that. */
+  isFull(on: bool): void {
+    if (this.fullScreen !== on) {
+      this.#state.kept.fullScreen = on;
+    }
+  }
+
+  /** So many pictures the screen shows in a second. */
+  shows(rate: i64): void {
+    this.#state.rate.value = rate;
+  }
+
+  /** What one sees now: the scene has `looks`, and the renderer `given` (`Renderer.given`), of which more is to come if it `waits`. */
+  sees(looks: Looks, given: GraphicsValues, waits: bool): void {
+    const { graphics, looks: chosen, waiting } = this.#state;
+    let names = " ";
+    if (looks === chosen) {
+      if (this.#seen !== looks && !waits) {
+        this.#seen = looks;
+        this.#before = graphics.kept;
+      }
+    } else {
+      const is = (name: string, other: bool): string => other ? `${name} ` : "";
+      names += is("valley.shadows", looks.shadows !== chosen.shadows);
+      names += is("valley.softShadows", looks.sun !== chosen.sun);
+      names += is("valley.trees", looks.trees !== chosen.trees);
+      names += is("valley.grass", looks.grass !== chosen.grass);
+    }
+    if (waits) {
+      const { smoothing, occlusion } = graphics.now;
+      names += given.smoothing !== smoothing ? "smoothing " : "";
+      names += given.occlusion !== occlusion ? "occlusion " : "";
+    }
+    if (waiting.value !== names) {
+      waiting.value = names;
+    }
+  }
+
+  /** What was chosen last can't be had: back to what one saw before. */
+  back(): void {
+    this.#state.graphics.restore(this.#before);
+    this.#state.changed();
+  }
+}
+
+/** One picture is drawn for so many of the screen's. */
+function everyOn(state: State): i64 {
+  const _ = state.version.value;
+  return state.graphics.every(1.0 / (state.rate.value as f64));
+}
+
+/** All of the screen's pictures, each second and each third; and what is chosen, on a screen so fast that it is none of these. */
+function partsOf(every: i64): i64[] {
+  return every > 3 ? [1, 2, 3, every] : [1, 2, 3];
+}

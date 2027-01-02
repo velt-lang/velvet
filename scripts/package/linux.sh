@@ -18,7 +18,7 @@ fits() {
   echo "package: $1 needs libraries that a system may not have: $strange" >&2; exit 1
 }
 fits "$built"
-names_no_folder
+names_no_folder "$built"
 
 # Our words for what an app is and opens, as freedesktop.org has them. Not here: m4a, which nothing decodes on Linux yet.
 case "$category" in
@@ -42,6 +42,7 @@ done
 if [ -e "$made" ]; then rm -r "$made"; fi
 mkdir -p "$made/bin" "$made/share"
 install -m 755 "$built" "$made/bin/$name"
+assets "$made/share/assets"
 install -m 644 "$source/apps/$app/icon.png" "$made/share/$name.png"
 # Called as the program is: by that name a desktop finds it for a window. install.sh writes whole paths into its copy.
 {

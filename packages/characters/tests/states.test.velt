@@ -1,0 +1,371 @@
+// No renderer. Moving both joints makes a dropped source clock visible in a fade.
+import { describe, expect, it } from "velt/test";
+import {
+  Animator,
+  Between,
+  Clip,
+  Model,
+  ModelNode,
+  Moves,
+  Quat,
+  vec3,
+  World,
+} from "velvet-scene3d";
+import { readStates, StateMachine, StatePlayer, StateRows } from "../src/lib";
+
+const DT = 1.0 / 60.0;
+const FILE = "two.states.json";
+const TEXT = `{"format":"velvet-level 1","things":[
+{"kind":"machine","id":"person","version":1,"start":"rest"},
+{"kind":"input","id":"speed","type":"number","default":0},
+{"kind":"input","id":"ready","type":"bool","default":true},
+{"kind":"state","id":"rest","clip":"a"},
+{"kind":"state","id":"walk","clip":"b"},
+{"kind":"rule","id":"go","from":["rest"],"to":"walk","when":[["ready","==",true],["speed",">",0.5]],"fade":0.2},
+{"kind":"rule","id":"stop","from":"any","to":"rest","when":[["speed","<",0.2]],"fade":0.1}
+]}`;
+
+function node(parent: i64): ModelNode {
+  return {
+    name: `part-${parent}`,
+    parent,
+    position: vec3(0.0, 0.0, 0.0),
+    rotation: Quat.none,
+    scale: vec3(1.0, 1.0, 1.0),
+    parts: [],
+    skin: -1,
+    light: null,
+  };
+}
+
+function moves(): Map<string, Clip> {
+  const result = new Map<string, Clip>();
+  for (const id of ["a", "b"]) {
+    const x: f32 = id === "a" ? 0.0 : 2.0;
+    const clip = new Clip(id, [
+      {
+        node: 0,
+        moves: Moves.Position,
+        between: Between.Straight,
+        times: [0.0, 1.0, 2.0],
+        values: [x, 0.0, 0.0, x, 1.0, 0.0, x, 0.0, 0.0],
+      },
+      {
+        node: 1,
+        moves: Moves.Position,
+        between: Between.Straight,
+        times: [0.0, 1.0, 2.0],
+        values: [0.0, x, 0.0, 0.0, x, 2.0, 0.0, x, 0.0],
+      },
+    ]);
+    result.set(id, clip);
+  }
+  return result;
+}
+
+function code(): StateRows {
+  return {
+    id: "person",
+    start: "rest",
+    inputs: [
+      { id: "speed", initial: 0.0 },
+      { id: "ready", initial: true },
+    ],
+    states: [
+      { id: "rest", clip: "a" },
+      { id: "walk", clip: "b" },
+    ],
+    rules: [
+      {
+        id: "go",
+        from: "rest",
+        to: "walk",
+        when: [
+          ["ready", "==", true],
+          ["speed", ">", 0.5],
+        ],
+        fade: 0.2,
+      },
+      { id: "stop", from: "any", to: "rest", when: [["speed", "<", 0.2]], fade: 0.1 },
+    ],
+  };
+}
+
+class Actor {
+  readonly world = new World();
+  readonly animator: Animator;
+  readonly machine: StatePlayer;
+
+  constructor(definition: StateMachine, model: Model, every: i64 = 1, second: bool = false) {
+    // Change the index assigned by the world. The saved sampling schedule must still win.
+    if (second) {
+      const first = new Animator(this.world, model.addTo(this.world));
+      first.advance(DT);
+    }
+    this.animator = new Animator(this.world, model.addTo(this.world));
+    this.animator.every = every;
+    this.machine = definition.bind(this.animator);
+  }
+
+  step(i: i64): void {
+    this.animator.moveTo(vec3(0.0, 0.0, -(i as f64) * DT), Quat.none);
+    this.machine.step(DT, DT);
+    this.animator.advance(DT);
+  }
+
+  picture(t: f64): f64[] {
+    this.animator.show(t);
+    const out: f64[] = [];
+    const instance = this.animator.instance;
+    for (const item of [instance.root, ...instance.objects]) {
+      const p = this.world.position(item);
+      const q = this.world.rotation(item);
+      const s = this.world.scale(item);
+      out.push(p.x, p.y, p.z, q.x, q.y, q.z, q.w, s.x, s.y, s.z);
+    }
+    return out;
+  }
+}
+
+function rig(): Model {
+  return new Model([node(-1), node(0)]);
+}
+
+describe("states from code and text", () => {
+  it("keeps the first machine in charge of the base clips", () => {
+    const clips = moves();
+    const first = StateMachine.make(code(), clips);
+    const actor = new Actor(first, rig());
+    const next = readStates(FILE, TEXT, clips);
+    actor.machine.number("speed").set(1.0);
+    actor.step(1);
+    expect(() => next.bind(actor.animator)).toThrow("bind a second controller");
+    expect(() => actor.animator.play(new Clip("other", [], 1.0))).toThrow("play a clip");
+    expect(() => actor.animator.stop()).toThrow("stop the clips");
+    actor.step(2);
+    expect(actor.machine.state).toBe("walk");
+    expect(actor.machine.elapsed).toBe(2.0 * DT);
+    expect(actor.animator.playing.length).toBe(2);
+  });
+
+  it("uses the same comparisons and poses with either reader", () => {
+    const clips = moves();
+    const model = rig();
+    const a = new Actor(StateMachine.make(code(), clips), model);
+    const b = new Actor(readStates(FILE, TEXT, clips), model);
+    for (const actor of [a, b]) {
+      actor.machine.number("speed").set(0.7);
+      actor.machine.flag("ready").set(false);
+      actor.step(0);
+      expect(actor.machine.state).toBe("rest");
+      actor.machine.flag("ready").set(true);
+    }
+    for (let i: i64 = 1; i < 80; i++) {
+      a.step(i);
+      b.step(i);
+      expect(a.machine.state).toBe("walk");
+      expect(a.picture(0.5)).toEqual(b.picture(0.5));
+    }
+  });
+
+  it("reports file, line, rule and field before binding anything", () => {
+    const clips = moves();
+    const broken = TEXT.replace('"to":"walk"', '"to":"missing"');
+    expect(() => readStates(FILE, broken, clips)).toThrow('two.states.json:7: go: "to"');
+    expect(() => readStates(FILE, TEXT.replace('"==",true', '"==",1'), clips)).toThrow("when[0]");
+    expect(() => readStates(FILE, TEXT.replace('"a"', '"absent"'), clips)).toThrow("clip");
+    expect(() => readStates(FILE, TEXT.replace('"version":1', '"version":2'), clips)).toThrow(
+      "version",
+    );
+    expect(() => readStates(FILE, TEXT.replace('"fade":0.2', '"fade":-1'), clips)).toThrow("fade");
+    expect(() => readStates(FILE, TEXT.replace('"fade":0.2', '"interrupt":true'), clips)).toThrow(
+      "interrupt",
+    );
+    expect(() => readStates(FILE, TEXT.replace('["rest"]', '["rest","rest"]'), clips)).toThrow(
+      "duplicate",
+    );
+    expect(() => readStates(FILE, TEXT.replace('"from":"any"', '"from":"rest"'), clips)).toThrow(
+      "self-link",
+    );
+    expect(() => readStates(FILE, TEXT.replace('"fade":0.2', '"extra":1'), clips)).toThrow("extra");
+    const rows = code();
+    rows.rules[0].to = "missing";
+    expect(() => StateMachine.make(rows, clips)).toThrow("go");
+  });
+
+  it("takes rank then id across lists and any, once even on a cut", () => {
+    for (const reversed of [true, false]) {
+      const rows = code();
+      rows.states.push({ id: "third", clip: "a" });
+      rows.rules.push(
+        { id: "z", rank: 2, from: "any", to: "walk", when: [["speed", ">", 0.0]] },
+        { id: "y", rank: 2, from: ["rest", "walk"], to: "third", when: [["speed", ">", 0.0]] },
+      );
+      if (reversed) {
+        rows.rules.reverse();
+      }
+      const actor = new Actor(StateMachine.make(rows, moves()), rig());
+      actor.machine.number("speed").set(1.0);
+      actor.step(1);
+      expect(actor.machine.state).toBe("third");
+      expect(actor.machine.rule).toBe("y");
+      actor.step(2);
+      expect(actor.machine.rule).toBe("z");
+      actor.step(3);
+      expect(actor.machine.rule).toBe("y");
+    }
+  });
+
+  it("never enters the destination of any from itself", () => {
+    const actor = new Actor(readStates(FILE, TEXT, moves()), rig());
+    actor.step(1);
+    actor.step(2);
+    expect(actor.machine.rule).toBe("");
+    expect(actor.machine.outgoing).toBe("");
+    expect(actor.machine.elapsed).toBe(2.0 * DT);
+  });
+
+  it("holds the fade for twelve steps without queuing a tap", () => {
+    const actor = new Actor(readStates(FILE, TEXT, moves()), rig());
+    const m = actor.machine;
+    const speed = m.number("speed");
+    speed.set(1.0);
+    for (let i: i64 = 1; i <= 12; i++) {
+      if (i === 2) {
+        speed.set(0.0);
+      }
+      if (i === 4) {
+        speed.set(1.0);
+      }
+      actor.step(i);
+      expect(m.state).toBe("walk");
+      if (i === 6) {
+        expect(m.outgoing).toBe("rest");
+        expect(Math.abs(m.weight - 0.5)).toBeLessThan(1e-10);
+        expect(Math.abs(actor.picture(1.0)[10] - 1.0)).toBeLessThan(1e-6);
+      }
+    }
+    expect(m.outgoing).toBe("");
+    actor.step(13);
+    expect(m.weight).toBe(1.0);
+    expect(m.state).toBe("walk");
+    speed.set(0.0);
+    actor.step(14);
+    expect(m.rule).toBe("stop");
+    expect(m.outgoing).toBe("walk");
+    actor.step(15);
+    expect(m.elapsed).toBe(2.0 * DT);
+  });
+
+  it("keeps a held input and uses elapsed step time despite sampling ahead", () => {
+    const rows = code();
+    rows.rules[0].when = [["elapsed", ">=", 2.0 * DT]];
+    const actor = new Actor(StateMachine.make(rows, moves()), rig(), 4);
+    actor.step(1);
+    actor.step(2);
+    expect(actor.machine.state).toBe("rest");
+    actor.step(3);
+    expect(actor.machine.state).toBe("walk");
+    for (let i: i64 = 4; i <= 14; i++) {
+      actor.step(i);
+    }
+    expect(actor.machine.state).toBe("walk");
+    actor.step(15);
+    expect(actor.machine.state).toBe("rest");
+  });
+});
+
+describe("a live definition", () => {
+  it("installs a valid threshold once for all players and keeps the previous text on error", () => {
+    const def = readStates(FILE, TEXT, moves());
+    const model = rig();
+    const a = new Actor(def, model);
+    const b = new Actor(def, model);
+    for (const w of [a, b]) {
+      w.machine.number("speed").set(0.4);
+      w.step(1);
+      expect(w.machine.state).toBe("rest");
+    }
+    const edit = TEXT.replace('">",0.5', '">",0.3');
+    expect(def.change(FILE, edit)).toBe(true);
+    expect(def.change(FILE, edit)).toBe(false);
+    expect(def.change(FILE, edit.replace('"to":"walk"', '"to":"gone"'))).toBe(false);
+    expect(def.trouble).toContain("gone");
+    expect(def.change(FILE, edit.replace('"clip":"a"', '"clip":"b"'))).toBe(false);
+    expect(def.trouble).toContain("bind a new machine");
+    for (const w of [a, b]) {
+      w.step(2);
+      expect(w.machine.state).toBe("walk");
+    }
+    expect(def.change(FILE, edit.replace('"fade":0.2', '"fade":0.5'))).toBe(true);
+    a.step(3);
+    expect(Math.abs(a.machine.weight - 1.0 / 6.0)).toBeLessThan(1e-10);
+    expect(b.machine.elapsed).toBe(DT);
+  });
+});
+
+describe("restoring a loop halfway through a fade", () => {
+  it("gives the same joints and pictures on a differently numbered actor", () => {
+    for (const every of [1, 4] as i64[]) {
+      for (const hz of [30, 60, 144] as i64[]) {
+        const def = StateMachine.make(code(), moves());
+        const model = rig();
+        const a = new Actor(def, model, every);
+        const b = new Actor(def, model, 1, true);
+        for (let i: i64 = 1; i <= 8; i++) {
+          a.step(i);
+        }
+        a.machine.number("speed").set(0.8);
+        for (let i: i64 = 9; i <= 14; i++) {
+          a.step(i);
+        }
+        const saved = a.machine.save();
+        b.machine.restore(saved);
+        expect(b.picture(0.4)).toEqual(a.picture(0.4));
+        let next: i64 = 0;
+        for (let i: i64 = 15; i <= 72; i++) {
+          a.step(i);
+          b.step(i);
+          expect(b.machine.state).toBe(a.machine.state);
+          expect(b.machine.weight).toBe(a.machine.weight);
+          expect(b.picture(1.0)).toEqual(a.picture(1.0));
+          next += hz;
+          while (next >= 60) {
+            next -= 60;
+            expect(b.picture(1.0 - (next as f64) / (hz as f64))).toEqual(
+              a.picture(1.0 - (next as f64) / (hz as f64)),
+            );
+          }
+        }
+        expect(b.machine.save(saved) === saved).toBe(true);
+      }
+    }
+  });
+
+  it("returns joints to rest when rewound to a clip without their tracks", () => {
+    const clips = moves();
+    clips.set("a", new Clip("still", [], 1.0));
+    const actor = new Actor(readStates(FILE, TEXT, clips), rig());
+    actor.step(1);
+    const saved = actor.machine.save();
+    const before = actor.picture(1.0);
+    actor.machine.number("speed").set(1.0);
+    for (let i: i64 = 2; i <= 20; i++) {
+      actor.step(i);
+    }
+    expect(actor.picture(1.0)[10]).toBe(2.0);
+    actor.machine.restore(saved);
+    expect(actor.picture(1.0)).toEqual(before);
+  });
+
+  it("refuses a different revision or a different model", () => {
+    const def = readStates(FILE, TEXT, moves());
+    const a = new Actor(def, rig());
+    a.step(1);
+    const saved = a.machine.save();
+    const b = new Actor(def, rig());
+    expect(() => b.machine.restore(saved)).toThrow("same machine revision and model");
+    expect(def.change(FILE, TEXT.replace('">",0.5', '">",0.3'))).toBe(true);
+    expect(() => a.machine.restore(saved)).toThrow("same machine revision and model");
+  });
+});

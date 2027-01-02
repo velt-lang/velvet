@@ -1,0 +1,142 @@
+// characters: use the same line numbers and ids as a level, without constructing a world.
+import { FileThing, LevelFile } from "velvet-levels";
+import { Clip } from "velvet-scene3d";
+import { compile, Issues, StateRows, StateRule, StateValue, Table } from "./rows";
+
+function keys(row: FileThing, names: string[], errors: Issues): void {
+  for (const key of row.json.keys()) {
+    if (key !== "id" && key !== "kind" && !names.includes(key)) {
+      errors.add(row.id, key, "unknown field");
+    }
+  }
+}
+
+function value(json: JsonValue | null): StateValue | null {
+  const b = json?.asBool() ?? null;
+  if (b != null) {
+    return b;
+  }
+  return json?.asNumber() ?? null;
+}
+
+function source(row: FileThing, errors: Issues): string | string[] {
+  const from = row.json.get("from");
+  const name = from?.asString() ?? null;
+  if (name != null) {
+    return name;
+  }
+  const names: string[] = [];
+  if (from != null && from.isArray()) {
+    for (let i: i64 = 0; i < from.len(); i++) {
+      const id = from.at(i)?.asString() ?? null;
+      if (id == null) {
+        errors.add(row.id, `from[${i}]`, "expected a state id");
+      } else {
+        names.push(id);
+      }
+    }
+  }
+  return names;
+}
+
+function rule(row: FileThing, errors: Issues): StateRule {
+  keys(row, ["from", "to", "rank", "fade", "when", "interrupt"], errors);
+  const { id, json } = row;
+  const rank = json.has("rank") ? json.get("rank")?.asNumber() ?? Infinity : 10.0;
+  if (Math.abs(rank) > 9007199254740991.0 || Math.floor(rank) !== rank) {
+    errors.add(id, "rank", "give an exact integer");
+  }
+  if (json.has("interrupt") && json.get("interrupt")?.asBool() !== false) {
+    errors.add(id, "interrupt", "only uninterrupted fades are supported");
+  }
+  const tests = json.get("when");
+  const when: [string, string, StateValue][] = [];
+  if (tests != null && tests.isArray()) {
+    for (let i: i64 = 0; i < tests.len(); i++) {
+      const test = tests.at(i);
+      if (test == null || !test.isArray() || test.len() !== 3) {
+        errors.add(id, `when[${i}]`, "give [input, comparison, value]");
+        continue;
+      }
+      const v = value(test.at(2));
+      if (v == null) {
+        errors.add(id, `when[${i}]`, "give a number or a boolean");
+        continue;
+      }
+      when.push([test.at(0)?.asString() ?? "", test.at(1)?.asString() ?? "", v]);
+    }
+  }
+  return {
+    id,
+    from: source(row, errors),
+    to: json.get("to")?.asString() ?? "",
+    rank: Math.abs(rank) <= 9007199254740991.0 ? rank as i64 : 0,
+    fade: json.has("fade") ? json.get("fade")?.asNumber() ?? Infinity : 0.0,
+    when,
+  };
+}
+
+function add(row: FileThing, rows: StateRows, errors: Issues): void {
+  const { json, id } = row;
+  errors.lines.set(id, row.line);
+  const kind = json.get("kind")?.asString() ?? "";
+  if (kind === "machine") {
+    keys(row, ["version", "start"], errors);
+    if (rows.id !== "") {
+      errors.add(id, "kind", "only one machine per file");
+    }
+    if (json.get("version")?.asNumber() !== 1.0) {
+      errors.add(id, "version", "expected version 1");
+    }
+    rows.id = id;
+    rows.start = json.get("start")?.asString() ?? "";
+  } else if (kind === "input") {
+    keys(row, ["type", "default"], errors);
+    const type = json.get("type")?.asString() ?? "";
+    const initial = value(json.get("default"));
+    if (type !== "number" && type !== "bool") {
+      errors.add(id, "type", "choose number or bool");
+    } else if (initial == null || (type === "bool") !== (typeof initial === "boolean")) {
+      errors.add(id, "default", `expected a ${type}`);
+    } else {
+      rows.inputs.push({ id, initial });
+    }
+  } else if (kind === "state") {
+    keys(row, ["clip", "loop"], errors);
+    if (json.has("loop") && json.get("loop")?.asBool() !== true) {
+      errors.add(id, "loop", "only looping clips are supported");
+    }
+    rows.states.push({ id, clip: json.get("clip")?.asString() ?? "" });
+  } else if (kind === "rule") {
+    rows.rules.push(rule(row, errors));
+  } else {
+    errors.add(id, "kind", "expected machine, input, state or rule");
+  }
+}
+
+export function parse(name: string, text: string, moves: Map<string, Clip>): Table {
+  const file = LevelFile.parse(name, text);
+  const errors = new Issues(name);
+  for (const wrong of file.wrong) {
+    errors.wrong.push(wrong);
+  }
+  errors.check();
+  const head = file.head;
+  if (head == null || head.get("format")?.asString() !== "velvet-level 1") {
+    errors.add("", "format", "expected velvet-level 1");
+  } else {
+    for (const key of head.keys()) {
+      if (key !== "format" && key !== "things") {
+        errors.add("", key, "unknown field");
+      }
+    }
+  }
+  const rows: StateRows = { id: "", start: "", inputs: [], states: [], rules: [] };
+  for (const row of file.things) {
+    add(row, rows, errors);
+  }
+  if (rows.id === "") {
+    errors.add("", "kind", "missing machine");
+  }
+  return compile(rows, moves, errors);
+}

@@ -1,0 +1,154 @@
+// The text of velvet-text in a browser, by its canvas. scripts/web-package-test.sh copies this beside the package's tests:
+// WEB_BROWSER_TEST=1 scripts/web-package-test.sh text (with WEB_TEST_FILES=text-browser.test.velt for this alone)
+import {
+  addFont,
+  font,
+  layoutSpans,
+  minWidth,
+  rasterize,
+  shape,
+  TextLayout,
+} from "../src/lib";
+import { act, describe, expect, it } from "velt/test";
+
+/** What the page itself makes of `code`, with `pen`, a canvas of its own. */
+async function page(code: string): Promise<string> {
+  const whole = `(() => { const pen = new OffscreenCanvas(400, 60).getContext("2d", { willReadFrequently: true }); ${code} })()`;
+  return await act(
+    "Runtime.evaluate",
+    JSON.stringify({ expression: whole, returnByValue: true }),
+  );
+}
+
+function rows(t: TextLayout): string {
+  return t.rows.map((l) => t.text.slice(l.start as i64, l.end as i64)).join("|");
+}
+
+/** The coverage of `t`'s glyphs, two pixels a point, added up in a picture of 400 by 60. */
+function drawn(t: TextLayout, baseline: i64): i64[] {
+  const all = new Array<i64>(400 * 60).fill(0);
+  for (const g of t.glyphs) {
+    const x = (g.x + (g.dx as f64)) * 2.0;
+    const quarters = Math.round(x * 4.0) as i64;
+    const i = rasterize(g.face, g.size as f64, g.glyph, 2.0, (quarters % 4) as i32);
+    const [left, top] = [(((quarters - quarters % 4) / 4) as i64) + (i.left as i64), baseline + (i.top as i64)];
+    for (let at: i64 = 0; at < i.pixels.length; at++) {
+      const [px, py] = [left + at % (i.width as i64), top + (Math.floor((at as f64) / (i.width as f64)) as i64)];
+      if (px >= 0 && px < 400 && py >= 0 && py < 60) {
+        const sum = all[py * 400 + px] + (i.pixels[at] as i64);
+        all[py * 400 + px] = (sum > 255) ? 255 : sum;
+      }
+    }
+  }
+  return all;
+}
+
+const KNOWN: string = "Velvet gjÅ 42%";
+
+describe("text in a browser", () => {
+  it("is as wide as the browser measures its letters", async () => {
+    const f = font({ family: "sans-serif", size: 20.0, weight: 700 });
+    const t = shape(KNOWN, f);
+    const widths = await page(
+      `pen.font = "700 100px sans-serif"; return [...${JSON.stringify(KNOWN)}].map((c) => pen.measureText(c).width / 5);`,
+    );
+    const theirs = JSON.parse<f64[]>(widths);
+    expect(t.glyphs.length as i64).toBe(theirs.length);
+    let x = 0.0;
+    for (let i: i64 = 0; i < theirs.length; i++) {
+      expect(Math.abs(t.glyphs[i].x - x) < 0.001).toBe(true);
+      x += theirs[i];
+    }
+    expect(Math.abs(t.width - x) < 0.001).toBe(true);
+    expect(t.width > 100.0).toBe(true);
+  });
+
+  it("looks as the browser draws its letters at those places", async () => {
+    const f = font({ family: "sans-serif", size: 20.0, weight: 700 });
+    const t = shape(KNOWN, f);
+    const places = t.glyphs.map((g) => Math.round(g.x * 8.0) / 4.0);
+    const theirs = JSON.parse<i64[]>(
+      await page(
+        `const sum = new Uint32Array(400 * 60); pen.font = "700 40px sans-serif"; const places = ${JSON.stringify(places)};
+         [...${JSON.stringify(KNOWN)}].forEach((c, i) => { pen.clearRect(0, 0, 400, 60); pen.fillText(c, places[i], 44);
+           const { data } = pen.getImageData(0, 0, 400, 60); for (let k = 0; k < sum.length; k++) sum[k] = Math.min(sum[k] + data[k * 4 + 3], 255); });
+         return [...sum];`,
+      ),
+    );
+    const ours = drawn(t, 44);
+    let [ink, other]: [i64, i64] = [0, 0];
+    for (let i: i64 = 0; i < ours.length; i++) {
+      ink += (ours[i] > 128) ? 1 : 0;
+      const off = ours[i] - theirs[i];
+      other += (off > 3 || off < -3) ? 1 : 0;
+    }
+    expect(ink > 1000).toBe(true);
+    expect(other).toBe(0);
+  });
+
+  it("breaks lines at spaces, hyphens, newlines and between CJK letters", () => {
+    const f = font({ family: "monospace", size: 10.0 });
+    const one = shape("a", f).width;
+    expect(rows(shape("aa bbb-cc d\nee", f, one * 6.5))).toBe("aa |bbb-cc |d|ee");
+    expect(rows(shape("aa bbb-ccc", f, one * 5.5))).toBe("aa |bbb-|ccc");
+    expect(rows(shape("abcdefgh", f, one * 3.5))).toBe("abc|def|gh");
+    // (Else all of "aa日本" went to the next line.)
+    const both = shape("a aa日", f).width;
+    expect(rows(shape("a aa日本", f, both + 0.5))).toBe("a aa日|本");
+    const wide = shape("日", f).width;
+    expect(rows(shape("日本語日本", f, wide * 2.5))).toBe("日本|語日|本");
+    expect(Math.abs(minWidth([{ text: "aaaa bbb-ccc", font: f }]) - one * 4.0) < 0.001).toBe(true);
+  });
+
+  it("ends in a … where the lines end", () => {
+    const f = font({ family: "monospace", size: 10.0 });
+    const one = shape("a", f).width;
+    const t = layoutSpans([{ text: "aaaa bbbb cccc", font: f }], { width: one * 6.5, maxLines: 1 });
+    expect(t.truncated).toBe(true);
+    expect(t.rows[0].cut).toBe(4);
+    expect(t.width <= one * 6.5).toBe(true);
+  });
+
+  it("counts in the same units on both sides, with several fonts", () => {
+    const [small, large] = [font({ size: 10.0 }), font({ family: "monospace", size: 30.0 })];
+    // UTF-16: the family of three is 8 units in 1 glyph, the flag 4, each CJK letter 1.
+    const t = layoutSpans([{ text: "👨‍👩‍👧日🇸🇪本", font: small }, { text: "b日\nc", font: large }]);
+    expect(t.glyphs.map((g) => `${g.cluster}`).join()).toBe("0,8,9,13,14,15,17");
+    expect(t.glyphSpans.join()).toBe("0,0,0,0,1,1,1");
+    expect(t.glyphs.map((g) => `${g.face === small.face ? "small" : "large"} ${g.size}`).join()).toBe(
+      "small 10,small 10,small 10,small 10,large 30,large 30,large 30",
+    );
+    expect(t.rows.map((l) => `${l.start} to ${l.end}, then ${l.next}`).join("; ")).toBe(
+      "0 to 16, then 17; 17 to 18, then 18",
+    );
+    expect(Math.abs(t.glyphs[4].x - shape("👨‍👩‍👧日🇸🇪本", small).width) < 0.001).toBe(true);
+  });
+
+  it("measures anew once the page has loaded a font", async () => {
+    const f = font({ family: "'Comes later', sans-serif", size: 20.0 });
+    const before = shape("iiii", f).width;
+    const _ = await act(
+      "Runtime.evaluate",
+      JSON.stringify({
+        expression: `(async () => { const f = new FontFace("Comes later", "local('DejaVu Sans Mono'), local('Consolas'), local('Menlo-Regular')"); document.fonts.add(f);
+          const done = new Promise((go) => document.fonts.addEventListener("loadingdone", go, { once: true })); await f.load(); await done; })()`,
+        awaitPromise: true,
+      }),
+    );
+    const theirs = JSON.parse<f64>(
+      await page(`pen.font = "100px 'Comes later', sans-serif"; return pen.measureText("iiii").width / 5;`),
+    );
+    expect(before + 1.0 < theirs).toBe(true);
+    expect(Math.abs(shape("iiii", f).width - theirs) < 0.001).toBe(true);
+  });
+
+  it("has emoji in colour, and knows letters and words", () => {
+    const f = font({ size: 20.0 });
+    const t = shape("a👩‍👧", f);
+    expect(t.glyphs.length as i64).toBe(2);
+    const [a, b] = [t.glyphs[0], t.glyphs[1]];
+    expect(rasterize(a.face, 20.0, a.glyph, 1.0, 0).color).toBe(false);
+    expect(rasterize(b.face, 20.0, b.glyph, 1.0, 0).color).toBe(true);
+    expect(addFont("/none.ttf")).toBe(false);
+  });
+});

@@ -1,30 +1,41 @@
 #!/usr/bin/env bash
-# scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in. In a new
-# folder outside this one it makes a project that names Velvet's packages in its own package.velt, with the first app of README.md, checks
-# it, builds it, and draws it off the screen. Nothing of scripts/env.sh is there. Some 30 seconds; the first time more, for our C and the graphics library, which takes Rust.
-# (By path, so it tests the packages as they lie here. It takes a velt whose package manager follows a path into another workspace.)
+# scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
+# folder outside this one, in two parts:
+# - the app that README.md begins with, made as its part "Your own app" says it: its files and its commands are taken from there, word by
+#   word but for where the clone lies, and `velt run`, for which it is checked, built, and drawn off the screen;
+# - our apps that name Velvet by version (velvet-version.pl finds them), their files as Git knows them and one package.local.velt above
+#   them that leads to packages/. Each is installed and checked with its tests. One is built too, another one with each commit, and one file of its
+#   tests is run and one of its tools or benches checked, by turns as well: all tests of the largest take ten minutes. With $APP (its
+#   folder's name) it is that one, with all of them. An import by a path out of it is to be refused.
+# With $WEB=1 hello is also built for a browser and opened there.
+# Nothing of scripts/env.sh is there but the compiler; only tests with pictures get its fonts, as the pictures kept were made with them.
+# A minute or two; the first time more, for our C and the graphics library, which takes Rust.
+# (It tests the packages as they lie here. It takes a velt whose package manager follows a path into another workspace.)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-if [ $# = 0 ]; then app=$(mktemp -d); trap 'rm -rf "$app"' EXIT; else mkdir "$1"; app=$(cd "$1" && pwd); fi
+if [ $# = 0 ]; then top=$(mktemp -d); trap 'rm -rf "$top"' EXIT; else mkdir "$1"; top=$(cd "$1" && pwd); fi
 case "$(uname -s)" in
-  MINGW*|MSYS*) root=$(cygpath -m "$root") app=$(cygpath -m "$app") ;;
+  MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
-case "$app/" in "$root"/*) echo "outside-test: $app lies in the checkout" >&2; exit 2 ;; esac
-for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p'); do unset "$name"; done
+case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
+# (The compiler is the one that README.md's first block names, whatever was chosen before.)
+looks=$(source "$root/scripts/env.sh"; echo "VELVET_PICTURES=${VELVET_PICTURES:-}"; echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-}")
+for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p') FONTCONFIG_FILE; do unset "$name"; done
+# (No package comes from a registry: one that isn't here is missed.)
+export VELT_REGISTRY=http://127.0.0.1:9
+app=$top/counter
 
-mkdir "$app/src"
-cat > "$app/package.velt" <<P
-import type { Package } from "velt/package";
-
-export const pkg: Package = {
-  name: "counter",
-  version: "0.1.0",
-  jsx: { importSource: "velvet" },
-  allowNative: ["velvet-gpu", "velvet-platform", "velvet-text"],
-  dependencies: { velvet: { path: "$root/packages/ui" }, "velvet-testkit": { path: "$root/packages/testkit" } },
-};
-P
-# The app as README.md shows it, and the same component drawn without a window: the button's colour is to be where the button is.
+# readme <which>: that block of code in README.md's part "Your own app", counted from 1.
+readme() {
+  awk -v n="$1" '/^## / { on = $0 == "## Your own app" } on && /^```/ { in_it = !in_it; if (in_it) i++; next } on && in_it && i == n' "$root/README.md"
+}
+old() { echo "outside-test: README.md, \"Your own app\": $1" >&2; exit 1; }
+readme 1 | grep -qx 'git clone https://github.com/velt-lang/velvet' || old "the first block doesn't clone Velvet"
+cd "$top"; eval "$(readme 1 | grep -v '^git clone ')"
+[ "$PWD" = "$(cd "$app" && pwd)" ] && [ -d src ] || old "its first block doesn't lead into a folder counter with src"
+readme 2 > package.velt; grep -q 'name: "counter"' package.velt || old "the second block isn't package.velt"
+readme 3 | sed "s#\"\.\./velvet/#\"$root/#" > package.local.velt; grep -qF "\"$root/packages/" package.local.velt || old "the third block doesn't lead to the clone"
+# The app as README.md begins with it, and the same component drawn without a window: the button's colour is to be where the button is.
 awk '/^```tsx/ { on = 1; next } /^```/ { if (on) exit } on' "$root/README.md" > "$app/src/main.velt"
 grep -q 'const Counter = component' "$app/src/main.velt" || { echo "outside-test: README.md has no Counter any more" >&2; exit 1; }
 {
@@ -57,13 +68,75 @@ async function main() {
 V
 } > "$app/src/drawn.velt"
 
-cd "$app"
-step() {
+said=$top/said; mkdir "$said"
+log() { echo "${1//[^a-zA-Z0-9]/-}.txt"; }
+step() { # <what> <command …>
   local name=$1 from=$SECONDS; shift
-  if "$root/scripts/limit.pl" "${LIMIT:-300}" "$@" > "$app/said.txt" 2>&1; then echo "ok   outside: $name $((SECONDS - from))s"
-  else echo "FAIL outside: $name"; grep -v 'unsafe' "$app/said.txt" | head -n 30; exit 1; fi
+  local log; log=$said/$(log "$name")
+  if "$root/scripts/limit.pl" "${LIMIT:-300}" "$@" > "$log" 2>&1; then echo "ok   outside: $name $((SECONDS - from))s"
+  else echo "FAIL outside: $name"; grep -v 'unsafe' "$log" | grep -A 12 -E 'error|FAILED|limit:|panic' | head -n 40; return 1; fi
 }
-step install velt install
-step check velt check src/main.velt
-step "debug build" velt build src/main.velt -o counter
+cd "$app"
+while read -r line; do
+  case $line in
+    "export "*) eval "$line"; echo "     outside: with $(velt --version)" ;;
+    "velt run") step check velt check src/main.velt < /dev/null; step "debug build" velt build < /dev/null; ran=1 ;;
+    velt\ *) step "${line#velt }" $line < /dev/null ;;
+    *) old "what is to be done with \"$line\"?" ;;
+  esac
+done <<< "$(readme 4)"
+[ -n "${ran:-}" ] || old "the app isn't started"
+# (What draws without a window is a package more, which only this test takes.)
+sed -i.bak 's/^  dependencies: { /&"velvet-testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", /' package.velt
 step "a picture" velt run src/drawn.velt
+
+cd "$root"
+apps=(); while read -r a; do apps+=("${a#apps/}"); done < <(perl scripts/velvet-version.pl --apps)
+[ ${#apps[@]} != 0 ] || { echo "outside-test: no app names Velvet by version" >&2; exit 1; }
+turn=$(git rev-list --count HEAD)
+one=${APP:-${apps[$((turn % ${#apps[@]}))]}}
+case " ${apps[*]} " in *" $one "*) ;; *) echo "outside-test: $one isn't one of ${apps[*]}" >&2; exit 2 ;; esac
+mkdir "$top/apps"
+cat > "$top/apps/package.local.velt" <<P
+import type { LocalPackage } from "velt/package";
+
+export const local: LocalPackage = { dependencies: { velvet: { path: "$root/packages/ui" } } };
+P
+for a in "${apps[@]}"; do (cd apps && git ls-files -z -- "$a" | tar --null -T - -cf - | tar -C "$top/apps" -xf -); done
+of() { (cd "$top/apps/$1" && step "$1, install" velt install && step "$1, check" velt check); }
+# (All at once: limit.pl lets as many begin as there are places.)
+at=(); for a in "${apps[@]}"; do of "$a" & at+=($!); done
+bad=0; for p in "${at[@]}"; do wait "$p" || bad=1; done
+[ $bad = 0 ] || exit 1
+cd "$top/apps/$one"
+step "$one, debug build" velt build
+# those <file …>: the ones of them that are there, each in a line; only one of them, by turns, unless the app was named.
+those() {
+  local there=() f; for f in "$@"; do [ ! -e "$f" ] || there+=("$f"); done
+  [ ${#there[@]} != 0 ] || return 0
+  if [ -n "${APP:-}" ]; then printf '%s\n' "${there[@]}"; else echo "${there[$((turn / ${#apps[@]} % ${#there[@]}))]}"; fi
+}
+# (`velt check` alone looks at src/ and tests/.)
+while read -r f; do [ -z "$f" ] || step "$one, $f" velt check "$f" < /dev/null; done <<< "$(those tools/*.velt bench/*.velt)"
+# (One a line, as a path may have a space in it.)
+with=(); while read -r v; do case $v in *=) ;; *) with+=("$v") ;; esac; done <<< "$looks"
+while read -r f; do
+  step "$one, $f" env ${with[@]+"${with[@]}"} velt test "$f" < /dev/null
+  grep -q '^test result: ok' "$said/$(log "$one, $f")" || { echo "FAIL outside: no test in $f of $one ran"; exit 1; }
+done <<< "$(those tests/*.test.velt)"
+# In a browser ($WEB=1: some minutes, and Chromium): hello, from its folder alone, is built for one, opened, pressed and read.
+if [ "${WEB:-}" = 1 ]; then
+  cd "$top/apps/hello"
+  LIMIT=1800 step "hello, built for a browser" velt build --release --host velvet-web
+  step "hello, in a browser" node "$root/scripts/web/app-test.mjs" target/velt/hello-web "$root/scripts/web/hello-steps.mjs" "$said"
+  grep -v '^web-test' "$said/$(log "hello, in a browser")"
+  node "$root/scripts/web/page-folder.mjs" . target/velt/hello-web target/velt/hello-page > /dev/null
+  step "hello, while it loads" node "$root/scripts/web/app-test.mjs" target/velt/hello-page "$root/scripts/web/loading-steps.mjs"
+  cd "$top/apps/$one"
+fi
+# Can this fail? What the checkout would find beside the app isn't there.
+printf '%s\n' 'import { vec3 } from "../../../packages/math/src/vec3";' 'export const out = vec3(0.0, 0.0, 0.0);' > src/leaves.velt
+if "$root/scripts/limit.pl" "${LIMIT:-300}" velt check src/leaves.velt > "$said/leaves.txt" 2>&1; then
+  echo "FAIL outside: an import out of $one was found"; exit 1
+elif ! grep -q 'packages/math/src/vec3' "$said/leaves.txt"; then echo "FAIL outside: what is wrong with an import out of $one?"; cat "$said/leaves.txt"; exit 1; fi
+echo "ok   outside: an import out of $one is refused"

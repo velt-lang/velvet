@@ -20,7 +20,7 @@ fits() {
   echo "package: $1 needs libraries that a system may not have: $strange" >&2; exit 1
 }
 fits "$built"
-names_no_folder
+names_no_folder "$built"
 
 case "$category" in
   music) kind=public.app-category.music ;;
@@ -33,6 +33,7 @@ esac
 if [ -e "$made" ]; then rm -r "$made"; fi
 mkdir -p "$app_folder/MacOS" "$app_folder/Resources"
 cp "$built" "$app_folder/MacOS/$name"
+assets "$app_folder/Resources/assets"
 strip -x "$app_folder/MacOS/$name" 2> /dev/null
 licences "$app_folder/Resources/LICENCES.txt"
 
