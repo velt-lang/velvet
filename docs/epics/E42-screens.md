@@ -162,7 +162,7 @@ beside its page, each in the form that fits the room. The app names no system an
 
 ```tsx
 const all = pages([
-  layout(Screens, [
+  layout(ScreensLayout, [   // <Screens> as it is; who says something to it, `float` or a slot, writes that one line
     tab({ title: "Books", icon: BOOKS }, [
       list(books, BooksPage, { title: "Books" }, [
         page(book, BookPage, { title: "A book" }),
@@ -203,6 +203,7 @@ where they were scrolled. On a desk the bar stays, a little lower. A page that c
 - **A list:** beside its page, another row takes that page's place, and back doesn't go through each of them. Alone in the room, its page comes over it
   as pages do here. Nothing chosen yet: the place beside is empty, or shows what the list gives for it (`empty`). What is opened from the page itself lies
   over it, with a way back in its bar; choosing another row ends that too, and asks first about what isn't saved. Each of the two has a bar of its own.
+  What one looks for in the list may change while a page is open beside it: a `replace` from the list to itself changes the list alone.
   The list knows which row is the chosen one: `besideOf(r)?.chosen` of `velvet/router/tabs`, null where the page lies over it.
 - **Keys and readers:** the tabs are links, one of them the current page; a page's title is its heading.
 
@@ -306,6 +307,7 @@ window gives the nearest full ground in place of glass, for every design at once
 ![Both with tabs, narrow and wide, in the gallery](images/screens-tabs-running.png)
 ![The glass over each of the gallery's colours, light and dark](images/screens-tabs-colours.png)
 ![A list beside its page, nothing chosen and one chosen, ours and glass, light and dark](images/screens-list-running.png)
+![The shelf's window on a phone, a tablet and a desk: the same lines](images/screens-shelf.png)
 
 **Not there:** light that is bent at the edge, and shapes that flow into one another. For that an app's own shader would have to be given what lies
 behind its element, which none is today. It is a piece of its own, in `velvet/scene`, and not promised here.
@@ -328,7 +330,8 @@ while it runs. What can only be done in our design is a fault of the piece.
    that leads back is for one that lies over another: beside each other nothing moves. To be done: for a reader and for Tab each column ought to be one
    piece, its bar and then its page; now both bars come first.
 4. The slots in `adapt`.
-5. The shelf and its window show all of it; a phone, a tablet and a desk tried by hand.
+5. **(The shelf's window is built on it:** tabs, its list beside a book, `apps/shelf-window`, and a walk through it at the three widths.**)** To be done: a
+   phone, a tablet and a desk tried by hand. The shop's window.
 6. In a browser.
 
 Measured each time: a window without it pays nothing, a change of tab makes nothing anew, and a bar that shrinks renders nothing.
