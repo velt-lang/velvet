@@ -206,11 +206,7 @@ export const Book = component<PageProps<typeof booking>>((c) => {
           aria-describedby="email-wrong"
         />
       </Line>
-      <Line
-        of="note"
-        label="Anything we should know? You don't have to say anything."
-        says={placing.shown("note")}
-      >
+      <Line of="note" label="A word to us, if you like" says={placing.shown("note")}>
         <textarea {...placing.field("note")} rows={4} aria-describedby="note-wrong" />
       </Line>
       <p class="wrong" role="alert">
@@ -230,7 +226,9 @@ export const Book = component<PageProps<typeof booking>>((c) => {
   const written = (of: Cabin) => {
     const now = stay();
     const wrong = against(of, now);
-    if (wrong.length === 0 && isTaken(taken.value ?? [], now.from, now.to)) {
+    // (Booked just now they are taken by this very stay, for the moment until the trip's page is there.)
+    const mine = placing.pending || placing.done;
+    if (wrong.length === 0 && !mine && isTaken(taken.value ?? [], now.from, now.to)) {
       wrong.push({ field: "from", says: MET });
     }
     const second = props.query.who && wrong.length === 0;
