@@ -103,6 +103,17 @@ async function ownThings(plain, said) {
   said.push("a book says whose it is; somebody else can't take it away by hand, its owner can");
 }
 
+/** From step 5 on the list is searched by a form that a browser sends by itself: the words stand in the address and in the field again. */
+async function searching(plain, said) {
+  const page = await plain.ask("/?q=em+MA");
+  must(page.status === 200 && page.text.includes(">Emma</a>") && page.text.includes('value="em MA"') && /<form id="find"[^>]* action="\/" method="get"/.test(page.text), `a search that finds: ${page.status} ${page.text}`);
+  const none = await plain.ask("/?q=dune");
+  must(none.status === 200 && !none.text.includes(">Emma</a>") && none.text.includes("0 found"), `a search that finds nothing: ${none.status} ${none.text}`);
+  const markup = await plain.ask(`/?q=${encodeURIComponent('"><b>x')}`);
+  must(!markup.text.includes("<b>x"), `what was looked for is markup in the page: ${markup.text}`);
+  said.push("a search sent by the browser itself, its words in the address");
+}
+
 const PASSWORD = "correct-horse-battery", BENS = "bens-own-words";
 const said = [];
 const server = spawn(program, [], { cwd: app, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, BOOKS_PEOPLE: `ann:${PASSWORD} ben:${BENS}` } });
@@ -116,6 +127,7 @@ try {
   const plain = new Plain();
   if (step >= 3) await signingIn(plain, said);
   await formByItself(plain, said);
+  if (step >= 5) await searching(plain, said);
   if (step >= 4) await ownThings(plain, said);
   if (step >= 3) await signingOut(plain, said);
   await withBrowser(app, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
@@ -162,6 +174,25 @@ try {
     await wait("the list asked anew after the form, in place", '[...document.querySelectorAll("#books a")].some((a) => a.textContent === "Persuasion")');
     must(loads === before, "the script sent the form, and still the page was loaded anew");
     said.push("with the script: what is wrong is said while typing, and the form is sent in place");
+    if (step >= 5) {
+      for (const [title, year] of [["Emma", "1815"], ["Persepolis", "2000"]]) {
+        await fill("#title", title);
+        await fill("#year", year);
+        await tab.evaluate('document.querySelector("#send").click()');
+        await wait(`${title} in the list`, `[...document.querySelectorAll("#books a")].some((a) => a.textContent === "${title}")`);
+      }
+      const titles = '[...document.querySelectorAll("#books a")].map((a) => a.textContent).join()';
+      await tab.evaluate('window.row = document.querySelector("#books li"); window.least = 9; new MutationObserver(() => { window.least = Math.min(window.least, document.querySelectorAll("#books li").length); }).observe(document.querySelector("#books"), { childList: true }); document.querySelector("#q").focus()');
+      // (Letter by letter, faster than any answer.)
+      for (const text of "pers") await tab.send("Input.insertText", { text });
+      await wait("the list of what was typed", `${titles} === "Persuasion,Persepolis"`);
+      must(await tab.evaluate('document.querySelector("#q").value === "pers" && location.search === "?q=pers" && document.activeElement.id === "q"'), "the letters aren't in the field and the address");
+      must(await tab.evaluate('window.row === document.querySelector("#books li") && window.least === 2'), "the list was empty in between, or its rows were made anew");
+      await tab.evaluate('document.querySelector("#home").click()');
+      await wait("all books again, and nothing in the field", `${titles} === "Persuasion,Emma,Persepolis" && document.querySelector("#q").value === ""`);
+      must(loads === before, "the search loaded a document");
+      said.push("with the script: the list follows each letter and never blinks, and the address says what was looked for");
+    }
     if (errors.length > 0) throw new Error(`full: step ${step}: the page threw: ${errors.join("; ")}`);
   });
 } finally {

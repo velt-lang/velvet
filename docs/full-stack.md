@@ -520,9 +520,107 @@ The test is the one that matters most in an app where people have things: somebo
 More: `allows` in [`handleForm`](../packages/rpc/src/handle.velt); lending, and what only an owner may, in
 [`apps/shelf/src/server/answers.velt`](../apps/shelf/src/server/answers.velt).
 
+## 5. A search that follows
+
+*After this step the list follows each letter that somebody types, its address says what was looked for, and it works without a script as well.*
+
+**In your folder:** [`src/books.velt`](../scripts/outside/full/5/src/books.velt), [`src/store.velt`](../scripts/outside/full/5/src/store.velt), [`src/answers.velt`](../scripts/outside/full/5/src/answers.velt), [`src/pages.velt`](../scripts/outside/full/5/src/pages.velt), [`tests/store.test.velt`](../scripts/outside/full/5/tests/store.test.velt).
+
+What somebody looks for belongs in the address: then a link to it shows the same, a new load keeps it, and the server writes the page with the right
+books in it. A route says which names its address may have after the `?`, each with a type. `text()` is `""` when it isn't there.
+
+**`scripts/outside/full/5/src/pages.velt`**
+```tsx
+export const home = route("/", { query: { q: text() } });
+```
+
+The function takes the words now, and looks for each of them in the titles ([the store](../scripts/outside/full/5/src/store.velt)). Anybody can send it
+any text, so its length has a bound on the server:
+
+**`scripts/outside/full/5/src/answers.velt`**
+```tsx
+    check: (words, issues) => {
+      if (words.length > 100) {
+        issues.whole("A hundred letters at most.");
+      }
+    },
+    handler: async ({ input, inject }) => inject(store).found(input),
+```
+
+In the page the words are a part of the key, and the key is a function: when it gives another one, the page asks again. Nothing else has to be said, and
+no answer comes too late: one for older words is thrown away, and its question is ended. Without `keepPrevious` a new key begins with nothing, which is
+right for another book's page and wrong here: the list would be empty for a moment at each letter. With it what was found stays, and `all.state` is
+`"refreshing"`, until the new answer is there.
+
+**`scripts/outside/full/5/src/pages.velt`**
+```tsx
+  const { props } = c;
+  const r = c.inject(router);
+  // Other words are another question. What was found stays until its answer is there, so the list doesn't blink at each letter.
+  const all = c.useData(() => ["books", props.query.q], () => books.all(props.query.q), {
+    keepPrevious: true,
+  });
+```
+
+The form is an ordinary one. Without a script the browser sends it by itself, with `GET`, which puts the field's name and text into the address:
+the page that comes back is the one of `/?q=…`. With the script each letter goes there at once, by `replace` and not by `push`, or "back" would take
+one letter away. The button is for who has no script.
+
+**`scripts/outside/full/5/src/pages.velt`**
+```tsx
+      <form id="find" role="search" action="/" method="get" onSubmit={(e) => e.preventDefault()}>
+        <label>
+          Look for{" "}
+          <input
+            id="q"
+            type="search"
+            name="q"
+            value={props.query.q}
+            onInput={(e) => r.replace(home.to({ q: e.currentTarget.value }))}
+          />
+        </label>
+        <noscript>
+          <button>Find</button>
+        </noscript>
+      </form>
+      <p id="count" role="status">
+        {all.value?.length ?? 0} found
+      </p>
+```
+
+A new list changes only what differs: a book that was there and still is keeps its element, as each has its `key`. What a form `invalidates`,
+`"books"`, is the beginning of every key of this list, so a book that is added is asked for with the words that stand there.
+
+The test asks the function as a stranger does, and with more than it takes:
+
+**`scripts/outside/full/5/tests/store.test.velt`**
+```tsx
+  it("finds each word anywhere in a title, and for none all books", async () => {
+    const kept = new Store();
+    kept.add("Pride and Prejudice", 1813, "ann");
+    kept.add("Persuasion", 1817, "ben");
+    const stranger = new TestAsker(bookAnswers).give(store, kept);
+    const titles = async (words: string): Promise<string> => {
+      const found = await stranger.run(() => books.all(words));
+      return found.map((book) => book.title).join();
+    };
+    expect(await titles("")).toBe("Pride and Prejudice,Persuasion");
+    expect(await titles("PER")).toBe("Persuasion");
+    expect(await titles("prej pride")).toBe("Pride and Prejudice");
+    expect(await titles("pride per")).toBe("");
+    await expect(titles("a".repeat(101))).rejects.toThrow("Something in it isn't right");
+  });
+```
+
+Nobody waits here for somebody to stop typing. Each letter is a question, and the one before it is ended. Where a question is dear, a search over a
+large database say, wait a moment before the address changes.
+
+More: a page with many filters in its address, and none of them asked of the server:
+[`apps/cabins/src/pages/filters.tsx`](../apps/cabins/src/pages/filters.tsx).
+
 ## What you can do now
 
 Write an app in which people sign in and each has things of their own: forms that work with the script and without, rules written once, a store
-that a test asks, and functions that say who may call them and for what. What it needs before a stranger gets its address, what the page's script
+that a test asks, functions that say who may call them and for what, and a list that follows what somebody types. What it needs before a stranger gets its address, what the page's script
 may hold, and the same app written to the end: [the second part](full-stack-more.md).
 
