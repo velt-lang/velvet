@@ -12,6 +12,14 @@ export interface Span {
   to: Day;
 }
 
+/** One of our pictures: `/pictures/<file>-<width>.webp`, in the widths of `WIDTHS`, each 16 to 9. `seen`: what is on it, for who doesn't see it. */
+export interface Picture {
+  file: string;
+  seen: string;
+}
+
+export const WIDTHS: readonly number[] = [480, 960, 1600];
+
 /** What a card shows of a cabin, and what the filters look at. */
 export interface Card {
   /** Its name in an address and of its pictures: "heron-point". */
@@ -32,6 +40,7 @@ export interface Card {
   /** Out of five, in tenths: 4.8; and of how many reviews. */
   stars: number;
   reviews: number;
+  picture: Picture;
 }
 
 export interface Review {
@@ -51,8 +60,8 @@ export interface Cabin extends Card {
   cleaning: number;
   /** The fewest nights. */
   fewest: number;
-  /** How many pictures there are, the card's first: `/pictures/<slug>-<n>-<width>.webp`, n from 1. Each with what is seen on it. */
-  pictures: string[];
+  /** The card's first. */
+  pictures: Picture[];
   said: Review[];
 }
 
@@ -83,6 +92,8 @@ export interface Trip extends Span {
 export const cabins = {
   /** Those that are free in all of these nights; with "" for both days all there are. The other filters are the page's (narrowed.ts). */
   free: serverFn<Span, Card[]>("cabins/free"),
+  /** Three for the front page. */
+  chosen: serverFn<void, Card[]>("cabins/chosen"),
   /** 404 for a name that none has. */
   one: serverFn<string, Cabin>("cabins/one"),
   /** The nights from today on that somebody has. */
