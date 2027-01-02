@@ -2,13 +2,14 @@
 // and its two halves.)
 
 export default function again(host, page, start) {
-  const asked = { again: 0, slow: 0, quality: 0, hidden: 0 };
+  const asked = { again: 0, slow: 0, quality: 0, hidden: start.hidden ? 1 : 0, sights: 0 };
   page.told = { asked: (what, n) => void (asked[what] = n) };
   const imports = {
     again_pressed: () => asked.again,
     again_slow: () => asked.slow,
     again_quality: () => asked.quality,
     again_hidden: () => asked.hidden,
+    again_sights: () => asked.sights,
     again_real: () => (start.real ? 1 : 0),
     again_said: (text) => page.tell("said", text),
   };
@@ -43,8 +44,12 @@ again.page = (page, program) => {
     program.tell("asked", "quality", quality);
   });
   page.canvas.after(bar, line);
-  const seen = () => program.tell("asked", "hidden", document.hidden ? 1 : 0);
+  let sights = 0;
+  const seen = () => {
+    program.tell("asked", "hidden", document.hidden ? 1 : 0);
+    program.tell("asked", "sights", ++sights);
+  };
   document.addEventListener("visibilitychange", seen);
   program.told = { said: (text) => void (line.textContent = text) };
-  return { real: location.hash === "#real" };
+  return { real: location.hash === "#real", hidden: document.hidden };
 };
