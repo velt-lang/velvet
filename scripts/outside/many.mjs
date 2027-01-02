@@ -39,7 +39,7 @@ await velt(many, "publish");
 let last = Promise.resolve();
 const install = (folder) => (last = last.then(() => velt(folder, "install")));
 
-/** An app that names `count` of the marks; `table`: all of them, in one. */
+/** An app that names `count` of the marks; `table`: all of them, in one. (Its program has the ending that Windows would add.) */
 async function app(name, count, table = false) {
   const folder = join(work, name), used = numbers(count).map((n) => `mark${n}`);
   file(join(folder, "package.velt"), manifest(name, 'jsx: { importSource: "velvet/web" }, dependencies: { "many": "^1.0.0", "outlines": "^1.0.0", "outlines/web": "^1.0.0", "velvet/web": "^0.1.0", "velvet/web/ssr": "^0.1.0" }'));
@@ -48,7 +48,7 @@ async function app(name, count, table = false) {
   file(join(folder, "src/page.velt"), `import { component } from "velvet/web";\nimport { Icon } from "outlines/web";\nimport { ring } from "outlines/set";\n${named}\nexport const Page = component<{}>(() => () => (\n    <p>\n      <Icon outline={ring} size={20} />\n      ${shown}\n    </p>\n));\n`);
   file(join(folder, "src/main.velt"), 'import { pageText, ServerOut } from "velvet/web/ssr";\nimport { Page } from "./page";\n\nasync function main() {\n  const out = new ServerOut(new Request("http://localhost/"), new AbortController().signal);\n  console.log(await pageText((to) => Page({}, to), out));\n}\n');
   await install(folder);
-  const program = join(folder, "program"), script = join(folder, "page.js");
+  const program = join(folder, "program.exe"), script = join(folder, "page.js");
   await velt(folder, "build", "src/main.velt", "--release", "--backend", "cranelift", "-o", program);
   await pageScript({ app: folder, installed, contents: 'import { start } from "velvet"; import { Page } from "./src/page.velt"; start(Page, document.getElementById("app"));', outfile: script });
   const { stdout: html } = await run(program);
