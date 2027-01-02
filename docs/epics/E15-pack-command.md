@@ -230,7 +230,10 @@ site/
 - **Made small once:** beside the program and each script lies a `.br`, the
   same file by brotli, for a server that is told to hand it out. Velt's
   library makes it; where there is Node, that makes the program's, as it
-  finds more. What Node gives is unpacked and compared first.
+  finds more. What Node gives is unpacked and compared first. Packed twice
+  the files are the same byte for byte; a `.br` is too where Node, in the
+  same version, was there both times. The app's own files go along as they
+  are, and a `.br` among them is the app's.
 - **Said at the end:** the size, plain, with gzip and with brotli, and what
   the server has to send: https, `application/wasm`, `index.html` with `no-cache`, and for
   an app with threads the two Cross-Origin headers. No file for one host's

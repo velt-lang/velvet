@@ -15,7 +15,7 @@ const beside = brotliCompressSync(body, { params: { [constants.BROTLI_PARAM_QUAL
 writeFileSync(file, body);
 writeFileSync(`${file}.br`, beside);
 const server = await serve(folder, 0);
-const ask = (headers) => new Promise((done, failed) => get({ port: server.address().port, path: "/a.wasm", headers }, (answer) => {
+const ask = (headers, path = "/a.wasm") => new Promise((done, failed) => get({ port: server.address().port, path, headers }, (answer) => {
   const pieces = [];
   answer.on("data", (one) => pieces.push(one)).on("end", () => done({ headers: answer.headers, body: Buffer.concat(pieces) }));
 }).on("error", failed));
@@ -36,9 +36,23 @@ test("who doesn't take it gets gzip, the file, or the piece asked for", async ()
   assert.ok(piece.headers["content-encoding"] === undefined && piece.body.equals(body.subarray(2, 6)));
 });
 
-test("one that is older than the file is another build's: it is made anew", async () => {
-  utimesSync(`${file}.br`, 1, 1);
-  const { headers, body: got } = await ask({ "accept-encoding": "br" });
-  assert.equal(headers["content-encoding"], "br");
-  assert.ok(!got.equals(beside) && brotliDecompressSync(got).equals(body));
+test("what isn't the file made small is none of it, whatever its time: another build's, one cut off, one that unpacks without end", async () => {
+  const others = { "another build's": brotliCompressSync(Buffer.from(body).fill("x", 0, 9)), "cut off": beside.subarray(0, -9), "no brotli": Buffer.from("no"), "too much": brotliCompressSync(Buffer.alloc(1e7)) };
+  for (const [what, small] of Object.entries(others)) {
+    // (Another file each time, as the server keeps what it gave for the same one.)
+    const name = `${what.replaceAll(/\W/g, "-")}.wasm`;
+    writeFileSync(join(folder, name), body);
+    writeFileSync(join(folder, `${name}.br`), small);
+    for (const at of [join(folder, name), join(folder, `${name}.br`)]) utimesSync(at, 1000, 1000);
+    const { headers, body: got } = await ask({ "accept-encoding": "br" }, `/${name}`);
+    assert.equal(headers["content-encoding"], "br", what);
+    assert.ok(brotliDecompressSync(got).equals(body), what);
+  }
+});
+
+test("a file that changed, at the same time by the clock, is given as it is now", async () => {
+  const now = Buffer.from(body).fill("y", 0, 20);
+  writeFileSync(file, now);
+  for (const at of [file, `${file}.br`]) utimesSync(at, 1000, 1000);
+  assert.ok(brotliDecompressSync((await ask({ "accept-encoding": "br" })).body).equals(now));
 });

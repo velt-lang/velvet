@@ -1,10 +1,10 @@
 // web: serve.mjs <folder> <port> [--threads]: gives a folder's files to this machine alone, for looking at an app (scripts/web-app.sh) and for tests.
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { brotliCompress, constants, gzip } from "node:zlib";
+import { brotliCompress, brotliDecompress, constants, gzip } from "node:zlib";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".mjs": "text/javascript", ".wasm": "application/wasm" };
 
@@ -24,12 +24,13 @@ function wayOf(accepts = "") {
   return Object.keys(WAYS).filter((way) => likes.get(way) > 0).sort((a, b) => likes.get(b) - likes.get(a))[0];
 }
 
-/** What `velt pack web` has made small already and laid beside `file` (`.br`); undefined where nothing lies there, or what is older than the file. */
-function packed(file) {
+/** What `velt pack web` laid beside `file` (`.br`), if it is `body` made small: by what is in it, as a time says nothing. Else undefined. */
+async function packed(file, body) {
   try {
-    return statSync(`${file}.br`).mtimeMs >= statSync(file).mtimeMs ? readFileSync(`${file}.br`) : undefined;
+    const small = readFileSync(`${file}.br`);
+    return (await promisify(brotliDecompress)(small, { maxOutputLength: body.length + 1 })).equals(body) ? small : undefined;
   } catch {
-    return undefined;
+    return undefined; // none there, or none that can be read
   }
 }
 
@@ -37,7 +38,7 @@ function packed(file) {
 async function smaller(file, body, way) {
   const key = `${way} ${file}`;
   let have = made.get(key);
-  if (!have?.of.equals(body)) made.set(key, (have = { of: body, body: WAYS[way](body) }));
+  if (!have?.of.equals(body)) made.set(key, (have = { of: body, body: way === "br" ? packed(file, body).then((small) => small ?? WAYS.br(body)) : WAYS[way](body) }));
   try {
     return await have.body;
   } catch {
@@ -79,7 +80,7 @@ export function serve(folder, port, told = () => {}, odd = () => false, below = 
       // (A piece is of the file as it is, and only GET asks for one.)
       const range = request.method === "GET" ? request.headers.range : undefined;
       const way = range === undefined && SHRINKS.has(extname(file)) ? wayOf(request.headers["accept-encoding"]) : undefined;
-      const small = way === undefined ? undefined : ((way === "br" && packed(file)) || (await smaller(file, whole, way)));
+      const small = way === undefined ? undefined : await smaller(file, whole, way);
       if (response.destroyed) return; // whoever asked has gone meanwhile
       const { status, body, headers } = small === undefined ? pieceOf(whole, range) : { status: 200, body: small, headers: { "content-encoding": way } };
       if (SHRINKS.has(extname(file))) headers.vary = "accept-encoding";
