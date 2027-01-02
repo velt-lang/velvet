@@ -4,8 +4,9 @@
 import { readFileSync } from "node:fs";
 import { until } from "./browser.mjs";
 
+// In points; drawn with half as many pixels each way, as a card in software takes its time for each.
 const [WIDTH, HEIGHT] = [480, 300];
-const LIMIT = Number(process.env.LIMIT ?? 240) * 1000;
+const LIMIT = Number(process.env.LIMIT ?? 600) * 1000;
 const PLAYER = new URL("../../apps/valley/tests/golf_player.velt", import.meta.url);
 const ENDS = [["Shore", 3], ["Cabin", 3], ["Home", 4]];
 
@@ -46,7 +47,7 @@ export default async function valley(hand) {
     at = [at[0] + x, at[1] + y];
     await mouse("mouseMoved", buttons === 1 ? "left" : buttons === 2 ? "right" : "none", buttons);
   };
-  await tab.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+  await tab.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0.5, mobile: false });
   await hand.open();
   console.log(`first picture after ${await hand.started()} ms`);
   const all = round();

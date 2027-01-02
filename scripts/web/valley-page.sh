@@ -9,4 +9,4 @@ built=$here/apps/valley/target/velt/valley
 # (What an older build has left there would be refused.)
 rm -rf "$built-web"
 VELVET_WEB_SERVE=0 VELVET_COMPILER_MEMORY="${VELVET_COMPILER_MEMORY:-10}" scripts/limit.pl "${LIMIT_BUILD:-3000}" scripts/web-app.sh apps/valley
-LIMIT=${LIMIT_PLAY:-240} scripts/limit.pl 1800 node scripts/web/app-test.mjs "$built-page" scripts/web/valley-steps.mjs ${1:+"$1"}
+LIMIT=${LIMIT_PLAY:-600} scripts/limit.pl 3600 node scripts/web/app-test.mjs "$built-page" scripts/web/valley-steps.mjs ${1:+"$1"}
