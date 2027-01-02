@@ -76,7 +76,7 @@ one_step() {
   fi
   # The server, at a port that is free here (the page says 3000; only this copy says another), and its page in a browser.
   port=$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
-  sed -i.bak "s/3000/$port/g" src/server.velt
+  for file in src/server.velt src/known.velt; do [ ! -f "$file" ] || sed -i.bak "s/3000/$port/g" "$file"; done
   step "$n-build" build src/server.velt -o "$top/step$n.program"
   if COMMON_NODE="$root/target/common/node" "$root/scripts/limit.pl" "${LIMIT:-900}" node "$root/scripts/outside/$guide-page.mjs" "$top/step$n" "$VELT_HOME/cache" "$top/step$n.program" "http://127.0.0.1:$port" "$n" > "$top/said/$n-page.txt" 2>&1; then
     echo "ok   start: $n-page.txt"; grep '^start: ' "$top/said/$n-page.txt"
