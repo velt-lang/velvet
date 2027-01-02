@@ -1,0 +1,242 @@
+// physics: one connected heap, rather than many independent groups.
+// Force rows to cross block and worker boundaries. Compare the bits, also of
+// the contact impulses in the order reported to the game.
+import { describe, expect, it } from "velt/test";
+import { workerCount } from "velt/task";
+import { Body, Shape, vec3, Vec3, World } from "../src/lib";
+import { Helpers } from "../src/helpers";
+import { Blocks } from "../src/blocks";
+import { Groups } from "../src/groups";
+import { Paint } from "../src/paint";
+import { pushes, Rows, Softs } from "../src/rows";
+import { Soft } from "../src/soft";
+import { Sym3 } from "../src/sym3";
+import { checkpoint } from "./checkpoint";
+import { compare } from "./restart";
+import { DT, floor } from "./help";
+
+function same(a: Vec3, b: Vec3): bool {
+  return a.x.toBits() === b.x.toBits() &&
+    a.y.toBits() === b.y.toBits() &&
+    a.z.toBits() === b.z.toBits();
+}
+
+function check(a: World, b: World, step: i64): void {
+  expect(b.awake).toBe(a.awake);
+  a.eachBody((body) => {
+    const [p, q] = [a.rotation(body), b.rotation(body)];
+    if (
+      !same(a.position(body), b.position(body)) ||
+      !same(a.velocity(body), b.velocity(body)) ||
+      !same(a.angularVelocity(body), b.angularVelocity(body)) ||
+      a.isAwake(body) !== b.isAwake(body) ||
+      p.x.toBits() !== q.x.toBits() ||
+      p.y.toBits() !== q.y.toBits() ||
+      p.z.toBits() !== q.z.toBits() ||
+      p.w.toBits() !== q.w.toBits()
+    ) {
+      throw new Error(`step ${step}, body ${body.index}`);
+    }
+  });
+  expect(b.events.length).toBe(a.events.length);
+  for (let i: i64 = 0; i < (a.events.length as i64); i++) {
+    const [x, y] = [a.events[i], b.events[i]];
+    if (
+      x.begin !== y.begin ||
+      x.trigger !== y.trigger ||
+      x.a.index !== y.a.index ||
+      x.b.index !== y.b.index ||
+      x.colliderA.index !== y.colliderA.index ||
+      x.colliderB.index !== y.colliderB.index ||
+      !same(x.point, y.point) ||
+      !same(x.normal, y.normal) ||
+      x.speed.toBits() !== y.speed.toBits() ||
+      x.impulse.toBits() !== y.impulse.toBits()
+    ) {
+      throw new Error(`step ${step}, event ${i}`);
+    }
+  }
+}
+
+function heap(threads: i64): [World, Body] {
+  const w = new World({ threads, splitHeap: true });
+  floor(w, 0.6, 0.4);
+  const brick = Shape.box(0.8, 0.4, 0.8);
+  // Overlapping courses, two supports per brick. Each worker has its own floor slot.
+  for (let y: i64 = 0; y < 16; y++) {
+    for (let x: i64 = 0; x < 100; x++) {
+      const left = (x as f64) * 0.802 + (y % 2 === 0 ? 0.0 : 0.401);
+      w.add({
+        shape: brick,
+        position: vec3(left - 40.0, 0.2 + (y as f64) * 0.39998, 0.0),
+        velocity: vec3(0.0, y === 15 ? -1.5 : 0.0, 0.0),
+        restitution: 0.35,
+      });
+    }
+  }
+  // Another little island, an untouched sleeper and a body in free flight.
+  w.add({ shape: brick, position: vec3(8.0, 0.2, 8.0) });
+  w.add({ shape: brick, position: vec3(8.0, 0.6, 8.0) });
+  w.add({ shape: brick, position: vec3(-8.0, 0.2, 8.0), asleep: true });
+  const free = w.add({ shape: brick, position: vec3(3.0, 9.0, 4.0) });
+  w.add({
+    type: "kinematic",
+    shape: brick,
+    position: vec3(-1.0, 1.0, 0.8),
+    velocity: vec3(0.0, 0.0, -0.75),
+  });
+  return [w, free];
+}
+
+/** Feed one real contact table to both schedules even where there are no
+ * helper threads. A falling lintel touches more than 32 bricks at once. */
+function packed(w: World, count: i64): Rows {
+  const [s, c, own] = [w.store, w.contacts, new Rows()];
+  const zero = vec3(0.0, 0.0, 0.0);
+  own.add(zero, zero, 0.0, Sym3.none, zero, zero, 1.0, 1.0);
+  for (const b of s.awake) {
+    own.add(s.velocity[b], s.spin[b], s.light[b], s.easyWorld[b], zero, zero, 1.0, 1.0);
+  }
+  const paint = new Paint(own.light.length as i64, count);
+  paint.begin(s, own);
+  const h = DT * 0.25;
+  const softs: Softs = { moving: Soft.of(20.0, 10.0, h), fixed: Soft.of(40.0, 10.0, h) };
+  for (const k of c.active) {
+    if (pushes(c, k)) {
+      const [x, y] = [s.slot[s.body[c.a[k]]] + 1, s.slot[s.body[c.b[k]]] + 1];
+      if (own.light[x] + own.light[y] > 0.0) {
+        const a = own.light[x] > 0.0 ? x : 0 as i32;
+        const b = own.light[y] > 0.0 ? y : 0 as i32;
+        if (!paint.alone) {
+          paint.add(c, k, a, b);
+        } else if (!paint.defer(c, k, a, b, own.rows.length as i32)) {
+          own.touch(s, c, k, x, y, softs, 1.0);
+        }
+      }
+    }
+  }
+  paint.prepare(s, c, own, softs, 1.0);
+  if (count > 1) {
+    // No rows calculated on behalf of a worker before dispatch.
+    for (const lane of paint.all) {
+      expect(lane.rows.rows.length).toBe(0);
+      expect(lane.stripe!.count > 0).toBe(true);
+    }
+  }
+  paint.run(new Helpers(0), own, h, 4);
+  expect(paint.workers).toBe(1);
+  if (count > 1) {
+    for (const lane of paint.all) {
+      expect(lane.rows.rows.length as i32).toBe(lane.stripe!.count);
+    }
+    expect(paint.phases).toBe(26);
+    expect(paint.all[0].stripe!.cross.length > 0).toBe(true);
+    expect(paint.lane.includes(3)).toBe(true);
+  }
+  return own;
+}
+
+describe("one heap in blocks", () => {
+  it("cuts only the heap, keeps a shared floor inside and separates its borders", () => {
+    const w = new World();
+    const brick = Shape.box();
+    const groups = new Groups();
+    groups.begin(10);
+    for (let i: i32 = 0; i < 8; i++) {
+      w.add({
+        shape: brick,
+        position: vec3((i & 1) as f64, ((i >> 1) & 1) as f64, (i >> 2) as f64),
+      });
+      groups.join(1, i + 1);
+    }
+    w.add({ shape: brick, position: vec3(500.0, 0.0, 0.0) });
+    const cuts = new Blocks();
+    cuts.cut(w.store, 8, groups, 1);
+    expect(cuts.block).toEqual([-1, 0, 1, 2, 3, 4, 5, 6, 7, -1]);
+    expect(cuts.inside(1, 2)).toBe(-1);
+    expect(cuts.inside(0, 5)).toBe(4);
+    expect(cuts.inside(8, 0)).toBe(7);
+    expect(cuts.inside(0, 9)).toBe(-1);
+  });
+
+  it("can finish all four lanes on the caller, including a serial tail", () => {
+    const [w] = heap(1);
+    const lintel = w.add({
+      shape: Shape.box(82.0, 0.2, 0.7),
+      position: vec3(0.3, 6.499, 0.0),
+      velocity: vec3(0.0, -4.0, 0.0),
+    });
+    const [s, c] = [w.store, w.contacts];
+    s.ahead = DT;
+    c.findPairs(s);
+    c.update(s, DT, DT * 0.25);
+    const top = w.row(lintel);
+    let touches = 0;
+    for (const k of c.active) {
+      if (pushes(c, k) && (s.body[c.a[k]] === top || s.body[c.b[k]] === top)) {
+        touches += 1;
+      }
+    }
+    expect(touches > 32).toBe(true);
+    const [a, b] = [packed(w, 1), packed(w, 4)];
+    expect(b.speed[(s.slot[top] + 1) * 2].y > -4.0).toBe(true);
+    for (let i: i64 = 0; i < (a.speed.length as i64); i++) {
+      if (!same(a.speed[i], b.speed[i]) || !same(a.moved[i], b.moved[i])) {
+        throw new Error(`body row ${i} in the serial fallback`);
+      }
+    }
+  });
+
+  it("keeps every bit through hard hits, changes of step and the return to ordinary rows", () => {
+    const [one, free] = heap(1);
+    const [two] = heap(2);
+    const [three] = heap(3);
+    const [four] = heap(4);
+    let [shared, told] = [0, 0];
+    for (let i: i64 = 0; i < 12; i++) {
+      const dt = i % 3 === 0 ? DT * 0.5 : i % 3 === 1 ? DT * 1.25 : DT;
+      one.step(dt);
+      two.step(dt);
+      three.step(dt);
+      four.step(dt);
+      shared += four.lanes > 0 ? 1 : 0;
+      told += one.events.length;
+      check(one, two, i);
+      check(one, three, i);
+      check(one, four, i);
+      if (i === 0) {
+        expect(one.contacts.searched).toBe(0);
+        if (workerCount() >= 3) {
+          expect(two.contacts.searched > 0).toBe(true);
+          expect(four.contacts.searched).toBe(two.contacts.searched);
+        }
+        expect(one.lanes).toBe(0);
+        const lanes = Math.min((workerCount() as f64) - 1.0, 4.0) as i64;
+        expect(four.lanes).toBe(workerCount() < 3 ? 0 : lanes);
+        compare(four, checkpoint(one), i);
+      }
+    }
+    expect(told > 400).toBe(true);
+    expect(workerCount() < 3 || shared > 0).toBe(true);
+    expect(one.position(free).y < 8.99).toBe(true);
+    // Drop below the threshold and reuse a freed body slot.
+    for (const w of [one, two, three, four]) {
+      const gone: Body[] = [];
+      w.eachBody((b) => {
+        if (b.index > 0 && b.index <= 1500) {
+          gone.push(b);
+        }
+      });
+      for (const b of gone) {
+        w.remove(b);
+      }
+      w.add({ shape: Shape.box(), position: vec3(3.0, 3.0, 4.0) });
+      w.step(DT);
+      expect(w.lanes).toBe(0);
+      expect(w.contacts.searched).toBe(0);
+    }
+    check(one, two, 12);
+    check(one, three, 12);
+    check(one, four, 12);
+  });
+});

@@ -1,0 +1,112 @@
+// The same contacts, in the same order, even when a removal swaps in the
+// last entry and when a hit adds pairs after workers have had their inputs.
+import { expect, it } from "velt/test";
+import { Frame, Quat } from "velvet/math";
+import { Lane } from "../src/lane";
+import { Body, Shape, vec3, World } from "../src/lib";
+import { Helpers } from "../src/helpers";
+import { Search } from "../src/search";
+import { checkpoint } from "./checkpoint";
+import { compare } from "./restart";
+import { DT } from "./help";
+
+/** Observe handoff without depending on which worker the system happens to schedule. */
+class Calls extends Helpers {
+  readonly ids: i64[] = [];
+
+  constructor() {
+    super(0);
+  }
+
+  override offer(lane: Lane): void {
+    this.ids.push(lane.id);
+    super.offer(lane);
+  }
+}
+
+it(
+  "offers complete ranges while later pairs are still coming, only once enough boxes qualify",
+  () => {
+    const calls = new Calls();
+    const search = new Search(calls, 4, 3);
+    const half = vec3(0.5, 0.5, 0.5);
+    const above = Frame.of(vec3(0.0, 0.99, 0.0), Quat.none);
+    search.begin(8, 8);
+    // Two positions per range. The second pair is a trigger and is never offered.
+    const add = (i: i32) => search.add(i, i as i64, 0, half, Frame.none, 1, half, above, 0.05);
+    add(0);
+    add(2);
+    expect(calls.ids.length).toBe(0);
+    add(3);
+    expect(calls.ids.join()).toBe("3");
+    add(6);
+    expect(calls.ids.join()).toBe("3,2,1");
+    add(7);
+    expect(search.run()).toBe(5);
+    expect(search.result(1) === null).toBe(true);
+    expect(search.result(0)!.found.patches).toBe(1);
+    expect(search.result(7)!.found.patches).toBe(2);
+  },
+);
+
+function scene(): [World, Body, Body] {
+  const w = new World({ threads: 1 });
+  const box = Shape.box();
+  const first = w.add({ shape: box, position: vec3(0.0, 0.0, 0.0) });
+  w.add({ shape: box, position: vec3(0.0, 0.99, 0.0) });
+  w.add({ type: "fixed", shape: box, position: vec3(0.0, 1.98, 0.0), trigger: true });
+  for (let i: i64 = 0; i < 12; i++) {
+    // Unequal sizes and gaps. Each run of adjacent boxes has distinct points.
+    const x = 5.0 + (i as f64) * 2.5;
+    w.add({ shape: box, position: vec3(x, 0.0, 0.0) });
+    w.add({ shape: Shape.box(0.6, 1.0, 0.8), position: vec3(x, 0.98 + (i as f64) * 0.003, 0.0) });
+  }
+  const sleeper = w.add({ shape: box, position: vec3(-4.0, 0.0, 0.0), asleep: true });
+  w.add({ shape: box, position: vec3(-4.0, -1.0, 0.0), asleep: true });
+  w.add({ shape: box, position: vec3(-4.0, 1.02, 0.0), velocity: vec3(0.0, -5.0, 0.0) });
+  return [w, first, sleeper];
+}
+
+function update(w: World, search: Search | null): void {
+  const [s, c] = [w.store, w.contacts];
+  s.ahead = DT;
+  c.findPairs(s);
+  c.update(s, DT, DT / 4.0, search);
+}
+
+it(
+  "returns the exact patches from private scratch on two and four lanes even with every helper busy",
+  () => {
+    const [one, first, sleeper] = scene();
+    const [two] = scene();
+    const [four] = scene();
+    const a = new Search(new Helpers(0), 2, 1);
+    const b = new Search(new Helpers(0), 4, 1);
+    for (let step: i64 = 0; step < 3; step++) {
+      if (step > 0) {
+        for (const w of [one, two, four]) {
+          w.setPosition(first, vec3(step === 1 ? 80.0 : 0.0, 0.0, 0.0));
+        }
+      }
+      update(one, null);
+      update(two, a);
+      update(four, b);
+      expect(one.isAwake(sleeper)).toBe(true);
+      expect(one.contacts.searched).toBe(0);
+      expect(two.contacts.searched).toBe(four.contacts.searched);
+      expect(four.contacts.searched >= 12).toBe(true);
+      const saved = checkpoint(one);
+      compare(two, saved, step);
+      compare(four, saved, step);
+    }
+  },
+);
+
+it("leaves a handful of eligible pairs to the caller", () => {
+  const [one] = scene();
+  const [other] = scene();
+  update(one, null);
+  update(other, new Search(new Helpers(0), 4));
+  expect(other.contacts.searched).toBe(0);
+  compare(other, checkpoint(one), 0);
+});
