@@ -12,6 +12,7 @@ What the types' words stand for:
 - `AutoComplete`: `"current-password" | "new-password" | "one-time-code"`
 - `DialogCloseReason`: `"close" | "cancel" | "escape" | "backdrop" | "swipe"`
 - `DrawerVariant`: `"auto" | "side" | "sheet"`
+- `EnterKeyHint`: `"go" | "search" | "send" | "next" | "done"`
 - `FieldValidateOn`: `"submit" | "blur" | "change"`
 - `FieldValue`: `string | f64 | bool | null`
 - `Hue`: `"primary" | "neutral" | "info" | "success" | "warning" | "error"`
@@ -885,13 +886,12 @@ A button that opens a list of things to do, with a line between items (`Separato
 |---|---|---|
 | `style` | `Style` |  |
 | `label` | `string` |  |
-| `value` | `string` | For the root's `onSelect`. |
+| **`value`** | `string` | For the group's `model`, and the root's `onSelect`. |
 | `onSelect` | `() => void` |  |
 | `disabled` | `bool` |  |
 | `closeOnSelect` | `bool` | This one closes the menu, or doesn't, whatever the root says. |
 | `keyShortcuts` | `string` | The keys that do the same, for assistive technology: "mod+c". What they do is for an `onKey={keys({ … })}`. |
 | `slots.mark` | `(value: bool) => Child` |  |
-| **`value`** | `string` | For the group's `model`, and the root's `onSelect`. |
 | `color` | `Hue` |  |
 
 **`<Menu.Sub>`**
@@ -1720,17 +1720,11 @@ Right opens a branch, and in an open one goes to the first in it; Left closes it
 
 | | Takes | |
 |---|---|---|
-| `fixedColumns` | `i64` | So many columns stay at the left edge. |
 | `selection` | `TableSelection` | "none" when not said. |
 | `color` | `Hue` |  |
 | `size` | `Size` |  |
-| `empty` | `string` | Stands there while there are no rows. |
-| `loading` | `bool` | They are on their way: without any yet a sign of that stands in their place. |
-| `loadingLabel` | `string` | What that sign is called, for a reader: "Loading" when not said. |
-| `sortCycle` | `"two" \| "three"` | From "descending" a title goes to "ascending" again ("two", when not said), or first to none ("three"). |
-| `titlesLabel` | `string` | What the row of titles is called, for a reader: "Titles" when not said. |
-| `label` | `string` | The table's name, for a reader. |
-| `style` | `Style` | It needs a size: its own, or by `grow` or what it is in. |
+| `label` | `string` | The tree's name, for a reader. |
+| `style` | `Style` | It needs a height: its own, or by `grow` or what it is in. |
 | **`items`** | `T[]` | The outermost. |
 | **`itemKey`** | `(item: T) => string` | What tells a node from all others, wherever it is. |
 | **`itemLabel`** | `(item: T) => string` | What is shown, and found by typing. |

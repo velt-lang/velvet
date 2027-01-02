@@ -38,7 +38,7 @@ export const Moves = component(({ signal }) => {
 
 ## A long list
 
-`List` makes only the rows that are seen, so ten thousand are as quick as ten. It needs a height: its own, or `grow` in something that has one.
+`List` makes only the rows that are seen and a few more, of ten thousand too. It needs a height: its own, or `grow` in something that has one.
 
 ```tsx
 import { component, List } from "velvet/native";

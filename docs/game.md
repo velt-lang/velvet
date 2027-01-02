@@ -2,7 +2,8 @@
 
 From an empty folder to a small game: a ground, somebody who walks on it, coins to pick up, a sound, settings that are kept, and a test that plays. Each step is a
 game by itself that runs. Every piece of code here is a file of `scripts/outside/game/<step>`; `scripts/outside-test.sh --game` installs each step by version from a
-registry in a folder of its own, checks it, starts it and runs its tests, and fails when this page and those files differ.
+registry in a folder of its own, compiles it, looks on a Linux with `xvfb-run` for a window in which something is drawn, and runs the last step's tests. It fails when this page and those
+files differ. It doesn't play the steps before the last one, and nobody listens to the sound.
 
 ![A doll on a green ground between two coins that turn in the air](images/game-coins.jpg)
 
@@ -71,7 +72,7 @@ export class Place {
 }
 ```
 
-What draws it into the window is the same in every step that follows. A window has its size in points and a screen so many pixels for each:
+What draws it into the window stays as it is until step 4. A window has its size in points and a screen so many pixels for each:
 
 **`scripts/outside/game/1/src/screen.velt`**
 ```ts
@@ -141,7 +142,7 @@ async function main() {
 
 ## 2. Somebody who walks
 
-Four packages more: bodies that fall and stand on something, and people made of them. In `package.velt`:
+Three packages more: bodies that fall and stand on something, and people made of them. In `package.velt`, and then `velt install` again, as each time when it has changed:
 
 **`scripts/outside/game/2/package.velt`**
 ```ts
@@ -193,9 +194,9 @@ export class Place {
 }
 ```
 
-The player is a `Part`: something that has its turn in each step and in each picture. **Steps come 60 times a second, whatever the screen does**, so the game goes at the same pace
-everywhere: what moves is moved there. Pictures come as they come, and lie somewhere between two steps; the camera is put there. Keys, a gamepad and
-the mouse are all given to one name, and the rest of the game asks for `walk` and never for a key:
+The player is a `Part`: something that has its turn in each step and in each picture. **A step is a sixtieth of a second in the game, whatever the screen does**: what moves is moved there, so it
+is as fast on every screen. (A machine that can't keep up makes up for five steps with a picture at most, and then the game goes slower.) Pictures come as they come, and lie somewhere between two steps; the camera is put there. Keys and a gamepad's
+stick are given to one name, `walk`, and the mouse and the other stick to `look`. The rest of the game asks for those, and never for a key:
 
 **`scripts/outside/game/2/src/walker.velt`**
 ```ts
@@ -267,7 +268,8 @@ export function play(picture: (place: Place) => bool): Game {
 }
 ```
 
-`dummy()` is a doll that comes along. A model of your own is a glTF file: `new FigureKind(await loadGltf("anna.glb"))`.
+`dummy()` is a doll that comes along. A model of your own is a glTF file, `new FigureKind(await loadGltf("anna.glb"))`: a person who stands upright, with a skeleton whose bones have
+the usual names.
 
 **`scripts/outside/game/2/src/main.velt`**
 ```ts
@@ -302,7 +304,7 @@ W, A, S and D or the arrows walk. Click into the window, and the mouse turns the
 
 ## 3. Coins, and a sound
 
-One package more, and it has a library too:
+One package more, which has a library too, and `velt install` again:
 
 **`scripts/outside/game/3/package.velt`**
 ```ts
@@ -392,29 +394,43 @@ It goes into the game, and is told whom to tell:
 
 **`scripts/outside/game/3/src/play.velt`**
 ```ts
+import { FigureKind, Figures } from "velvet/3d/figure";
+import { Game, Input } from "velvet/3d/game";
+import { dummy } from "velvet/3d/ragdoll";
 import { Coins } from "./coins";
-```
+import { Place } from "./place";
+import { Walker } from "./walker";
 
-```ts
 /** Makes the game. `picture` shows the place, and says whether it could; `coin` is called for each one that is picked up, with how many there are then. */
 export function play(picture: (place: Place) => bool, coin: (taken: i64) => void): Game {
-```
-
-```ts
+  const place = new Place();
+  const input = new Input();
+  const game = new Game({
+    input,
+    physics: (dt) => place.bodies.step(dt),
+    picture: () => picture(place),
+  });
+  const people = game.use(new Figures(place.world, place.bodies));
+  const figure = people.add(new FigureKind(dummy()));
   game.use(new Walker(input, place, figure));
   game.use(new Coins(place.world, figure, coin));
   return game;
 }
 ```
 
-The sound needs no file: `tone` makes one. `Sound.load` reads a file, and a `Mixer` plays as many at once as there are. How many coins there are stands in the window's title. In `main.velt`:
+The sound needs no file: `tone` makes one. `Sound.load` reads a file, and a `Mixer` plays as many at once as there are. How many coins there are stands in the window's title. `main.velt` is this now:
 
 **`scripts/outside/game/3/src/main.velt`**
 ```ts
+import { App, Key } from "velvet/platform";
 import { Mixer, tone } from "velvet/sound";
-```
+import { play } from "./play";
+import { Screen } from "./screen";
 
-```ts
+async function main() {
+  await App.run(async (app) => {
+    const window = app.openWindow({ title: "Coins", width: 960.0, height: 600.0 });
+    app.useGamepads();
     const screen = new Screen(window);
     const mixer = new Mixer();
     mixer.start();
@@ -430,24 +446,37 @@ import { Mixer, tone } from "velvet/sound";
       },
     );
     try {
-```
-
-```ts
+      // What the game itself has no use for comes here: a click gives it the mouse, and Escape gives that back.
+      await game.run(window, (e) => {
+        if (e.kind === "mouseButton" && e.pressed) {
+          window.lockPointer(true);
+        } else if (e.kind === "key" && e.pressed && e.key === Key.Escape) {
+          window.lockPointer(false);
+        }
+      });
     } finally {
       mixer.close();
       screen.dispose();
       window.close();
+    }
+  });
+}
 ```
 
 ## 4. Settings that are kept
 
-How much the graphics card is asked for is the player's: `Graphics` has four levels, and whatever draws with it goes along at the next picture. This one is kept in a file, with the sound:
+How much the graphics card is asked for is the player's: `Graphics` has four levels, and whatever draws with it goes along at the next picture. The keys 1 to 4 choose one here, and M turns
+the sound off and on. Both are kept in a file:
 
 **`scripts/outside/game/4/src/settings.velt`**
 ```ts
 import { Graphics } from "velvet/3d";
-import { replaceFile, settingsFolder } from "velvet/platform";
-import { existsSync, mkdirSync, readFileSync } from "velt/fs";
+import { Key, replaceFile, settingsFolder } from "velvet/platform";
+import type { Event } from "velvet/platform";
+import { mkdirSync, readFileSync } from "velt/fs";
+
+/** The keys 1 to 4. */
+const LEVELS: readonly string[] = ["low", "medium", "high", "highest"];
 
 /** What the player chose, and keeps from one start to the next. */
 export class Settings {
@@ -455,44 +484,53 @@ export class Settings {
   sound: bool = true;
   /** Where they lie, a folder of the game's own; null: nowhere, and each start begins anew. */
   readonly #folder: string | null;
+  #changed: bool = false;
 
   constructor(folder: string | null = ownFolder()) {
     this.#folder = folder;
-    const file = `${folder ?? ""}/settings.json`;
-    if (folder === null || !existsSync(file)) {
-      return;
-    }
-    // (Somebody may have written in it: what can't be read is as it is without the file.)
-    const text = readFileSync(file);
-    this.graphics.restore(Graphics.read(text));
-    try {
-      this.sound = JSON.parseValue(text).get("sound")?.asBool() ?? true;
-    } catch (_) {
-      this.sound = true;
-    }
-  }
-
-  /** `level`: low, medium, high or highest. */
-  choose(level: string): void {
-    this.graphics.level = level;
-    this.#keep();
-  }
-
-  turnSound(): void {
-    this.sound = !this.sound;
-    this.#keep();
-  }
-
-  #keep(): void {
-    const folder = this.#folder;
     if (folder === null) {
       return;
     }
-    mkdirSync(folder, { recursive: true });
-    replaceFile(
-      `${folder}/settings.json`,
-      JSON.stringify({ ...this.graphics.kept, sound: this.sound }),
-    );
+    try {
+      const text = readFileSync(`${folder}/settings.json`);
+      this.graphics.restore(Graphics.read(text));
+      this.sound = JSON.parseValue(text).get("sound")?.asBool() ?? true;
+    } catch (_) {
+      // (No file yet, or none that can be read: then it is as at the first start.)
+    }
+  }
+
+  /** 1 to 4 choose a level, and M turns the sound off and on. True: it was for this. */
+  event(e: Event): bool {
+    // (A key that is held comes again and again: only the first time counts.)
+    if (e.kind !== "key" || !e.pressed || e.repeat) {
+      return false;
+    }
+    if (e.key === Key.M) {
+      this.sound = !this.sound;
+    } else if (e.key >= Key.Digit1 && e.key <= Key.Digit4) {
+      this.graphics.level = LEVELS[e.key - Key.Digit1];
+    } else {
+      return false;
+    }
+    this.#changed = true;
+    return true;
+  }
+
+  /** Writes them, if anything was chosen. It waits for the disk: call it when nobody plays any more. */
+  keep(): void {
+    const folder = this.#folder;
+    if (folder === null || !this.#changed) {
+      return;
+    }
+    try {
+      mkdirSync(folder, { recursive: true });
+      const all = { ...this.graphics.kept, sound: this.sound };
+      replaceFile(`${folder}/settings.json`, JSON.stringify(all));
+      this.#changed = false;
+    } catch (e) {
+      console.warn(`coins: the settings aren't kept: ${(e as Error).message}`);
+    }
   }
 }
 
@@ -502,9 +540,10 @@ function ownFolder(): string | null {
 }
 ```
 
-`settingsFolder` is the place where the system wants such files. `replaceFile` puts the whole new file there or leaves the old one, also when the power goes.
+`settingsFolder` is the place where the system wants such files. `replaceFile` puts the whole new file there or leaves the old one, also when the power goes; it
+waits for the disk for that, so it is called once, when the game is over.
 
-The screen draws with those graphics:
+The screen draws with those graphics. In `screen.velt` the first line and the beginning of the class change:
 
 **`scripts/outside/game/4/src/screen.velt`**
 ```ts
@@ -512,6 +551,9 @@ import type { Camera, Graphics, World } from "velvet/3d";
 ```
 
 ```ts
+export class Screen {
+  readonly #window: Window;
+  readonly #surface: Surface;
   readonly #renderer: Renderer;
 
   constructor(window: Window, graphics: Graphics) {
@@ -520,33 +562,56 @@ import type { Camera, Graphics, World } from "velvet/3d";
     this.#surface = new Surface(window.surfaceHandle);
 ```
 
-And in `main.velt` the keys 1 to 4 choose a level, and M turns the sound off and on:
+And `main.velt` hands the keys on that the game has no use for, and keeps what was chosen at the end:
 
 **`scripts/outside/game/4/src/main.velt`**
 ```ts
+import { App, Key } from "velvet/platform";
+import { Mixer, tone } from "velvet/sound";
+import { play } from "./play";
+import { Screen } from "./screen";
 import { Settings } from "./settings";
 
-/** The keys 1 to 4. */
-const LEVELS: readonly string[] = ["low", "medium", "high", "highest"];
-```
-
-```ts
+async function main() {
+  await App.run(async (app) => {
+    const window = app.openWindow({ title: "Coins", width: 960.0, height: 600.0 });
+    app.useGamepads();
     const settings = new Settings();
     const screen = new Screen(window, settings.graphics);
-```
-
-```ts
+    const mixer = new Mixer();
+    mixer.start();
+    const ring = tone(
+      { pitch: 988.0, seconds: 0.08 },
+      { pitch: 1319.0, seconds: 0.3, after: 0.08 },
+    );
+    const game = play(
+      (place) => screen.draw(place.world, place.camera),
+      (taken) => {
         if (settings.sound) {
           mixer.play(ring);
         }
         window.setTitle(`Coins: ${taken}`);
-```
-
-```ts
-        } else if (e.kind === "key" && e.pressed && e.key === Key.M) {
-          settings.turnSound();
-        } else if (e.kind === "key" && e.pressed && e.key >= Key.Digit1 && e.key <= Key.Digit4) {
-          settings.choose(LEVELS[e.key - Key.Digit1]);
+      },
+    );
+    try {
+      // What the game itself has no use for comes here: a click gives it the mouse, and Escape gives that back.
+      await game.run(window, (e) => {
+        if (e.kind === "mouseButton" && e.pressed) {
+          window.lockPointer(true);
+        } else if (e.kind === "key" && e.pressed && e.key === Key.Escape) {
+          window.lockPointer(false);
+        } else {
+          settings.event(e);
+        }
+      });
+    } finally {
+      mixer.close();
+      screen.dispose();
+      window.close();
+      settings.keep();
+    }
+  });
+}
 ```
 
 ## 5. A test that plays
@@ -557,15 +622,15 @@ A game without its window is a few calls: a key goes in as an event, and each `f
 ```ts
 import { Key } from "velvet/platform";
 import type { Event } from "velvet/platform";
-import { rmSync } from "velt/fs";
+import { mkdirSync, rmSync, writeFileSync } from "velt/fs";
 import { tmpdir } from "velt/os";
 import { expect, it } from "velt/test";
 import { play } from "../src/play";
 import { Settings } from "../src/settings";
 
 /** A key that goes down or up. */
-function key(which: i32, pressed: bool): Event {
-  return { kind: "key", key: which, pressed, repeat: false, mods: 0, scancode: 0 };
+function key(which: i32, pressed: bool, repeat: bool = false): Event {
+  return { kind: "key", key: which, pressed, repeat, mods: 0, scancode: 0 };
 }
 
 it("picks up the coin that lies ahead, and no other", () => {
@@ -592,15 +657,29 @@ it("picks up the coin that lies ahead, and no other", () => {
 });
 
 it("keeps what was chosen for the next start", () => {
-  const folder = `${tmpdir()}/coins-${process.pid}`;
-  const first = new Settings(folder);
-  expect(first.graphics.level).toBe("medium");
-  first.choose("low");
-  first.turnSound();
-  const next = new Settings(folder);
-  expect(next.graphics.level).toBe("low");
-  expect(next.sound).toBe(false);
-  rmSync(folder, { recursive: true });
+  const folder = `${tmpdir()}/coins-${process.pid}-${Math.floor(Math.random() * 1e12)}`;
+  // (It throws when that is there already: what is deleted below is this test's own.)
+  mkdirSync(folder);
+  try {
+    const first = new Settings(folder);
+    expect(first.graphics.level).toBe("medium");
+    expect(first.event(key(Key.Digit1, true))).toBe(true);
+    // (M is held: the sound goes off once.)
+    first.event(key(Key.M, true));
+    first.event(key(Key.M, true, true));
+    first.keep();
+    const next = new Settings(folder);
+    expect(next.graphics.level).toBe("low");
+    expect(next.sound).toBe(false);
+    // Where nothing can be read or written the game goes on, and what was chosen holds until its end.
+    writeFileSync(`${folder}/file`, "no folder");
+    const nowhere = new Settings(`${folder}/file/coins`);
+    nowhere.event(key(Key.Digit4, true));
+    nowhere.keep();
+    expect(nowhere.graphics.level).toBe("highest");
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
 });
 ```
 
