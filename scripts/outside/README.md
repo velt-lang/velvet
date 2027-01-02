@@ -46,8 +46,8 @@ No path into the checkout is available to the app.
   The web app takes `icons` and `icons/web`. Its lock must be free of the window
   packages even when both entries are available in the registry.
 
-`scripts/outside-test.sh --window` does the same for `docs/window.md`, an app in a window. `steps.pl` holds that the page shows every line in which a step
-differs from the one before. Each step of `window/` is installed by version, checked and tested. Step 4 is walked through with its server, and once more
+`scripts/outside-test.sh --window` does the same for `docs/window.md`, an app in a window. `steps.pl` holds, for this page and for
+`docs/start.md` and `docs/full-stack.md`, that the page shows every line in which a step differs from the one before, or leads to the whole file. Each step of `window/` is installed by version, checked and tested. Step 4 is walked through with its server, and once more
 where that is started only after the window has said that it isn't there. Step 6 is packed for Linux, unpacked elsewhere and started on a screen in memory,
 until its window is seen (`pack-window.sh`, `shown.sh`; where there is no `xvfb-run`, the trial says that it didn't start it).
 

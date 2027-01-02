@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
-import { until, withBrowser } from "./browser.mjs";
+import { Cannot, until, withBrowser } from "./browser.mjs";
 
 const [program] = process.argv.slice(2);
 if (!program) throw new Error("usage: shop-walk.mjs <program>");
@@ -34,9 +34,8 @@ try {
     if (ended) throw new Error("the shop's program has ended");
     return (await fetch(shop)).ok;
   }, 10000);
-  await withBrowser(".", { path: process.env.BROWSER, flags: (process.env.BROWSER_FLAGS ?? "").split(" ").filter((f) => f !== "") }, async (tab) => {
-    // No script of any kind runs in the page, but where it says so: what works here works for everybody.
-    await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
+  // No script of any kind runs in the page, but where it says so: what works here works for everybody. (Some browsers are told that only when they start: so each has its own.)
+  const visit = (scripts, go) => withBrowser(".", { path: process.env.BROWSER, flags: (process.env.BROWSER_FLAGS ?? "").split(" ").filter((f) => f !== ""), scripts }, async (tab) => {
     await tab.send("Page.enable");
     const ask = (code) => tab.evaluate(code);
     /** Until the page is at `path` (with its query) and has loaded. */
@@ -46,6 +45,10 @@ try {
     /** A press on what `selector` finds, as a form's button or a link takes it. */
     const press = (selector) => ask(`document.querySelector(${JSON.stringify(selector)}).click()`);
 
+    await go({ tab, ask, at, basket, rows, press });
+  });
+
+  await visit(false, async ({ tab, ask, at, basket, rows, press }) => {
     await tab.send("Page.navigate", { url: `${shop}/` });
     await at("/");
     must([(await rows("#books li")).length, await basket()], [5, "Basket (0)"], "come in: five books, and an empty basket");
@@ -62,11 +65,15 @@ try {
     // What readers said comes after the page, and the few lines that the server sends with it put it in its place: no script of the app.
     // (2027-01-01, a gap, L3: with scripts off it stays where it came, and the page goes on saying "…".)
     must([await rows("#reviews li b"), await rows("#reviews .waits")], [[], ["…"]], "one book, no script at all: the book is there, and what readers said waits");
-    await tab.send("Emulation.setScriptExecutionDisabled", { value: false });
+  });
+
+  await visit(true, async ({ tab, rows }) => {
     await tab.send("Page.navigate", { url: `${shop}/books/kindred` });
     await until("what readers said", async () => (await rows("#reviews li b")).length > 0, 5000);
     must(await rows("#reviews li b"), ["Ann", "<Bo>"], "one book, with the server's own lines: what readers said is in its place");
-    await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
+  });
+
+  await visit(false, async ({ tab, ask, at, basket, rows, press }) => {
     await tab.send("Page.navigate", { url: `${shop}/books/kindred` });
     await until("the book once more", () => ask(`document.readyState === "complete" && document.querySelector("article form button") !== null`), 5000);
 
@@ -111,6 +118,10 @@ try {
     await at("/basket");
     must(await ask(`[innerWidth, document.documentElement.scrollWidth <= innerWidth, [...document.querySelectorAll("#lines li")].every((li) => li.getBoundingClientRect().right <= innerWidth)]`), [320, true, true], "a narrow screen: the basket's lines wrap, and nothing reaches past it");
   });
+} catch (error) {
+  // (Of another browser than Chromium: its driver can't do the rest.)
+  if (!(error instanceof Cannot)) throw error;
+  console.log(`left out from here on: ${error.message}`);
 } finally {
   if (server.pid > 1 && !ended) server.kill();
 }
