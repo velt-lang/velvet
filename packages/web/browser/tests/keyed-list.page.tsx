@@ -5,8 +5,10 @@ import type { Child, Define } from "velvet/core";
 import { component } from "velvet/web/page";
 import { same, settled, shown, test } from "./kit";
 
+let made = 0;
 const Own = component<{ name: string }>(({ props }) => {
   const first = props.name;
+  made++;
   return () => <i>{`${first}${props.name}`}</i>;
 });
 const List = component<Define.Slot<"rows">>(({ slots }) => () => <p>{slots.rows?.()}</p>);
@@ -21,13 +23,13 @@ test("a list with keys keeps who is who in the render, in a function and in a sl
     () => <List slots={{ rows: () => helped() }} />,
   ];
   for (const [i, way] of ways.entries()) {
-    names.value = "a b c";
+    names.value = "a b c", made = 0;
     const end = await shown(component(() => () => way()), root);
     const said = (): string => [...root.querySelectorAll("i")].map((it) => it.textContent).join(" ");
     same([i, said()], [i, "aa bb cc"]);
     names.value = "c b";
     await settled();
-    same([i, said()], [i, "cc bb"]);
+    same([i, said(), made], [i, "cc bb", 3]);
     end();
   }
 });

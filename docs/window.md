@@ -841,7 +841,7 @@ const GlassTabs = component<{ of: ScreenTabs }>(({ props }) => {
     return (
       <view
         role="navigation"
-        label="Main"
+        label="Places"
         style={{
           direction: "row",
           alignSelf: "center",
@@ -925,23 +925,28 @@ Who uses glass has to see to it that words on it can be read over anything. The 
 `adapt` knows more than `narrow`: `ios`, `android`, `mac`, `windows`, `linux`, and `touch` for a finger. So the same app can have glass on a phone of one kind
 and the kit's tabs on another. All that can be changed is in [Screens](epics/E42-screens.md#3-a-design-of-your-own).
 
-The test opens a narrow window, goes to the other tab and makes it dark. These two are imported now:
+The test opens a narrow window, goes to the other tab and makes it dark. It finds the glass by its name, and asks which colour it has. These are imported now:
 
 **`scripts/outside/window/7/tests/books.test.velt`**
 ```tsx
-import { AppWindow, Stage } from "velvet/native";
-```
-
-**`scripts/outside/window/7/tests/books.test.velt`**
-```tsx
+import { expect, it } from "velt/test";
+import { AppWindow, CLEAR, elements, fade, Stage } from "velvet/native";
+import type { Color } from "velvet/native";
+import { TestAsker } from "velvet/rpc/testing";
+import { bookAnswers } from "../src/answers";
 import { App } from "../src/app";
-import { dark } from "../src/look";
+import { dark, DAY, NIGHT } from "../src/look";
 ```
 
 And at the end:
 
 **`scripts/outside/window/7/tests/books.test.velt`**
 ```tsx
+/** The colour behind what a reader calls `label`. */
+function behind(label: string): Color {
+  return elements.style[elements.label.indexOf(label)].background ?? CLEAR;
+}
+
 it("has its tabs in a narrow window too, and is dark for who wants it", async () => {
   await new TestAsker(bookAnswers).run(async () => {
     // (What is another in a narrow window asks the window, so the test says how wide that is.)
@@ -949,11 +954,15 @@ it("has its tabs in a narrow window too, and is dark for who wants it", async ()
       place: { width: 320.0, height: 640.0, maximized: false, at: null },
     });
     const stage = new Stage(320.0, 640.0, 1.0, () => <App />, narrow);
-    await hears(stage, 'link "Books" selected');
+    // (Ours have another name than the kit's.)
+    await hears(stage, 'navigation "Places"');
+    expect(behind("Places")).toBe(fade(DAY.background, 0.75));
     stage.act("link", "About", "press");
     await hears(stage, 'link "About" selected');
     stage.act("switch", "Dark", "press");
+    await hears(stage, 'switch "Dark" checked');
     expect(dark.value).toBe(true);
+    expect(behind("Places")).toBe(fade(NIGHT.background, 0.75));
     stage.dispose();
   });
 });
