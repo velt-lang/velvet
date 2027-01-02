@@ -21,7 +21,7 @@ const LIMIT = Number(process.env.LIMIT ?? 30) * 1000;
 function prepare() {
   globalThis.velvetHost = { copied: true };
   const [put, map, next, cancel] = [CanvasRenderingContext2D.prototype.putImageData, GPUBuffer.prototype.mapAsync, requestAnimationFrame, cancelAnimationFrame];
-  let [copying, last] = [0, 0];
+  let [copying, last, picture] = [0, 0, -1];
   const waiting = new Map();
   CanvasRenderingContext2D.prototype.putImageData = function (...all) {
     put.apply(this, all);
@@ -36,7 +36,9 @@ function prepare() {
   globalThis.requestAnimationFrame = (f) => {
     const id = ++last;
     const ask = (ms) => {
-      if (copying > 0) return void waiting.set(id, next(ask));
+      // (Who asked for the same picture gets it too: else the first of them begins to copy, and those behind it would wait for ever.)
+      if (copying > 0 && ms !== picture) return void waiting.set(id, next(ask));
+      picture = ms;
       waiting.delete(id);
       f(ms);
     };

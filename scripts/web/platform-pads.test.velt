@@ -1,0 +1,234 @@
+// Gamepads in a browser (packages/platform/src/web/pads.mjs). The pads are made up, as no browser lets a test play one: the page's own
+// `navigator.getGamepads` gives them, and its events say that they come and go.
+// scripts/web-package-test.sh copies this beside the package's tests:
+// WEB_BROWSER_TEST=1 WEB_TEST_FILES=platform-pads.test.velt scripts/web-package-test.sh platform
+import { App, PadAxis, PadButton, Window } from "../src/lib";
+import { describe, expect, it } from "velt/test";
+import { heard, inWindow, listenToConsole, page, PICTURES, until } from "./platform-acts";
+
+/**
+ * `pads` in the page is what the browser has, by its own numbers. `plug(at, id, more)` puts one in and says so, `pull(at)` takes it out; `looks` counts how
+ * often the page looked; `shaken` is what the motors were asked for, each with the function that ends it.
+ */
+async function browserWithPads(): Promise<void> {
+  const _ = await page(`{
+    Object.assign(globalThis, { pads: [], looks: 0, shaken: [] });
+    navigator.getGamepads = () => { looks++; return pads.map((pad) => pad && { ...pad, buttons: pad.buttons.map((b) => ({ ...b })), axes: [...pad.axes] }); };
+    const says = (name) => dispatchEvent(new Event(name));
+    globalThis.motors = { effects: ["dual-rumble"],
+      playEffect: (kind, how) => new Promise((done) => shaken.push({ how: [kind, how.duration, how.strongMagnitude, how.weakMagnitude].join(" "), done })),
+      reset: async () => void shaken.push({ how: "still" }) };
+    globalThis.plug = (index, id, more) => {
+      pads[index] = { index, id, connected: true, mapping: "standard", axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })), vibrationActuator: motors, ...more };
+      says("gamepadconnected");
+    };
+    globalThis.pull = (index) => { pads[index] = null; says("gamepaddisconnected"); };
+    globalThis.press = (index, button, value, pressed = value > 0) => { pads[index].buttons[button] = { pressed, value }; };
+    globalThis.hows = () => shaken.map(({ how }) => how).join();
+    0 }`);
+}
+
+const XBOX: string = `"Xbox 360 Controller (STANDARD GAMEPAD Vendor: 045e Product: 028e)"`;
+
+async function does(code: string): Promise<void> {
+  const _ = await page(`${code}; 0`);
+}
+
+/** What was told once the page has looked again. */
+async function after(win: Window, code: string): Promise<string> {
+  await does(code);
+  const _ = await page(PICTURES);
+  return heard(win);
+}
+
+async function withPads(body: (app: App, win: Window) => Promise<void>): Promise<void> {
+  await browserWithPads();
+  await inWindow(async (app, win) => {
+    app.useGamepads();
+    await body(app, win);
+  });
+}
+
+describe("gamepads in a browser", () => {
+  it("come and go while the program runs, each at the lowest place that is free", async () => {
+    await withPads(async (app, win) => {
+      app.useGamepads();
+      expect(heard(win)).toBe("");
+      await does(`plug(2, ${XBOX})`);
+      expect(heard(win)).toBe("pad 0 here");
+      await does(`plug(0, "054c-0ce6-DualSense Wireless Controller", { vibrationActuator: null })`);
+      expect(heard(win)).toBe("pad 1 here");
+      const [first, second] = [app.gamepad(0), app.gamepad(1)];
+      expect(`${first.connected} ${second.connected} ${app.gamepad(2).connected}`).toBe(
+        "true true false",
+      );
+      expect(first.name).toBe("Xbox 360 Controller");
+      expect(second.name).toBe("DualSense Wireless Controller");
+      expect(app.gamepad(2).name).toBe("");
+      await does("pull(2)");
+      expect(heard(win)).toBe("pad 0 gone");
+      expect(`${first.connected} ${first.name}|${second.connected}`).toBe("false |true");
+      await does(`plug(1, "A pad with a name ${"ä".repeat(100)}")`);
+      expect(heard(win)).toBe("pad 0 here");
+      // As long as on the desktops, and no letter is cut in two.
+      expect(first.name).toBe(`A pad with a name ${"ä".repeat(54)}`);
+    });
+  });
+
+  it("number their parts as a window does, and tell each change once", async () => {
+    await withPads(async (app, win) => {
+      await does(`plug(0, ${XBOX})`);
+      const pad = app.gamepad(0);
+      expect(heard(win)).toBe("pad 0 here");
+      expect(await after(win, "press(0, 0, 1)")).toBe("pad 0 button 0 down 1");
+      expect(pad.pressed(PadButton.South)).toBe(true);
+      expect(pad.value(PadButton.South)).toBe(1.0);
+      expect(
+        await after(win, "press(0, 0, 0); press(0, 16, 1); pads[0].axes = [-1, 0.5, 0, -0.25]"),
+      ).toBe(
+        "pad 0 button 0 up 0; pad 0 button 16 down 1; pad 0 axis 0 -1; pad 0 axis 1 0.5; pad 0 axis 3 -0.25",
+      );
+      expect(pad.axis(PadAxis.LeftY)).toBe(0.5);
+      expect(pad.axis(PadAxis.RightY)).toBe(-0.25);
+      // A tremble is nothing, and a trigger counts as down from a part of its way on, whatever the browser says of it.
+      expect(await after(win, "pads[0].axes[1] = 0.505")).toBe("");
+      expect(await after(win, "press(0, 6, 0.1, true)")).toBe("pad 0 button 6 up 0.1");
+      expect(await after(win, "press(0, 6, 0.5, false)")).toBe("pad 0 button 6 down 0.5");
+      // A pad that goes lets everything go first.
+      await does("pull(0)");
+      expect(heard(win)).toBe(
+        "pad 0 button 6 up 0; pad 0 button 16 up 0; pad 0 axis 0 0; pad 0 axis 1 0; pad 0 axis 3 0; pad 0 gone",
+      );
+      expect(pad.pressed(PadButton.Home)).toBe(false);
+    });
+  });
+
+  it("are at rest while the window hasn't the keyboard, and nobody looks at them", async () => {
+    await withPads(async (app, win) => {
+      await does(`plug(0, ${XBOX}); press(0, 3, 1)`);
+      const _ = await until(win, "gamepadButton");
+      const pad = app.gamepad(0);
+      await does("document.activeElement.blur()");
+      expect(heard(win)).toBe("pad 0 button 3 up 0; focus false");
+      expect(pad.pressed(PadButton.North)).toBe(false);
+      expect(pad.connected).toBe(true);
+      const __ = await page(PICTURES);
+      expect(await page(`looks = 0; ${PICTURES}.then(() => looks)`)).toBe("0");
+      expect(heard(win)).toBe("");
+      win.focus();
+      const ___ = await page("0");
+      expect(heard(win)).toBe("focus true; pad 0 button 3 down 1");
+      expect(await page(`looks = 0; ${PICTURES}.then(() => looks > 5)`)).toBe("true");
+      // Nor while none is there.
+      await does("pull(0)");
+      expect(await page(`looks = 0; ${PICTURES}.then(() => looks)`)).toBe("0");
+    });
+  });
+
+  it(
+    "shake where they can, for longer than a browser does at once, until told otherwise",
+    async () => {
+      await withPads(async (app, win) => {
+        await does(`plug(0, ${XBOX}); plug(1, "one without", { vibrationActuator: undefined })`);
+        const pad = app.gamepad(0);
+        expect(app.gamepad(1).rumble(1.0, 1.0, 1.0)).toBe(false);
+        expect(app.gamepad(2).rumble(1.0, 1.0, 1.0)).toBe(false);
+        expect(pad.rumble(1.0, 0.5, 7.0)).toBe(true);
+        expect(await page("hows()")).toBe(`"dual-rumble 5000 1 0.5"`);
+        await does("shaken[0].done('complete')");
+        expect(await page("hows()")).toBe(`"dual-rumble 5000 1 0.5,dual-rumble 2000 1 0.5"`);
+        await does("shaken[1].done('complete')");
+        expect(await page("shaken.length")).toBe("2");
+        // A new one takes the place of the old one, of which nothing goes on.
+        await does("shaken = []");
+        expect(pad.rumble(1.0, 1.0, 9.0) && pad.rumble(0.0, 0.25, 0.5)).toBe(true);
+        await does("shaken[0].done('complete')");
+        expect(await page("hows()")).toBe(`"dual-rumble 5000 1 1,dual-rumble 500 0 0.25"`);
+        expect(pad.rumble(0.0, 0.0, 1.0)).toBe(true);
+        expect(await page("shaken.at(-1).how")).toBe(`"still"`);
+        // Nor when it was taken out meanwhile, also where another has its place by now.
+        await does("shaken = []");
+        expect(pad.rumble(1.0, 1.0, 7.0)).toBe(true);
+        await does(`pull(0); plug(0, ${XBOX})`);
+        await does("shaken[0].done('complete')");
+        expect(await page("hows()")).toBe(`"dual-rumble 5000 1 1"`);
+        const _ = heard(win);
+        await does("shaken = []");
+        const __ = pad.rumble(1.0, 1.0, 9.0);
+      });
+      // (The window is closed: what still shook has ended.)
+      expect(await page("hows()")).toContain("dual-rumble 5000 1 1,still");
+    },
+  );
+
+  it("whose order the browser doesn't know are left out, and the console says so", async () => {
+    await listenToConsole();
+    await withPads(async (app, win) => {
+      await does(`plug(0, "Odd pad", { mapping: "" }); plug(1, ${XBOX})`);
+      expect(heard(win)).toBe("pad 0 here");
+      expect(app.gamepad(0).name).toBe("Xbox 360 Controller");
+      expect(await page("told.join()")).toBe(
+        `"velvet: the gamepad \\"Odd pad\\": this browser doesn't know where its buttons are"`,
+      );
+    });
+  });
+
+  it("are told to a window that opens later, and end with the app", async () => {
+    await browserWithPads();
+    await App.run(async (app) => {
+      await does(`plug(0, ${XBOX})`);
+      app.useGamepads();
+      const __ = await page("0"); // (told by then, also where the page is another thread)
+      expect(app.gamepad(0).connected).toBe(true);
+      const win = app.openWindow({ title: "A page" });
+      const _ = await page("0");
+      expect(heard(win)).toContain("pad 0 here");
+      expect(app.gamepad(0).connected).toBe(true);
+    });
+    await inWindow(async (app, win) => {
+      expect(app.gamepad(0).connected).toBe(false);
+      await does(`press(0, 0, 1); plug(1, ${XBOX})`);
+      expect(heard(win)).toBe("");
+      // A page in another that lets it have no gamepads.
+      await does(
+        `navigator.getGamepads = () => { throw new DOMException("no", "SecurityError"); }`,
+      );
+      app.useGamepads();
+      expect(app.gamepad(0).connected).toBe(false);
+    });
+  });
+
+  it(
+    "are no longer heard of once the app is over, however late the page hears of that",
+    async () => {
+      await browserWithPads();
+      await App.run(async (app) => {
+        const win = app.openWindow({ title: "A page" });
+        const _ = await until(win, "resize");
+        app.useGamepads();
+        await does(`plug(0, ${XBOX}); press(0, 0, 1)`);
+        const __ = await until(win, "gamepadButton");
+        expect(app.gamepad(0).pressed(PadButton.South)).toBe(true);
+        // What the program tells the page from here on waits, as on its way out of a worker.
+        await does("velvetWebTest.held = []");
+      });
+      await does(`plug(1, ${XBOX})`);
+      await App.run(async (app) => {
+        expect(app.gamepad(1).connected).toBe(false);
+        app.useGamepads();
+        // The page hears that the window is closed, lets go of the button, and hears only then that there is a new listening.
+        const wrong = await page(`{
+        const all = velvetWebTest.held;
+        let wrong = "";
+        velvetWebTest.held = null;
+        for (const tell of all) try { tell(); } catch (error) { wrong += error.message; }
+        (all.length > 2) + " " + wrong }`);
+        expect(wrong).toBe(`"true "`);
+        const _ = await page("0");
+        expect(app.gamepad(1).connected).toBe(true);
+        expect(app.gamepad(0).pressed(PadButton.South)).toBe(false);
+      });
+    },
+  );
+});
