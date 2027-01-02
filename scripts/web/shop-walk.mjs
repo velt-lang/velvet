@@ -1,14 +1,14 @@
-// shop: the way through it in a browser, as somebody goes who has no script: come in, search, put two books into the basket. It starts the shop's
-// program on a port of its own. In the shop's folder: velt build -o ./shop-server, then node tools/way.mjs ./shop-server.
+// web: shop-walk.mjs <the built program of apps/shop>: the way through the shop in a browser, as somebody goes who has no script: come in, search, put two
+// books into the basket. It starts the program on a port of its own, in the folder it is itself started in: the shop's (shop-walk.sh does).
 // $BROWSER: the Chromium to use. $BROWSER_FLAGS: what it needs besides, where it needs something ("--no-sandbox" in a container that can't have one).
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
-import { until, withBrowser } from "../../../scripts/web/browser.mjs";
+import { until, withBrowser } from "./browser.mjs";
 
 const [program] = process.argv.slice(2);
-if (!program) throw new Error("usage: node tools/way.mjs ./shop-server");
+if (!program) throw new Error("usage: shop-walk.mjs <program>");
 
 /** A port that nobody has now. */
 const free = () => new Promise((done) => {
