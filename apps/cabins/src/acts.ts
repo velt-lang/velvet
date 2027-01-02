@@ -22,6 +22,6 @@ export const acts = defineInjectable<Acts>(
     show: (_) => {},
     slideTo: (_id, _n) => {},
     slideOf: (_) => 0,
-  changes: (show, _) => show(),
+    changes: (show, _) => show(),
   }),
 );

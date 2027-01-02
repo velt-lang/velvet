@@ -45,7 +45,13 @@ export const Filters = component<{ query: PageProps<typeof all>["query"] }>((
     >
       <label class="named words">
         Look for
-        <input type="search" name="q" autocomplete="off" placeholder="heron, ferns, Mossfall" model={() => wanted.q} />
+        <input
+          type="search"
+          name="q"
+          autocomplete="off"
+          placeholder="heron, ferns, Mossfall"
+          model={() => wanted.q}
+        />
       </label>
       <When
         from={wanted.from}
