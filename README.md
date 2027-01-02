@@ -33,7 +33,7 @@ async function main() {
 
 `component` takes a function that runs once, and returns what is shown as a second one, which runs again when something it read has changed: here `count`.
 
-It takes [Velt](https://github.com/velt-lang/velt) 0.7.0. In an empty folder, the lines above are `src/main.velt`, and beside `src` stands `package.velt`:
+It takes [Velt](https://github.com/velt-lang/velt) 0.7.0, and on Linux a Vulkan driver, which most desktops have (Ubuntu's package is `mesa-vulkan-drivers`). In an empty folder, the lines above are `src/main.velt`, and beside `src` stands `package.velt`:
 
 ```ts
 import type { Package } from "velt/package";
@@ -82,7 +82,8 @@ file, takes that button over as it stands, and a press counts. [The first hour](
 - **[An app in a window](docs/window.md)**: pages with a way back, a form, a server, a test, and the app packed.
 - **[A whole app](docs/full-stack.md)**: what is kept, signing in, each person's own things.
 - **[A package of your own](docs/extending.md)**: components for every target or for one, and C where the system is asked.
-- **Games:** [Lamplight](apps/game) is the one to read. [Which package is for what](docs/layers.md) has the 3D engine, physics, levels, particles, water and crowds.
+- **Games:** [Lamplight](apps/game) is the one to read.
+- **[Which package is for what](docs/packages.md)**, in a line each: windows, pages, 3D, physics, levels, particles, water and crowds.
 
 ## What works where
 
@@ -90,9 +91,9 @@ Velvet is young: names still change. "Yes" means that the tests and the apps of 
 
 | | macOS | Windows | Linux | In a browser | iPhone, iPad, Android |
 |---|---|---|---|---|---|
-| Tried on | Apple chips | Windows 11, x64 | x64, Wayland and X11; two real cards, NVIDIA and Intel | Chromium on Linux alone | an iPad (M4), the simulator of an iPhone, a Pixel 9 Pro |
-| A window: text, lists, fields, dialogs, the kit | yes | yes | yes | new: small apps and the kit's gallery. It takes WebGPU | on its way: a first app on the iPad and the Pixel; the kit's gallery in simulator and emulator |
-| 3D, physics, games | yes | yes; the first picture takes some seconds | yes | new: Lamplight, played by a robot | on its way: Lamplight on the iPad |
+| Tried on | Apple chips | Windows 11, x64 | x64, Wayland and X11; two real cards, NVIDIA and Intel | Chromium, Firefox and WebKitGTK, on Linux: [what works in which](docs/framework/browsers.md) | an iPad (M4), the simulator of an iPhone, a Pixel 9 Pro |
+| A window: text, lists, fields, dialogs, the kit | yes | yes | yes | new: small apps and the kit's gallery. It takes WebGPU, and was drawn in Chromium, and in Firefox behind a switch | on its way: a first app on the iPad and the Pixel; the kit's gallery in simulator and emulator |
+| 3D, physics, games | yes | yes; the first picture takes some seconds | yes | new: Lamplight, played by a robot in Chromium | on its way: Lamplight on the iPad |
 | Sound | yes | yes | yes | new; nobody has listened yet | on its way |
 | Pages with a server | the server: yes | the server: yes | the server: yes | the page: yes, its script made in a checkout of this repository so far | not tried |
 | Screen readers | the system is told all it asks for; VoiceOver itself wasn't tried | the system is told of buttons and menus, not of fields; no reader was tried | tried with Orca | pages are HTML; a window in a page is told to the browser; no reader was tried | not proved |

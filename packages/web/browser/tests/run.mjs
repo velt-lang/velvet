@@ -116,7 +116,7 @@ try {
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   // (Without its guard against a page that writes its history without an end: after some 200 entries it would take no more, and the router's tests need them.)
-  await withBrowser(work, { path: process.env.BROWSER, flags: [...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-ipc-flooding-protection"] }, async (tab) => {
+  await withBrowser(work, { path: process.env.BROWSER, flags: [...(process.platform === "linux" ? ["--no-sandbox"] : []), "--disable-ipc-flooding-protection"], limit: 180000 }, async (tab) => {
     await tab.send("Page.enable");
     let loaded = () => {};
     tab.on("Page.loadEventFired", () => loaded());
@@ -127,7 +127,7 @@ try {
     };
     for (const page of ["", "dev"]) {
       await open(page);
-      const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `results(${JSON.stringify(process.argv[2] ?? "")})`, returnByValue: true, awaitPromise: true });
+      const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: `results(${JSON.stringify(process.argv[2] ?? "")}, ${process.env.BROWSER === "webkit" ? 40 : null})`, returnByValue: true, awaitPromise: true });
       if (e) throw new Error(e.exception?.description ?? e.text);
       all.push(...result.value);
     }

@@ -81,8 +81,8 @@ gpu.ready = async (host) => {
     error.plain = navigator.gpu
       ? "This app draws with the graphics card, which this browser doesn't give it. Look whether graphics or hardware acceleration is switched off "
         + "in the browser's settings, or try another browser."
-      : "This app draws with WebGPU, which this browser doesn't give it. Try a new version of Chrome, Edge, Firefox or Safari, "
-        + "at an address that begins with https.";
+      : "This app draws with WebGPU, which this browser doesn't give it. Try a new version of Chrome, Edge or Safari, or of Firefox "
+        + "on Windows or a Mac with Apple silicon, at an address that begins with https. An iPhone or an iPad has it from version 26 of its system on.";
     throw error;
   }
 };

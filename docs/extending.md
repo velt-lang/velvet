@@ -14,6 +14,17 @@ A package with native code of its own, in the language C, is built as the third 
 Every piece of code here is a file of `scripts/outside`, which `scripts/outside-test.sh --packages` publishes to a folder, installs by version and
 runs (those that ask a person something: `scripts/outside/asks.sh`); `scripts/outside/guide.pl` fails when this page and those files differ.
 
+A package is a folder with a `package.velt`. `scripts/outside/picker/src/lib.velt` is `src/lib.velt` in the folder of the package `picker`, and after each change
+of a `package.velt` comes `velt install`. Where the text shows a part of a file, the folder here has all of it:
+
+| Part | The packages' folders |
+|---|---|
+| A | [`caption`](../scripts/outside/caption), [`picker`](../scripts/outside/picker) |
+| B | [`root-label`](../scripts/outside/root-label) |
+| C | [`icons`](../scripts/outside/icons), [`icons-web`](../scripts/outside/icons-web), [`icons-native`](../scripts/outside/icons-native); the outlines: [`outlines`](../scripts/outside/outlines), [`outlines-web`](../scripts/outside/outlines-web), [`outlines-native`](../scripts/outside/outlines-native); the font: [`glyphs`](../scripts/outside/glyphs), [`glyphs-web`](../scripts/outside/glyphs-web), [`glyphs-native`](../scripts/outside/glyphs-native), [`glyphs-font`](../scripts/outside/glyphs-font) |
+| D | [`machine`](../scripts/outside/machine), [`machine-web`](../scripts/outside/machine-web), [`machine-native`](../scripts/outside/machine-native); who is asked first: [`microphones`](../scripts/outside/microphones), [`hears`](../scripts/outside/hears) |
+| The app that uses them | [`app`](../scripts/outside/app) |
+
 ## A. No tag: for every target
 
 The package names `velvet/core` and nothing else, and says that its JSX is the core's.
@@ -73,6 +84,13 @@ setup `props.model.value`, on the tag `model={chosen}` (a signal) or `model={() 
 
 **`scripts/outside/picker/src/lib.velt`**
 ```tsx
+import { component, Define, type Child } from "velvet/core";
+import { Choice } from "velvet/headless";
+import type { ChoiceFrame, ChoiceRow } from "velvet/headless";
+
+// A list with a line above it that says what is chosen. It has no tag: the app gives the rows and the element around them, and what stands
+// between its tags comes last. The model is the chosen name, or null for nothing. `clear`: the app's own control for choosing nothing; it is
+// given what a press on it is to do.
 type Props = { title: string; names: string[]; clear: (press: () => void) => Child } & Define.Model<string | null> &
   Define.Slot<"row", ChoiceRow> & Define.Slot<"frame", ChoiceFrame> & Define.Slot<"default">;
 
@@ -257,7 +275,28 @@ An element of one's own is a class that extends `CustomElement` of its props' ty
 one of them is another value than before (as `Object.is` compares: a function or an object written in the render is a new one each time, so keep
 those where they last). What it paints goes into its box.
 
+The file begins with what it takes of Velvet, and a function that makes a small picture of the shape:
+
 **`scripts/outside/icons-native/src/lib.velt`**
+```ts
+import { component, Image, Painting } from "velvet/native";
+import { CustomElement, element } from "velvet/native/custom-element";
+import type { Seat, Tagged } from "velvet/native/custom-element";
+import type { IconProps, Shape } from "icons";
+
+// The first proof only needs one size. Tint the alpha in the scene, so a change of colour needs no new image.
+function coverage(shape: Shape): Image {
+  const pixels: u8[] = [];
+  for (let y: i64 = 0; y < 5; y++) {
+    for (let x: i64 = 0; x < 5; x++) {
+      const alpha: u8 = shape.cells.includes((5 * y + x) as f64) ? 255 : 0;
+      pixels.push(255, 255, 255, alpha);
+    }
+  }
+  return new Image(5, 5, pixels);
+}
+```
+
 ```ts
 type MarkProps = { shape: Shape };
 
@@ -301,12 +340,7 @@ export const Icon = component<IconProps>(({ props }) => () => (
 ));
 ```
 
-They come from a module of their own, so that an app without such an element has nothing of it:
-
-```ts
-import { CustomElement, element } from "velvet/native/custom-element";
-import type { Seat, Tagged } from "velvet/native/custom-element";
-```
+`CustomElement` and `element` come from a module of their own, `velvet/native/custom-element`, so that an app without such an element has nothing of it.
 
 ### A set of icons by their outlines
 
@@ -332,6 +366,10 @@ A page draws path data itself: its half is one picture, in the colour of the tex
 
 **`scripts/outside/outlines-web/src/lib.velt`**
 ```tsx
+import { component } from "velvet/web";
+import type { IconProps } from "outlines";
+
+// A page draws path data itself, at any size, in the colour of the text around it.
 export const Icon = component<IconProps>(
   ({ props }) => () => (
     <svg
@@ -676,6 +714,29 @@ words, and the page's own answer comes after:
 
 **`scripts/outside/machine/src/lib.velt`**
 ```tsx
+import { component } from "velvet/core";
+
+/** What is known of the computer that somebody sits at. Null: nobody can say it there. */
+export type Machine = {
+  processors: number | null;
+  /** In GB. */
+  memory: number | null;
+};
+
+export function words(of: Machine | null): string {
+  const processors = of?.processors ?? null;
+  const memory = of?.memory ?? null;
+  const known = [
+    processors === null ? "" : `${processors} processors`,
+    memory === null ? "" : `${memory.toFixed(1)} GB of memory`,
+  ].filter((part) => part !== "");
+  return known.length === 0 ? "a machine of which nothing is known" : known.join(", ");
+}
+
+/**
+ * Says it in words. `ask`: `machine` of `machine/web` or of `machine/native`. It is asked once this is shown, so never on a server: what a server writes
+ * and what a page finds there are the same words, and the page's own answer comes after.
+ */
 export const AboutMachine = component<{ ask: () => Machine }>(({ props, signal, onMounted }) => {
   const found = signal<Machine | null>(null);
   onMounted(() => {
@@ -753,10 +814,19 @@ With neither the app isn't packed, and the packer says which package asks and wh
 ```
 
 **The package looks before it asks.** `appAllows` of `velvet/platform` says whether the app said yes. When it didn't, show no button and ask nobody:
-an iPhone ends a program that asks without a reason.
+an iPhone ends a program that asks without a reason. While you work on an app it says yes to all. An `index.html` of your own says so with
+`<meta name="velvet.allows" content="*">`, which the packer puts the app's own list in place of.
 
 **`scripts/outside/microphones/src/lib.velt`**
 ```ts
+import { appAllows } from "velvet/platform";
+
+declare c("microphones_count") function microphones_count(): i32;
+
+/**
+ * How many microphones the computer has. Null: the app said that it wants none, so show nothing that would use one. None is opened, and nobody is asked:
+ * that comes when somebody presses a button to record.
+ */
 export function microphones(): number | null {
   if (!appAllows("microphone")) {
     return null;
@@ -769,12 +839,12 @@ export function microphones(): number | null {
 - **It is a hint for what to show, and protects nothing.** The app's yes isn't the person's: the system asks them at the first use, and they may say
   no, then or later. Take that as an ordinary answer, and never ask at the start or when a package is imported.
 - **Under `velt dev` and `velt run` it is always true,** for nobody packed the app. Try the other answer with a packed copy.
-- **On a phone and for a window in a page it is false for now:** their hosts don't hand the app's answer over yet.
+- **On a phone it comes with the phones:** an app that is packed for one today says no. A window in a page knows it.
 - There is no function of Velvet's yet that asks the person. The package's own C does it, by what each system has for it.
 - **What the systems do with the answer.** A Mac and an iPhone get the sentence, and a Mac's app the right that goes with it. Android gets the
   permission, without the sentence. Windows and Linux are told nothing: there the person's own settings decide, where there are any.
 
-`scripts/outside/asks.sh` packs the app with each of the three answers and starts it. (No Mac and no Windows has run it yet.)
+`scripts/outside/asks.sh` packs the app with each of the three answers and starts it. (Linux and a Mac have run it, Windows not yet.)
 
 **How others do it.** With [Expo](https://docs.expo.dev/guides/permissions/) a library adds its permissions by itself, with a ready sentence, and
 [Android](https://developer.android.com/build/manage-manifests) lays the libraries' into the app's; an app takes out what it doesn't want. **Not
@@ -813,6 +883,9 @@ import { kite } from "icons/kite";
 ```tsx
       <Caption title="Fly" mark={() => <Icon shape={kite} size={20} />} />
 ```
+
+As long as the package isn't published, an app in the folder beside it names it by where it lies, in place of a version: `"caption": { path: "../caption" }`
+under `dependencies`. A change in the package is in the app's next `velt run`.
 
 A file's JSX is its package's (`jsx.importSource`), unless its first line says another: an app with a page and a window in one package writes
 `/** @jsxImportSource velvet/native */` at the top of the window's files.

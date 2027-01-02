@@ -65,6 +65,8 @@ step "what is packed for a Mac" scripts/package-mac-test.sh
 step tests scripts/dev.sh test
 step builds scripts/dev.sh build hello bench gallery
 step "used from outside" scripts/outside-test.sh
+step "a guide's trial publishes nowhere else" scripts/outside/start-test.sh
+step "a guide shows all that its steps change" scripts/outside/steps-test.sh
 step "bytes are plain with models" scripts/plain-bytes.sh
 step "no array is a view" scripts/no-views.sh
 step "the gallery tuned" scripts/tune.sh test
@@ -77,7 +79,7 @@ if [ "${1:-}" = --full ]; then
   # (After tune.sh, which makes files that one of them needs.)
   step "every file's types" env LIMIT="${LIMIT:-1200}" scripts/dev.sh check
   # (In a browser, as the apps of outside-test.sh: with WEB=1.)
-  [ "${WEB:-}" != 1 ] || step "a game's page, played by fingers" scripts/web/lamplight-page.sh
+  [ "${WEB:-}" != 1 ] || step "a game's page, played by fingers and at a desk" scripts/web/lamplight-page.sh
   step mutations scripts/mutate.sh
 fi
 exit $bad
