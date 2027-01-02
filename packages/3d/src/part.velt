@@ -1,0 +1,180 @@
+// 3d (internal): `Part`, the part of a mirror's picture that somebody looks at: where what wears it is, and a little around that.
+
+import { Pass, Texture } from "velvet/gpu";
+import { Mat4, Vec3, vec3, Vec4 } from "velvet/math";
+import { DRAW, DrawList } from "./list";
+import { Look } from "./material";
+import { Mirror } from "./mirror";
+import { World } from "./world";
+
+/** Of a picture as wide and as high as 1, from its upper left. */
+export struct Part {
+  readonly left: f64;
+  readonly top: f64;
+  readonly right: f64;
+  readonly bottom: f64;
+}
+
+/** All of it. */
+export const WHOLE: Part = { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 };
+
+/** Nearer to the camera than so many metres ahead nothing has a place in the picture. */
+const AHEAD = 1e-4;
+
+export function isSame(a: Part, b: Part): bool {
+  return a.left === b.left && a.top === b.top && a.right === b.right && a.bottom === b.bottom;
+}
+
+/** In pixels of a picture so wide and high, each that it touches: x, y, width, height; 1 by 1 at the least. */
+export struct Pixels {
+  readonly x: i32;
+  readonly y: i32;
+  readonly wide: i32;
+  readonly high: i32;
+}
+
+export function pixelsOf(part: Part, width: i32, height: i32): Pixels {
+  const [w, h] = [width as f64, height as f64];
+  const x = Math.min(Math.floor(part.left * w), w - 1.0);
+  const y = Math.min(Math.floor(part.top * h), h - 1.0);
+  const right = Math.max(Math.ceil(part.right * w), x + 1.0);
+  const bottom = Math.max(Math.ceil(part.bottom * h), y + 1.0);
+  return { x: x as i32, y: y as i32, wide: (right - x) as i32, high: (bottom - y) as i32 };
+}
+
+/** Lets `pass`, which draws into `into`, draw nothing beside `part`. */
+export function only(pass: Pass, part: Part, into: Texture | null): void {
+  if (into !== null && !isSame(part, WHOLE)) {
+    const { x, y, wide, high } = pixelsOf(part, into.width, into.height);
+    pass.scissor(x, y, wide, high);
+  }
+}
+
+/** `toClip` for a picture that is only this part of its own: what is beside it is out of sight. */
+export function partly(part: Part, toClip: Mat4): Mat4 {
+  const [wide, high] = [part.right - part.left, part.bottom - part.top];
+  const crop: Mat4 = {
+    x: { x: 1.0 / wide, y: 0.0, z: 0.0, w: 0.0 },
+    y: { x: 0.0, y: 1.0 / high, z: 0.0, w: 0.0 },
+    z: { x: 0.0, y: 0.0, z: 1.0, w: 0.0 },
+    w: {
+      x: (1.0 - part.left - part.right) / wide,
+      // (A picture's y goes down, what `toClip` gives goes up.)
+      y: (part.top + part.bottom - 1.0) / high,
+      z: 0.0,
+      w: 1.0,
+    },
+  };
+  return crop * toClip;
+}
+
+/** From one corner of a box to the next along x, y and z, when its corners are counted by these. */
+const WAYS: readonly i64[] = [1, 2, 4];
+
+/** Gathers where some boxes are in a picture. */
+class Outline {
+  readonly #toClip: Mat4;
+  left: f64 = Infinity;
+  top: f64 = Infinity;
+  right: f64 = -Infinity;
+  bottom: f64 = -Infinity;
+
+  constructor(toClip: Mat4) {
+    this.#toClip = toClip;
+  }
+
+  #at(x: f64, y: f64, z: f64): Vec4 {
+    const m = this.#toClip;
+    return {
+      x: m.x.x * x + m.y.x * y + m.z.x * z + m.w.x,
+      y: m.x.y * x + m.y.y * y + m.z.y * z + m.w.y,
+      z: 0.0,
+      w: m.x.w * x + m.y.w * y + m.z.w * z + m.w.w,
+    };
+  }
+
+  #take(x: f64, y: f64, w: f64): void {
+    const [u, v] = [0.5 + 0.5 * x / w, 0.5 - 0.5 * y / w];
+    this.left = Math.min(this.left, u);
+    this.right = Math.max(this.right, u);
+    this.top = Math.min(this.top, v);
+    this.bottom = Math.max(this.bottom, v);
+  }
+
+  /** The way from one corner to another, as far as it is ahead. */
+  #edge(a: Vec4, b: Vec4): void {
+    if (a.w >= AHEAD) {
+      this.#take(a.x, a.y, a.w);
+    }
+    if (b.w >= AHEAD) {
+      this.#take(b.x, b.y, b.w);
+    }
+    if ((a.w >= AHEAD) !== (b.w >= AHEAD)) {
+      const t = (AHEAD - a.w) / (b.w - a.w);
+      this.#take(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, AHEAD);
+    }
+  }
+
+  /** A box along the axes of the world. */
+  box(low: Vec3, high: Vec3): void {
+    const at = (i: i64): Vec4 => this.#at(
+      (i & 1) !== 0 ? high.x : low.x,
+      (i & 2) !== 0 ? high.y : low.y,
+      (i & 4) !== 0 ? high.z : low.z,
+    );
+    for (let i: i64 = 0; i < 8; i++) {
+      for (const way of WAYS) {
+        if ((i & way) === 0) {
+          this.#edge(at(i), at(i | way));
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Where in the picture of a mirror one looks: everything of `list` that wears `mirror`, seen by an eye whose picture is `aspect` times as wide
+ * as high, and `Mirror.around` that. Null: nothing of it is in the picture.
+ */
+export function partOf(
+  world: World,
+  list: DrawList,
+  mirror: Mirror,
+  toClip: Mat4,
+  aspect: f64,
+): Part | null {
+  const around = mirror.around;
+  if (around === Infinity) {
+    return WHOLE;
+  }
+  const outline = new Outline(toClip);
+  const { batches, materials, geometries } = world;
+  const { draws, seen } = list;
+  for (let i: i64 = 0; i < (draws.length as i64); i += DRAW) {
+    const b = draws[i];
+    const material =
+      (batches.look[b] & Look.Glass) !== 0 ? materials.items[batches.material[b]] : null;
+    if (material === null || material.mirror !== mirror) {
+      continue;
+    }
+    const box = geometries.items[batches.geometry[b]]?.boundingBox ?? null;
+    if (box === null) {
+      return WHOLE;
+    }
+    const reach = vec3(material.reach, material.reach, material.reach);
+    for (let k = draws[i + 1] as i64; k < ((draws[i + 1] + draws[i + 2]) as i64); k++) {
+      const there = box.transformed(world.matrix(world.objectAt(seen[k] as i32)));
+      outline.box(there.min - reach, there.max + reach);
+    }
+  }
+  if (!(outline.left < 1.0 && outline.right > 0.0 && outline.top < 1.0 && outline.bottom > 0.0)) {
+    return null;
+  }
+  // (Upside down, as a mirror's picture is.)
+  return {
+    left: Math.max(outline.left - around / aspect, 0.0),
+    right: Math.min(outline.right + around / aspect, 1.0),
+    top: Math.max(1.0 - outline.bottom - around, 0.0),
+    bottom: Math.min(1.0 - outline.top + around, 1.0),
+  };
+}

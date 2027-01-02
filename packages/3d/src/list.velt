@@ -1,0 +1,305 @@
+// 3d (internal): `DrawList`, what is seen from somewhere, as few draw calls.
+
+import { f32x4 } from "velt/simd";
+import { Frustum, Plane, Vec3 } from "velvet/math";
+import { Look, shaderIn } from "./material";
+import { FEW, NearFirst } from "./near_first";
+import { castsOwn, shaderAt } from "./own";
+import { Tables } from "./tables";
+import { reachesThrough } from "./through";
+import { OBJECT, World } from "./world";
+
+/** Numbers a draw call takes in `DrawList.draws`: its batch, its first place in `seen`, how many. */
+export const DRAW: i64 = 3;
+
+/** What one view of a world draws. Its lists stay, so that filling them again takes no memory. */
+export class DrawList {
+  /** The numbers of the objects seen, those of a draw call one after another. */
+  readonly seen: f32[] = [];
+  readonly draws: i32[] = [];
+  /** How many of the draw calls come before those that let light through, which go from far to near. */
+  solid: i64 = 0;
+  /** How many objects are seen. */
+  count: i64 = 0;
+  /** Whether some of them have holes. */
+  holes: bool = false;
+  /** Whether some have a shader of the app's that makes their shadow another, and one of these that reads the time. */
+  own: bool = false;
+  timed: bool = false;
+  /** By draw call: what it draws reaches through the plane that `fill` was told. */
+  readonly cut: bool[] = [];
+  /** That plane. */
+  #plane: Plane | null = null;
+  #found: i32[] = [];
+  /** By batch: how many are seen, then where the next one goes. */
+  #next: i64[] = [];
+  #clear: i32[] = [];
+  #keys: u32[] = [];
+  #clearToo: i32[] = [];
+  #keysToo: u32[] = [];
+  readonly #nearFirst: NearFirst = new NearFirst();
+
+  /**
+   * Finds what of `world` is in `frustum`; `eye` and `forward` say what is far. With a `plane` nothing that lies wholly
+   * behind that, and what reaches through it has draw calls of its own.
+   */
+  fill(world: World, frustum: Frustum, eye: Vec3, forward: Vec3, plane: Plane | null = null): void {
+    this.#plane = plane;
+    this.count = this.#find(world, frustum, world.tables.sphereR(), -Infinity);
+    const solid = this.#solid(world);
+    this.solid = (this.draws.length as i64) / DRAW;
+    if (this.holes) {
+      this.#leaves(world, eye, forward);
+    }
+    this.#through(world, solid, eye, forward);
+  }
+
+  /** Of the draws that hide, those with holes begin with what is near. (Not for a shadow: that has one depth and nothing to work out.) */
+  #leaves(world: World, eye: Vec3, forward: Vec3): void {
+    const [draws, { look }] = [this.draws, world.batches];
+    for (let k: i64 = 0; k < draws.length; k += DRAW) {
+      const n = draws[k + 2] as i64;
+      if (n >= FEW && (look[draws[k]] & Look.Holes) !== 0) {
+        this.#nearFirst.sort(this.seen, draws[k + 1] as i64, n, world.tables, eye, forward);
+      }
+    }
+  }
+
+  /** Finds what in `frustum` throws a shadow, but for what has a radius below `least`. */
+  cast(world: World, frustum: Frustum, least: f64): void {
+    this.#plane = null;
+    this.count = this.#find(world, frustum, world.tables.castR(), least);
+    this.#solid(world);
+    this.solid = (this.draws.length as i64) / DRAW;
+  }
+
+  /** Builds a shadow list from the slots selected during one shared world search. */
+  castSlots(world: World, slots: readonly i32[], count: i64): void {
+    this.#plane = null;
+    for (let i: i64 = 0; i < count; i++) {
+      this.#found[i] = slots[i];
+    }
+    this.count = count;
+    this.#solid(world);
+    this.solid = (this.draws.length as i64) / DRAW;
+  }
+
+  /** For what a camera sees: throws when something in it has an image that was disposed before its material got it. */
+  check(world: World): void {
+    if (world.images.broken.size === 0) {
+      return;
+    }
+    for (let i: i64 = 0; i < this.count; i++) {
+      const m = world.tables.objects()[(this.seen[i] as i64) * OBJECT + 12] as i32;
+      const why = world.images.broken.get(m) ?? "";
+      if (why !== "") {
+        throw new Error(why);
+      }
+    }
+  }
+
+  /** Lists what is in sight in `#found`, and gives how many. `rs`: the spheres' radii. */
+  #find(world: World, f: Frustum, rs: f32[], least: f64): i64 {
+    const [xs, ys, zs] = [world.tables.sphereX(), world.tables.sphereY(), world.tables.sphereZ()];
+    const end = xs.length as i64;
+    room(this.#found, end, 0);
+    const found = this.#found;
+    const [a, b] = [four(f.left), four(f.right)];
+    const [c, d] = [four(f.bottom), four(f.top)];
+    const [e, g] = [four(f.near), four(f.far)];
+    const [zero, small] = [f32x4.splat(0.0), f32x4.splat(least as f32)];
+    let n: i64 = 0;
+    for (let i: i64 = 0; i < end; i += 4) {
+      const at = i as usize;
+      const [x, y] = [f32x4.loadPartial(xs, at), f32x4.loadPartial(ys, at)];
+      const [z, r] = [f32x4.loadPartial(zs, at), f32x4.loadPartial(rs, at)];
+      // The least distance to a plane, from its back: a number that is none is out of sight.
+      // (Written out: a function for it was a call each, six for every four spheres, where the compiler doesn't take it in.)
+      const across = (a.x * x + a.y * y + a.z * z + a.w).min(b.x * x + b.y * y + b.z * z + b.w);
+      const upright = (c.x * x + c.y * y + c.z * z + c.w).min(d.x * x + d.y * y + d.z * z + d.w);
+      const along = (e.x * x + e.y * y + e.z * z + e.w).min(g.x * x + g.y * y + g.z * z + g.w);
+      const seen = (across.min(upright).min(along) + r).ge(zero).bitmask();
+      let bits = seen & r.ge(small).bitmask();
+      while (bits !== 0) {
+        const k = i + (bits.trailingZeros() as i64);
+        bits = bits & (bits - 1);
+        if (k < end) {
+          found[n] = k as i32;
+          n += 1;
+        }
+      }
+    }
+    return n;
+  }
+
+  /** One draw call for each batch that hides what is behind it; gives where `seen` goes on. */
+  #solid(world: World): i64 {
+    const [batches, found, end] = [world.batches, this.#found, world.batches.end];
+    // (In hand: what is read for each object in each picture.)
+    const [tables, batch, plane] = [world.tables, world.batch, this.#plane];
+    const next = this.#next;
+    room(next, this.#plane === null ? end : end * 2, 0);
+    next.fill(0);
+    for (let i: i64 = 0; i < this.count; i++) {
+      const b = batch[found[i]] as i64;
+      next[plane === null ? b : callOf(world, tables, plane, b, found[i], end)] += 1;
+    }
+    this.draws.length = 0;
+    this.cut.length = 0;
+    this.holes = false;
+    this.own = false;
+    this.timed = false;
+    let first: i64 = 0;
+    const parts = this.#plane === null ? 1 : 2;
+    // (First all that is drawn as usual: another pipeline in between would cost more.)
+    for (let part = 0; part < parts; part++) {
+      for (const b of batches.order) {
+        const call = (b as i64) + (part as i64) * end;
+        const n = next[call];
+        if (n === 0) {
+          continue;
+        }
+        if ((batches.look[b] & Look.Blend) !== 0) {
+          next[call] = -1;
+          continue;
+        }
+        const holes = (batches.look[b] & Look.Holes) !== 0;
+        // (Both read their materials for a shadow.)
+        this.holes = this.holes || holes || (batches.look[b] & Look.Raised) !== 0;
+        const shader = shaderAt(shaderIn(batches.look[b]));
+        if (shader !== null && castsOwn(shader, holes)) {
+          this.own = true;
+          this.timed = this.timed || shader.timed;
+        }
+        this.draws.push(b, first as i32, n as i32);
+        this.cut.push(part > 0);
+        next[call] = first;
+        first += n;
+      }
+    }
+    room(this.seen, this.count, 0.0);
+    const seen = this.seen;
+    let through: i64 = 0;
+    for (let i: i64 = 0; i < this.count; i++) {
+      const s = found[i];
+      const b = batch[s] as i64;
+      const call = plane === null ? b : callOf(world, tables, plane, b, s, end);
+      const at = next[call];
+      if (at < 0) {
+        found[through] = s;
+        through += 1;
+      } else {
+        seen[at] = s as f32;
+        next[call] = at + 1;
+      }
+    }
+    return first;
+  }
+
+  /** What is seen through, from far to near; neighbours of one batch are one draw call. */
+  #through(world: World, first: i64, eye: Vec3, forward: Vec3): void {
+    const n = this.count - first;
+    if (n === 0) {
+      return;
+    }
+    room(this.#clear, n, 0);
+    room(this.#clearToo, n, 0);
+    room(this.#keys, n, 0);
+    room(this.#keysToo, n, 0);
+    const [clear, keys, found] = [this.#clear, this.#keys, this.#found];
+    const [xs, ys, zs] = [world.tables.sphereX(), world.tables.sphereY(), world.tables.sphereZ()];
+    const [fx, fy, fz] = [forward.x as f32, forward.y as f32, forward.z as f32];
+    const start = -eye.dot(forward) as f32;
+    for (let i: i64 = 0; i < n; i++) {
+      const s = found[i];
+      const depth = xs[s] * fx + ys[s] * fy + zs[s] * fz + start;
+      clear[i] = s;
+      // The bits of numbers from 0 up are in the numbers' order: turned over, the farthest is first. Those
+      // below 0, behind the eye, have the highest bit and are in the other order already.
+      const bits = f32x4.splat(depth).asU32x4().lane(0);
+      keys[i] = depth < 0.0 ? bits : 0x7fffffff ^ (bits & 0x7fffffff);
+    }
+    this.#sort(n);
+    const end = world.batches.end;
+    const [tables, batch, plane] = [world.tables, world.batch, this.#plane];
+    let last: i64 = -1;
+    for (let i: i64 = 0; i < n; i++) {
+      const s = this.#clear[i];
+      this.seen[first + i] = s as f32;
+      const b = batch[s] as i64;
+      const call = plane === null ? b : callOf(world, tables, plane, b, s, end);
+      if (call === last) {
+        this.draws[this.draws.length - 1] += 1;
+      } else {
+        this.draws.push(batch[s], (first + i) as i32, 1);
+        this.cut.push(call >= end);
+        last = call;
+      }
+    }
+  }
+
+  /** Sorts `#clear` by `#keys`, equal ones as they were (by digits of 8 bits, the lowest first). */
+  #sort(n: i64): void {
+    room(this.#next, 256, 0);
+    const next = this.#next;
+    for (let shift: u32 = 0; shift < 32; shift += 8) {
+      const [from, keys] = [this.#clear, this.#keys];
+      next.fill(0);
+      for (let i: i64 = 0; i < n; i++) {
+        next[(keys[i] >> shift) & 255] += 1;
+      }
+      if (next[(keys[0] >> shift) & 255] === n) {
+        continue;
+      }
+      let at: i64 = 0;
+      for (let d: i64 = 0; d < 256; d++) {
+        const many = next[d];
+        next[d] = at;
+        at += many;
+      }
+      const [to, keysTo] = [this.#clearToo, this.#keysToo];
+      for (let i: i64 = 0; i < n; i++) {
+        const digit = (keys[i] >> shift) & 255;
+        const place = next[digit];
+        next[digit] = place + 1;
+        to[place] = from[i];
+        keysTo[place] = keys[i];
+      }
+      this.#clear = to;
+      this.#keys = keysTo;
+      this.#clearToo = from;
+      this.#keysToo = keys;
+    }
+  }
+}
+
+/** What tells the objects of one draw call: their batch, and `end` more for those that reach through the `plane`. `b`: that of object `s`. */
+function callOf(world: World, tables: Tables, plane: Plane | null, b: i64, s: i32, end: i64): i64 {
+  return plane !== null && reachesThrough(world, tables, s, plane) ? b + end : b;
+}
+
+/** A plane for four spheres at once. */
+struct Four {
+  readonly x: f32x4;
+  readonly y: f32x4;
+  readonly z: f32x4;
+  readonly w: f32x4;
+}
+
+function four(p: Plane): Four {
+  return {
+    x: f32x4.splat(p.normal.x as f32),
+    y: f32x4.splat(p.normal.y as f32),
+    z: f32x4.splat(p.normal.z as f32),
+    w: f32x4.splat(p.offset as f32),
+  };
+}
+
+/** Makes `list` at least `n` long, with some to spare. */
+function room<T>(list: T[], n: i64, value: T): void {
+  if ((list.length as i64) < n) {
+    for (let i = list.length as i64; i < n + n / 2 + 16; i++) {
+      list.push(value);
+    }
+  }
+}

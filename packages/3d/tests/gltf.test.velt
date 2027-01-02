@@ -1,0 +1,932 @@
+// 3d: what is in a glTF file comes into a world as it says, and a broken one is told what is wrong.
+
+import { describe, expect, it } from "velt/test";
+import { base64Encode } from "velt/encoding";
+import { mkdir, openWrite, rm, writeFile } from "velt/fs";
+import { encodePng, golden, Picture } from "velvet/golden";
+import { Texture } from "velvet/gpu";
+import {
+  Animator,
+  Between,
+  Camera,
+  Fog,
+  Geometry,
+  Light,
+  loadGltf,
+  Mat4,
+  Model,
+  Moves,
+  parseGltf,
+  Quat,
+  rgb,
+  Sky,
+  ToneMap,
+  vec3,
+  World,
+} from "../src/lib";
+import { limitFilesForTest, most, whole } from "../src/gltf/numbers";
+import { Canvas, pixel } from "./canvas";
+import { floatBytes, glb, Making, text, wholeBytes } from "./making";
+import { arm, inverses, tube } from "./tube";
+import { village } from "./village";
+import { Random, show } from "./random";
+
+const SQUARE: f64[] = [-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 1.0, 1.0, 0.0, -1.0, 1.0, 0.0];
+const PLACES: f64[] = [0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+
+/** A square in a file with one node. `primitive`: more of its JSON, `rest`: more of the file's. */
+function square(primitive: string = "", rest: string = ""): Making {
+  const m = new Making();
+  m.floats("VEC3", 3, SQUARE);
+  m.shorts([0, 1, 2, 0, 2, 3]);
+  return m;
+}
+
+const mesh = (primitive: string) => {
+  return `"nodes":[{"mesh":0}],"meshes":[{"primitives":[{${primitive}}]}]`;
+};
+const PLAIN = '"attributes":{"POSITION":0},"indices":1';
+
+function numbers(v: readonly f32[]): string {
+  return v.map((x) => `${Math.round((x as f64) * 1000.0) / 1000.0 + 0.0}`).join(" ");
+}
+
+/** The middle of a picture of a model from the front. */
+function middle(model: Model): string {
+  const world = new World();
+  model.addTo(world);
+  const camera = new Camera({ height: 2.0, position: vec3(0.0, 0.0, 5.0), toneMap: ToneMap.None });
+  return pixel(new Canvas(16).picture(world, camera), 8, 8);
+}
+
+describe("a glTF file's shapes", () => {
+  it("have their corners and triangles, from a .glb and from a .gltf", () => {
+    const m = square();
+    for (const file of [
+      m.glb(mesh(PLAIN)),
+      text(
+        m.json(
+          mesh(PLAIN),
+          `"uri":"data:application/octet-stream;base64,${base64Encode(m.bytes)}",`,
+        ),
+      ),
+    ]) {
+      const { nodes, leftOut } = parseGltf(file);
+      expect(`${nodes.length} ${nodes[0].parts.length} ${leftOut.length}`).toBe("1 1 0");
+      const { positions, indices } = nodes[0].parts[0].geometry;
+      // It has no normals, so its triangles are flat and share no corner.
+      expect(indices.join()).toBe("0,1,2,3,4,5");
+      expect(numbers(positions)).toBe("-1 -1 0 1 -1 0 1 1 0 -1 -1 0 1 1 0 -1 1 0");
+    }
+  });
+
+  it("may be strips and fans, with or without indices", () => {
+    const m = square();
+    m.floats("VEC3", 3, [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]);
+    m.shorts([0, 1, 3, 2]);
+    const of = (more: string): string => {
+      const part = `"attributes":{"POSITION":0,"NORMAL":2}${more}`;
+      return parseGltf(m.glb(mesh(part))).nodes[0].parts[0].geometry.indices.join();
+    };
+    expect(of(',"mode":5,"indices":3')).toBe("0,1,3,3,1,2");
+    expect(of(',"mode":6')).toBe("0,1,2,0,2,3");
+    expect(of(',"mode":4,"indices":1')).toBe("0,1,2,0,2,3");
+  });
+
+  it("read numbers of every kind, side by side or not, and those that replace others", () => {
+    const m = new Making();
+    // Two corners' places as bytes, in between others; then the third as it is without a buffer: 0.
+    const view = m.piece([127, 0, 129, 9, 0, 64, 127, 9, 128, 0, 0, 9], ',"byteStride":4');
+    const kind = '"type":"VEC3","count":3';
+    m.accessor(`"bufferView":${view},"componentType":5120,"normalized":true,${kind}`);
+    m.accessor(`"bufferView":${view},"componentType":5120,${kind}`);
+    m.accessor(`"bufferView":${view},"componentType":5121,"normalized":true,${kind}`);
+    const [which, news] = [m.piece([2]), m.piece(wholeBytes([65535, 0, 13107], 2))];
+    const sparse =
+      `"sparse":{"count":1,"indices":{"bufferView":${which},"componentType":5121},` +
+      `"values":{"bufferView":${news}}}`;
+    m.accessor(`"componentType":5123,"normalized":true,${sparse},${kind}`);
+    const shorts = m.piece(wholeBytes([32767, 65535, 0, -32767, 1, 2, 3, 4, 5], 2));
+    m.accessor(`"bufferView":${shorts},"componentType":5122,${kind}`);
+    const long = m.piece(wholeBytes([1, 0, 70000, 0, 0, 0, 0, 0, 0], 4));
+    m.accessor(`"bufferView":${long},"componentType":5125,${kind}`);
+    const of = (i: i64) => {
+      const file = m.glb(mesh(`"attributes":{"POSITION":${i},"NORMAL":${i}}`));
+      return numbers(parseGltf(file).nodes[0].parts[0].geometry.positions);
+    };
+    expect(of(0)).toBe("1 0 -1 0 0.504 1 -1 0 0");
+    expect(of(1)).toBe("127 0 -127 0 64 127 -128 0 0");
+    expect(of(2)).toBe("0.498 0 0.506 0 0.251 0.498 0.502 0 0");
+    expect(of(3)).toBe("0 0 0 0 0 0 1 0 0.2");
+    expect(of(4)).toBe("32767 -1 0 -32767 1 2 3 4 5");
+    expect(of(5)).toBe("1 0 70000 0 0 0 0 0 0");
+  });
+
+  it("are made once, however many use them, and lines are left out", () => {
+    const m = square();
+    const two = `{${PLAIN}},{${PLAIN},"material":0},{${PLAIN},"mode":1}`;
+    const { nodes, leftOut } = parseGltf(
+      m.glb(`"materials":[{}],"meshes":[{"primitives":[${two}]}],"nodes":[{"mesh":0},{"mesh":0}]`),
+    );
+    const [a, b] = [nodes[0].parts, nodes[1].parts];
+    expect(a.length).toBe(2);
+    expect(a[0].geometry === a[1].geometry && a[0].geometry === b[0].geometry).toBe(true);
+    expect(a[0].material !== a[1].material && a[1].material === b[1].material).toBe(true);
+    expect(leftOut.join()).toBe("meshes[0].primitives[2]: points and lines");
+  });
+});
+
+describe("a glTF file's materials", () => {
+  const png = (r: i64, g: i64, b: i64, a: i64 = 255): u8[] => {
+    // The left half another colour, so that it shows how an image lies.
+    const pixels: u8[] = [];
+    for (let i = 0; i < 32; i++) {
+      const left = i % 8 < 4;
+      pixels.push((left ? 0 : r) as u8, (left ? 0 : g) as u8, (left ? 255 : b) as u8, a as u8);
+    }
+    return encodePng({ width: 8, height: 4, pixels });
+  };
+
+  it("have the numbers of the file, or glTF's own", () => {
+    const m = square();
+    const material = (json: string) => {
+      const file = m.glb(`"materials":[${json}],${mesh(`${PLAIN},"material":0`)}`);
+      return parseGltf(file).nodes[0].parts[0].material;
+    };
+    const plain = material("{}");
+    expect(`${plain.metalness} ${plain.roughness} ${plain.color.r}`).toBe("1 1 1");
+    const all = material(
+      '{"pbrMetallicRoughness":{"baseColorFactor":[0.2140411,1,0,0.25],"metallicFactor":0.5,' +
+        '"roughnessFactor":0.25},"emissiveFactor":[0,0,1],"alphaMode":"MASK","doubleSided":true,' +
+        '"extensions":{"KHR_materials_emissive_strength":{"emissiveStrength":7},' +
+        '"KHR_materials_unlit":{}}}',
+    );
+    const { options } = all;
+    expect(`${Math.round(all.color.r * 1000.0)} ${all.color.g} ${all.color.a}`).toBe("500 1 0.25");
+    expect(`${all.metalness} ${all.roughness} ${all.emissive.b}`).toBe("0.5 0.25 1");
+    expect(`${all.emissiveIntensity} ${options.alphaTest} ${options.unlit}`).toBe("7 0.5 true");
+    expect(`${options.doubleSided} ${options.transparent}`).toBe("true false");
+    expect(material('{"alphaMode":"BLEND"}').options.transparent).toBe(true);
+    const none = parseGltf(m.glb(mesh(PLAIN))).nodes[0].parts[0].material;
+    expect(`${none.metalness} ${none.roughness}`).toBe("1 1");
+  });
+
+  it("show their images the right way round, turned and moved as it says", () => {
+    const m = square();
+    const uv = m.floats("VEC2", 2, PLACES);
+    const other = m.floats("VEC2", 2, PLACES.map((x) => x * 0.25 + 0.1));
+    const view = m.piece(png(255, 0, 0));
+    const of = (more: string): string => {
+      const image = `"images":[{"bufferView":${view},"mimeType":"image/png"}],"textures":[{"source":0}]`;
+      const base = `"baseColorTexture":{"index":0${more}}`;
+      const material = `{"pbrMetallicRoughness":{${base}},"extensions":{"KHR_materials_unlit":{}}}`;
+      const attributes = `"POSITION":0,"TEXCOORD_0":${uv},"TEXCOORD_1":${other}`;
+      const part = `"attributes":{${attributes}},"indices":1,"material":0`;
+      const model = parseGltf(m.glb(`${image},"materials":[${material}],${mesh(part)}`));
+      const world = new World();
+      model.addTo(world);
+      const camera = new Camera({
+        height: 2.0,
+        position: vec3(0.0, 0.0, 5.0),
+        toneMap: ToneMap.None,
+      });
+      const p = new Canvas(16).picture(world, camera);
+      const at = (x: i64, y: i64) => {
+        const c = pixel(p, x, y);
+        return c === "255,0,0,255" ? "red" : c === "0,0,255,255" ? "blue" : c;
+      };
+      return `${at(2, 2)} ${at(13, 2)} ${at(2, 13)} ${at(13, 13)}`;
+    };
+    expect(of("")).toBe("blue red blue red");
+    // Only its first quarter is seen: all of that is blue.
+    expect(of(',"texCoord":1')).toBe("blue blue blue blue");
+    const by = (json: string) => of(`,"extensions":{"KHR_texture_transform":{${json}}}`);
+    expect(by('"offset":[0.5,0]')).toBe("red blue red blue");
+    expect(by('"scale":[0.25,1],"offset":[0.625,0]')).toBe("red red red red");
+    // A quarter turn: what went to the right goes up or down.
+    expect(by(`"rotation":${Math.PI / 2.0}`)).toBe("blue blue red red");
+    expect(by('"texCoord":1')).toBe("blue blue blue blue");
+  });
+
+  it("say which image is wrong", () => {
+    const m = square();
+    const view = m.piece(png(1, 2, 3).slice(0, 60));
+    const of = (image: string) => {
+      const material = '{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}';
+      const more = `"images":[${image}],"textures":[{"source":0}],"materials":[${material}]`;
+      return () => parseGltf(m.glb(`${more},${mesh(`${PLAIN},"material":0`)}`));
+    };
+    expect(of(`{"bufferView":${view}}`)).toThrow("gltf: images[0]: media: the image is damaged");
+    expect(of('{"bufferView":0}')).toThrow("neither a PNG nor a JPEG");
+    expect(of('{"uri":"skin.png"}')).toThrow('gltf: images[0]: there is no file "skin.png"');
+    expect(of("{}")).toThrow("images[0] has neither a uri nor a bufferView");
+    expect(of('{"uri":"data:image/png,abc"}')).toThrow("isn't base64");
+    expect(of('{"uri":"data:image/png;base64,@@@"}')).toThrow("isn't base64");
+  });
+});
+
+describe("a glTF file's nodes", () => {
+  it("hang together as it says, and go into worlds as often as wanted", () => {
+    const m = square();
+    // A child before its parent, one placed by a matrix (moved by 1, 2, 3 and twice as large), one unused.
+    const turn = `[0,${Math.SQRT1_2},0,${Math.SQRT1_2}]`;
+    const file = m.glb(
+      '"scene":1,"scenes":[{"nodes":[3]},{"nodes":[2]}],"nodes":[' +
+        '{"name":"hand","translation":[1,0,0],"mesh":0},' +
+        '{"name":"arm","matrix":[2,0,0,0,0,2,0,0,0,0,2,0,1,2,3,1],"children":[0]},' +
+        `{"name":"body","rotation":${turn},"scale":[1,1,1],"children":[1]},{"name":"unused"}],` +
+        `"meshes":[{"primitives":[{${PLAIN}},{${PLAIN}}]}]`,
+    );
+    const model = parseGltf(file);
+    expect(model.nodes.map((n) => `${n.name} ${n.parent}`).join()).toBe("body -1,arm 0,hand 1");
+    const world = new World();
+    const one = model.addTo(world);
+    const two = model.addTo(world, { position: vec3(0.0, 100.0, 0.0), scale: vec3(2.0, 2.0, 2.0) });
+    world.update();
+    const place = (o: typeof one): string => {
+      const hand = o.find("hand");
+      return hand === null ? "none" : show(world.worldPosition(hand));
+    };
+    // The hand: 1, 0, 0 twice as large, moved, then a quarter turn round y.
+    expect(place(one)).toBe("3 2 -3");
+    expect(place(two)).toBe("6 104 -6");
+    expect(one.find("unused") === null).toBe(true);
+    const canvas = new Canvas(8);
+    canvas.draw(world, new Camera({ position: vec3(20.0, 50.0, 200.0) }));
+    expect(canvas.renderer.stats.objects).toBe(4);
+    world.remove(two.root);
+    canvas.draw(world, new Camera({ position: vec3(20.0, 50.0, 200.0) }));
+    expect(canvas.renderer.stats.objects).toBe(2);
+  });
+
+  it("carry lights", () => {
+    const m = square();
+    const lights =
+      '{"type":"directional","intensity":3,"color":[1,0,0]},' +
+      '{"type":"point","range":8},{"type":"spot","spot":{"outerConeAngle":0.5,"innerConeAngle":0.25}}';
+    const node = (i: i64) => `{"extensions":{"KHR_lights_punctual":{"light":${i}}}}`;
+    const { nodes } = parseGltf(
+      m.glb(
+        `"extensionsRequired":["KHR_lights_punctual"],"nodes":[${node(0)},${node(1)},${node(2)}],` +
+          `"extensions":{"KHR_lights_punctual":{"lights":[${lights}]}}`,
+      ),
+    );
+    const [sun, point, spot] = nodes.map((n) => n.light);
+    expect(`${sun?.kind === Light.sun().kind} ${sun?.intensity} ${sun?.color.g}`).toBe("true 3 0");
+    expect(`${point?.kind === Light.point().kind} ${point?.range}`).toBe("true 8");
+    expect(`${spot?.angle} ${spot?.softness}`).toBe("0.5 0.5");
+  });
+
+  it("have movements and bones", () => {
+    const m = square();
+    const times = m.floats("SCALAR", 1, [0.5, 1.0, 2.5]);
+    const places = m.floats("VEC3", 3, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+    const turns = m.floats("VEC4", 4, new Array<f64>(36).fill(0.5));
+    const back = m.floats("MAT4", 16, [
+      ...[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -4.0, -5.0, -6.0, 1.0],
+      ...[2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    ]);
+    const model = parseGltf(
+      m.glb(
+        '"nodes":[{"children":[1,2],"skin":0},{},{"skin":1}],' +
+          `"skins":[{"joints":[2,1],"inverseBindMatrices":${back}},{"joints":[1]}],` +
+          '"animations":[{"name":"wave","channels":[' +
+          '{"sampler":0,"target":{"node":2,"path":"translation"}},' +
+          '{"sampler":1,"target":{"node":1,"path":"rotation"}},' +
+          '{"sampler":0,"target":{"path":"translation"}},' +
+          '{"sampler":0,"target":{"node":0,"path":"weights"}}],"samplers":[' +
+          `{"input":${times},"output":${places},"interpolation":"STEP"},` +
+          `{"input":${times},"output":${turns},"interpolation":"CUBICSPLINE"}]}]`,
+      ),
+    );
+    expect(model.leftOut.join()).toBe('animations[0].channels[3]: it moves "weights"');
+    const [clip] = model.clips;
+    expect(`${clip.name} ${clip.duration} ${clip.tracks.length}`).toBe("wave 2.5 2");
+    const [a, b] = clip.tracks;
+    expect(a.node === 2 && a.moves === Moves.Position && a.between === Between.Step).toBe(true);
+    expect(b.node === 1 && b.moves === Moves.Rotation && b.between === Between.Smooth).toBe(true);
+    expect(numbers(a.times)).toBe("0.5 1 2.5");
+    expect(model.nodes[0].skin).toBe(0);
+    const [skin, plain] = model.skins;
+    expect(skin.joints.join()).toBe("2,1");
+    expect(show(skin.inverse[0].transformPoint(vec3(4.0, 5.0, 7.0)))).toBe("0 0 1");
+    expect(show(skin.inverse[1].transformPoint(vec3(1.0, 0.0, 0.0)))).toBe("2 0 0");
+    expect(plain.inverse[0].x.x === Mat4.identity.x.x && plain.inverse.length === 1).toBe(true);
+  });
+});
+
+/** An arm of three bones, `more`: of its corners, and a clip that turns the second bone. */
+function armFile(withNormals: bool, more: string = "", joints: string = "[1,2,3]"): u8[] {
+  const { positions, normals, joints: on, weights, indices } = tube(3);
+  const m = new Making();
+  const wide = (v: (readonly f32[]) | undefined) => (v ?? []).map((x) => x as f64);
+  m.floats("VEC3", 3, wide(positions));
+  m.floats("VEC3", 3, wide(normals));
+  m.shorts((on ?? []).map((x) => x as i64), "VEC4", 4);
+  m.floats("VEC4", 4, wide(weights));
+  m.shorts((indices ?? []).map((x) => x as i64));
+  const back: f64[] = [];
+  for (const { x, y, z, w } of inverses(3)) {
+    for (const c of [x, y, z, w]) {
+      back.push(c.x, c.y, c.z, c.w);
+    }
+  }
+  m.floats("MAT4", 16, back);
+  m.floats("SCALAR", 1, [0.0, 1.0]);
+  m.floats("VEC4", 4, [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0]);
+  const normal = withNormals ? ',"NORMAL":1' : "";
+  const lists = `"attributes":{"POSITION":0${normal},"JOINTS_0":2,"WEIGHTS_0":3${more}},"indices":4`;
+  const all = joints === "[1,2,3]" ? ',"inverseBindMatrices":5' : "";
+  return m.glb(
+    '"animations":[{"channels":[{"sampler":0,"target":{"node":2,"path":"rotation"}}],' +
+      '"samplers":[{"input":6,"output":7}]}],' +
+      `"meshes":[{"primitives":[{${lists}}]}],"skins":[{"joints":${joints}${all}}],` +
+      '"nodes":[{"mesh":0,"skin":0},{"children":[2]},{"translation":[0,1,0],"children":[3]},' +
+      '{"translation":[0,1,0]}]',
+  );
+}
+
+describe("a glTF file's bones", () => {
+  it("bend its shapes, in each world place for itself", () => {
+    const model = parseGltf(armFile(true));
+    expect(model.leftOut.length).toBe(0);
+    const canvas = new Canvas(96, 64);
+    const camera = new Camera({ height: 6.0, position: vec3(0.0, 1.0, 9.0) });
+    const turns = [0.7, -0.4, 0.9];
+    /** Two of them, the left one bent. */
+    const picture = (made: Model, first: i64): Picture => {
+      const world = new World();
+      const left = made.addTo(world, { position: vec3(-2.0, 0.0, 0.0) });
+      made.addTo(world, { position: vec3(2.0, 0.0, 0.0) });
+      for (let i: i64 = 0; i < 3; i++) {
+        const turn = Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), turns[i]);
+        world.setRotation(left.objects[first + i], turn);
+      }
+      return canvas.picture(world, camera);
+    };
+    const is = picture(model, 1);
+    // One that was made of the same numbers without a file.
+    const { nodes, clips, skins } = arm(3, model.nodes[0].parts[0].material);
+    const part = { geometry: new Geometry(tube(3)), material: model.nodes[0].parts[0].material };
+    const other = new Model([{ ...nodes[0], parts: [part] }, ...nodes.slice(1)], clips, skins);
+    const should = picture(other, 1);
+    expect(is.pixels.every((x, i) => x === should.pixels[i])).toBe(true);
+    // The right one stands straight.
+    expect(pixel(is, 69, 21) !== pixel(is, 0, 0)).toBe(true);
+  });
+
+  it("hold corners that got flat sides too, and must be there", () => {
+    const [smooth, flat] = [true, false].map((n) => {
+      return parseGltf(armFile(n)).nodes[0].parts[0].geometry;
+    });
+    expect(`${smooth.bones} ${flat.bones}`).toBe("3 3");
+    expect(numbers(flat.reaches())).toBe(numbers(smooth.reaches()));
+    const more = parseGltf(armFile(true, ',"JOINTS_1":2,"WEIGHTS_1":3'));
+    expect([...more.leftOut].join()).toBe("meshes[0].primitives[0]: more than four bones a corner");
+    expect(() => parseGltf(armFile(true, "", "[1,2]"))).toThrow(
+      "gltf: nodes[0]: its mesh hangs on 3 joints, its skin has 2",
+    );
+  });
+});
+
+describe("a glTF file with more than its scene shows", () => {
+  it("lists all that isn't as it says", () => {
+    const m = square();
+    const image = m.piece(encodePng({ width: 1, height: 1, pixels: [1, 2, 3, 255] }));
+    const of = (strength: string, sampler: string, uses: string): string => {
+      const file = m.glb(
+        `"extensionsUsed":[${uses}],"images":[{"bufferView":${image}}],"samplers":[{${sampler}}],` +
+          `"textures":[{"source":0,"sampler":0}],"materials":[{"occlusionTexture":{"index":0${strength}}}],` +
+          mesh(`${PLAIN},"material":0`),
+      );
+      return parseGltf(file).leftOut.join("; ");
+    };
+    expect(of("", "", '"KHR_materials_unlit"')).toBe("");
+    expect(
+      of(',"strength":1', '"wrapS":10497,"wrapT":10497,"magFilter":9729,"minFilter":9987', ""),
+    ).toBe("");
+    expect(of(',"strength":0', '"wrapT":33071,"magFilter":9728', '"KHR_materials_clearcoat"')).toBe(
+      "KHR_materials_clearcoat; samplers[0]: an image that doesn't repeat; " +
+        "samplers[0]: an image that isn't smoothed; materials[0].occlusionTexture: its strength",
+    );
+  });
+
+  it("keeps the turn of what is flattened", () => {
+    // Turned by a quarter around x, and flat along each of its axes in turn.
+    const turn = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), Math.PI * 0.5);
+    for (const scale of [vec3(0.0, 2.0, 3.0), vec3(2.0, 0.0, 3.0), vec3(2.0, 3.0, 0.0)]) {
+      const { x, y, z } = Mat4.compose(vec3(0.0, 0.0, 0.0), turn, scale);
+      const all = [x, y, z].map((c) => `${c.x},${c.y},${c.z},0`).join();
+      const json = `{"asset":{"version":"2.0"},"nodes":[{"matrix":[${all},5,6,7,1]}]}`;
+      const n = parseGltf(glb(json, [])).nodes[0];
+      const { x: a, y: b, z: c } = Mat4.compose(n.position, n.rotation, n.scale);
+      const is = [a, b, c].map((v) => `${v.x},${v.y},${v.z},0`).join();
+      const far = Math.max(
+        ...is.split(",").map((v, i) => {
+          return Math.abs(parseFloat(v) - parseFloat(all.split(",")[i]));
+        }),
+      );
+      expect(far < 1e-9 ? "" : `${is} for ${all}`).toBe("");
+      expect(Math.abs(n.rotation.dot(turn)) > 0.999999).toBe(true);
+    }
+  });
+
+  it("has the bones of the scene, whatever others there are", () => {
+    // The first skin is another scene's; one node has the second, and one the third, which is the same.
+    const nodes = '[{"children":[2,3,4]},{},{},{"skin":1},{"skin":2}]';
+    const skins = '[{"joints":[1]},{"joints":[2]},{"joints":[3,2]}]';
+    const model = parseGltf(
+      glb(
+        `{"asset":{"version":"2.0"},"nodes":${nodes},"scenes":[{"nodes":[0]}],"skins":${skins}}`,
+        [],
+      ),
+    );
+    expect(model.nodes.map((n) => n.skin).join()).toBe("-1,-1,0,1");
+    expect(model.skins.map((s) => s.joints.join(" ")).join()).toBe("1,2 1");
+    // They go into a world as they are.
+    expect(model.addTo(new World()).objects.length).toBe(4);
+  });
+});
+
+describe("a broken glTF file", () => {
+  it("is told what is wrong with it, and where", () => {
+    const m = square();
+    m.floats("VEC3", 3, [0.0, 0.0, 1.0]);
+    const bad = m.accessor('"bufferView":0,"componentType":5126,"count":5,"type":"VEC3"');
+    const far = m.accessor('"bufferView":77,"componentType":5126,"count":1,"type":"VEC3"');
+    const odd = m.accessor('"bufferView":0,"componentType":99,"count":1,"type":"VEC3"');
+    const huge = m.accessor('"componentType":5126,"count":9000000000000000000,"type":"VEC3"');
+    const many = m.accessor(
+      '"bufferView":0,"componentType":5126,"count":9000000000000000000,"type":"VEC3"',
+    );
+    const nan = m.floats("VEC3", 3, [NaN, 0.0, 0.0]);
+    const large = m.shorts([0, 1, 9]);
+    const back = m.floats("SCALAR", 1, [1.0, 0.5]);
+    const once = m.floats("SCALAR", 1, [1.0]);
+    const past = m.piece([1, 2, 3, 4]);
+    m.views[past] = '{"buffer":0,"byteOffset":8,"byteLength":999999}';
+    const out = m.accessor(`"bufferView":${past},"componentType":5126,"count":1,"type":"VEC3"`);
+    const [where, what] = [m.piece([9, 0]), m.piece(floatBytes([1.0, 2.0, 3.0]))];
+    const sparse = (count: i64, some: i64) => {
+      return m.accessor(
+        `"componentType":5126,"count":${count},"type":"VEC3","sparse":{"count":${some},` +
+          `"indices":{"bufferView":${where},"componentType":5121},"values":{"bufferView":${what}}}`,
+      );
+    };
+    const [ninth, more] = [sparse(4, 1), sparse(1, 2)];
+    const wide = m.piece([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], ',"byteStride":2');
+    const near = m.accessor(`"bufferView":${wide},"componentType":5126,"count":1,"type":"VEC3"`);
+    const at = (i: i64, more: string = "") => mesh(`"attributes":{"POSITION":${i}}${more}`);
+    const nodes = (json: string) => `"nodes":[${json}]`;
+    const moves = (json: string) => {
+      return `"nodes":[{}],"animations":[{"channels":[{"sampler":0,"target":{"node":0,"path":` +
+        `"translation"}}],"samplers":[${json}]}]`;
+    };
+    for (const [rest, message] of [
+      [mesh('"attributes":{}'), "meshes[0].primitives[0] has no POSITION"],
+      [mesh(`"attributes":{"POSITION":9999}`), "POSITION: there is no accessor 9999, only"],
+      [mesh(`"attributes":{"POSITION":-1}`), "there is no accessor -1"],
+      [at(1), "accessor 1 is SCALAR, not VEC3"],
+      [at(bad), "accessors[3]: 5 values from 0 are not in its bufferView"],
+      [at(far), "accessors[4]: there is no bufferView 77"],
+      [at(odd), "there is no componentType 99"],
+      [at(huge), "has no bufferView for its 9000000000000000000 values"],
+      [at(many), "9000000000000000000 values from 0 are not in"],
+      [at(nan), "has a number that is none"],
+      [at(out), `bufferViews[${past}]: 999999 bytes from 8 are not in its buffer`],
+      [at(ninth), "its sparse value 0 is for 9 of 4"],
+      [at(more), "2 sparse values for 1"],
+      [at(near), "values of 12 bytes don't come every 2"],
+      [at(0, `,"indices":${large}`), "meshes[0].primitives[0]: a triangle has corner 9 of 4"],
+      [at(0, ',"indices":0'), "accessor 0 is VEC3, not SCALAR"],
+      [at(0, `,"indices":${once}`), "has numbers that count nothing"],
+      [at(0), "4 corners don't make triangles"],
+      [at(0, ',"mode":7'), "there is no mode 7"],
+      [at(0, ',"material":3'), "there is no material 3, only 0"],
+      [mesh('"attributes":{"POSITION":0,"NORMAL":2},"indices":1'), "3 numbers of normals, not 12"],
+      [nodes('{"mesh":4}'), "nodes[0]: there is no mesh 4"],
+      [nodes('{"children":[1]},{"children":[2]},{"children":[1]}'), "nodes[1] is there twice"],
+      [nodes('{"children":[2]},{"children":[2]},{}'), "nodes[2] is there twice"],
+      [`"scenes":[{"nodes":[0]}],${nodes('{"children":[0]}')}`, "nodes[0] is there twice"],
+      [nodes('{"children":[5]}'), "there is no node 5, only 1"],
+      [nodes('{"translation":[1,2]}'), "nodes[0].translation has 2 numbers, not 3"],
+      [nodes('{"matrix":[1]}'), "nodes[0].matrix has 1 numbers, not 16"],
+      [nodes('{"rotation":"left"}'), "$.nodes[0].rotation"],
+      [nodes('{"skin":0}'), "nodes[0]: there is no skin 0"],
+      ['"scene":3,"scenes":[{}]', "there is no scene 3, only 1"],
+      ['"extensionsRequired":["KHR_draco_mesh_compression"]', "KHR_draco_mesh_compression, which"],
+      [
+        `${nodes('{"skin":0},{}')},"scenes":[{"nodes":[0]}],"skins":[{"joints":[1]}]`,
+        "node 1 isn't in",
+      ],
+      [
+        `${nodes('{"skin":0}')},"skins":[{"joints":[0],"inverseBindMatrices":0}]`,
+        "is VEC3, not MAT4",
+      ],
+      [moves(`{"input":${back},"output":0}`), "its times don't go up"],
+      [moves(`{"input":${once},"output":0}`), "has 1 times and 4 values"],
+      [moves(`{"input":${once},"output":0,"interpolation":"MAGIC"}`), 'interpolation "MAGIC"'],
+      [moves(""), "there is no sampler 0"],
+      [`${nodes('{"skin":0}')},"skins":[{"joints":[]}]`, "skins[0] has no joints"],
+    ] as [string, string][]) {
+      let said = "nothing";
+      try {
+        parseGltf(m.glb(rest));
+      } catch (e) {
+        said = (e as Error).message;
+      }
+      const fine = said.startsWith("gltf: ") && said.includes(message);
+      expect(fine ? "" : `${rest.slice(0, 200)}: ${said}`).toBe("");
+    }
+  });
+
+  it("can't have the same numbers read without end", () => {
+    // Shapes of many zeros each, all different, in a few kB: a thousand of a million zeros would take all memory.
+    const m = new Making();
+    const parts: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      m.accessor('"componentType":5126,"count":999,"type":"VEC3"');
+      parts.push(`{"attributes":{"POSITION":${i},"NORMAL":${i}}}`);
+    }
+    const file = m.glb(`"nodes":[{"mesh":0}],"meshes":[{"primitives":[${parts.join()}]}]`);
+    expect(most.numbers).toBe(134217728);
+    limitFilesForTest({ numbers: 100000 });
+    try {
+      expect(() => parseGltf(file)).toThrow("the file asks for more than 100000 numbers");
+    } finally {
+      limitFilesForTest({});
+    }
+  });
+
+  it("can't have corners made without end where it has no normals", () => {
+    // 3000 corners are asked for, all 0; flat triangles have 20 numbers for each.
+    const m = new Making();
+    const parts = ["POSITION", "TEXCOORD_0", "COLOR_0", "JOINTS_0", "WEIGHTS_0"].map((name, i) => {
+      const type = i === 0 ? "VEC3" : i === 1 ? "VEC2" : "VEC4";
+      const n = m.accessor(`"componentType":${i === 3 ? 5121 : 5126},"count":3,"type":"${type}"`);
+      return `"${name}":${n}`;
+    });
+    const all = m.accessor('"componentType":5125,"count":3000,"type":"SCALAR"');
+    const file = m.glb(mesh(`"attributes":{${parts.join()}},"indices":${all}`));
+    limitFilesForTest({ numbers: 60000 });
+    try {
+      expect(() => parseGltf(file)).toThrow("asks for more than 60000 numbers");
+      // (Those of the file itself are counted too: 51.)
+      limitFilesForTest({ numbers: 63051 });
+      expect(parseGltf(file).nodes[0].parts[0].geometry.triangles).toBe(1000);
+    } finally {
+      limitFilesForTest({});
+    }
+  });
+
+  /** A square with so many materials, whose images are those: views of the file's own buffer, or files. */
+  const painted = (m: Making, images: readonly string[], shown: i64 = 0): string => {
+    const materials = images.map(
+      (_, i) => `{"pbrMetallicRoughness":{"baseColorTexture":{"index":${i}}}}`,
+    );
+    const parts = images
+      .slice(0, shown === 0 ? images.length : shown as f64)
+      .map((_, i) => `{${PLAIN},"material":${i}}`);
+    return `"images":[${images.join()}],"materials":[${materials.join()}],` +
+      `"textures":[${images.map((_, i) => `{"source":${i}}`).join()}],` +
+      `"nodes":[{"mesh":0}],"meshes":[{"primitives":[${parts.join()}]}]`;
+  };
+
+  /** What both ways to read a file say of it. */
+  const both = async (file: u8[]): Promise<string> => {
+    const said: string[] = [];
+    try {
+      const { nodes } = parseGltf(file);
+      said.push(`${nodes.length} nodes`);
+    } catch (e) {
+      said.push((e as Error).message);
+    }
+    const folder = "target/gltf-both";
+    await mkdir(folder, { recursive: true });
+    const out = await openWrite(`${folder}/a.glb`);
+    await out.writeBytes(file);
+    await out.close();
+    try {
+      const { nodes } = await loadGltf(`${folder}/a.glb`);
+      said.push(`${nodes.length} nodes`);
+    } catch (e) {
+      said.push((e as Error).message);
+    }
+    await rm(folder, { recursive: true, force: true });
+    return said[0] === said[1] ? said[0] : said.join(", but loaded: ");
+  };
+
+  it("can't have more pixels than there is memory for", async () => {
+    const m = square();
+    const images: string[] = [];
+    for (let i: i64 = 1; i <= 3; i++) {
+      const pixels = new Array<u8>(8 * i * 4).fill(9);
+      images.push(`{"bufferView":${m.piece(encodePng({ width: 8, height: i, pixels }))}}`);
+    }
+    const file = m.glb(painted(m, images));
+    limitFilesForTest({ pixels: 48 });
+    try {
+      expect(await both(file)).toBe("1 nodes");
+      limitFilesForTest({ pixels: 47 });
+      expect(await both(file)).toBe(
+        "gltf: images[2]: with it the file's images have more than 47 pixels",
+      );
+    } finally {
+      limitFilesForTest({});
+    }
+  });
+
+  it("is told so before anything is decoded", async () => {
+    // Each says it has 64 million pixels, and has no more than a few zeros: that isn't come by.
+    const m = square();
+    const images: string[] = [];
+    for (let i: i64 = 0; i < 5; i++) {
+      images.push(`{"bufferView":${m.piece(large(8000, 8000 + i))}}`);
+    }
+    expect(await both(m.glb(painted(m, images)))).toBe(
+      "gltf: images[4]: with it the file's images have more than 268435456 pixels",
+    );
+  });
+
+  it("has an image that it names again and again only once", async () => {
+    const m = square();
+    const pixels = new Array<u8>(20 * 20 * 4).fill(90);
+    const view = m.piece(encodePng({ width: 20, height: 20, pixels }));
+    const images = new Array<string>(30).fill(`{"bufferView":${view}}`);
+    const file = m.glb(painted(m, images));
+    limitFilesForTest({ pixels: 400 });
+    try {
+      expect(await both(file)).toBe("1 nodes");
+    } finally {
+      limitFilesForTest({});
+    }
+    const maps = new Set<Texture | undefined>();
+    for (const { material } of parseGltf(file).nodes[0].parts) {
+      maps.add(material.options.map);
+    }
+    expect(maps.size).toBe(1);
+  });
+
+  it("is told of an image that is too large for a GPU", async () => {
+    const m = square();
+    const pixels = new Array<u8>(8193 * 4).fill(200);
+    const image = m.piece(encodePng({ width: 8193, height: 1, pixels }));
+    expect(await both(m.glb(painted(m, [`{"bufferView":${image}}`])))).toBe(
+      "gltf: images[0]: it is 8193x1 pixels, and no more than 8192 along a side can be shown",
+    );
+  });
+
+  it("isn't refused for an image that nothing shows", async () => {
+    const m = square();
+    const good = m.piece(encodePng({ width: 1, height: 1, pixels: [1, 2, 3, 255] }));
+    const images = [`{"bufferView":${good}}`, `{"bufferView":${m.piece([1, 2, 3])}}`];
+    expect(await both(m.glb(painted(m, images, 1)))).toBe("1 nodes");
+    expect(await both(m.glb(painted(m, images)))).toBe(
+      "gltf: images[1]: media: this is neither a PNG nor a JPEG file",
+    );
+  });
+
+  it("may be something else altogether", () => {
+    const m = square();
+    const whole = m.glb(mesh(PLAIN));
+    for (const [file, message] of [
+      [[], "gltf: "],
+      [text("hello"), "gltf: "],
+      [text('{"asset":{"version":"1.0"}}'), "of version 1.0, not 2"],
+      [text("{}"), "asset"],
+      [text(m.json(mesh(PLAIN))), "buffers[0] has no uri"],
+      [whole.slice(0, 15), "cut short"],
+      [whole.slice(0, whole.length - 4), "cut short"],
+      [glb("{}", []).slice(0, 12), "cut short"],
+      [[...text('{"asset":{"version":"2.0'), 255, 254], "gltf: "],
+      [text('{"asset":{"version":"2.0"},"nodes":' + "[".repeat(100000)), "gltf: "],
+    ] as [u8[], string][]) {
+      expect(() => parseGltf(file)).toThrow(message);
+    }
+  });
+
+  /** Cuts and changes a file again and again; `use` gets the models that come of it. */
+  const damage = (
+    file: u8[],
+    json: f64,
+    seed: i64,
+    times: i64,
+    use: (m: Model, n: i64) => void,
+  ) => {
+    const random = new Random(seed);
+    let [fine, broken]: [i64, i64] = [0, 0];
+    for (let i: i64 = 0; i < times; i++) {
+      let bytes = file.slice();
+      if (i % 7 === 0) {
+        bytes = bytes.slice(0, random.index(file.length as i64) as f64);
+      }
+      const n = bytes.length as i64;
+      for (let k: i64 = 0; k < i % 5 && n > 20; k++) {
+        // Mostly in the JSON, where a change says more; digits for digits, so that it stays JSON.
+        const end = i % 3 === 0 ? n : Math.min(n as f64, json) as i64;
+        const at = 20 + random.index(end - 20);
+        const isDigit = bytes[at] >= 48 && bytes[at] <= 57;
+        bytes[at] = (isDigit ? 48 + random.index(10) : random.index(256)) as u8;
+      }
+      try {
+        use(parseGltf(bytes), fine);
+        fine += 1;
+      } catch (e) {
+        const { message } = e as Error;
+        expect(message.startsWith("gltf: ") ? "" : `${i}: ${message}`).toBe("");
+        broken += 1;
+      }
+    }
+    const enough = fine > times / 15 && broken > times / 4;
+    expect(enough ? "" : `${fine} fine, ${broken} broken`).toBe("");
+  };
+
+  it("gives an error or a model, wherever it is cut or changed", () => {
+    const { file, binary } = village();
+    const canvas = new Canvas(16);
+    damage(file, file.length - binary, 77, 3000, (model, n) => {
+      const world = new World();
+      model.addTo(world);
+      if (n % 16 === 0) {
+        canvas.draw(world, new Camera({ position: vec3(0.0, 2.0, 9.0) }));
+      }
+    });
+  });
+
+  it("gives an error or bones that move, wherever it is cut or changed", () => {
+    const file = armFile(true);
+    const canvas = new Canvas(16);
+    const camera = new Camera({ position: vec3(0.0, 2.0, 9.0) });
+    damage(file, whole(file, 12, 4) as f64, 78, 1500, (model, _) => {
+      const world = new World();
+      const animator = new Animator(world, model.addTo(world));
+      for (const clip of model.clips) {
+        animator.play(clip, { fade: 0.5 });
+      }
+      animator.update(0.3);
+      canvas.draw(world, camera);
+    });
+  });
+});
+
+describe("a file with others beside it", () => {
+  it("is read with them, or says which is missing", async () => {
+    const folder = "target/gltf-test";
+    await rm(folder, { recursive: true, force: true });
+    await mkdir(`${folder}/parts`, { recursive: true });
+    const m = square();
+    const numbers = await openWrite(`${folder}/parts/the numbers.bin`);
+    await numbers.writeBytes(m.bytes);
+    await numbers.close();
+    await writeFile(`${folder}/a.gltf`, m.json(mesh(PLAIN), '"uri":"parts/the%20numbers.bin",'));
+    const model = await loadGltf(`${folder}/a.gltf`);
+    expect(model.nodes[0].parts[0].geometry.triangles).toBe(2);
+    // An image beside it, decoded on another thread, is there too; a broken one is told.
+    const pixels = new Array<u8>(64).fill(200);
+    const picture = await openWrite(`${folder}/red.png`);
+    const whole = encodePng({ width: 4, height: 4, pixels });
+    await picture.writeBytes(whole);
+    await picture.close();
+    // How large it is can still be read of this one: only its thread finds that it ends too soon.
+    const cut = await openWrite(`${folder}/cut.png`);
+    await cut.writeBytes(whole.slice(0, 50));
+    await cut.close();
+    const painted = (uri: string) => {
+      const base = '{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}';
+      const rest = `"images":[{"uri":"${uri}"}],"textures":[{"source":0}],"materials":[${base}]`;
+      return `${rest},${mesh(`${PLAIN},"material":0`)}`;
+    };
+    const by = '"uri":"parts/the%20numbers.bin",';
+    await writeFile(`${folder}/d.gltf`, m.json(painted("red.png"), by));
+    await writeFile(`${folder}/e.gltf`, m.json(painted("a.gltf"), by));
+    await writeFile(`${folder}/f.gltf`, m.json(painted("cut.png"), by));
+    const { map } = (await loadGltf(`${folder}/d.gltf`)).nodes[0].parts[0].material.options;
+    expect(`${map?.width} ${map?.mips}`).toBe("4 3");
+    await writeFile(`${folder}/b.gltf`, m.json(mesh(PLAIN), '"uri":"gone.bin",'));
+    await writeFile(`${folder}/c.gltf`, m.json(mesh(PLAIN), '"uri":"https://a.example/b.bin",'));
+    for (const [name, message] of [
+      ["b", 'the file names "gone.bin"'],
+      ["c", "isn't beside the file"],
+      ["e", "gltf: images[0]: media: this is neither"],
+      ["f", "gltf: images[0]: media: the image is damaged"],
+    ]) {
+      let said = "nothing";
+      try {
+        await loadGltf(`${folder}/${name}.gltf`);
+      } catch (e) {
+        said = (e as Error).message;
+      }
+      expect(said).toContain(message);
+    }
+    await rm(folder, { recursive: true, force: true });
+  });
+});
+
+describe("the files that a file names", () => {
+  it("are in its folder or below it, however that is written", async () => {
+    const folder = "target/gltf-names";
+    await rm(folder, { recursive: true, force: true });
+    await mkdir(`${folder}/model/parts`, { recursive: true });
+    const m = square();
+    for (const path of ["secret.bin", "model/a.bin", "model/parts/a.bin", "model/..a..bin"]) {
+      const out = await openWrite(`${folder}/${path}`);
+      await out.writeBytes(m.bytes);
+      await out.close();
+    }
+    const load = async (uri: string): Promise<string> => {
+      await writeFile(`${folder}/model/a.gltf`, m.json(mesh(PLAIN), `"uri":"${uri}",`));
+      try {
+        const { nodes } = await loadGltf(`${folder}/model/a.gltf`);
+        return `${nodes.length} nodes`;
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    for (const uri of ["a.bin", "./a.bin", "parts/a.bin", "%70arts/a.bin", "..a..bin"]) {
+      expect(`${uri}: ${await load(uri)}`).toBe(`${uri}: 1 nodes`);
+    }
+    for (const uri of [
+      "../secret.bin",
+      "%2e%2e/secret.bin",
+      "..%2fsecret.bin",
+      "parts/../../secret.bin",
+      "parts/../a.bin",
+      "..",
+      ".. /secret.bin",
+      ".../a.bin",
+      "..\\\\secret.bin",
+      "parts\\\\a.bin",
+      "%5c%5cserver%5cshare%5ca.bin",
+      "//server/share/a.bin",
+      "/etc/a.bin",
+      "C:/secret.bin",
+      "C:secret.bin",
+      "file:///etc/a.bin",
+      "https://a.example/a.bin",
+      "a.bin%00.png",
+      "NUL",
+      "COM1",
+      "parts/lpt\u00b2.bin",
+      "com\u00b9",
+      "parts/con.bin",
+      "%2e%2e%2fsecret.bin",
+    ]) {
+      const said = await load(uri);
+      expect(said.includes("isn't beside the file") ? "" : `${uri}: ${said}`).toBe("");
+    }
+    // A `\\` in the path that the program gives stands between folders, or is a letter of the file's name:
+    // whichever it is here, what is beside the file is found.
+    await mkdir(`${folder}/there\\`, { recursive: true });
+    await mkdir(`${folder}/odd`, { recursive: true });
+    const put = async (path: string, bytes: u8[]) => {
+      const out = await openWrite(`${folder}/${path}`);
+      await out.writeBytes(bytes);
+      await out.close();
+    };
+    const beside = async (path: string): Promise<i64> => {
+      await writeFile(`${folder}/${path}`, m.json(mesh(PLAIN), '"uri":"a.bin",'));
+      return (await loadGltf(`${folder}/${path}`)).nodes.length;
+    };
+    // What isn't beside it is too short, so that it shows.
+    await put("a.bin", [1]);
+    await put("there\\a.bin", m.bytes);
+    expect(await beside("there\\a.gltf")).toBe(1);
+    await put("odd\\a.bin", [1]);
+    await put("odd/a.bin", m.bytes);
+    await put("a.bin", m.bytes);
+    expect(await beside("odd\\a.gltf")).toBe(1);
+    // What was decoded once isn't again.
+    expect(await load("%252e%252e/secret.bin")).toContain('the file names "%2e%2e/secret.bin"');
+    await rm(folder, { recursive: true, force: true });
+  });
+});
+
+/** A PNG that says how large it is and has not a row of that, though enough bytes for one that packs well. */
+function large(width: i64, height: i64): u8[] {
+  const four = (n: i64): u8[] => [24, 16, 8, 0].map((by) => ((n >> (by as i64)) & 255) as u8);
+  const part = (name: string, data: readonly u8[]): u8[] => {
+    return [...four(data.length as i64), ...text(name), ...data, 0, 0, 0, 0];
+  };
+  const head: u8[] = [...four(width), ...four(height), 8, 0, 0, 0, 0];
+  const signature: u8[] = [137, 80, 78, 71, 13, 10, 26, 10];
+  const pixels = new Array<u8>(70000).fill(0);
+  return [...signature, ...part("IHDR", head), ...part("IDAT", pixels), ...part("IEND", [])];
+}
+
+describe("a picture of a glTF file", () => {
+  it("of brick houses round a lamp", async () => {
+    const world = new World();
+    const to = vec3(-0.8, 0.5, 0.7);
+    world.sky = new Sky({ sun: to, horizon: rgb(0xf0dcc4), ground: rgb(0x5a6a48) });
+    world.fog = new Fog({ visibility: 120.0 });
+    const sun = Light.sun({ color: rgb(0xffe2c0), intensity: 3.0, shadows: true });
+    world.add({ light: sun, position: to, lookAt: vec3(0.0, 0.0, 0.0) });
+    parseGltf(village().file).addTo(world, {
+      rotation: Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 0.2),
+    });
+    const camera = new Camera({ position: vec3(1.0, 4.4, 11.0), lookAt: vec3(0.0, 0.6, -1.0) });
+    camera.fov = 0.8;
+    const p = new Canvas(640, 400).picture(world, camera);
+    expect(await golden("tests/golden/village.png", p)).toBe("");
+  });
+});
