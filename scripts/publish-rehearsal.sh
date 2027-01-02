@@ -112,6 +112,8 @@ public=$(perl -0ne '/^  name: "(.*?)",/m && !/^  private: true,/m && print "$1\n
 count=$(wc -l <<< "$public" | tr -d ' ')
 
 # The address is the one that our own registry says, once it listens: what else answers on a port is none of ours.
+# (Its file is there first: what runs beside may make it only after it is looked into.)
+: > "$top/said/registry.txt"
 velt registry serve --dir "$top/registry" --port "$port" > "$top/said/registry.txt" 2>&1 &
 serving=$!
 at='' until=$((SECONDS + ${READY:-30}))
