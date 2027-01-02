@@ -32,6 +32,16 @@ found=$(views hello apps/hello src/main.velt) || exit 1
 found=$(grep -E '_T3(f32|u32)$' <<< "$found")
 if [ -n "$found" ]; then echo "a program with components (apps/hello):"; echo "$found"; bad=1; fi
 # And as hello is built here: one regular expression in what every app has, and Velt's whole engine for them is in each of them. (packages/native/src/sign-kind.velt)
-if cat "$work"/hello/*.o "$work"/hello/*.obj 2> /dev/null | grep -qa 'P5regexP'; then echo "apps/hello has a regular expression in it, out of a package that every app has"; bad=1; fi
-if ! cat "$work"/hello/*.o "$work"/hello/*.obj 2> /dev/null | grep -qa 'P6native'; then echo "hello's own names can't be read: what is said of its expressions tells nothing"; bad=1; fi
+# The names of that engine in the program <name> that `views` has built: "some" or "none"; nothing when its names can't be read.
+expressions() {
+  local all=() f found
+  for f in "$work/$1"/*.o "$work/$1"/*.obj; do [ ! -e "$f" ] || all+=("$f"); done
+  [ ${#all[@]} != 0 ] || { echo "no-views: $1 has left no object file" >&2; return 1; }
+  found=$(grep -aohE 'P5regexP|_V3std' "${all[@]}"); [ $? -le 1 ] || return 1
+  case $found in *P5regexP*) echo some ;; *_V3std*) echo none ;; *) echo "no-views: $1 has no names of Velt's own" >&2; return 1 ;; esac
+}
+printf 'const WORD = /^[a-z]+$/;\nconsole.log(WORD.test(process.argv.join("")));\n' > "$work/word.velt"
+views word . "$work/word.velt" > /dev/null || exit 1
+[ "$(expressions word)" = some ] || { echo "a program with a regular expression shows none: Velt names its engine otherwise now, so this tells nothing"; bad=1; }
+[ "$(expressions hello)" = none ] || { echo "apps/hello has a regular expression in it, out of a package that every app has"; bad=1; }
 exit $bad
