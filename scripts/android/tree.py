@@ -1,8 +1,11 @@
 # scripts/android/tree.py <folder>: makes of a copy of this repository one that a coming Velt builds for Android as it is today (app.sh calls it). Our C
 # isn't Velt's to build there, as library.sh links it: so package.velt says that the system has it. The app's turns are a phone's, and the
-# numbers that Velt reads from C's headers elsewhere stand in the text. Nothing of it is for the repository itself.
+# numbers that Velt reads from C's headers elsewhere stand in the text. Nothing of it is for the repository itself: it takes only a folder that stage.sh made.
 import glob, os, re, shutil, subprocess, sys
 
+made = os.path.join(os.path.dirname(os.path.realpath(sys.argv[1])), "made-by")
+if not os.path.isfile(made) or open(made).read().strip() != "scripts/android/stage.sh":
+    sys.exit(f"tree.py: {sys.argv[1]} is no copy that stage.sh made: it stays as it is")
 root = sys.argv[1] + "/packages/"
 # What this Velt does by itself already, of "numbers", "c" and "crate": then it isn't done here ($VELT_DOES, words with a space between).
 does = os.environ.get("VELT_DOES", "").split()
