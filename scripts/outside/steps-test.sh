@@ -10,7 +10,7 @@ is() { # <what> <exit code> <a part of what is said> <page> <folders …>
   said=$(perl scripts/outside/steps.pl "$@" 2>&1); code=$?
   if [ $code = "$want" ] && [[ $said == *"$part"* ]]; then echo "ok   $what"; else echo "FAIL $what: exit $code, \"${said:0:300}\""; bad=1; fi
 }
-for it in "start.md scripts/outside/start" "window.md scripts/outside/window" "full-stack.md $full"; do
+for it in "start.md scripts/outside/start" "window.md scripts/outside/window" "game.md scripts/outside/game" "full-stack.md $full"; do
   # shellcheck disable=SC2086
   set -- $it; page=docs/$1; shift; is "$page shows all" 0 "each shows all" "$page" "$@"
 done
@@ -59,6 +59,7 @@ anew; printf '%s\n' "${fence}ts" 'first' "$fence" > "$page"; parts "a block that
 anew; mv "$own/src/one.velt" "$own/notes.txt"; echo 'nothing' > "$own/src/none.velt"; parts "a block in a file that is no program is named" 1 "notes.txt: nobody compiles this file"
 anew; mv "$own/src/one.velt" "$own/src/one.ts"; echo 'nothing' > "$own/src/none.velt"; parts "so is one in a .ts that no program takes in" 1 "src/one.ts: nobody compiles this file"
 echo 'import { one } from "./one";' > "$own/src/none.velt"; parts "one in a .ts that a program takes in is tried" 0 "each in a program"
+echo '// import { one } from "./one";' > "$own/src/none.velt"; parts "one that only a comment takes in isn't" 1 "src/one.ts: nobody compiles this file"
 anew; rm "$own/src/one.velt"; parts "without a program nothing is tried" 1 "there is no program at all"
 anew; rm -r "$own"; parts "nor without their folder" 2 "can't read"
 exit $bad

@@ -36,4 +36,5 @@ async function main() {
 }
 ```
 
+[All styles and events](https://github.com/velt-lang/velvet/blob/main/docs/styles.md), and [an app in a window](https://github.com/velt-lang/velvet/blob/main/docs/window.md), step by step.
 `velt dev` keeps its window open and brings in what you save. Buttons, fields and tables with a look: `velvet/kit`. 3D in a page: `velvet/canvas3d`.
