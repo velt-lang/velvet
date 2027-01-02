@@ -34,7 +34,7 @@ Counted without a card (`VELVET_GPU=none`, so these are the same on every machin
 
 So the processor alone takes 10 ms for the first picture. What was over that was the driver and the card:
 
-1. **Six pipelines that nobody made ready.** All are of velvet/scene3d/particles: three that compute, three that draw. `Renderer.prepare` doesn't reach what draws itself (`Drawn`). On Linux's software card they take 60 to 67 ms, on the thread.
+1. **Six pipelines that nobody made ready.** All are of velvet/3d/particles: three that compute, three that draw. `Renderer.prepare` doesn't reach what draws itself (`Drawn`). On Linux's software card they take 60 to 67 ms, on the thread.
 2. **All that is seen goes to the card at once:** 25 MB of corners and tables. Images are paced since round 40, geometry isn't.
 3. **`waitForGpu` at the end of `raise`** keeps the thread until the card has done all that it was given, also what it hadn't done before.
 

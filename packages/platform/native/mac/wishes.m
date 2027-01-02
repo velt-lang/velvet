@@ -1,5 +1,6 @@
 // What the user wants of all programs: less motion, dark colours, a colour for what is chosen. Each window is
 // told when one of them changes.
+#include "../built_for.h"
 #import "mac.h"
 
 // `played`: as a test has it (REALLY: as the user does). `told`: as the windows know it.
@@ -11,6 +12,9 @@ typedef struct {
 } wish;
 
 static int32_t less_motion(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion; }
+
+static int32_t less_transparency(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceTransparency; }
+static int32_t more_contrast(void) { return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast; }
 
 static int32_t dark(void) {
   NSArray *both = @[ NSAppearanceNameAqua, NSAppearanceNameDarkAqua ];
@@ -33,6 +37,8 @@ static wish wishes[] = {
     {VUI_LESS_MOTION, less_motion, REALLY, 0},
     {VUI_DARK, dark, REALLY, 0},
     {VUI_ACCENT, accent, REALLY, -1},
+    {VUI_LESS_TRANSPARENCY, less_transparency, REALLY, 0},
+    {VUI_MORE_CONTRAST, more_contrast, REALLY, 0},
 };
 enum { WISHES = sizeof wishes / sizeof *wishes };
 
@@ -91,9 +97,13 @@ void vui_wishes_begin(void) {
   [NSApp addObserver:watch forKeyPath:@"effectiveAppearance" options:0 context:NULL];
 }
 
+int32_t vui_os_built_for(void) { return VUI_FOR_MAC; }
+
 int32_t vui_less_motion(void) { return now(0); }
 int32_t vui_dark(void) { return now(1); }
 int32_t vui_accent(void) { return now(2); }
+int32_t vui_less_transparency(void) { return now(3); }
+int32_t vui_more_contrast(void) { return now(4); }
 
 // The size of text: macOS has no setting for all programs that another program may read, so it is 1 unless a test plays one.
 double vui_text_scale(void) { return text_played > 0 ? fmin(fmax(text_played, 0.5), 3.5) : 1; }
@@ -113,12 +123,15 @@ void vui_test_text_scale(double times) {
 }
 
 // Tests go the system's own way: by its notifications, and by an appearance that the app has really.
-void vui_test_less_motion(int32_t on) {
-  wishes[0].played = on < 0 ? REALLY : on;
+static void play(int i, int32_t on) {
+  wishes[i].played = on < 0 ? REALLY : on;
   [NSWorkspace.sharedWorkspace.notificationCenter
       postNotificationName:NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification
                     object:nil];
 }
+void vui_test_less_motion(int32_t on) { play(0, on); }
+void vui_test_less_transparency(int32_t on) { play(3, on); }
+void vui_test_more_contrast(int32_t on) { play(4, on); }
 void vui_test_dark(int32_t on) {
   @autoreleasepool {
     NSAppearanceName name = on ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua;

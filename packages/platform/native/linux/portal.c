@@ -1,6 +1,6 @@
 // What the user set for all programs, from the desktop's portal (org.freedesktop.portal.Settings) over D-Bus: whether
-// they want less motion, dark colours, which colour is theirs, and how large text. For less motion GNOME and KDE each have a name of
-// their own, beside the common one that is newer. And the bus that it asks on, for choose.c.
+// they want less motion, more contrast, dark colours, which colour is theirs, and how large text. For less motion GNOME and KDE each have
+// a name of their own, beside the common one that is newer, and for contrast GNOME. Nobody has one for less transparency. And the bus that it asks on, for choose.c.
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -49,13 +49,16 @@ static const struct { const char *space, *key; } wishes[] = {{"org.freedesktop.a
                                                              {"org.kde.kdeglobals.KDE", "AnimationDurationFactor"},
                                                              {"org.freedesktop.appearance", "color-scheme"},
                                                              {"org.freedesktop.appearance", "accent-color"},
-                                                             {"org.gnome.desktop.interface", "text-scaling-factor"}};
-enum { COMMON, GNOME, KDE, DARK, ACCENT, TEXT_SCALE, WISHES };
+                                                             {"org.gnome.desktop.interface", "text-scaling-factor"},
+                                                             {"org.freedesktop.appearance", "contrast"},
+                                                             {"org.gnome.desktop.a11y.interface", "high-contrast"}};
+enum { COMMON, GNOME, KDE, DARK, ACCENT, TEXT_SCALE, CONTRAST, GNOME_CONTRAST, WISHES };
 static DBusConnection *bus;
 static int looked;
 static uint32_t asked[WISHES]; // the number of the question; 0: it is answered
 static int less[3] = {-1, -1, -1}; // by COMMON, GNOME and KDE; -1: this desktop doesn't say
 static int dark;
+static int contrast[2] = {-1, -1}; // by the common name and by GNOME's; -1 as above
 static int32_t accent = -1;
 static double text_scale = 1; // GNOME's name; other desktops' portals answer it too, or say nothing
 
@@ -97,6 +100,12 @@ static void learn(int wish, DBusMessageIter *at) {
   } else if (wish == DARK && type == 'u') {
     x_dbus_message_iter_get_basic(&in, &number);
     dark = number == 1; // 2: light, 0: as the program likes
+  } else if (wish == CONTRAST && type == 'u') {
+    x_dbus_message_iter_get_basic(&in, &number);
+    contrast[0] = number == 1;
+  } else if (wish == GNOME_CONTRAST && type == 'b') {
+    x_dbus_message_iter_get_basic(&in, &number);
+    contrast[1] = number != 0;
   } else if (wish == ACCENT && type == 'r') {
     accent = color_of(&in);
   } else if (wish == TEXT_SCALE && type == 'd') {
@@ -235,6 +244,11 @@ int32_t vui_os_less_motion(void) {
 int32_t vui_os_dark(void) {
   if (!looked) ask();
   return dark;
+}
+int32_t vui_os_less_transparency(void) { return 0; }
+int32_t vui_os_more_contrast(void) {
+  if (!looked) ask();
+  return contrast[0] >= 0 ? contrast[0] : contrast[1] == 1;
 }
 int32_t vui_os_accent(void) {
   if (!looked) ask();

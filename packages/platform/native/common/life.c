@@ -20,10 +20,10 @@ void vui_life_begin(vui_life *l) {
 }
 int32_t vui_life_draws(const vui_life *l) { return l->open && l->surface && l->how >= VUI_HOST_SEEN && !l->ended; }
 int32_t vui_life_wants(vui_life *l) {
-  int32_t front = l->open && l->how == VUI_HOST_FRONT && !l->ended, wrote = l->open && l->wrote;
-  l->wrote = 0;
+  int32_t front = l->open && l->how == VUI_HOST_FRONT && !l->ended, wrote = l->open && l->wrote, tapped = l->tapped;
+  l->wrote = l->tapped = 0;
   return (wrote ? VUI_WANTS_TEXT : 0) | (l->asks && vui_life_draws(l) ? VUI_WANTS_PICTURE : 0) | (front && l->types && !l->away ? VUI_WANTS_KEYBOARD : 0) |
-         (front && l->takes_back ? VUI_WANTS_BACK : 0);
+         (front && l->takes_back ? VUI_WANTS_BACK : 0) | (front && l->types && tapped ? VUI_WANTS_KEYBOARD_ANEW : 0);
 }
 
 // What the user does with the app is broken off.
@@ -139,7 +139,7 @@ static void program(vui_life *l, const vui_life_event *e, out *o) {
       settle(l, o, 0);
       break;
     case VUI_LIFE_CLOSED:
-      l->open = l->asks = l->takes_back = l->types = l->wrote = l->away = l->going = 0;
+      l->open = l->asks = l->takes_back = l->types = l->wrote = l->tapped = l->away = l->going = 0;
       l->paused = l->focused = l->sized = 0;
       l->back = l->back == NOBODYS ? NOBODYS : REFUSED;
       memset(l->covered, 0, sizeof l->covered);
@@ -156,6 +156,7 @@ static void program(vui_life *l, const vui_life_event *e, out *o) {
       break;
     case VUI_LIFE_ASKS_KEYBOARD:
       l->away = 0;
+      l->tapped = 1;
       break;
     case VUI_LIFE_WROTE:
       l->wrote = 1;

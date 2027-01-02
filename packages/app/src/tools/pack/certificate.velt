@@ -1,0 +1,86 @@
+// app (internal): on which day a certificate ends, read from its own bytes and not from what a program says of it in some language. It is the second of two
+// times that stand in one place of every certificate (X.509, https://www.rfc-editor.org/rfc/rfc5280#section-4.1).
+
+import { base64Decode, utf8DecodeLossy } from "velt/encoding";
+import { Bytes } from "./bytes";
+
+/** The kinds of values that are looked at: several in a row, the mark before a version, and a time with two figures for its year or with four. */
+const [ROW, VERSION, SHORT_TIME, LONG_TIME]: i64[] = [0x30, 0xa0, 0x17, 0x18];
+
+/** A value: its kind, where what is in it begins, and where the next one does. */
+type Value = { kind: i64; from: i64; to: i64 };
+
+function valueAt(file: Bytes, at: i64): Value {
+  const first = file.number(at + 1, 1);
+  // (From 128 on it is how many bytes the length has, the highest first. Four are more than any certificate needs.)
+  const more: i64 = first < 128 ? 0 : first - 128;
+  if (more > 4) {
+    throw new Error("app: that is no certificate");
+  }
+  const length =
+    first < 128
+      ? first
+      : file.part(at + 2, more).reduce((sum: i64, byte) => sum * 256 + (byte as i64), 0);
+  const from = at + 2 + more;
+  return { kind: file.number(at, 1), from, to: from + length };
+}
+
+/** What stands first in the row at `at`. */
+function into(file: Bytes, at: i64): Value {
+  const row = valueAt(file, at);
+  if (row.kind !== ROW) {
+    throw new Error("app: that is no certificate");
+  }
+  return valueAt(file, row.from);
+}
+
+/** The last day of the certificate `bytes`, as 2033-10-22. Throws when it is none. */
+export function lastDay(bytes: u8[]): string {
+  const file = new Bytes(bytes, "the certificate");
+  const inside = valueAt(file, 0);
+  let next = into(file, inside.from);
+  // (Before the times: perhaps which version it is, then its number, how it is signed, and by whom.)
+  const before = next.kind === VERSION ? 4 : 3;
+  for (let i = 0; i < before; i += 1) {
+    next = valueAt(file, next.to);
+  }
+  const begins = valueAt(file, next.from);
+  const ends = valueAt(file, begins.to);
+  const text = utf8DecodeLossy(file.part(ends.from, ends.to - ends.from));
+  const long = ends.kind === LONG_TIME;
+  const figures = text
+    .split("")
+    .every((one, i) => i === text.length - 1 ? one === "Z" : "0123456789".includes(one));
+  if (
+    inside.kind !== ROW ||
+    next.kind !== ROW ||
+    (!long && ends.kind !== SHORT_TIME) ||
+    text.length !== (long ? 15 : 13) ||
+    !figures
+  ) {
+    throw new Error("app: that is no certificate");
+  }
+  const day = long ? text : `${text < "5" ? "20" : "19"}${text}`;
+  return `${day.slice(0, 4)}-${day.slice(4, 6)}-${day.slice(6, 8)}`;
+}
+
+/** The bytes of the first certificate in `text`, between the lines that begin and end it; null when there is none. */
+export function certificateIn(text: string): u8[] | null {
+  const inside = text
+    .split("-----BEGIN CERTIFICATE-----")
+    .at(1)
+    ?.split("-----END CERTIFICATE-----");
+  if (inside === undefined || inside.length < 2) {
+    return null;
+  }
+  try {
+    return base64Decode(
+      inside[0]
+        .split("")
+        .filter((one) => one.trim() !== "")
+        .join(""),
+    );
+  } catch (e) {
+    return null;
+  }
+}

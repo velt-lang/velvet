@@ -1,14 +1,18 @@
-// app: the command that packs an app. Until Velt starts a package's commands it is run as a program, in the app's folder:
-//   velt run <velvet/app>/src/tools/pack.velt -- [system] [--variant name] [--plan]
-// It hands the steps (pack/packing.velt) the real machine: the disk and `velt build`. Linux is packed so far.
+// app: the command that packs an app, which Velt starts by `velt pack` in a project that has velvet/app (`tools` in package.velt):
+//   velt pack [system] [--variant name] [--plan]
+// Velt tells it which packages the project has, and starts it in the app's folder from anywhere below. Without that it is run as a
+// program in that folder, `velt run <velvet/app>/src/tools/pack.velt -- …`, and goes by the lock.
+// It hands the steps (pack/packing.velt) the real machine (pack/real-machine.velt). The three desktops, both kinds of the web and an
+// Android's app to try are packed so far.
 
-import { mkdirSync, renameSync, writeFileSync } from "velt/fs";
+import { existsSync, readFileSync } from "velt/fs";
 import { platform } from "velt/os";
 import { cwd, envAll } from "velt/process";
-import { execSync } from "velt/process/child";
-import { Machine, packing, projectOf } from "./pack/packing";
+import { Told, toldBy } from "../installed";
+import { packing, projectOf } from "./pack/packing";
 import { Place } from "./pack/paths-inside";
-import { realBytes, realDisk, realPath, realTree } from "./pack/real-disk";
+import { realDisk, realPath } from "./pack/real-disk";
+import { realMachine } from "./pack/real-machine";
 
 /**
  * This computer's system, as the settings name one. The one place in Velvet's Velt code that asks which system it runs on: a
@@ -19,55 +23,41 @@ function here(): string {
   return name === "darwin" ? "mac" : name === "win32" ? "windows" : name;
 }
 
-/** `velt build` for release, each word by itself and no shell, with Velt's own linker, so that the program starts on older systems too. */
-function build(folder: string, out: string): i64 {
-  mkdirSync(out.slice(0, out.lastIndexOf("/")), { recursive: true });
-  const ran = execSync("velt", ["build", "--release", "-o", out], {
-    cwd: folder,
-    env: new Map<string, string>([["VELT_LINKER", "bundled"]]),
-  });
-  if (!ran.ok) {
-    console.error(ran.stderr.trimEnd());
+/** What Velt told of the project, or null when it didn't start us. Throws for a file that isn't as we know it. */
+function toldByVelt(path: string): Told | null {
+  if (path === "") {
+    return null;
   }
-  return ran.code as i64;
-}
-
-function write(path: string, bytes: u8[]): string {
-  try {
-    mkdirSync(path.slice(0, path.lastIndexOf("/")), { recursive: true });
-    // (Whole or not at all: an archive that is there stays until the new one is.)
-    writeFileSync(`${path}.new`, bytes);
-    renameSync(`${path}.new`, path);
-    return "";
-  } catch (e) {
-    return (e as Error).message;
+  const text = existsSync(path) ? readFileSync(path) : "";
+  const told = toldBy(text);
+  if (told === null) {
+    throw new Error(
+      "This Velt tells of the project in a way that velvet/app doesn't know. Update both together.",
+    );
   }
+  return told;
 }
 
 function main(): i64 {
-  const from = process.argv.indexOf("--");
+  const env = envAll();
+  const told = toldByVelt(env["VELT_TOOL_INFO"] ?? "");
+  // (Started by Velt, every word is ours; else those after the `--`, as `velt run` takes the ones before.)
+  const from = told === null ? process.argv.indexOf("--") : -1;
   const folder = realPath(cwd()) ?? cwd();
   const system = here();
-  const env = envAll();
-  const home = env["HOME"] ?? env["USERPROFILE"] ?? "";
   const disk = realDisk();
   // (The project's, not the app's alone: a program names the packages' sources too.)
   const places: Place[] = [{ kind: "the project's folder", path: projectOf(disk, folder) }];
-  if (home.length > 3) {
-    places.push({ kind: "your own folder", path: home.replaceAll("\\", "/") });
+  // (On Windows both may be there and differ: a shell of its own writes the first in its own way.)
+  for (const home of [env["HOME"] ?? "", env["USERPROFILE"] ?? ""]) {
+    if (home.length > 3) {
+      places.push({ kind: "your own folder", path: home.replaceAll("\\", "/") });
+    }
   }
-  const machine: Machine = {
-    system,
-    folder,
-    disk,
-    tree: realTree(),
-    bytes: realBytes,
-    build,
-    write,
-    places,
-    time: 0,
-  };
-  const done = packing(process.argv.slice((from < 0 ? 2 : from + 1) as f64), machine);
+  const done = packing(
+    process.argv.slice((from < 0 ? 2 : from + 1) as f64),
+    realMachine(system, folder, places, told),
+  );
   for (const line of done.err) {
     console.error(line);
   }
@@ -77,4 +67,9 @@ function main(): i64 {
   return done.code;
 }
 
-process.exit(main() as i32);
+try {
+  process.exit(main() as i32);
+} catch (e) {
+  console.error((e as Error).message);
+  process.exit(1);
+}

@@ -1,0 +1,198 @@
+// app: Apple's property lists and the profile for signing, read from made-up ones: what goes with an app and what doesn't, and by which
+// certificate it is signed. No account, keychain or Mac is needed for any of it.
+import { describe, expect, it } from "velt/test";
+import { Plist, plistFile, plistOf, plistText } from "../src/tools/pack/plist";
+import {
+  Profile,
+  profileOf,
+  signedRights,
+  signerOf,
+  unfitProfile,
+} from "../src/tools/pack/profile";
+import { sha1 } from "../src/tools/pack/sha1";
+import { listOf, profileText } from "./made-phone";
+
+const none = new Plist("dict");
+const NOW = "2027-01-01T12:00:00.123Z";
+
+describe("a property list", () => {
+  it("is read with every kind of value, remarks and blanks between them, and written again", () => {
+    const text = listOf([
+      "<key>a &amp; b</key><string>1 &lt; 2 &amp;amp;</string> <!-- <key>no</key> -->",
+      "<key>on</key><true/><key>off</key><false/><key>n</key><integer>7</integer>",
+      "<key>list</key><array><string/><dict><key>x</key><data>QUJD\n RA==</data></dict></array><key>none</key><array/>",
+    ]);
+    const all = plistOf(text);
+    expect(all.names.join("|")).toBe("a & b|on|off|n|list|none");
+    expect(all.textAt("a & b")).toBe("1 < 2 &amp;");
+    expect([all.isSet("on"), all.isSet("off"), all.isSet("n"), all.isSet("no")].join()).toBe(
+      "true,false,false,false",
+    );
+    expect(all.textAt("n") === null).toBe(true);
+    expect(plistText(all)).toBe(
+      "<dict><key>a &amp; b</key><string>1 &lt; 2 &amp;amp;</string><key>on</key><true/><key>off</key><false/><key>n</key><integer>7</integer>" +
+        "<key>list</key><array><string></string><dict><key>x</key><data>QUJD\n RA==</data></dict></array><key>none</key><array></array></dict>",
+    );
+  });
+
+  it(
+    "is none when it is cut off, holds what isn't known, has a value without a name, or goes on and on",
+    () => {
+      const whole = listOf(["<key>a</key><string>b</string>"]);
+      const deep = `<key>a</key>${"<array>".repeat(20)}${"</array>".repeat(20)}`;
+      for (const text of [
+        "",
+        "bplist00",
+        whole.slice(0, -12),
+        whole.slice(0, whole.indexOf("</string>")),
+        listOf(["<string>b</string>"]),
+        listOf(["<string>a</key><true/>"]),
+        whole.replace("</plist>", "<dict/></plist>"),
+        listOf(["<key>a</key><script>b</script>"]),
+        listOf(["<key>a</key><string>b<i/></string>"]),
+        listOf(["words <key>a</key><true/>"]),
+        listOf([deep]),
+      ]) {
+        expect(() => plistOf(text)).toThrow("that is no property list");
+      }
+    },
+  );
+});
+
+/** The sentence for a profile with `other` in it, for the app org.example.hello. */
+const says = (
+  other: Record<string, string>,
+  store: bool = false,
+  rights: Plist = none,
+): string => unfitProfile(profileOf(profileText(other)), {
+  id: "org.example.hello",
+  store,
+  rights,
+  now: NOW,
+});
+
+const STORE: Record<string, string> = { debugged: "false", devices: "" };
+
+describe("a provisioning profile", () => {
+  it("goes with an app of its id, or of an id that begins as it says", () => {
+    expect(says({})).toBe("");
+    expect(says({ application: "TEAM123456.*" })).toBe("");
+    expect(says({ application: "TEAM123456.org.example.*" })).toBe("");
+    expect(says({ application: "TEAM123456.org.example.hell" })).toBe(
+      "The provisioning profile is for org.example.hell, and the app is org.example.hello.",
+    );
+    expect(says({ application: "TEAM123456.org.other.*" })).toContain("is for org.other.*");
+  });
+
+  it("doesn't once it has ended", () => {
+    expect(says({ ends: "2027-01-01T12:00:01Z" })).toBe("");
+    expect(says({ ends: "2027-01-01T12:00:00Z" })).toBe(
+      "The provisioning profile ended on 2027-01-01. Get a new one from Apple.",
+    );
+    expect(says({ ends: "2026-12-31T23:00:00Z" })).toContain("ended on 2026-12-31");
+  });
+
+  it("is for devices or for the store, and never taken for the other", () => {
+    expect(says(STORE, true)).toBe("");
+    const devices = "The provisioning profile is for devices and not for the store.";
+    expect(says({}, true)).toBe(devices);
+    expect(says({ debugged: "false" }, true)).toBe(devices);
+    expect(says({ devices: "" }, true)).toBe(devices);
+    expect(says(STORE)).toContain("The provisioning profile is the store's");
+    expect(says({ devices: "all" })).toBe("");
+  });
+
+  it("has to allow each right that the app asks for, which is named", () => {
+    const rights = plistOf(
+      listOf(["<key>com.apple.developer.associated-domains</key><array/>", "<key>b</key><true/>"]),
+    );
+    expect(says({}, false, rights)).toBe(
+      "The provisioning profile doesn't allow com.apple.developer.associated-domains, b, which the app asks for.",
+    );
+    expect(says({ right: "b" }, false, rights)).toContain("associated-domains, which the app");
+  });
+
+  it("is none without who it is for, or when it ends", () => {
+    const wrong = "that is no provisioning profile of an iPhone's app";
+    expect(() => profileOf(listOf([]))).toThrow(wrong);
+    expect(() => profileOf(profileText({ application: "" }))).toThrow(wrong);
+    expect(() => profileOf(profileText({}).replaceAll("date>", "string>"))).toThrow(wrong);
+  });
+
+  it(
+    "is none with a team that is no team, a time that is none, or a certificate that can't be read",
+    () => {
+      const wrong = "that is no provisioning profile of an iPhone's app";
+      const smuggled = "T&lt;/string&gt;&lt;key&gt;smuggled&lt;/key&gt;&lt;string&gt;T";
+      for (const other of [
+        { team: smuggled },
+        { team: "TEAM12345" },
+        { team: "team123456" },
+        { application: `${smuggled}.*` },
+        { application: "TEAM1234567.*" },
+        { ends: "never" },
+        { ends: "2027-1-1T00:00:00Z" },
+        { ends: "2027-01-08T12:00:00+" },
+        { ends: "2027-01-08T12:00:00Z or so" },
+      ] as Record<string, string>[]) {
+        expect(() => profileOf(profileText(other))).toThrow(wrong);
+      }
+      expect(() => profileOf(profileText({}).replace("RUZHSElKS0w=", "!!"))).toThrow(wrong);
+    },
+  );
+
+  it("gives the app who it is and what it asked for, and nothing else that it would allow", () => {
+    const rights = plistOf(
+      listOf(["<key>b</key><array><string>applinks:a.example</string></array>"]),
+    );
+    const text = signedRights(
+      profileOf(profileText({ application: "OLD1234567.*", right: "b" })),
+      "org.example.hello",
+      rights,
+    );
+    expect(plistText(plistOf(text))).toBe(
+      "<dict><key>application-identifier</key><string>OLD1234567.org.example.hello</string>" +
+        "<key>com.apple.developer.team-identifier</key><string>TEAM123456</string><key>get-task-allow</key><true/>" +
+        "<key>b</key><array><string>applinks:a.example</string></array></dict>",
+    );
+  });
+});
+
+describe("who signs", () => {
+  // (The made-up certificates are the letters ABCDEFGH, over two lines, and EFGHIJKL.)
+  const profile: Profile = profileOf(profileText({}));
+  const [first, second] = [
+    "C15EB4B55BD000F4A876C1D715BEE42E62B3E576",
+    "E3538EC0FBC908D15F9E2B67B640E9378F95C426",
+  ];
+
+  it("is the one certificate of the profile that is named, by its sum or by words in it", () => {
+    expect(signerOf(first, profile)).toBe(first);
+    expect(signerOf(second.toLowerCase(), profile)).toBe(second);
+    expect(signerOf("BCDE", profile)).toBe(first);
+    expect(signerOf("IJKL", profile)).toBe(second);
+  });
+
+  it("is nobody when none is named, two are, or the words are so few that they are a guess", () => {
+    expect(signerOf("DEFX", profile) === null).toBe(true);
+    expect(signerOf("IJKLM", profile) === null).toBe(true);
+    expect(signerOf("EFGH", profile) === null).toBe(true);
+    expect(signerOf("JKL", profile) === null).toBe(true);
+  });
+
+  it("is one also where the profile has the same certificate twice", () => {
+    const twice = profileOf(profileText({}).replace("RUZHSElKS0w=", "QUJDREVGR0g="));
+    expect(twice.certificates.length).toBe(2);
+    expect(signerOf("ABCD", twice)).toBe(first);
+  });
+
+  it(
+    "is told by the sum that everybody reckons, also where the text just fits and just doesn't",
+    () => {
+      const sums = [0, 55, 56, 200].map((n) => sha1(new Array<u8>(n).fill(97)).toLowerCase());
+      expect(sums.join()).toBe(
+        "da39a3ee5e6b4b0d3255bfef95601890afd80709,c1c8bbdc22796e28c0e15163d20899b65621d65a,c2db330f6083854c99d4b5bfb6e8f29f201be699,e61cfffe0d9195a525fc6cf06ca2d77119c24a40",
+      );
+    },
+  );
+});

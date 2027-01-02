@@ -1,0 +1,247 @@
+// app (internal): the steps that make an Android's app file to try: the tools that are needed are found first, and each that is missing
+// has its sentence. `aapt2` writes the manifest and the resources as Android reads them, everything else is put together here
+// (android.velt), and `apksigner` signs it, last. Google's tools are never fetched, and nobody's licence is accepted for anybody.
+
+import { PictureOf } from "../../android-icon";
+import { PackedFile } from "../../command";
+import { AndroidParts, androidPictures, misplaced, unsignedApk } from "./android";
+import { newer } from "./elf";
+import { Machine } from "./machine";
+import { Entry } from "./tar";
+import { utf8Encode } from "velt/encoding";
+import { heldInZip, unlikeEntries } from "./zip";
+
+/** The Android an app is compiled against and written for. */
+const PLATFORM = "android-36";
+/** The Java that the SDK's programs want, and the first of its build tools that leave a library where a page of 16 KB begins
+ * (https://developer.android.com/guide/practices/page-sizes). */
+const [JAVA, BUILD_TOOLS]: string[] = ["17", "35"];
+
+/** The programs of others that are started. `signer`: a `.jar`, by `java`. */
+export type AndroidTools = {
+  platform: string;
+  aapt2: string;
+  signer: string;
+  java: string;
+  keytool: string;
+  jarsigner: string;
+};
+
+/** What a pack for Android needs on the machine, found; or the sentence for what is missing. `store`: a bundle, which `apksigner` can't sign. */
+export function androidTools(machine: Machine, store: bool = false): AndroidTools | string {
+  const exe = machine.system === "windows" ? ".exe" : "";
+  const home = machine.surrounding("JAVA_HOME");
+  const java = home === "" ? "java" : `${home}/bin/java${exe}`;
+  // ("openjdk 21.0.1 …", or "21-ea" for one to come. Java 8 doesn't know the word and fails, as a missing one does.)
+  const said = (machine.hear([java, "--version"]) ?? "").split(" ").at(1)?.split("-")[0] ?? "0";
+  if (newer(JAVA, said)) {
+    return `Android needs Java. Install JDK ${JAVA} or later.`;
+  }
+  const sdk = machine.surrounding("ANDROID_HOME");
+  if (sdk === "") {
+    return "Android needs its SDK. Install it with Google's sdkmanager and name its folder in ANDROID_HOME.";
+  }
+  const platform = `${sdk}/platforms/${PLATFORM}/android.jar`;
+  // (By their numbers: 9.0.0 is older than 36.1.0. One with letters behind is a try of Google's, and isn't taken.)
+  const versions = (machine.tree.names(`${sdk}/build-tools`) ?? []).filter(
+    (name) => name.split("").every((one) => "0123456789.".includes(one)),
+  );
+  const newest = versions.reduce((best, one) => best === "" || newer(one, best) ? one : best, "");
+  if (newest !== "" && newer(BUILD_TOOLS, newest)) {
+    return `Android needs build-tools ${BUILD_TOOLS} or later in ${sdk}, and the newest there are ${newest}. Install them with Google's sdkmanager.`;
+  }
+  const tools = `${sdk}/build-tools/${newest}`;
+  const [aapt2, signer] = [`${tools}/aapt2${exe}`, `${tools}/lib/apksigner.jar`];
+  for (const [path, name] of [
+    [platform, `platforms;${PLATFORM}`],
+    [aapt2, "build-tools"],
+    [signer, "build-tools"],
+  ]) {
+    if (!(store && path === signer) && !machine.tree.plain(path)) {
+      return `Android needs ${name} in ${sdk}. Install it with Google's sdkmanager.`;
+    }
+  }
+  return {
+    platform,
+    aapt2,
+    signer,
+    java,
+    keytool: home === "" ? "keytool" : `${home}/bin/keytool${exe}`,
+    jarsigner: home === "" ? "jarsigner" : `${home}/bin/jarsigner${exe}`,
+  };
+}
+
+/** The key for tries: one for this user and all their apps, made once. It protects nothing, so its password is no secret. */
+export const [TRIES, OPEN_WORD]: string[] = ["tries", "velvet-tries"];
+
+/** The key for tries in `folder`, made when it isn't there; "" or why it can't be had. */
+function triesKey(machine: Machine, tools: AndroidTools, key: string): string {
+  if (machine.tree.plain(key)) {
+    return "";
+  }
+  // (Its folder comes with the line that says what lies there.)
+  const made = machine.write(
+    `${key.slice(0, key.lastIndexOf("/"))}/README.txt`,
+    utf8Encode(
+      "The key velt pack signs tries for Android with. Without it, a new try doesn't install over an older one.\n",
+    ),
+  );
+  return made !== ""
+    ? made
+    : machine.run([
+      tools.keytool,
+      "-genkeypair",
+      "-keystore",
+      key,
+      "-storetype",
+      "PKCS12",
+      "-storepass",
+      OPEN_WORD,
+      "-alias",
+      TRIES,
+      "-keyalg",
+      "EC",
+      "-groupname",
+      "secp256r1",
+      "-validity",
+      "10000",
+      "-dname",
+      "CN=Tries of Velvet",
+    ]);
+}
+
+/** What is made of the app, besides the program: see `AndroidParts`. `least`: the lowest Android it starts on; `id`: who it is. */
+export type AndroidJob = {
+  parts: Omit<AndroidParts, "linked">;
+  files: readonly PackedFile[];
+  pictures: readonly PictureOf[];
+  id: string;
+  version: string;
+  build: i64;
+  least: i64;
+};
+
+/** The resources and the manifest in `work`, as `aapt2` wants them, and what it makes of them; or why it makes nothing. `store`: in the form of a bundle. */
+export function linked(
+  machine: Machine,
+  tools: AndroidTools,
+  job: AndroidJob,
+  work: string,
+  store: bool = false,
+): u8[] | string {
+  const entries: Entry[] = job.files
+    .filter((one) => one.path.startsWith("res/") || one.path === "AndroidManifest.xml")
+    .map((one): Entry => ({ path: one.path, starts: false, bytes: utf8Encode(one.text) }));
+  for (const one of job.pictures) {
+    const bytes = machine.bytes(`${machine.folder}/${one.from}`);
+    if (bytes === null) {
+      return `the picture ${one.from} can't be read`;
+    }
+    try {
+      entries.push(...androidPictures(bytes, one.name, one.layer));
+    } catch (e) {
+      return `${one.from}: ${(e as Error).message.replace("app: ", "")}`;
+    }
+  }
+  const from = `${work}/android`;
+  const laid = machine.lay(from, entries);
+  if (laid !== "") {
+    return laid;
+  }
+  const [flat, plain] = [`${from}/res.zip`, `${from}/plain.apk`];
+  const has = entries.some((one) => one.path.startsWith("res/"));
+  const steps: string[][] =
+    has ? [[tools.aapt2, "compile", "--dir", `${from}/res`, "-o", flat]] : [];
+  steps.push([
+    tools.aapt2,
+    "link",
+    ...(store ? ["--proto-format"] : []),
+    "--manifest",
+    `${from}/AndroidManifest.xml`,
+    "-I",
+    tools.platform,
+    "-o",
+    plain,
+    ...(has ? [flat] : []),
+  ]);
+  for (const step of steps) {
+    const why = machine.run(step);
+    if (why !== "") {
+      return `aapt2 ${step[1]} stopped: ${why}`;
+    }
+  }
+  return machine.bytes(plain) ?? "aapt2 made no file";
+}
+
+/** What `job` makes: the bytes of a signed file that a phone installs, or the reasons why there is none. */
+export type Signed = { bytes: u8[]; wrong: string[] };
+
+/**
+ * Makes the file to try in `work`, signed with the key for tries `key`. After it is signed it is looked at again: the signature holds,
+ * everything that was put in is there and lies where it has to, and it says of itself who it is.
+ */
+export function triedApk(
+  machine: Machine,
+  tools: AndroidTools,
+  job: AndroidJob,
+  work: string,
+  key: string,
+): Signed {
+  const none = (...wrong: string[]): Signed => ({ bytes: [], wrong });
+  const made = linked(machine, tools, job, work);
+  if (typeof made === "string") {
+    return none(`${made}.`);
+  }
+  const apk = unsignedApk({ ...job.parts, linked: made }, machine.places);
+  if (apk.wrong.length > 0) {
+    return none(...apk.wrong);
+  }
+  const [plain, signed] = [`${work}/unsigned.apk`, `${work}/signed.apk`];
+  const wrote = machine.write(plain, apk.bytes);
+  const had = wrote !== "" ? wrote : triesKey(machine, tools, key);
+  if (had !== "") {
+    return none(`Cannot make the key for tries or the file: ${had}.`);
+  }
+  const signer = [tools.java, "-jar", tools.signer];
+  // (The first kind of signature is for Androids before ours and lays files of its own in the archive; the fourth is a file beside it.)
+  const least = ["--min-sdk-version", `${job.least}`];
+  const steps = [
+    [
+      ...signer,
+      "sign",
+      ...least,
+      "--v1-signing-enabled",
+      "false",
+      "--v4-signing-enabled",
+      "false",
+      "--ks",
+      key,
+      "--ks-key-alias",
+      TRIES,
+      "--ks-pass",
+      `pass:${OPEN_WORD}`,
+      "--in",
+      plain,
+      "--out",
+      signed,
+    ],
+    [...signer, "verify", ...least, signed],
+  ];
+  for (const step of steps) {
+    const why = machine.run(step);
+    if (why !== "") {
+      return none(`apksigner ${step[3]} stopped: ${why}.`);
+    }
+  }
+  const bytes = machine.bytes(signed);
+  if (bytes === null) {
+    return none("apksigner made no file.");
+  }
+  const held = heldInZip(bytes);
+  const wrong = [...unlikeEntries(held, apk.entries), ...misplaced(held)];
+  const says = `package: name='${job.id}' versionCode='${job.build}' versionName='${job.version}' `;
+  if (!(machine.hear([tools.aapt2, "dump", "badging", signed]) ?? "").startsWith(says)) {
+    wrong.push(`The file doesn't say that it is ${job.id} ${job.version} (${job.build}).`);
+  }
+  return wrong.length > 0 ? none(...wrong) : { bytes, wrong: [] };
+}

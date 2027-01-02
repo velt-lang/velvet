@@ -5,14 +5,19 @@
 
 #include <stdio.h>
 
+#include "../native/built_for.h"
 #include "../native/common/common.h"
 #include "../native/host.h"
 #include "../native/phone/windows.h"
 
 int32_t vui_os_begin(void) { return 1; }
 const vui_system *vui_os_system(void) { return &vui_phone_windows; }
+int32_t vui_os_built_for(void) { return VUI_FOR_ANDROID; }
 int32_t vui_os_less_motion(void) { return 0; }
-static int32_t dark; // as the user wants it
+int32_t vui_os_less_transparency(void) { return 0; }
+static int32_t contrast; // as the user wants it
+int32_t vui_os_more_contrast(void) { return contrast; }
+static int32_t dark; // the same
 int32_t vui_os_dark(void) { return dark; }
 int32_t vui_os_accent(void) { return -1; }
 static double text_scale = 1; // the same

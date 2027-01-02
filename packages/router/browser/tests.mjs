@@ -28,10 +28,11 @@ const files = {
   setup(b) {
     b.onResolve({ filter: /^velvet\/core$/ }, () => ({ path: core }));
     // (The page's core and signals, in their packages once they have moved; before, dev.ts is beside lib.ts.)
-    const pages = (name) => resolve(here, `../../${name}/src/page`);
+    const pages = (name) => resolve(here, `../../${name}/browser`);
     b.onResolve({ filter: /^velvet\/core\/target$/ }, () => ({ path: existsSync(`${pages("core")}/dev.ts`) ? `${pages("core")}/dev.ts` : resolve(core, "../dev.ts") }));
     b.onResolve({ filter: /^velvet\/(core|reactive)\/page\// }, ({ path }) => ({ path: `${pages(path.split("/")[1])}/${path.split("/")[3]}.ts` }));
     b.onResolve({ filter: /^\.\.\/src\/lib$/ }, () => ({ path: `${here}index.ts` }));
+    b.onResolve({ filter: /^\.\.\/src\/pages$/ }, () => ({ path: `${here}pages.ts` }));
     // (What a guard finds stores with is a page's own; nothing in these tests asks for one.)
     b.onResolve({ filter: /^\.\/finds$/ }, () => ({ path: "finds", namespace: "page" }));
     b.onLoad({ filter: /.*/, namespace: "page" }, () => ({ contents: "export const storesOf = () => null;" }));

@@ -5,15 +5,15 @@
 The character pipeline must be deterministic and split in two: `advance(dt)`
 changes a pose at the game's fixed step, and `show(t)` interpolates it for a
 picture. A character is a stack of pose layers. Feet and hands may correct a
-clip, but scene3d does not ask the physics engine where the ground is. A game
+clip, but velvet/3d does not ask the physics engine where the ground is. A game
 gives that answer.
 
-Keep the dependency direction simple: `scene3d` owns pose layers, clips and
+Keep the dependency direction simple: `velvet/3d` owns pose layers, clips and
 the `Humanoid` plan (which node is the left shin, its length and rest turn);
 `ragdoll` and `figure` take that plan, while `figure` owns movement and physics.
 
 The existing `Animator`, `PoseLayer`, `Clip`, `ModelInstance` and two-bone
-solver are the right foundations. The new scene3d layer is `Feet`; ragdoll's
+solver are the right foundations. The new velvet/3d layer is `Feet`; ragdoll's
 existing `Footing` stays its separate physics work and is not renamed. The
 examples below are the proposed public shape, not code to add here.
 
@@ -480,7 +480,7 @@ and `drop` to this model.
 
 ### Checking the definition
 
-The optional `packages/characters` in row 3 needs `scene3d` and `levels`.
+The optional `packages/characters` in row 3 needs `velvet/3d` and `levels`.
 Neither needs it. The reader uses `LevelFile.parse` and feeds the same
 checker as code in `src/rows.velt`. The players share the checked table.
 Each actor has its own clocks and weights.

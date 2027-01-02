@@ -13,7 +13,7 @@ const lines = readFileSync(`${common}breaks.txt`, "utf8").split("\n").filter((l)
 const run = (args, env = {}) => new Promise((done) => {
   execFile(process.execPath, args, { env: { ...process.env, ...env }, timeout: 60000 }, (error, out, err) => done({ code: error ? (error.code ?? 1) : 0, out: out + err }));
 });
-const HALF = ["packages/web/browser", "packages/core/src/page", "packages/reactive/src/page"];
+const HALF = ["packages/web/browser", "packages/core/browser", "packages/reactive/browser"];
 let bad = 0;
 async function one([file, text, instead, app], i) {
   // The page's half is three folders once its signals and its core have moved: the copy holds those that are there, and the joiner takes all of it from the copy.
@@ -21,7 +21,8 @@ async function one([file, text, instead, app], i) {
   // (What an earlier run left there would be read as the copy's own.)
   rmSync(`${work}/${i}`, { recursive: true, force: true });
   for (const folder of HALF) if (existsSync(`${root}${folder}`)) cpSync(`${root}${folder}`, `${work}/${i}/${folder}`, { recursive: true });
-  const was = readFileSync(at, "utf8");
+  // (A server's file, whose break the server's own test is told of, is in no copy.)
+  const was = readFileSync(app === "before" ? `${root}${file}` : at, "utf8");
   const tell = (word, why) => { if (word !== "ok  ") bad++; console.log(`${word} ${file}: ${text.slice(0, 70)} -> ${instead.slice(0, 40)}: ${why}`); };
   if (!was.includes(text)) return tell("STALE", "there is no such text");
   if (app === "before") {

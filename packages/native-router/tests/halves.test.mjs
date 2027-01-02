@@ -66,8 +66,8 @@ test("a place written while a step back is on its way gets the number after wher
   programHears();
   assert.equal(program.way_at(), 3);
   assert.equal(program.way_address(), "/d");
-  // Told once, as a new place: its router asks where that is, and hears of nothing older.
-  assert.equal(await program.way_came(), "1");
+  // Told once, and only its number: the router is there already, and hears of nothing older.
+  assert.equal(await program.way_came(), "2");
   let more = false;
   void program.way_came().then(() => (more = true));
   await new Promise((go) => setTimeout(go));

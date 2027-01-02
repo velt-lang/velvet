@@ -1,12 +1,12 @@
 // `Portal`: content whose place in the page is elsewhere. It lives and ends with the place where it is written, and its errors go to the scope around that.
 // Only a page that names it has this in its script.
 
-import { owned, owner } from "./owner";
-import { Child, Part, type N } from "./part";
+import { owned, owner } from "velvet/reactive/page/owner";
+import { Child, Part, type N } from "velvet/core/page/part";
 import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
-import { told } from "./scopes";
+import { told } from "velvet/reactive/page/scopes";
 
 declare const __DEV__: boolean;
 
