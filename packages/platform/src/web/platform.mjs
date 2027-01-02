@@ -11,6 +11,8 @@
 //     surface()           the number by which the GPU's side knows the canvas (gpu's gpu.mjs)
 //     typed(n)            the program took what was typed as the n-th (typing.mjs)
 //     drawn()             called for the first picture that is handed over: the page's own words go then
+//     full()              the card has as many pictures as it may (gpu's gpu.mjs; not there in a program without it): the program is asked for none
+//     free()              called when it has room again
 //
 // A program may run where there is no document, in a worker. So a module that needs the document has two halves. `make.page(page, program)`
 // is the other one, made first, on the page; what it gives is how things stand at the start, and `make(host, page, start)` gets that. The two only
@@ -125,9 +127,11 @@ export default function platformHost(host, page, start) {
   };
 
   // The clock of pictures: one for each that was asked for.
-  let [asked, picture, timer, last, gaps] = [false, 0, 0, 0, []];
+  let [asked, held, picture, timer, last, gaps] = [false, false, 0, 0, 0, []];
   const interval = () => (gaps.length === 0 ? 1 / 60 : gaps.toSorted((a, b) => a - b)[gaps.length >> 1]);
   const frame = (ms) => {
+    held = host.full?.() ?? false;
+    if (held) return;
     asked = false;
     const gap = (ms - last) / 1000;
     last = ms;
@@ -137,6 +141,7 @@ export default function platformHost(host, page, start) {
   const due = () => {
     cancelAnimationFrame(picture);
     clearTimeout(timer);
+    held = false;
     if (!asked) return;
     if (!seen) timer = setTimeout(() => frame(performance.now()), LATE);
     else picture = requestAnimationFrame(frame);
@@ -146,6 +151,8 @@ export default function platformHost(host, page, start) {
     asked = true;
     due();
   };
+
+  host.free = () => held && due();
 
   page.told = {
     /** What the user did. (In a window that is closed by now it means nothing.) */

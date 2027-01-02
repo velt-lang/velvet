@@ -1,7 +1,7 @@
 // What the server's page brought: the values it loaded, those it still sends, and the late content that comes with them.
 
 import { target } from "./part";
-import { flush } from "./signal";
+import { flush } from "velvet/reactive/page/signal";
 
 /** What the server's inline scripts write to. */
 interface Page {
