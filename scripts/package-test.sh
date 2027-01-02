@@ -6,7 +6,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Linux ] || { echo "package-test: for Linux alone"; exit 0; }
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 root=$work/root source=$work/source
 mkdir -p "$work/tools" "$root/scripts" "$root/apps/one" "$root/apps/old" "$source/scripts/wgpu-native" "$source/packages/gpu" \
   "$source/apps/one/assets/deep" "$source/packages/sound/native/common/dr_libs" "$work/app/One-1.0.0-linux-x86_64/share"

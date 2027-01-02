@@ -5,7 +5,7 @@
 # (The apps with a <canvas3d> have such views still, by a rule of Velt's about `Proxy`: docs/velt-gaps.md.)
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 # <name> <folder> <file>: the kinds of array of that program that may be views, a line each.
 views() {
   mkdir "$work/$1"

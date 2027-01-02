@@ -2,7 +2,7 @@
 # scripts/web/host-modules-test.sh: what host-modules.pl refuses, in a small repository of its own.
 set -uo pipefail
 check=$(cd "$(dirname "$0")" && pwd)/host-modules.pl
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 at=$work/packages/a; mkdir -p "$at/src/web"; bad=0
 # <name> <what it says, a pattern> <file> <a sed command that changes it>
 is() {

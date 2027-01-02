@@ -12,7 +12,7 @@ for f in wrong/*.velt; do
   elif [ -z "$why" ] || ! grep -qF -- "$why" <<< "$out"; then echo "$f isn't refused with: $why"; head -5 <<< "$out"; bad=1; fi
 done
 # An app's program: the variant's name by the environment, by the packer's file before that, and nothing of the reader or the plan in it.
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 if ! velt build program.velt -o "$work/program" > "$work/build.log" 2>&1 || [ ! -x "$work/program" ]; then echo "program.velt doesn't build"; head -5 "$work/build.log"; exit 1; fi
 is() { local got; got=$(env "$2" "$work/program" 2>&1); [ "$got" = "$3" ] || { echo "appVariant() $1: $got, and not $3"; bad=1; }; }
 is "by itself" VELVET_VARIANT= dev
