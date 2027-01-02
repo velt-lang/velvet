@@ -6,9 +6,13 @@ import { Link, RouterProvider } from "velvet/web/router";
 import { acts } from "./acts";
 import type { Acts } from "./acts";
 import { All } from "./pages/all";
+import { Book } from "./pages/book";
 import { One } from "./pages/cabin";
 import { Frame } from "./pages/frame";
 import { Front } from "./pages/front";
+import { Join, SignIn } from "./pages/people";
+import { One as OneTrip } from "./pages/trip";
+import { Mine } from "./pages/trips";
 import { all, booking, cabin, home, join, signIn, trip, trips } from "./routes";
 
 const Lost = component<{}>(
@@ -23,17 +27,6 @@ const Lost = component<{}>(
   ),
 );
 
-/** Where the pages for booking and signing in will be. */
-const Soon = component<{}>(() => () => (
-  <main class="none wide">
-    <h1>This door isn't cut yet</h1>
-    <p>Booking and signing in are still being built. The cabins are all there.</p>
-    <Link class="more" to={all.to()}>
-      Back to the cabins
-    </Link>
-  </main>
-));
-
 const ALL = pages(
   [
     layout(
@@ -42,11 +35,11 @@ const ALL = pages(
         page(home, Front, { title: "Stillwater: log cabins by two lakes" }),
         page(all, All, { title: "Cabins at Stillwater" }),
         page(cabin, One, { title: ({ params }) => `${titled(params.slug)} at Stillwater` }),
-      page(booking, Soon, { title: "Soon at Stillwater" }),
-      page(trips, Soon, { title: "Soon at Stillwater" }),
-      page(trip, Soon, { title: "Soon at Stillwater" }),
-      page(signIn, Soon, { title: "Soon at Stillwater" }),
-      page(join, Soon, { title: "Soon at Stillwater" }),
+        page(booking, Book, { title: ({ params }) => `Book ${titled(params.slug)}` }),
+        page(trips, Mine, { title: "My trips to Stillwater" }),
+        page(trip, OneTrip, { title: "A trip to Stillwater" }),
+        page(signIn, SignIn, { title: "Sign in to Stillwater" }),
+        page(join, Join, { title: "Join Stillwater" }),
       ],
       { missing: () => <Lost /> },
     ),

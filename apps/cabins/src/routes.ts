@@ -24,8 +24,9 @@ export const all = route("/cabins", {
 export const cabin = route("/cabins/:slug", {
   query: { from: text(), to: text(), guests: number(2) },
 });
+/** `who`: the second step, who comes. */
 export const booking = route("/book/:slug", {
-  query: { from: text(), to: text(), guests: number(2) },
+  query: { from: text(), to: text(), guests: number(2), dog: flag(), who: flag() },
 });
 export const trips = route("/trips");
 /** `thanks`: just booked. */
