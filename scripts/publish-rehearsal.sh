@@ -46,7 +46,8 @@ end() {
 trap end EXIT
 case "$top/" in "$root"/*) stop "$top lies in the checkout" ;; esac
 mkdir "$top/registry" "$top/said" "$top/alone" "$top/home"
-export VELT_HOME=$top/home VELT_BUILD_CACHE=$top/cache
+# What publishes does it with the user's own home of velt's, which has the C compiler already: it installs nothing. What installs has an empty one.
+export VELT_BUILD_CACHE=$top/cache
 
 # <log> <command of velt …>: run with a limit; its output is shown when it fails.
 quiet() {
@@ -68,7 +69,8 @@ bash "$root/scripts/take-graphics.sh" "$top/source"
 number() { sed -n 's/^  version: "\([0-9.]*\)",\r*$/\1/p' velt.workspace.velt; }
 first=$(number); [[ $first =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "velt.workspace.velt has no version"
 second=${first%.*}.$((${first##*.} + 1))
-public=$(grep -L '^  private: true,' packages/*/package.velt | xargs sed -n 's/^  name: "\(.*\)",\r*$/\1/p' | sort)
+# (By perl: grep -L's answer depends on what is in the other files.)
+public=$(perl -0ne '/^  name: "(.*?)",/m && !/^  private: true,/m && print "$1\n"' packages/*/package.velt | sort)
 count=$(wc -l <<< "$public" | tr -d ' ')
 
 velt registry serve --dir "$top/registry" --port "${at##*:}" > "$top/said/registry.txt" 2>&1 &
@@ -96,16 +98,18 @@ echo "     each package alone: $((SECONDS - began)) s"
 
 # The second number. The app has one package of each kind: a window's, a page's, a server's and a game's.
 mkdir -p "$top/app/src"; cd "$top/app"
+# installs <log> <command of velt …>: with the home that was empty.
+installs() { VELT_HOME=$top/home quiet "$@"; }
 perl "$root/scripts/publish/moving-app.pl" "$first" > package.velt
 echo 'import { vec3 } from "velvet/math"; function main() { console.log(vec3(1.0, 2.0, 3.0).y); }' > src/main.velt
-quiet app-first install
+installs app-first install
 (cd "$top/source" && sed -i.bak "s/^  version: \"$first\"/  version: \"$second\"/" velt.workspace.velt && quiet publish-second publish --workspace)
 echo "ok   all published again as $second"
 # <number>: whether the lock has all of Velvet's packages at that one.
 all_at() { perl "$root/scripts/publish/locked.pl" velt.lock.json "$1"; }
-quiet app-again install
+installs app-again install
 all_at "$first" || { echo "FAIL an install moved a locked app by itself" >&2; bad=1; }
-quiet app-update update
-if all_at "$second" && quiet app-run run && grep -qx 2 "$top/said/app-run.txt"; then echo "ok   velt update: nothing stays at $first"
+installs app-update update
+if all_at "$second" && installs app-run run && grep -qx 2 "$top/said/app-run.txt"; then echo "ok   velt update: nothing stays at $first"
 else echo "FAIL velt update leaves something at $first" >&2; bad=1; fi
 exit $bad
