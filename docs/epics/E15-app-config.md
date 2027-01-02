@@ -294,7 +294,8 @@ the app said yes to. `appAllows("camera")` reads it, so that a package
 which wishes for the camera shows no button where the app left it out. A
 package has it from `velvet/platform`, as a library never imports
 `velvet/app`. A file without the line says no to all, and where nobody
-packed the app it says yes. A phone's host and a page hand over the name
+packed the app it says yes. (So does one that `scripts/package` packed
+from an `app.txt`: it has no such file.) A phone's host and a page hand over the name
 alone, so there it is no until they hand over the line too. It is a hint
 for what to show and protects nothing.
 
