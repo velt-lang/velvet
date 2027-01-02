@@ -28,7 +28,7 @@ not tried, and neither is any browser on Android.
 | What somebody does before the script is there | works | works | works |
 | `velvet/headless` by keys and mouse | works | works | works |
 | The same by finger | works | works | left out |
-| Signing in by a cookie, lending and finding (`apps/shelf`), without scripts and with one | works | works | works by https; see below |
+| Signing in by a cookie, lending and finding (`apps/shelf`), without scripts and with one | works | works | works, by https and by http |
 | The shop, without scripts (`apps/shop`) | works | works | works; the narrow screen left out |
 | A hostile text in every place of a server's page; a policy with a nonce | works | works | works |
 
@@ -48,8 +48,8 @@ not tried, and neither is any browser on Android.
 
 ## What is different
 
-- **A `Secure` cookie at `http://localhost`.** Chromium and Firefox keep one, WebKit doesn't, and so nobody can sign in there while an app is being made, in Safari too by all that is known. Over https it works.
-  Use Chrome or Firefox for it, or a server with a certificate.
+- **A `Secure` cookie at `http://localhost`.** Chromium and Firefox keep one, WebKit doesn't, and Safari doesn't by all that is known. So `velvet/session` makes its cookie without `Secure` there, when it is told
+  the server's address (`at`): only for http on one's own machine, and never by what a request says.
 - **A row that moves** keeps all it has in Chromium (133) and Firefox (144), which have `moveBefore`. In WebKit it is taken out and put in again: the page gives the focus back, but a modal `<dialog>` in it
   falls out of the top layer, and its scrolling and frames begin anew.
 - **The address may change only so often**: WebKit throws at the 101st change in ten seconds. The router goes on without it.

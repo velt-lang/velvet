@@ -274,13 +274,15 @@ export const people = {
 
 A cookie says who somebody is. `defineSession` signs it, so nobody can write one; it is not hidden, so it holds an id and never a secret. Its key comes
 from the surroundings. The id names a session that the store keeps, and `defineAccess` says how a request's person is found from it. `velvet/session` is
-in `package.velt` since the first hour.
+in `package.velt` since the first hour. `at` is the address by which the server is known, which `server.velt` has told `createServerApp` so far: it moves to a file of
+its own, [`known.velt`](../scripts/outside/full/3/src/known.velt). The cookie goes over https alone, unless that address is http on your own machine.
 
 **`scripts/outside/full/3/src/users.velt`**
 ```tsx
 import { randomBytes } from "velt/crypto";
 import { hexEncode } from "velt/encoding";
 import { defineAccess, defineSession } from "velvet/session";
+import { KNOWN } from "./known";
 import { store } from "./store";
 import type { Person } from "./store";
 
@@ -289,7 +291,7 @@ import type { Person } from "./store";
 const KEY: string = process.env.BOOKS_KEY ?? hexEncode(randomBytes(32));
 
 /** The cookie holds the id of a session that the store keeps, and no more: so signing out ends it at once, also for whoever kept a copy of it. */
-export const session = defineSession<{ id: string }>({ keys: () => [KEY] });
+export const session = defineSession<{ id: string }>({ keys: () => [KEY], at: () => KNOWN });
 
 /** Who a request comes from; null: a stranger. It is looked for once in a request, however many ask. */
 export const users = defineAccess<Person>(async ({ request, last }) => {
@@ -412,8 +414,8 @@ BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct-horse-battery" velt 
 ```
 
 Signing in takes a second or some: that is the work that makes a stolen list of passwords hard to use, and `velt run` doesn't optimise it. It was
-tried in Chromium. The cookie is `Secure`, and here there is no HTTPS: Chromium and Firefox keep it all the same on your own machine, Safari's engine doesn't
-and gets no further than this step ([browsers](framework/browsers.md)).
+tried in Chromium, and with the shelf, which does it in the same way, in Firefox and Safari's engine too ([browsers](framework/browsers.md)). Here there is no HTTPS, and the cookie isn't `Secure`. Where others reach your
+server, `KNOWN` is the address with https that they see, and then it is.
 
 In a test somebody is signed in without a cookie: `new TestAsker(bookAnswers).as(users, { name: "ann" })`.
 

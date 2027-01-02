@@ -19,7 +19,13 @@ export type SessionOptions = {
   keys: () => string[];
   /** Seconds; 14 days if nothing is said. The time stands in what is signed, so a kept copy of the cookie ends as well. */
   lasts?: number;
-  /** false: also over http, for a browser that takes none otherwise on the developer's own machine. Never on a server that others reach. */
+  /**
+   * The address by which the server is known, as its owner says it: what `createServerApp` has as `known`. Where that is http on one's own machine, `http://localhost:3000`,
+   * the cookie is called `session` and isn't `Secure`: Safari keeps no other there, and nobody could sign in. With every other address, and with none, it is
+   * `__Host-session` and `Secure`. Never what a request says of itself, as anybody can write that.
+   */
+  at?: () => string;
+  /** Said outright, whatever `at` is. false: also over http. Never on a server that others reach. */
   secure?: boolean;
 };
 
@@ -31,13 +37,12 @@ export type SessionOptions = {
  */
 export class Session<T> {
   readonly options: SessionOptions;
-  /** As the browser has it. */
-  readonly cookie: string;
+  private readonly name: string;
   private readonly lasts: number;
 
   /** Throws for a name that no cookie can have, and for a time that is none. */
   constructor(options: SessionOptions) {
-    const { name = "session", lasts = TWO_WEEKS, secure = true } = options;
+    const { name = "session", lasts = TWO_WEEKS } = options;
     // (A browser has rules of its own for names that begin with two underscores.)
     if (!/^[A-Za-z0-9_-]+$/.test(name) || name.startsWith("__")) {
       throw new Error(
@@ -48,28 +53,33 @@ export class Session<T> {
       throw new Error(`session: "${name}" can't last ${lasts}: say whole seconds, 1 or more`);
     }
     this.options = options;
-    this.cookie = secure ? `__Host-${name}` : name;
+    this.name = name;
     this.lasts = lasts;
   }
+
+  /** What the browser calls it. A server whose cookie is `Secure` takes none that isn't: it looks for this name alone. */
+  get cookie(): string {
+    return this.secure ? `__Host-${this.name}` : this.name;
+  }
+  private get secure(): boolean {
+    const { secure, at } = this.options;
+    return secure ?? (at === undefined || !isOwnMachine(at()));
+  }
+
   /**
    * What the asker's cookie holds. Null: there is none, it is too old, it was changed, no key of ours signed it, or it holds another type, as the app did before
    * it was changed. An app that reads it by itself, and not by `defineAccess`, has to say `Cache-Control: private` for its page by itself as well. It is the cookie that came with the request: what `write` has put into the answer counts from the next one on.
    */
   read(request: Request): T | null {
+    const cookie = this.cookie;
     const keys = this.keys();
-    const begin = `${this.cookie}=`;
+    const begin = `${cookie}=`;
     for (const part of (request.headers.get("cookie") ?? "").split(";")) {
       const pair = part.trim();
       if (!pair.startsWith(begin)) {
         continue;
       }
-      const text = unsigned(
-        this.cookie,
-        keys,
-        pair.slice(begin.length),
-        Date.now() / 1000,
-        this.lasts,
-      );
+      const text = unsigned(cookie, keys, pair.slice(begin.length), Date.now() / 1000, this.lasts);
       if (text !== null) {
         try {
           return read<T>(text);
@@ -107,7 +117,7 @@ export class Session<T> {
     return keys;
   }
   private put(headers: Headers, text: string, age: number): void {
-    const secure = this.options.secure === false ? "" : "; Secure";
+    const secure = this.secure ? "; Secure" : "";
     // Whatever was said before: a cache between would give the cookie to whoever asks next.
     headers.set("Cache-Control", "no-store");
     headers.append(
@@ -115,6 +125,16 @@ export class Session<T> {
       `${this.cookie}=${text}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Lax${secure}`,
     );
   }
+}
+
+/** Whether an address is http on the machine itself. It is read as a browser reads it: `localhost.example.com` is another's, and so is `localhost@example.com`. */
+function isOwnMachine(address: string): boolean {
+  if (!URL.canParse(address)) {
+    return false;
+  }
+  const { protocol, hostname } = new URL(address);
+  return protocol === "http:" &&
+    (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]");
 }
 
 export function defineSession<T>(options: SessionOptions): Session<T> {

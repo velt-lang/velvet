@@ -94,7 +94,7 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
 - **What this doesn't solve.** Somebody with very many addresses can keep signing in closed for browsers that have never signed in here, while
   browsers that have still get in. Nothing in an app tells such a flood from its people: what stands before the server, a proxy or the host, has to
   help there.
-- **The session.** A new one at each signing in; the cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and signed with `SHELF_KEYS`. Without that
+- **The session.** A new one at each signing in; the cookie is `HttpOnly`, `Secure` (but at http://localhost), `SameSite=Lax` and signed with `SHELF_KEYS`. Without that
   variable the key lasts for one run and everybody is signed out at the next start: set it, with at least 32 bytes of chance each, the first signs.
   The cookie holds an id of a list that the server keeps: signing out ends it at once, also for a copy of the cookie; it ends by itself after two
   weeks, on the server too; and a person has ten at a time, the oldest goes with the eleventh.
@@ -104,8 +104,8 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
   `refill` are filled in again.
 - **What a page says of itself:** `nosniff`, no frames, and a referrer for our own pages alone. A page of somebody signed in is private and no cache
   between keeps it.
-- **HTTPS** is the business of the server that stands before this one. Without it a `Secure` cookie reaches `http://localhost` alone, and not in every
-  browser: Chromium and Firefox take one from http://localhost, Safari's engine takes none there.
+- **HTTPS** is the business of the server that stands before this one. `SHELF_KNOWN` is the address that people see, with its https:
+  only where it is http://localhost the cookies aren't `Secure`, so that one can sign in on one's own machine in Safari too.
 
 ## Checks
 

@@ -35,6 +35,7 @@ for engine in "$@"; do
   fi
   step "the shelf without scripts" node scripts/web/shelf-walk.mjs "$work/shelf.program"
   step "the shelf with its script" node scripts/web/shelf-walk.mjs "$work/shelf.program" "$work/shelf-files"
+  [ "$engine" != webkit ] || step "the shelf by https" env SHELF_HTTPS=1 node scripts/web/shelf-walk.mjs "$work/shelf.program"
   step "the shop" env -C apps/shop BROWSER_FLAGS=--no-sandbox node tools/way.mjs "$work/shop-server"
 done
 [ $bad = 0 ] && echo "all green in $*" || echo "RED in $*"

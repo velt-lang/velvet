@@ -113,13 +113,15 @@ address that isn't a function's (`/rpc/…`), and the page is written then.
 `velvet/session` has the cookie and the people:
 
 ```ts
-export const session = defineSession<{ user: number }>({ keys: () => [process.env.SESSION_KEY!] });
+export const session = defineSession<{ user: number }>({ keys: () => [process.env.SESSION_KEY!], at: () => KNOWN });
 export const users = defineAccess<User>(async ({ request }) => {
   const held = session.read(request);
   return held === null ? null : await people.find(held.user);
 });
 ```
 
+- `at` is the address that `createServerApp` has as `known`. The cookie is `Secure` and called `__Host-session`, but where that address is http on one's own
+  machine: Safari keeps no such cookie there. What a request says of itself counts for nothing.
 - The cookie is signed and not hidden: it holds an id, never a secret. Each key is at least 32 bytes of chance and comes from the surroundings.
   A new key is put before the old one, which goes when its last cookie is too old.
 - Signing in: `session.write(response.headers, { user: user.id })`, then `users.set(last, user)` when the same answer goes on to show something.
