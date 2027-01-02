@@ -28,6 +28,26 @@ export function rawKind(tag: string, type: string | null, fixed: boolean): numbe
   return is === "application/json" || is.endsWith("+json") ? DATA : RUNS;
 }
 
+/** Whether `<` at `at` could begin a tag or a comment there, or does so with what comes after the text. */
+function begins(text: string, at: number): boolean {
+  const c = at + 1 < text.length ? text.charCodeAt(at + 1) : 47;
+  const letter = (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
+  return letter || c === 47 || c === 33 || c === 63;
+}
+
+/**
+ * Whether a text of a program's source can stand in a script that runs as it is, whatever stands beside it: nothing in it ends the script or begins a comment.
+ * (It can't be written in another way, as data can: what a `<` means there only the script knows.)
+ */
+export function standsInScript(text: string): boolean {
+  for (let at = text.indexOf("<"); at >= 0; at = text.indexOf("<", at + 1)) {
+    if (begins(text, at)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * A text of data or of a style as it is written, so that a browser reads the same text and nothing else. Data: every `<` as `\u003c` and every `&` as `\u0026`,
  * which are the same signs in a text of JSON; nothing ends the script then, or begins a comment, and inside a picture, where it is read as markup, no `&quot;` ends a text. A style: `\3c ` for a `<` that could begin a tag (before a letter, `/`, `!` or `?`) and for
@@ -43,9 +63,7 @@ export function rawText(kind: number, text: string): string {
   let out = "";
   let from = 0;
   for (let at = text.indexOf("<"); at >= 0; at = text.indexOf("<", at + 1)) {
-    const c = at + 1 < text.length ? text.charCodeAt(at + 1) : 47;
-    const letter = (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
-    if (letter || c === 47 || c === 33 || c === 63) {
+    if (begins(text, at)) {
       out += `${text.slice(from, at)}\\3c `;
       from = at + 1;
     }
