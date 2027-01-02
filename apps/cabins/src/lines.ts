@@ -12,7 +12,7 @@ export interface Span {
   to: Day;
 }
 
-/** One of our pictures: `/pictures/<file>-<width>.webp`, in the widths of `WIDTHS`, each 16 to 9. `seen`: what is on it, for who doesn't see it. */
+/** One of our pictures: `/pictures/<file>-<width>.webp`, in the widths of `WIDTHS`, each 16 to 10. `seen`: what is on it, for who doesn't see it. */
 export interface Picture {
   file: string;
   seen: string;

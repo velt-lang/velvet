@@ -1,42 +1,86 @@
-// cabins: which pictures a cabin has. Each was made by velvet/3d; a file may be seen at two cabins of one shore, and never on two cards side by side.
+// cabins (its server alone, as all these texts would be in the page's script): which pictures a cabin has, each with what is seen on it. They were made by velvet/3d, and scripts/web/cabins-pictures.py cuts them into their widths.
 
 import type { Picture } from "./lines";
 
 const SEEN: Record<string, string> = {
-  "cabin-day": "A small log cabin among birches and ferns, by day",
-  "cabin-evening": "The same kind of cabin in the last light, with a lamp behind its window",
-  "lodge-day": "A long log house with a porch, by day",
-  "lodge-evening": "A long log house in the evening, four of its windows lit",
-  "lodge-water": "A stream running into the lake at dusk, a lit house beyond it",
-  "pool-day": "Mossy boulders at the lake, by day",
-  "dawn-1": "The lake in the middle of the forest, from above, at dawn",
-  "dawn-2": "The round lake between firs and birches, from above, at dawn",
-  "dawn-4": "Birches in the mist on the far shore, and all of them again in the water",
-  "dawn-6": "The far shore in the first sun",
+  "autumn-corner": "A close view of interlocking logs beside the cabin door and steps",
+  "beyond-autumn": "A cabin window glows beside the lake as mist settles among the birches",
+  "bridge-autumn": "Autumn trees line the stream where a footbridge crosses the rocks",
+  "bridge-path": "A path crosses the stream on a wooden bridge with low railings",
+  "brook-dawn": "A rocky brook reflects the pale pink sky between grassy banks",
+  "cabin-across": "A cabin in a clearing across the cove beyond the jetty",
+  "cabin-birches": "A low log cabin framed by birch trees in the early light",
+  "cabin-clearing": "A cabin with a single lit front window beside a boulder in the grass",
+  "cabin-east": "A gable and chimney rise above a sunlit log wall beside a white birch",
+  "cabin-front": "A branch casts its shadow across the front door in the morning sun",
+  "cabin-light": "A single square window glows in the gable end of a cabin",
+  "cabin-morning": "Morning sun lights the door and side window of a cabin among birches",
+  "cabin-october": "Light on the gable of a log cabin with autumn woods behind it",
+  "cabin-steps": "Two wooden steps lead to a log cabin door beside a glowing window",
+  "cabin-sunset": "Golden light catches the ends of the logs at the corner of a cabin",
+  "cabin-woods": "A small cabin stands in a clearing bordered by tall evergreens",
+  "cabins-dawn": "The path between two cabins leads toward a sunlit bend in the woods",
+  "cabins-noon": "Two cabins face each other across a broad path at the forest edge",
+  "east-cabin": "Sun on the logs beneath a stone chimney with the jetty visible beyond",
+  "footbridge": "A wooden footbridge spans the stream just above the lake",
+  "forest-path": "A sunny path descends between pines toward the hills",
+  "jetty-boardwalk": "Looking along the jetty to the wooded hills across the lake at sunrise",
+  "jetty-lantern-free": "A wooden jetty and a lit cabin reflected in still water at dusk",
+  "jetty-mist": "A timber jetty reaches into the misty lake below the rising sun",
+  "jetty-noon": "A plank jetty leads from the grass toward the reflections of the opposite shore",
+  "lake-dawn": "Morning mist hangs over the stream where it meets the lake",
+  "lodge-above": "The lodge seen from above between autumn trees near the stream",
+  "lodge-approach": "A timber walkway leads up to the lodge in the evening light",
+  "lodge-autumn": "A wide view of the lodge, its long ramp and the autumn lake beyond",
+  "lodge-daylight": "A straight view of the lodge and its long porch beneath a blue sky",
+  "lodge-from-west": "The long roof of the porch shades the lodge's warmly lit windows",
+  "lodge-front": "Three windows glow behind the rail of the lodge's covered veranda",
+  "lodge-terrace": "The lake seen past glowing windows from the shelter of the lodge terrace",
+  "lodge-veranda": "Afternoon sun falls across the floorboards and log wall of the veranda",
+  "lodge-walk": "The timber ramp follows the side of the lodge toward trees in morning mist",
+  "lodge-west-mist": "The lodge's covered deck seen from the grassy clearing at first light",
+  "pair-autumn": "Two sunlit cabins frame a path through evergreens and orange birches",
+  "pine-cabin": "Short steps rise to a cabin with its gable in the midday sun",
+  "pool-above": "The round lake and jetty surrounded by forest, seen from above",
+  "porch-autumn": "Small wooden steps catch the evening sun under orange leaves",
+  "shore-autumn": "The far lodge and autumn trees reflected in a quiet cove",
+  "shore-glow": "A lit cabin window reflects in the lake under a canopy of leaves",
+  "shore-noon": "Pale rocks edge a grassy bank overlooking the water and distant lodge",
+  "stillwater": "Low sun filters through the trees above a lakeside cabin and its reflection",
+  "stream": "Water runs between mossy rocks toward a wooded bend",
+  "terrace-autumn": "The walkway up to the lodge passes a white birch with copper leaves",
+  "valley-autumn": "An orange fringe of birches traces the curve of the wooded lakeshore",
+  "valley-gold": "The lodge and wooded lakeshore seen from above in golden light",
 };
 
-const FIRST: readonly string[] = [
-  "lodge-evening",
-  "cabin-evening",
-  "dawn-4",
-  "cabin-day",
-  "lodge-water",
-  "lodge-day",
-  "pool-day",
-  "dawn-2",
-];
+/** The card's first: each cabin has one that no other begins with. All of a cabin's are in one light, as if somebody had been there for a day. */
 const OWN: Record<string, readonly string[]> = {
-  "lantern-house": ["lodge-evening", "lodge-water", "dawn-4", "lodge-day", "dawn-2"],
-  "the-woodcutter": ["cabin-evening", "cabin-day", "pool-day"],
-  "heron-point": ["lodge-water", "dawn-6", "dawn-4", "cabin-evening"],
+  "heron-point": ["cabin-across", "jetty-mist", "lake-dawn", "cabin-light"],
+  "birch-hollow": ["cabin-birches", "brook-dawn", "cabin-front", "cabins-dawn"],
+  "lantern-house": ["lodge-front", "lodge-terrace", "shore-glow", "lodge-veranda"],
+  "otter-landing": ["east-cabin", "jetty-noon", "shore-noon", "pool-above"],
+  "the-woodcutter": ["cabin-steps", "cabin-sunset", "forest-path", "cabin-woods"],
+  "mirror-cabin": ["shore-glow", "stillwater", "jetty-lantern-free", "cabin-clearing"],
+  "fern-and-stone": ["pine-cabin", "stream", "footbridge", "bridge-path"],
+  "first-light": ["cabin-morning", "jetty-boardwalk", "lake-dawn", "cabin-east"],
+  "pine-loft": ["cabin-woods", "forest-path", "cabin-sunset", "cabin-steps"],
+  "quiet-bay": ["beyond-autumn", "shore-autumn", "valley-autumn", "bridge-autumn"],
+  "the-ferryman": ["jetty-lantern-free", "stillwater", "cabin-clearing", "shore-glow"],
+  "amber-lodge": ["lodge-approach", "lodge-from-west", "valley-gold", "lodge-veranda"],
+  "moss-and-ember": ["cabin-light", "cabins-dawn", "brook-dawn", "cabin-front"],
+  "north-star": ["cabin-october", "valley-autumn", "pair-autumn", "autumn-corner"],
+  "reed-house": ["cabin-front", "lake-dawn", "jetty-boardwalk", "cabin-morning"],
+  "the-beekeeper": ["cabins-noon", "bridge-path", "pine-cabin", "stream"],
+  "driftwood": ["cabin-clearing", "stillwater", "jetty-lantern-free", "shore-glow"],
+  "two-oars": ["lodge-west-mist", "jetty-mist", "lodge-walk", "lake-dawn"],
+  "the-schoolroom": ["lodge-daylight", "footbridge", "stream", "bridge-path"],
+  "cloudberry": ["cabins-dawn", "brook-dawn", "cabin-light", "cabin-east"],
+  "evening-side": ["lodge-from-west", "lodge-terrace", "stillwater", "valley-gold"],
+  "stonecrop": ["cabin-sunset", "cabin-steps", "cabin-woods", "forest-path"],
+  "the-orchard": ["porch-autumn", "autumn-corner", "pair-autumn", "bridge-autumn"],
+  "last-cabin": ["lodge-autumn", "lodge-above", "shore-autumn", "terrace-autumn"],
 };
 
-/** The card's first. (Who has none of its own yet gets some of its place, by its name, so that they stay the same.) */
 export function picturesOf(slug: string): Picture[] {
-  let sum = 0;
-  for (let i = 0; i < slug.length; i += 1) {
-    sum = (sum * 31 + slug.charCodeAt(i)) % 9973;
-  }
-  const files = OWN[slug] ?? [0, 3, 6, 1].map((more) => FIRST[(sum + more) % FIRST.length]);
-  return files.map((file): Picture => ({ file, seen: SEEN[file] ?? "" }));
+  return (OWN[slug] ?? []).map((file): Picture => ({ file, seen: SEEN[file] ?? "" }));
 }

@@ -78,8 +78,8 @@ export const Front = component<{}>(({ useData }) => {
         <div class="far-off">
           <Shown
             of={{
-              file: "dawn-6",
-              seen: "The far shore of a lake in the first sun, mist between the birches",
+              file: "stillwater",
+              seen: "Low sun filters through the trees above a lakeside cabin and its reflection",
             }}
             sizes="max(100vw, 165svh)"
             first
@@ -121,8 +121,8 @@ export const Front = component<{}>(({ useData }) => {
           <figure>
             <Shown
               of={{
-                file: "lodge-water",
-                seen: "A stream running into the lake at dusk, a lit house beyond it",
+                file: "terrace-autumn",
+                seen: "The walkway up to the lodge passes a white birch with copper leaves",
               }}
               sizes="(max-width: 60rem) 100vw, 45vw"
             />

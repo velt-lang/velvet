@@ -16,7 +16,10 @@ const Beside = component<{ title: string } & Define.Slot<"default">>(
     <main class="door wide">
       <figure>
         <Shown
-          of={{ file: "cabin-evening", seen: "A cabin among dark pines, its windows lit" }}
+          of={{
+            file: "lodge-terrace",
+            seen: "The lake seen past glowing windows from the shelter of the lodge terrace",
+          }}
           sizes="(max-width: 60rem) 100vw, 50vw"
           first
         />

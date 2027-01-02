@@ -15,7 +15,7 @@ export const Shown = component<{ of: Picture; sizes: string; first?: boolean; na
         srcset={WIDTHS.map((width) => `${at(width)} ${width}w`).join(", ")}
         sizes={props.sizes}
         width={1600}
-        height={900}
+        height={1000}
         alt={props.named === false ? "" : seen}
         loading={props.first === true ? "eager" : "lazy"}
         fetchpriority={props.first === true ? "high" : "auto"}
