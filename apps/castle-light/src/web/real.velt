@@ -1,0 +1,200 @@
+// castle-light: `Real` on a page: the castle falls in a program of its own beside it (castle-fall, in a worker), which tells where the stones are after each
+// step. Here they go from where they are drawn to there, in the time that a step takes: so a picture never waits for one.
+
+import type { Layout } from "castle-layout";
+import { BALL, BALLS } from "../balls";
+import { RADIUS } from "../falling";
+import type { Falling } from "../falling";
+
+/** Begins it. */
+declare host("castle:real") function real_start(): void;
+/** An order with its numbers: 1 a ball, 2 all again, 3 another pace. */
+declare host("castle:real") function real_order(
+  what: i32,
+  a: f64,
+  b: f64,
+  c: f64,
+  d: f64,
+  e: f64,
+): void;
+/** Takes the next step that came, if one did: 0 none, 1 a step, 2 all is as it was built. */
+declare host("castle:real") function real_take(): i32;
+/** Of the step that was taken: how many stones it moved, number `n` of the `i`-th of them, and of a ball; its time (ms), and how many are awake still. */
+declare host("castle:real") function real_count(): i32;
+declare host("castle:real") function real_stone(i: i32, n: i32): f64;
+declare host("castle:real") function real_balls(): i32;
+declare host("castle:real") function real_ball(i: i32, n: i32): f64;
+declare host("castle:real") function real_ms(): f64;
+declare host("castle:real") function real_awake(): i32;
+/** When it came (ms). */
+declare host("castle:real") function real_at(): f64;
+
+/** From the last step that came to the one before, at most so long (ms). */
+const LONGEST: f64 = 250.0;
+
+export class Real implements Falling {
+  readonly #start: readonly f32[];
+  readonly #poses: f32[];
+  readonly #balls: f32[] = new Array<f32>(BALLS * (BALL as i64)).fill(0.0);
+  /** Of the stones that are on their way: their numbers, and seven numbers for each where they were drawn when the step came, and where they go. */
+  readonly #stones: i64[];
+  readonly #from: f32[];
+  readonly #to: f32[];
+  #count: i64 = 0;
+  #ballsFrom: f32[] = [];
+  #ballsTo: f32[] = [];
+  /** When the last step came, and how long after the one before. */
+  #came: f64 = 0.0;
+  #sent: f64 = 0.0;
+  #long: f64 = 16.7;
+  /** 0: all is where it goes to. */
+  #awake: i32 = 0;
+  #under: bool = false;
+  /** An order is away that no step has come for yet. */
+  #waits: bool = false;
+  #slower: f64 = 1.0;
+  #changed: bool = true;
+
+  constructor(layout: Layout) {
+    this.#start = layout.poses;
+    this.#poses = layout.poses.slice();
+    const count = (layout.poses.length as i64) / 8;
+    this.#stones = new Array<i64>(count).fill(0);
+    this.#from = new Array<f32>(count * 7).fill(0.0);
+    this.#to = new Array<f32>(count * 7).fill(0.0);
+    real_start();
+  }
+
+  get poses(): readonly f32[] {
+    return this.#poses;
+  }
+
+  get balls(): readonly f32[] {
+    return this.#balls;
+  }
+
+  get moves(): bool {
+    return this.#changed || this.#under;
+  }
+
+  get what(): string {
+    return `falls by itself: ${this.#awake} awake, a step ${real_ms().toFixed(1)} ms, one each ${this.#long.toFixed(0)}`;
+  }
+
+  slower(times: f64): void {
+    if (times !== this.#slower) {
+      this.#slower = times;
+      real_order(3, times, 0.0, 0.0, 0.0, 0.0);
+    }
+  }
+
+  again(): void {
+    real_order(2, 0.0, 0.0, 0.0, 0.0, 0.0);
+    [this.#under, this.#waits] = [true, true];
+  }
+
+  drop(at: readonly f64[], from: readonly f64[], now: f64): void {
+    real_order(1, at[0], at[1], at[2], from[0], from[1]);
+    [this.#under, this.#waits] = [true, true];
+  }
+
+  step(now: f64): bool {
+    if (!this.moves) {
+      return false;
+    }
+    this.#changed = false;
+    const clock = performance.now();
+    for (let came = real_take(); came !== 0; came = real_take()) {
+      // What was on its way is there, also what this step no longer moves.
+      this.#draw(1.0);
+      this.#waits = false;
+      if (came === 2) {
+        this.#whole();
+      } else {
+        this.#begin(clock);
+      }
+    }
+    const part = Math.min((clock - this.#came) / this.#long, 1.0);
+    this.#draw(part);
+    if (part >= 1.0 && this.#awake === 0 && !this.#waits) {
+      this.#count = 0;
+      this.#under = false;
+    }
+    return true;
+  }
+
+  #whole(): void {
+    for (let i: i64 = 0; i < this.#poses.length; i++) {
+      this.#poses[i] = this.#start[i];
+    }
+    this.#balls.fill(0.0);
+    this.#count = 0;
+    this.#ballsTo = [];
+    this.#awake = 0;
+    this.#under = false;
+  }
+
+  #begin(clock: f64): void {
+    // (Half of it from before: they don't come evenly.)
+    this.#long = Math.max((this.#long + Math.min(real_at() - this.#sent, LONGEST)) * 0.5, 4.0);
+    this.#sent = real_at();
+    this.#came = clock;
+    this.#awake = real_awake();
+    this.#under = true;
+    this.#count = 0;
+    const [poses, from, to, stones] = [this.#poses, this.#from, this.#to, this.#stones];
+    const count = real_count();
+    for (let i: i32 = 0; i < count; i++) {
+      const stone = real_stone(i, 0) as i64;
+      const a = (i as i64) * 7;
+      stones[i] = stone;
+      for (let n: i64 = 0; n < 7; n++) {
+        from[a + n] = poses[stone * 8 + n + (n > 2 ? 1 : 0)];
+        to[a + n] = real_stone(i, n as i32 + 1) as f32;
+      }
+    }
+    this.#count = count as i64;
+    this.#ballsFrom = this.#balls.slice();
+    this.#ballsTo = [];
+    for (let i: i32 = 0; i < real_balls(); i++) {
+      for (let n: i32 = 0; n < 3; n++) {
+        this.#ballsTo.push(real_ball(i, n) as f32);
+      }
+      this.#ballsTo.push(RADIUS as f32);
+    }
+  }
+
+  /** All that is on its way, `part` of it gone. */
+  #draw(part: f64): void {
+    const [poses, from, to] = [this.#poses, this.#from, this.#to];
+    const t = part as f32;
+    for (let i: i64 = 0; i < this.#count; i++) {
+      const [k, a] = [this.#stones[i] * 8, i * 7];
+      for (let n: i64 = 0; n < 3; n++) {
+        poses[k + n] = from[a + n] + (to[a + n] - from[a + n]) * t;
+      }
+      // (The same turn is there twice, with all signs the other way round: the nearer one. In a step a stone turns so little that its length is enough.)
+      let same: f32 = 0.0;
+      for (let n: i64 = 3; n < 7; n++) {
+        same += from[a + n] * to[a + n];
+      }
+      const sign: f32 = same < 0.0 ? -1.0 : 1.0;
+      let length: f32 = 0.0;
+      for (let n: i64 = 3; n < 7; n++) {
+        const q = from[a + n] + (to[a + n] * sign - from[a + n]) * t;
+        poses[k + n + 1] = q;
+        length += q * q;
+      }
+      const by: f32 = 1.0 / Math.sqrt(length);
+      for (let n: i64 = 4; n < 8; n++) {
+        poses[k + n] *= by;
+      }
+    }
+    for (let n: i64 = 0; n < this.#ballsTo.length; n++) {
+      // (A ball that is new is where it is: nothing was there before.)
+      const old = this.#ballsFrom[n / 4 * 4 + 3] > 0.0;
+      const was = old ? this.#ballsFrom[n] : this.#ballsTo[n];
+      this.#balls[n] = was + (this.#ballsTo[n] - was) * t;
+    }
+  }
+}
