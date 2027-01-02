@@ -39,10 +39,12 @@ export default async function hello(hand) {
   await hand.tab.evaluate(`document.querySelectorAll("button").forEach((b) => b.remove())`);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 
-  // A card that is behind: what it is given isn't done. (Before anything is given to it, gpu.mjs asks how soon a browser says so.)
-  await hand.open(`globalThis.behind = []; let given = false; const { submit, onSubmittedWorkDone: own } = GPUQueue.prototype;
-    GPUQueue.prototype.submit = function (all) { given ||= all.length > 0; submit.call(this, all); };
-    GPUQueue.prototype.onSubmittedWorkDone = function () { return given ? new Promise((go) => behind.push(go)) : own.call(this); };`);
+  // A card that is behind: what it is given isn't done. (Before anything is given to it, gpu.mjs asks how soon a browser says so: at once, on a
+  // clock that stands still from the question to the answer, as a slow answer would mean that nothing is held back.)
+  await hand.open(`globalThis.behind = []; let [given, still] = [false, false]; const { submit } = GPUQueue.prototype;
+    const now = performance.now.bind(performance); let last = 0; performance.now = () => (still ? last : (last = now()));
+    GPUQueue.prototype.submit = function (all) { given ||= all.length > 0; if (given) submit.call(this, all); else still = true; };
+    GPUQueue.prototype.onSubmittedWorkDone = async function () { if (given) await new Promise((go) => behind.push(go)); else setTimeout(() => (still = false)); };`);
   await hand.started();
   const pictures = async (n) => await until(`${n} pictures`, () => hand.tab.evaluate(`behind.length >= ${n}`), 30000);
   await pictures(2); // (its clock asks for the second)
