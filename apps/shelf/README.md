@@ -105,7 +105,7 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
 - **What a page says of itself:** `nosniff`, no frames, and a referrer for our own pages alone. A page of somebody signed in is private and no cache
   between keeps it.
 - **HTTPS** is the business of the server that stands before this one. Without it a `Secure` cookie reaches `http://localhost` alone, and not in every
-  browser: it was tried in Chromium; Safari is said to take none there.
+  browser: Chromium and Firefox take one from http://localhost, Safari's engine takes none there.
 
 ## Checks
 
