@@ -194,6 +194,10 @@ test("a watch follows what its source reads after its own `run`, and nothing tha
   }), root);
   all.a.value = 1;
   await settled();
+  // (It is asked once more, as it was read before; what is watched is `b` by now, and that is as it was.)
+  all.a.value = 5;
+  await settled();
+  same(said, ["0 to 1, 0"]);
   all.b.value = 11;
   await settled();
   same(said, ["0 to 1, 0", "10 to 11, 0"]);
