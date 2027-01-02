@@ -2,11 +2,29 @@
 
 import { Contacts, TOUCHING, TRIGGER } from "./contacts";
 import { Joints } from "./joints";
+import { Vec3 } from "velvet/math";
 import { DYNAMIC, KINEMATIC, NO_SLEEP, NONE, Store } from "./store";
 
 /** Slower than this for this long, all that touches each other falls asleep: metres a second, seconds. */
 const SLOW: f64 = 0.05;
 const LONG_ENOUGH: f64 = 0.5;
+/**
+ * And what trembles without getting anywhere: each time for so long no point of it farther from where that was when it was looked at than this part
+ * of its size, and at most so many metres. A stone on a ridge of another rocks for ever, and so does a shred that leans out of a castle: ten stones
+ * of it kept four thousand awake. It is no faster than what is SLOW, in the mean: what falls over gets farther.
+ */
+const ABOUT: f64 = 1.0;
+const [PART, FAR]: [f64, f64] = [0.05, 0.025];
+/** Never faster than this, in metres a second; and who isn't slow, and is half as fast again as before in all that time, was hit (1.5 squared). */
+const TREMBLES: f64 = 0.3;
+const HIT: f64 = 2.25;
+
+/** What is pressed from two sides by less than this part of its weight carries nobody. */
+const LOOSE: f64 = 0.5;
+/** And what weighs more than twice as much as what it touches is no trifle there. */
+const HEAVY: f64 = 0.5;
+/** So little upwards (1: quite) is a wall, that bears nobody. */
+const ASIDE: f64 = 0.05;
 
 /** Bodies that touch or are joined make a group, which sleeps and wakes as one. */
 export class Rest {
@@ -15,14 +33,25 @@ export class Rest {
   #least: f64[] = [];
   #sleepy: i32[] = [];
 
-  run(s: Store, contacts: Contacts, joints: Joints, dt: f64): void {
+  /** After a step of `dt` seconds. */
+  run(s: Store, contacts: Contacts, joints: Joints, dt: f64, gravity: Vec3): void {
+    const falls = gravity.dot(gravity) > 0.0;
+    const down = falls ? gravity * (1.0 / gravity.length()) : gravity;
     let any = false;
-    for (const b of s.awake) {
+    for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
+      const b = s.awake[i];
       const [v, w, far] = [s.velocity[b], s.spin[b], s.outer[b]];
       // What is moved by hand is to get there, however slowly.
       const most = s.kind[b] === KINEMATIC ? 0.0 : SLOW * SLOW;
-      const fast = v.dot(v) + w.dot(w) * far * far > most || driven(s, joints, b);
-      const still = fast || (s.flags[b] & NO_SLEEP) !== 0 ? 0.0 : s.still[b] + dt;
+      const square = v.dot(v) + w.dot(w) * far * far;
+      const fast = square > most || driven(s, joints, b);
+      let still = fast ? 0.0 : s.still[b] + dt;
+      if (trembles(s, contacts, b, square, dt)) {
+        still = Math.max(still, LONG_ENOUGH);
+      }
+      if ((s.flags[b] & NO_SLEEP) !== 0) {
+        still = 0.0;
+      }
       s.still[b] = still;
       any = any || still >= LONG_ENOUGH;
     }
@@ -38,7 +67,12 @@ export class Rest {
     }
     for (const k of contacts.active) {
       if ((contacts.state[k] & (TOUCHING | TRIGGER)) === TOUCHING) {
-        this.#join(s, s.body[contacts.a[k]], s.body[contacts.b[k]]);
+        const [a, b] = [s.body[contacts.a[k]], s.body[contacts.b[k]]];
+        // How far `a` holds `b` up, or the other way round when less than 0. Without gravity nobody does, and nobody is let go.
+        const up = contacts.normal[contacts.patch[k]].dot(down) * -1.0;
+        if (!(falls && (trifle(s, a, b, up) || trifle(s, b, a, -up)))) {
+          this.#join(s, a, b);
+        }
       }
     }
     for (const b of s.awake) {
@@ -91,6 +125,65 @@ export class Rest {
     }
     return k;
   }
+}
+
+/**
+ * Whether `b` moves and is nothing to `other`, which it touches: it holds it up by nothing, however little that would be (`up`), carries nobody, and
+ * isn't heavy. `other` needn't wait for it: a stone that rattles on for ever kept three thousand awake. Where it hits one of them that one wakes.
+ */
+function trifle(s: Store, b: i32, other: i32, up: f64): bool {
+  return (
+    up <= ASIDE &&
+    s.light[b] >= s.light[other] * HEAVY &&
+    s.kind[b] === DYNAMIC &&
+    s.still[b] < LONG_ENOUGH &&
+    s.joint[b] === NONE &&
+    s.pressed[b] * s.light[b] < LOOSE
+  );
+}
+
+/**
+ * Whether `b`, whose speed is the root of `square`, has been about the same place for long enough, or about one after the other, for as long each:
+ * so a few that creep don't have to do it in time. A hit ends it at once, and it begins anew: who isn't slow is faster then than it was before.
+ * What hangs in a joint swings, which is meant, and what touches nothing flies.
+ */
+function trembles(s: Store, contacts: Contacts, b: i32, square: f64, dt: f64): bool {
+  if (
+    s.kind[b] !== DYNAMIC ||
+    s.joint[b] !== NONE ||
+    s.contact[b] === NONE ||
+    square > TREMBLES * TREMBLES
+  ) {
+    s.stayed[b] = 0.0;
+    return false;
+  }
+  const [way, cos] = [s.place[b] - s.about[b], s.turn[b].dot(s.aboutTurn[b])];
+  // (So far a point at its rim has got by its turn: twice the sine of half the angle.)
+  const turned = s.outer[b] * 2.0 * Math.sqrt(Math.max(1.0 - cos * cos, 0.0));
+  const hit = square > Math.max(s.pace[b] * HIT, SLOW * SLOW);
+  if (hit || s.stayed[b] === 0.0 || way.length() + turned > Math.min(s.outer[b] * PART, FAR)) {
+    s.calm[b] = !hit && s.calm[b] && s.stayed[b] >= ABOUT;
+    s.pace[b] = s.calm[b] ? s.pace[b] : square;
+    s.about[b] = s.place[b];
+    s.aboutTurn[b] = s.turn[b];
+    s.stayed[b] = 0.0;
+  }
+  s.stayed[b] += dt;
+  if (!s.calm[b]) {
+    s.pace[b] = Math.max(s.pace[b], square);
+    s.calm[b] = s.stayed[b] >= ABOUT;
+  }
+  return s.calm[b] && touches(s, contacts, b);
+}
+
+/** Whether something pushes `b` or is pushed by it: a trigger it is in isn't that, nor what is only near. */
+function touches(s: Store, contacts: Contacts, b: i32): bool {
+  for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+    if ((contacts.state[e >> 1] & (TOUCHING | TRIGGER)) === TOUCHING) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Whether a motor is moving the body: then slowly is how it is meant. */

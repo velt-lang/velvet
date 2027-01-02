@@ -1,0 +1,159 @@
+// physics (internal): the geometry of many box pairs can be found independently.
+// The caller still visits the real active list: a removal may swap in its last
+// entry, or a hit append more. Index results by contact, never by list position.
+import { BoxWork } from "./boxwork";
+import { APART, Contacts, TRIGGER } from "./contacts";
+import { Helpers } from "./helpers";
+import { Lane } from "./lane";
+import { BOX } from "./shape";
+import { DYNAMIC, NEAR, NONE, Store } from "./store";
+import { Frame, Vec3 } from "velvet/math";
+
+/** Below this number of candidate pairs take the ordinary path. */
+export const MANY: i64 = 4096;
+
+export class Search {
+  readonly #helpers: Helpers;
+  readonly #lanes: Lane[] = [];
+  readonly #sent: i32[] = [];
+  readonly #lane: i32[] = [];
+  readonly pair: i32[] = [];
+  #each: i64 = 0;
+  readonly #count: i64;
+  readonly #minimum: i64;
+
+  constructor(helpers: Helpers, count: i64, minimum: i64 = MANY) {
+    this.#helpers = helpers;
+    this.#count = count;
+    this.#minimum = minimum;
+    for (let i: i64 = 0; i < count; i++) {
+      const lane = new Lane();
+      lane.id = i;
+      lane.boxes = new BoxWork();
+      this.#lanes.push(lane);
+    }
+  }
+
+  begin(active: i64, contacts: i64): void {
+    for (const k of this.#sent) {
+      this.#lane[k] = NONE;
+    }
+    this.#sent.length = 0;
+    while ((this.#lane.length as i64) < contacts) {
+      this.#lane.push(NONE);
+      this.pair.push(NONE);
+    }
+    for (const lane of this.#lanes) {
+      lane.boxes!.begin();
+    }
+    this.#each = (active + this.#count - 1) / this.#count;
+  }
+
+  add(
+    k: i32,
+    pos: i64,
+    a: i32,
+    ha: Vec3,
+    fa: Frame,
+    b: i32,
+    hb: Vec3,
+    fb: Frame,
+    margin: f64,
+  ): void {
+    // Positions arrive in increasing order. Number lanes backwards so
+    // that a finished range can leave by pop, without moving the others.
+    const at = this.#count - 1 - pos / this.#each;
+    const i = this.#lanes[at].boxes!.add(a, ha, fa, b, hb, fb, margin);
+    if (i !== NONE) {
+      this.#sent.push(k);
+      this.#lane[k] = at as i32;
+      this.pair[k] = i;
+      if (at + 1 < (this.#lanes.length as i64) && (this.#sent.length as i64) >= this.#minimum) {
+        this.#offerAbove(at);
+      }
+    }
+  }
+
+  /** Hand off closed ranges only. The caller still owns every input of
+   * the open range, and publishes nothing before finish joins them all. */
+  #offerAbove(at: i64): void {
+    while ((this.#lanes.length as i64) > at + 1) {
+      this.#helpers.offer(this.#lanes.pop()!);
+    }
+  }
+
+  run(): i64 {
+    if ((this.#sent.length as i64) < this.#minimum) {
+      return 0;
+    }
+    this.#offerAbove(0);
+    const all = this.#lanes;
+    all[0].tryRun();
+    // Anything not taken in time runs here, just as for independent heaps.
+    this.#helpers.finish(all);
+    for (let i: i64 = 0; i < (all.length as i64); i++) {
+      while (all[i].id !== i) {
+        const at = all[i].id;
+        [all[i], all[at]] = [all[at], all[i]];
+      }
+    }
+    for (const lane of all) {
+      if (lane.fault !== "") {
+        throw new Error(lane.fault);
+      }
+    }
+    return this.#sent.length as i64;
+  }
+
+  result(k: i32): BoxWork | null {
+    const at = this.#lane[k];
+    return at === NONE ? null : this.#lanes[at].boxes;
+  }
+}
+
+/** Only work with immutable inputs here. Triggers, other shapes and
+ * anything appended during publication take the ordinary path. Gives how many pairs the lanes took. */
+export function searchBoxes(s: Store, contacts: Contacts, search: Search, dt: f64): i64 {
+  const active = contacts.active;
+  search.begin(active.length as i64, contacts.a.length as i64);
+  for (let i: i64 = 0; i < (active.length as i64); i++) {
+    const k = active[i];
+    if ((contacts.state[k] & (APART | TRIGGER)) !== 0) {
+      continue;
+    }
+    const [a, b] = [contacts.a[k], contacts.b[k]];
+    const [sa, sb] = [s.shape[a], s.shape[b]];
+    if (sa !== null && sb !== null && sa.kind === BOX && sb.kind === BOX) {
+      search.add(
+        k,
+        i,
+        a,
+        sa.half,
+        s.frame[a],
+        b,
+        sb.half,
+        s.frame[b],
+        reach(s, s.body[a], s.body[b], dt),
+      );
+    }
+  }
+  return search.run();
+}
+
+/** Search reach for a moving pair. Waking changes the active list and the
+ * slots, but not these velocities, shapes or frames. */
+export function reach(s: Store, x: i32, y: i32, dt: f64): f64 {
+  // What comes fast is seen from farther away, but not from so far that it is stopped by what it would
+  // have missed.
+  const meets = (s.velocity[y] - s.velocity[x]).length() * dt;
+  const [ix, iy] = [s.inner[x], s.inner[y]];
+  const inner = s.kind[x] !== DYNAMIC ? iy : s.kind[y] !== DYNAMIC ? ix : Math.min(ix, iy);
+  // What hangs on joints is seen in time, also what it would have missed: stopped too late it would be put
+  // back without what it hangs on (swift.velt), and torn from it.
+  const hangs = s.joint[x] !== NONE || s.joint[y] !== NONE;
+  if (hangs) {
+    const turns = s.spin[x].length() * s.outer[x] + s.spin[y].length() * s.outer[y];
+    return Math.max(NEAR, meets + turns * dt);
+  }
+  return Math.max(NEAR, Math.min(meets, NEAR + inner * 0.5));
+}
