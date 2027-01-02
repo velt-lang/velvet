@@ -4,10 +4,24 @@
 # registry and a made-up velt: nothing is built.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-tmp=$(mktemp -d)
+# (Everything below is written and deleted in this folder: without one nothing goes on, and no path that is deleted can begin at the root.)
+tmp=$(mktemp -d) && [ -n "$tmp" ] && [ -d "$tmp" ] && [ -z "$(ls -A "$tmp")" ] || { echo "publish-rehearsal-test: there is no new folder to work in" >&2; exit 1; }
+readonly tmp
 serving='' releasing=''
-trap '[ -z "$serving" ] || kill "$serving" 2> /dev/null; [ -z "$releasing" ] || kill "$releasing" 2> /dev/null; rm -rf "$tmp"' EXIT
+trap '[ -z "$serving" ] || kill "$serving" 2> /dev/null; [ -z "$releasing" ] || kill "$releasing" 2> /dev/null; rm -rf "${tmp:?}"' EXIT
 bad() { echo "publish-rehearsal-test: $*" >&2; exit 1; }
+
+# 0. Without a new folder neither script goes on, and neither deletes anything. `rm` only writes down here what it was given: should that fail, nothing is lost.
+mkdir "$tmp/without"
+printf '#!/bin/sh\necho "$@" >> "%s/deleted"\n' "$tmp" > "$tmp/without/rm"; chmod +x "$tmp/without/rm"
+for made in 'exit 1' 'exit 0' 'echo /nowhere/at/all' "echo $tmp"; do
+  printf '#!/bin/sh\n%s\n' "$made" > "$tmp/without/mktemp"; chmod +x "$tmp/without/mktemp"
+  for script in publish-rehearsal-test publish-rehearsal; do
+    env -u VELT_REGISTRY PATH="$tmp/without:$PATH" "$here/$script.sh" > "$tmp/said" 2>&1 && bad "$script goes on with a mktemp that says: $made"
+    grep -q 'there is no new folder to work in' "$tmp/said" || bad "$script stops for another reason: $(head -c 300 "$tmp/said")"
+    [ ! -e "$tmp/deleted" ] || bad "$script deletes without a folder of its own: $(cat "$tmp/deleted")"
+  done
+done
 
 # 1. Another address: nothing of velt's is called.
 mkdir "$tmp/tools"
@@ -35,12 +49,12 @@ case "$1 ${2:-}" in
     echo "velt registry: serving x at http://127.0.0.1:$(cat "$MADE/answers/port") (open)"; wait $own ;;
   "native build") # (A file for each, as --archive makes them, by the name in package.velt.)
     name=$(sed -n 's/^  name: "\(.*\)",$/\1/p' package.velt); mkdir -p "$6"; echo library > "$6/${name//\//.}-$4.bundle" ;;
-  "publish "*) echo "$VELT_REGISTRY $VELT_HOME ${VELT_DENY_DEFAULT_REGISTRY:-} ${VELT_REGISTRY_TOKEN:-none}" >> "$MADE/published" ;;
+  "publish "*) echo "$VELT_REGISTRY $VELT_HOME ${VELT_DENY_DEFAULT_REGISTRY:-} ${VELT_REGISTRY_TOKEN:-none} ${no_proxy:-} ${NO_PROXY:-}" >> "$MADE/published" ;;
 esac
 END
 run() {
-  rm -rf "$tmp/made" "$tmp/run"; mkdir "$tmp/made"
-  env -u VELT_REGISTRY HOME="$tmp/user" PATH="$tmp/tools:$PATH" VELT_HOME="$tmp/user/velt" VELT_REGISTRY_TOKEN=secret MADE="$tmp/made" MADE_BY="$here" MADE_UP="$1" READY=2 ONLY=velvet/math \
+  rm -rf "${tmp:?}/made" "${tmp:?}/run"; mkdir "${tmp:?}/made"
+  env -u VELT_REGISTRY -u NO_PROXY no_proxy=a.example http_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 HOME="$tmp/user" PATH="$tmp/tools:$PATH" VELT_HOME="$tmp/user/velt" VELT_REGISTRY_TOKEN=secret MADE="$tmp/made" MADE_BY="$here" MADE_UP="$1" READY=2 ONLY=velvet/math \
     ${asked:+VELT_REGISTRY=$asked} "$here/publish-rehearsal.sh" "$tmp/run" > "$tmp/said" 2>&1
 }
 for how in taken silent elsewhere; do
@@ -49,7 +63,7 @@ for how in taken silent elsewhere; do
 done
 run well
 at=http://127.0.0.1:$(cat "$tmp/made/answers/port")
-[ "$(cat "$tmp/made/published")" = "$(printf "$at $tmp/run/publisher 1 none\n%.0s" 1 2)" ] || bad "published elsewhere, or with another home: $(cat "$tmp/made/published")"
+[ "$(cat "$tmp/made/published")" = "$(printf "$at $tmp/run/publisher 1 none 127.0.0.1,a.example 127.0.0.1\n%.0s" 1 2)" ] || bad "published elsewhere, or with another home: $(cat "$tmp/made/published")"
 
 # What would lead a publish elsewhere is found in what is published, however it is written.
 mkdir -p "$tmp/space/packages/one"
@@ -75,7 +89,7 @@ archive() {
     for (@f) { s{^\./}{}; open my $i, "<:raw", "$dir/$_" or die; local $/; my $t = <$i> // ""; print $o "$_\n", length $t, "\n", $t }' "$1" "$2"
 }
 fresh() {
-  rm -rf "$tmp/files" "$tmp/registry/velvet" "$tmp/prepared"; mkdir -p "$tmp/library/shared" "$tmp/files/src" "$tmp/files/native" "$tmp/registry/velvet/use/0.7.0" "$tmp/made"
+  rm -rf "${tmp:?}/files" "${tmp:?}/registry/velvet" "${tmp:?}/prepared"; mkdir -p "${tmp:?}/library/shared" "${tmp:?}/files/src" "${tmp:?}/files/native" "${tmp:?}/registry/velvet/use/0.7.0" "${tmp:?}/made"
   echo 'export const one = 1;' > "$tmp/files/src/lib.velt"
   printf '%s\n' 'export const pkg: Package = {' '  native: {' '    targets: ["x86_64-unknown-linux-gnu"],' '  },' '};' > "$tmp/files/package.velt"
   echo a > "$tmp/files/LICENSE-MIT"; echo b > "$tmp/files/LICENSE-APACHE"; echo c > "$tmp/files/native/one.c"
@@ -90,10 +104,10 @@ fresh() {
 # looks: what archives.pl says of it, and whether it is content.
 made=$tmp/made/velvet.use-x86_64-unknown-linux-gnu.bundle
 looks() {
-  rm -f "$made"; [ -n "${no_library:-}" ] || archive "${library:-$tmp/library}" "$made"
+  rm -f "${made:?}"; [ -n "${no_library:-}" ] || archive "${library:-$tmp/library}" "$made"
   [ -n "${no_record:-}" ] || echo "{\"format\":1,\"libraries\":{\"x86_64-unknown-linux-gnu\":{\"archive\":\"sha256:$(perl -MDigest::SHA -e 'print Digest::SHA->new(256)->addfile(shift, "b")->hexdigest' "${recorded:-$made}" 2> /dev/null)\"}}}" > "$tmp/files/native-libraries.json"
   archive "$tmp/files" "$tmp/registry/velvet/use/0.7.0.answer"
-  rm -rf "$tmp/out"
+  rm -rf "${tmp:?}/out"
   perl "$here/publish/archives.pl" ${day:-} --repository "$tmp/repository" --prepared "$tmp/prepared" --libraries "$tmp/made" --sizes "$tmp/sizes" "$at" 0.7.0 "$tmp/out" velvet/use > "$tmp/said" 2>&1
 }
 told() { ! looks && grep -q "$1" "$tmp/said" || bad "nothing is said of: $1 ($(head -c 300 "$tmp/said"))"; }
@@ -106,9 +120,9 @@ fresh; echo x > "$tmp/files/native/one.o"; told 'native/one.o is what a build le
 fresh; echo '// by Wilhelmina' >> "$tmp/files/src/lib.velt"; told 'src/lib.velt names a person'
 fresh; echo '/* /Users/wilma/code */' >> "$tmp/files/native/one.c"; told 'names a folder of a machine: /Users/wilma'
 fresh; echo '// C:\Users\wilma\code' >> "$tmp/files/src/lib.velt"; told 'names a folder of a machine: C:.Users.wilma'
-fresh; rm "$tmp/files/LICENSE-MIT"; told "hasn't both licences"
-fresh; rm "$tmp/files/src/lib.velt"; told 'has nothing in src'
-fresh; rm "$tmp/registry/velvet/use/0.7.0/readme.answer"; told 'has no README.md'
+fresh; rm "${tmp:?}/files/LICENSE-MIT"; told "hasn't both licences"
+fresh; rm "${tmp:?}/files/src/lib.velt"; told 'has nothing in src'
+fresh; rm "${tmp:?}/registry/velvet/use/0.7.0/readme.answer"; told 'has no README.md'
 fresh; no_library=1 told 'no library was made for x86_64-unknown-linux-gnu'
 fresh; library="$tmp/files" told "there is no library in what was made"
 fresh; recorded="$tmp/files/LICENSE-MIT" told 'names another library for'
@@ -116,8 +130,8 @@ fresh; no_record=1 told 'has libraries for others than it promises'
 fresh; : > "$tmp/library/shared/libone.so"; told "there is no library in what was made"
 fresh; perl -e 'print "x" x (16 * 1024 * 1024)' > "$tmp/files/src/large.velt"; told 'is over 16 MiB'
 fresh; perl -e 'print "x" x (512 * 1024 + 1)' > "$tmp/registry/velvet/use/0.7.0/readme.answer"; told 'README.md over 512 KiB'
-fresh; sed -i.bak 's/linux-gnu/linux-musl/' "$tmp/library/native.json"; rm "$tmp/library/native.json.bak"; told "says that it is another one's"
-fresh; sed -i.bak '/targets/d' "$tmp/files/package.velt"; rm "$tmp/files/package.velt.bak"; told 'promises other systems'
+fresh; sed -i.bak 's/linux-gnu/linux-musl/' "${tmp:?}/library/native.json"; rm "${tmp:?}/library/native.json.bak"; told "says that it is another one's"
+fresh; sed -i.bak '/targets/d' "${tmp:?}/files/package.velt"; rm "${tmp:?}/files/package.velt.bak"; told 'promises other systems'
 fresh; echo others > "$tmp/prepared/packages/use/NOTICE"; told "NOTICE isn't in it"
 fresh; sed -i.bak 's#"dependencies":{}#"dependencies":{"velvet/two":"0.7.0"}#' "$tmp/registry/velvet/use/index.answer"; told "needs velvet/two, which isn't published"
 fresh; sed -i.bak 's#"One\."#""#' "$tmp/registry/velvet/use/index.answer"; told 'has no description'
@@ -135,7 +149,7 @@ half; echo x > "$tmp/files/src/half.ts"; told 'is no longer so'
 fresh; told 'is no longer so'
 echo "velvet/web: its half for a page isn't in it | it is moved" > "$list"; fresh; day=--day told 'on the day nothing is open'
 for line in "velvet/use: hasn't both licences of Velvet: | never" "velvet/kit: its half for a page isn't in it | never" "velvet/use: its half for a page isn't in it"; do echo "$line" > "$list"; fresh; told "this can't wait"; done
-rm "$list"
+rm "${list:?}"
 
 # The record of what is there: the same is right, another sum or something more is told of, and what isn't there yet only where all is to be there.
 record() { perl "$here/publish/record.pl" "$@" > "$tmp/said" 2>&1; }
@@ -148,6 +162,11 @@ record --against "$tmp/record" --partial "$at" 0.7.0 || bad "what isn't there ye
 record --against "$tmp/record" "$at" 0.7.0 && bad "silent on what isn't there"
 sed 's/sha256:0/sha256:9/' "$tmp/record" > "$tmp/other"; record --against "$tmp/other" --partial "$at" 0.7.0 && bad "silent on another package"
 sed 's/sha256:1/sha256:9/' "$tmp/record" > "$tmp/other"; record --against "$tmp/other" --partial "$at" 0.7.0 && bad "silent on another library"
+cp "$tmp/registry/velvet/use/index.answer" "$tmp/index"
+sed 's/"checksum":"sha256:0",//' "$tmp/index" > "$tmp/registry/velvet/use/index.answer"; record --against "$tmp/record" --partial "$at" 0.7.0 && bad "a version that is there without its sum is waited for"
+sed 's/"native":{[^}]*},//' "$tmp/index" > "$tmp/registry/velvet/use/index.answer"; record --against "$tmp/record" --partial "$at" 0.7.0 && bad "a version that is there without its library is waited for"
+sed 's/"0\.7\.0"/"0.6.0"/' "$tmp/index" > "$tmp/registry/velvet/use/index.answer"; record --against "$tmp/record" --partial "$at" 0.7.0 || bad "another version of a package is a fault: $(cat "$tmp/said")"
+cp "$tmp/index" "$tmp/registry/velvet/use/index.answer"
 grep -v linux "$tmp/record" > "$tmp/other"; record --against "$tmp/other" --partial "$at" 0.7.0 && bad "silent on a library that nobody made"
 
 # The addresses of our release: each package with C has its own, and what is fetched from there is what was made.
@@ -162,8 +181,29 @@ file=velvet.use-x86_64-unknown-linux-gnu.bundle; echo one > "$tmp/gathered/$file
 own "    prebuilt: { url: \"$base/v{version}/velvet.use-{triple}.bundle\" },"; released || bad "told of a release that is right: $(cat "$tmp/said")"
 echo two > "$release/v0.7.0/$file"; released && bad "silent on another library in the release"
 rm "$release/v0.7.0/$file"; released && bad "silent on one that isn't in the release"
-echo one > "$release/v0.7.0/$file"; rm "$tmp/gathered/$file"; released && bad "silent on one that nobody made"
+echo one > "$release/v0.7.0/$file"; rm "${tmp:?}/gathered/$file"; released && bad "silent on one that nobody made"
 echo one > "$tmp/gathered/$file"
+# What is looked at before the day's command, and again before going on: all as it was rehearsed, or it says what isn't.
+mkdir -p "$tmp/own/scripts"; cp -R "$here/publish" "$tmp/own/scripts/"; printf '%s\n' 'export const workspace = {' '  version: "0.7.0",' '};' > "$tmp/own/velt.workspace.velt"
+as_own() { git -C "$tmp/own" -c user.name=x -c user.email=x@example.com -c commit.gpgsign=false "$@"; }
+git init -q "$tmp/own"; as_own add -A; as_own commit -qm one
+before() {
+  ( for name in $(env | sed -n 's/^\(VELT_[A-Z_]*\)=.*/\1/p'); do unset "$name"; done
+    [ -z "${set_here:-}" ] || export VELT_REGISTRY_TOKEN=very-secret
+    "$tmp/own/scripts/publish/before.sh" --base "$base" "$tmp/gathered" "$at" 0.7.0 ) > "$tmp/said" 2>&1
+}
+no() { before && bad "before.sh is silent: $1"; grep -q "$1" "$tmp/said" || bad "before.sh doesn't say: $1 ($(head -c 400 "$tmp/said"))"; }
+no 'left no commit.txt'
+cp "$tmp/record" "$tmp/gathered/record.txt"; as_own rev-parse HEAD > "$tmp/gathered/commit.txt"
+before || bad "before.sh refuses what is right: $(cat "$tmp/said")"
+set_here=1 no 'set here: VELT_REGISTRY_TOKEN'; grep -q very-secret "$tmp/said" && bad "before.sh shows a token"
+echo x > "$tmp/package.local.velt"; no 'package.local.velt is in force'; rm "${tmp:?}/package.local.velt"
+echo x > "$tmp/own/new"; no "isn't the commit as it is"; rm "${tmp:?}/own/new"
+echo x > "$tmp/own/packages/use/c-headers.json"; before || bad "what velt publish makes itself is refused: $(cat "$tmp/said")"
+as_own commit -q --allow-empty -m two; no 'and the last rehearsal had'; as_own rev-parse HEAD > "$tmp/gathered/commit.txt"
+echo two > "$release/v0.7.0/$file"; no "our release isn't what was made"; echo one > "$release/v0.7.0/$file"
+sed 's/sha256:0/sha256:9/' "$tmp/record" > "$tmp/gathered/record.txt"; no "isn't what was rehearsed"; cp "$tmp/record" "$tmp/gathered/record.txt"
+before || bad "before.sh refuses what is right again: $(cat "$tmp/said")"
 own "    prebuilt: { url: \"$base/v{version}/velvet.web-{triple}.bundle\" },"; released && bad "silent on another package's address"
 own ''; released && bad "silent on a package without an address"
 
@@ -173,7 +213,7 @@ whole() {
   printf '%s\n' '# velvet/use' '' '**Runs on:** Linux.' '' '```sh' 'velt add velvet/two' 'velt add velvet/use' '```' '' 'It wants `allowNative: ["velvet/use"]`.' '' \
     '```ts' 'function main() { console.log(1); }' '```' '' '```text' '1' '```' > "$tmp/package/README.md"
 }
-example() { rm -rf "$tmp/app"; perl "$here/publish/first-example.pl" "$tmp/package" "$tmp/app" > "$tmp/said" 2>&1; }
+example() { rm -rf "${tmp:?}/app"; perl "$here/publish/first-example.pl" "${tmp:?}/package" "${tmp:?}/app" > "${tmp:?}/said" 2>&1; }
 whole; example || bad "a whole README.md is refused: $(cat "$tmp/said")"
 [ "$(cat "$tmp/said")" = "$(printf '%s\n' 'add velvet/two' 'add velvet/use' 'run src/main.velt')" ] || bad "other commands than README.md's: $(cat "$tmp/said")"
 grep -q 'allowNative: \["velvet/use"\]' "$tmp/app/package.velt" && grep -q 'console.log(1)' "$tmp/app/src/main.velt" && [ "$(cat "$tmp/app/prints.txt")" = 1 ] || bad "another app than README.md's"

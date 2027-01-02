@@ -25,6 +25,8 @@ port=0; [ -z "$asked" ] || port=${asked##*:}
 # (Nothing is there until the registry has started: a command before that would find nobody.)
 export VELT_REGISTRY=http://127.0.0.1:9 VELT_DENY_DEFAULT_REGISTRY=1
 unset VELT_REGISTRY_TOKEN
+# (What is on this machine is asked directly, by every command below. A proxy stays for the rest: the C compiler, and with RELEASE our release on GitHub.)
+export no_proxy="127.0.0.1${no_proxy:+,$no_proxy}" NO_PROXY="127.0.0.1${NO_PROXY:+,$NO_PROXY}"
 
 case "$(uname -s)/$(uname -m)" in
   MINGW*/x86_64 | MSYS*/x86_64) host=x86_64-pc-windows-msvc ;;
@@ -40,12 +42,16 @@ for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p'); do
 done
 
 serving='' releasing=''
-if [ $# = 0 ]; then top=$(mktemp -d) keep=''; else mkdir "$1"; top=$(cd "$1" && pwd) keep=1; fi
+keep=1
+if [ $# = 0 ]; then top=$(mktemp -d) || stop "there is no new folder to work in"; else mkdir "$1"; top=$(cd "$1" && pwd); fi
+[ -n "$top" ] && [ -d "$top" ] && [ -z "$(ls -A "$top")" ] || stop "there is no new folder to work in"
+readonly top
+[ $# != 0 ] || keep=''
 # shellcheck disable=SC2329
 end() {
   [ -z "$serving" ] || kill "$serving" 2> /dev/null || true
   [ -z "$releasing" ] || kill "$releasing" 2> /dev/null || true
-  [ -n "$keep" ] || rm -rf "$top"
+  [ -n "$keep" ] || rm -rf "${top:?}"
 }
 trap end EXIT
 case "$top/" in "$root"/*) stop "$top lies in the checkout" ;; esac
@@ -57,6 +63,7 @@ while :; do
   above=$(dirname "$above")
 done
 [ -z "${RELEASE:-}" ] || RELEASE=$(cd "$RELEASE" && pwd) || stop "no folder ${RELEASE:-}"
+[ -z "${RELEASE:-}" ] || [ -z "$(git -C "$root" status --short)" ] || stop "with RELEASE the checkout has to be its commit as it is"
 mkdir "$top/registry" "$top/said" "$top/alone" "$top/home" "$top/publisher"
 # The publisher's own, and another one for who installs. Of the user's only the C compiler is used, where it is there: it takes a minute to fetch.
 for zig in "${VELT_HOME:-$HOME/.velt}"/cache/zig/*/zig-*/zig; do [ ! -x "$zig" ] || export VELT_ZIG=$zig; done
@@ -148,7 +155,7 @@ echo "     each package alone: $((SECONDS - began)) s"
 
 if [ -n "${RELEASE:-}" ]; then
   [ $bad = 0 ] || exit 1
-  cp "$top/said/record.txt" "$RELEASE/record.txt"; echo "ok   the record of it: $RELEASE/record.txt"; exit 0
+  cp "$top/said/record.txt" "$RELEASE/record.txt"; git -C "$root" rev-parse HEAD > "$RELEASE/commit.txt"; echo "ok   the record of it: $RELEASE/record.txt and commit.txt"; exit 0
 fi
 # The second number. The app has one package of each kind: a window's, a page's, a server's and a game's.
 mkdir -p "$top/app/src"; cd "$top/app"

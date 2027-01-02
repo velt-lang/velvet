@@ -2,7 +2,7 @@
 # scripts/publish/record.pl [--against <file> [--partial]] <registry's address> <version> [package …]: what a registry has of these packages at that version, a line
 # for each: its name, `files` or a system, and the checksum of its files or of the library for that system. It only reads.
 # --against: compares with such a record, and takes the packages from it. Everything has to be there and the same; with --partial what isn't there yet is counted
-# and is no fault: for going on after a failure, or before the first command.
+# and is no fault: for going on after a failure, or before the first command. That is a package without this version, and no more: one that is there has all of it.
 use strict; use warnings;
 use Getopt::Long 'GetOptions'; use HTTP::Tiny; use JSON::PP 'decode_json';
 GetOptions('against=s' => \my $against, partial => \my $partial) or exit 2;
@@ -17,13 +17,14 @@ if (defined $against) {
   while (<$in>) { my ($name, $what, $sum) = split or next; $want{"$name $what"} = $sum; push @names, $name if $what eq 'files' }
 }
 @names or die "record: of which packages?\n";
-my %have;
+my (%have, %there);
 for my $name (@names) {
   my $answer = $http->get("$at/api/v1/$name/index");
   if ($answer->{status} == 404) { next }
   $answer->{success} or die "record: $name: $at says $answer->{status} $answer->{reason}\n";
   my ($entry) = grep { $_->{version} eq $version } @{ decode_json($answer->{content})->{versions} } or next;
-  $have{"$name files"} = $entry->{checksum};
+  $there{$name} = 1;
+  $have{"$name files"} = $entry->{checksum} if $entry->{checksum};
   $have{"$name $_"} = $entry->{native}{$_} for keys %{ $entry->{native} // {} };
 }
 if (!defined $against) {
@@ -34,7 +35,8 @@ if (!defined $against) {
 }
 my ($bad, $open) = (0, 0);
 for (sort keys %want) {
-  if (!defined $have{$_}) { $open++; if (!$partial) { print "$_: isn't there\n"; $bad = 1 } }
+  my ($name) = split;
+  if (!defined $have{$_}) { $open++; if (!$partial || $there{$name}) { print "$_: isn't there", ($there{$name} ? ', though the version is' : ''), "\n"; $bad = 1 } }
   elsif ($have{$_} ne $want{$_}) { print "$_: is another one than in $against\n"; $bad = 1 }
 }
 for (sort keys %have) { if (!defined $want{$_}) { print "$_: is there, and not in $against\n"; $bad = 1 } }

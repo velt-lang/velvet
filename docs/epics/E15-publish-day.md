@@ -28,7 +28,7 @@ packages go out twice in a day and not three times.** The rehearsal holds all fo
 | 3 | Each system makes its libraries in a fresh checkout of that commit ([below](#the-commands)) | seven files on each | all |
 | 4 | The 21 files come together on the machine that publishes, in one folder with nothing else in it | `shasum -a 256` of each is the same there as where it was made | all |
 | 5 | **The owner:** the release `v0.7.0` of this repository, at the frozen commit, with the 21 files | `perl scripts/publish/released.pl . 0.7.0 <folder>`: fetches each address without an account, and holds it against the folder | the release can be taken away, as long as nothing is published that names it |
-| 6 | The last rehearsal, on the machine that publishes, in a fresh checkout of the frozen commit: `DAY=1 RELEASE=<folder> scripts/publish-rehearsal.sh`. All is as in step 7, but for the registry, which is this machine's | green. It leaves `<folder>/record.txt`: each package and the sum of what was sent | all |
+| 6 | The last rehearsal, on the machine that publishes, in a fresh checkout of the frozen commit: `DAY=1 RELEASE=<folder> scripts/publish-rehearsal.sh`. All is as in step 7, but for the registry, which is this machine's | green. It leaves in the folder `record.txt`, each package and the sum of what was sent, and `commit.txt` | all |
 | 7 | **The owner. For good:** [the commands](#the-commands), in that checkout. Nobody touches it until it is over | `record.pl` says "50 of 50 are there" | `velt yank` hides a version and leaves it there |
 | 8 | On each system, in an empty folder with an empty cache, from the public registry: README's counter and its window; a page that a server writes, and a press on it; a small game | all three are right | as 7 |
 | 9 | README.md and the guides go out, then it is told | | |
@@ -47,25 +47,21 @@ cd ../sound && velt native build --target <system> --archive <folder>
 cd ../text && velt native build --target <system> --archive <folder>
 ```
 
-**Step 7.** Before the first command that can't be taken back, in this order, and each has to say what stands behind it:
+**Step 7**, in a new terminal, in the checkout of step 6. Before the first command that can't be taken back:
 
 ```sh
-env | grep VELT_                       # nothing: no registry, home or local setting of a rehearsal. A new terminal, if there is something
-git status --short                     # nothing
-git rev-parse HEAD                     # the frozen commit
-velt --version                         # 0.7.0
-perl scripts/publish/no-other-registry.pl .                                                          # nothing, or only apps/package.local.velt: then delete that file
-perl scripts/publish/released.pl . 0.7.0 <folder>                                                    # 21 libraries are there as they were made
-perl scripts/publish/record.pl --against <folder>/record.txt --partial https://registry.veltpm.com 0.7.0   # 0 of 50 are there
-velt login https://registry.veltpm.com # the account that the owner named
-velt owner list velvet                 # nobody, or that account
+velt --version                                                                # 0.7.0
+bash scripts/publish/before.sh <folder> https://registry.veltpm.com 0.7.0      # 0 of 50 are there; 21 libraries are there as they were made; ok
+velt login https://registry.veltpm.com                                        # the account that the owner named
+velt owner list velvet                                                        # nobody, or that account
 ```
 
-Then, and with this it is public:
+`before.sh` only reads. It is red when a variable of Velt's is set (it says the name alone), a local file lies here or in a folder above, the checkout isn't the commit of the last
+rehearsal as it is, a library at GitHub's address is another than in the folder, or the registry has a package of this number that isn't the recorded one. Then, and with this it is public:
 
 ```sh
 velt publish --workspace
-perl scripts/publish/record.pl --against <folder>/record.txt https://registry.veltpm.com 0.7.0             # 50 of 50 are there
+perl scripts/publish/record.pl --against <folder>/record.txt https://registry.veltpm.com 0.7.0    # 50 of 50 are there
 ```
 
 Tried on Linux, with stand-ins on the machine itself for GitHub's release and for the registry, and Linux' libraries alone: steps 3, 5 (the comparing), 6 and 7, this one also cut after 6
@@ -83,9 +79,9 @@ packages and gone on with. The sums of all 50 were those of `record.txt`. **Not 
 
 ## When one fails in the middle
 
-- **The registry can't be reached, or a limit is met:** first `record.pl` with `--partial`, as above. It says how many are there, and it is red where one is another than in the record: then stop, and nothing
-  more goes out under this number. Is it green, give `velt publish --workspace` again: it passes by what is there. Until all are there, whoever installs is told which package is missing.
-  (By now `git status` shows seven files `c-headers.json`, which the command made itself. Leave them.)
+- **The registry can't be reached, a limit is met, or the command was stopped:** first `before.sh` again, all of it, as before the first command. Is it red, stop: nothing more goes out under this
+  number until that is understood. Is it green, it says how many are there; then `velt owner list velvet` and `velt publish --workspace` again, which passes by what is there. Until all are
+  there, whoever installs is told which package is missing. (The seven new files `c-headers.json` are the command's own, and `before.sh` knows them.)
 - **A library can't be fetched from the release:** that package isn't published, and the command says which. `released.pl` says what is wrong with the release.
 - **`… has changed since`:** a file changed between two commands. Stop: back to the commit, then again.
 - **Something in a package is wrong, and others are out already:** publish the rest if it does no harm, mend it, and publish all 50 as the next number, 0.7.1, with libraries and a release of its own. A third number has to wait for the next UTC day. Never one package alone: they
