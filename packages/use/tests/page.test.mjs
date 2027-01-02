@@ -10,6 +10,10 @@ const entry = fileURLToPath(new URL("../browser/lib.ts", import.meta.url));
 const { outputFiles } = buildSync({ entryPoints: [entry], bundle: true, write: false, format: "esm", target: "es2022" });
 const { useForm } = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString("base64")}`);
 
+/** What the window was asked to hear, by the first form of all: ahead of everything in the page, but the window's own blur alone, for an element's passes here as well. */
+const heard = new Map();
+globalThis.addEventListener = (name, run, first) => { assert.equal(first, name !== "blur"); heard.set(name, [...(heard.get(name) ?? []), run]); };
+
 /** As a setup gives it: a cell for each value; an object that is no list is itself, as in a page, and has no `value`. */
 const context = { signal: (value) => (value === null || typeof value !== "object" || Array.isArray(value) ? { value } : value) };
 const FIRST = { title: "", year: 2027, lent: false, tags: ["new"] };
@@ -193,15 +197,11 @@ test("a field that holds no value of its type says so, keeps the text, and nothi
   assert.equal(adding.text("year"), null);
 });
 
-/** A document's stand-in, which hears as one does; `fire` is what a browser does. The form's page half finds it at the first form after it is there. */
-const heard = new Map();
+/** What a browser does. */
 const fire = (name, event = { button: 0 }) => { for (const run of heard.get(name) ?? []) run(event); };
 const nextTask = () => new Promise((done) => setTimeout(done));
 
 test("a field that a press leaves speaks when the press is over, and one left by the keyboard at once", async () => {
-  globalThis.document = { addEventListener: (name, run, first) => { assert.equal(first, true); heard.set(name, [...(heard.get(name) ?? []), run]); } };
-  // (The window's own: what an element hears of a blur doesn't come by here.)
-  globalThis.addEventListener = (name, run, first) => { assert.deepEqual([name, first], ["blur", false]); heard.set("window blur", [run]); };
   const it = taker();
   const adding = made(it);
   // By the keyboard: no press is under way.
@@ -253,7 +253,7 @@ test("a field that a press leaves speaks when the press is over, and one left by
   fire("pointercancel");
   adding.reset();
   // A press whose release is never heard ends with the next key, and when the window loses the focus: the keyboard's way stays at once.
-  for (const end of ["keydown", "window blur"]) {
+  for (const end of ["keydown", "blur"]) {
     fire("pointerdown");
     fire(end);
     adding.field("title").onBlur();
@@ -272,8 +272,6 @@ test("a field that a press leaves speaks when the press is over, and one left by
   for (const name of ["pointerup", "mouseup", "click"]) fire(name);
   globalThis.setTimeout = timers;
   assert.equal(asked, 0);
-  delete globalThis.document;
-  delete globalThis.addEventListener;
 });
 
 test("a field that somebody was at before the script came says what is wrong, and nothing else changes", () => {
