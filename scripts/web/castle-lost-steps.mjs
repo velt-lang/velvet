@@ -47,7 +47,7 @@ export default async function (hand) {
   await hand.open(WATCHED);
   // (The very first picture is black: its programs for the card are still being made.)
   await until("the castle", async () => (await hand.look(0, 0, 0, 0)).colours > 100, LIMIT);
-  await until("the buttons are there with the castle", async () => (await buttons()) === 3, LIMIT);
+  await until("the buttons are there with the castle", async () => (await buttons()) === 4, LIMIT);
   const drawn = (k) => tab.evaluate(`pictures.get(devices[${k}]?.queue) ?? 0`);
   for (const k of [0, 1]) {
     await until(`pictures by device ${k}`, async () => (await drawn(k)) > 20, LIMIT);
@@ -56,7 +56,7 @@ export default async function (hand) {
   await until("pictures by the third device", async () => (await drawn(2)) > 20, LIMIT);
   await until("the castle again", async () => (await hand.look(0, 0, 0, 0)).colours > 100, LIMIT);
   assert.equal(await says(), "", "the page doesn't say that it has stopped");
-  assert.equal(await buttons(), 3);
+  assert.equal(await buttons(), 4);
   assert.equal(await tab.evaluate("devices.length"), 3, "one new device for each that went");
   hand.check("the castle comes back after its card went, twice", true);
   await hand.keep("back");
