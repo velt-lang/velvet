@@ -24,6 +24,7 @@
 //     typing              what the user types by way of a field of the page (typing.mjs)
 //     hears               asks for what screen readers hear (heard.mjs)
 //     hold                whether the pointer is held, and how it moves then (hold.mjs)
+//     pads                the gamepads (pads.mjs)
 //     has                 whether the program has the keyboard (input.mjs)
 //     around, linkMenu    what the canvas stands in, and that the pointer is on a link that has the browser's own menu (velvet/native/router's way.mjs)
 //
