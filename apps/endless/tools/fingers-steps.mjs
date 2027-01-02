@@ -47,6 +47,12 @@ export default async function fingers(hand) {
     await touch("touchEnd");
   });
   await hand.keep("fingers-looks");
+  // (On the street a car that goes by changes more than anything.)
+  await changes("another tap takes off", async () => {
+    await touch("touchStart", [120, 80]);
+    await touch("touchEnd");
+  }, false);
+  await wait(3000);
   await changes("two go", async () => {
     await touch("touchStart", [80, 120], [160, 120]);
     for (const d of [20, 60, 100]) await touch("touchMove", [80, 120 - d], [160, 120 - d]);
