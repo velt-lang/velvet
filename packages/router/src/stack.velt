@@ -68,9 +68,16 @@ export class Going {
     return this.#named;
   }
 
-  begins(way: "push" | "replace" | "step", address: string = ""): void {
+  /** `onto`: what one goes to comes right over that entry (`Chain.onto`), for this one going alone. */
+  begins(
+    chain: Chain,
+    way: "push" | "replace" | "step",
+    address: string = "",
+    onto: number | null = null,
+  ): void {
     this.way = way;
     this.address = address;
+    chain.onto(onto);
   }
   /**
    * The entry that a step leads to; null: it is none. A history that stands elsewhere than what is shown goes by a step, also by one that nobody here
@@ -140,18 +147,22 @@ export class KeptRouter extends Router {
     const { going, chain } = this.#stack;
     // (From a list beside its page: what is chosen takes that one's place, and back doesn't lead through each.)
     const beside = this.isBeside && !this.top;
-    const isIn = beside && chain.above(this.entry) > 0 && this.entry >= 0;
-    chain.onto(isIn && !replace ? this.entry : null);
+    const isIn = beside && this.entry >= 0;
     const instead = replace || beside && !isIn;
-    going.begins(instead ? "replace" : "push", to.href);
+    going.begins(
+      chain,
+      instead ? "replace" : "push",
+      to.href,
+      isIn && !replace ? this.entry : null,
+    );
     super.go(to, instead, still);
   }
   override back(): void {
-    this.#stack.going.begins("step");
+    this.#stack.going.begins(this.#stack.chain, "step");
     super.back();
   }
   override forward(): void {
-    this.#stack.going.begins("step");
+    this.#stack.going.begins(this.#stack.chain, "step");
     super.forward();
   }
 
@@ -161,7 +172,7 @@ export class KeptRouter extends Router {
   }
   /** So many steps back. */
   steps(by: number): void {
-    this.#stack.going.begins("step");
+    this.#stack.going.begins(this.#stack.chain, "step");
     this.moves.step(by);
   }
   get stack(): Stack {
@@ -195,7 +206,7 @@ export class KeptRouter extends Router {
       return true;
     }
     // What is seen ends when its place is taken, and at a push where nothing is kept; what is under stays.
-    return this.top && (going.way === "replace" || this.#stack.keep <= 0);
+    return this.top && (going.way === "replace" || this.#stack.keep <= 0 && !this.isBeside);
   }
   /** Whether its level, or one around it, is begun and isn't shown yet. */
   get isAhead(): boolean {
@@ -438,22 +449,60 @@ export class StackSeat extends Seat {
       untrack(() => this.#makesList());
     }
   }
+  /** The place that a list was asked for last: one that isn't let in isn't asked for again and again. */
+  #listAsked: string = "";
   #makesList(): void {
-    const now = this.#now;
-    const spot = now === null ? null : listOf(this.moves, now.item.last, this.depth);
-    if (
-      now === null || spot === null || isList(now.item) || this.#under.some((s) => isList(s.item))
-    ) {
+    const spot = this.#missingList();
+    if (spot === null) {
       return;
     }
+    const { moves } = this;
+    if (moves.guards(spot, null, "push").length === 0) {
+      this.#putsList(spot);
+    } else if (this.#listAsked !== spot.place.href) {
+      // (Its guards are asked as for any page that one gets to. Where they say no the page stands alone.)
+      this.#listAsked = spot.place.href;
+      void moves.asked(spot, null, "push").then(
+        (to) => {
+          const now = this.#missingList();
+          if (to.place.href === spot.place.href && now?.place.href === spot.place.href) {
+            this.#putsList(spot);
+          }
+        },
+        (_) => {},
+      );
+    }
+  }
+  /** Where the list is that what is shown belongs to, when it isn't there and there is room for it. */
+  #missingList(): Spot | null {
+    const now = this.#now;
+    const spot = now === null ? null : listOf(this.moves, now.item.last, this.depth);
+    const isThere = now !== null && isList(now.item) || this.#under.some((s) => isList(s.item));
+    return isThere || this.#stack.beside.peek() <= 0 ? null : spot;
+  }
+  #putsList(spot: Spot): void {
+    const now = this.#now;
+    if (now === null) {
+      return;
+    }
+    const { chain, going } = this.#stack;
     const router = new KeptRouter(this.moves, null, this.router, this.#stack);
     router.hold(spot);
     const item = new KeptItem(this.moves, spot, this.depth, router, this.#stack);
-    item.entry = this.#stack.chain.entryOf(spot.found.address);
+    item.entry = chain.stoodOn(
+      spot.found.address,
+      (address) =>
+        listOf(
+          this.moves,
+          new Spot(this.moves.all.table.reach(address), null, true),
+          this.depth,
+        )?.place.href ===
+        spot.place.href,
+    );
     item.entries = item.entry < 0 ? [] : [item.entry];
     router.seenAt(item.entry);
     // (Who is asked before one leaves goes by what is shown, and that is the page.)
-    this.#stack.going.shown = now.item.entry;
+    going.shown = now.item.entry;
     this.#under = [{ item, child: this.moves.half.around(item) }, ...this.#under];
     this.#gives();
   }
@@ -467,7 +516,8 @@ export class StackSeat extends Seat {
   /** The lowest beyond `keep` end, but for one in which something isn't saved: nobody could be asked. (Where none is kept, it was asked as it went.) */
   #most(all: Stands[]): Stands[] {
     const { keep } = this.#stack;
-    const isKept = (s: Stands): boolean => this.#isKeptTab(s) || keep > 0 && isList(s.item);
+    const isKept = (s: Stands): boolean =>
+      this.#isKeptTab(s) || isList(s.item) && (keep > 0 || this.#stack.beside.peek() > 0);
     let more = all.filter((s) => !isKept(s)).length - keep;
     return all.filter((s) => {
       const asks = keep > 0 && s.item.isUnsaved;
@@ -502,7 +552,7 @@ function holds(router: Router, spot: Spot | null): void {
 
 /** In which the level at `depth` is the list that `spot` belongs to; null: it belongs to none. */
 function listOf(moves: Moves, spot: Spot, depth: number): Spot | null {
-  const line = depth > 0 ? spot.levels[depth - 1].line : null;
+  const line = depth > 0 && depth <= spot.levels.length ? spot.levels[depth - 1].line : null;
   const route = line?.options?.list === undefined ? undefined : line?.inside?.[0].route;
   const { table } = moves.all;
   return route === undefined || route === null

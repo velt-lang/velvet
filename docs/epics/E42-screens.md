@@ -184,10 +184,11 @@ shown at the far end of its bar: `<ScreenActions><Button label="Share" …>…</
 | Room | Tabs | A list and its page |
 |---|---|---|
 | narrow, under 600 | along the bottom | one over the other, with the way back in the bar |
-| medium, 600 to 1000 | a strip at the side | beside each other |
+| medium, 600 to 1000 | a strip at the side | beside each other from 720 on |
 | wide, from 1000 | at the side, the words beside the pictures | beside each other |
 
-The two widths are an option. Turning a phone or pulling at a window changes the form and nothing else: the same pages live on, with their state and
+The three widths are an option, and count larger text as less room. The list has 320 points then, more with larger text, never more than two fifths of
+the room nor less than 280. Turning a phone or pulling at a window changes the form and nothing else: the same pages live on, with their state and
 where they were scrolled. On a desk the bar stays, a little lower. A page that comes `"over"` covers all of it.
 
 ![Narrow](images/screens-narrow.png)
@@ -289,7 +290,7 @@ The same while it glides back to what it was. Heights in a design go by `t.unit`
 
 What the system covers (a camera, the keyboard, the bar at the bottom) is no design's to know: `useScreen` takes the larger of the two at each edge, also
 with a `frame` of the app's own. Of the system's only what isn't taken already counts: a bar or tabs that stand beside the pages lie in it themselves, and
-a frame of one's own says so with `state.covers(over, beside)`. Where a design says nothing, the system's edges are what counts.
+a frame of one's own says so with `state.covers(over, taken)`. Where a design says nothing, the system's edges are what counts.
 
 ### What glass can be today
 
