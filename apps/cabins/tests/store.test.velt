@@ -1,0 +1,183 @@
+// cabins: what is kept: of two who want the same nights one gets them, what is somebody's is nobody else's, and what a browser kept goes along at signing in.
+
+import { describe, expect, it } from "velt/test";
+import type { Booking } from "../src/lines";
+import { MemoryStore } from "../src/server/memory";
+import { SESSION_LASTS, SESSIONS_FOR_ONE, UNDER_WAY } from "../src/server/store";
+
+function booking(from: string, to: string, cabin: string = "heron-point"): Booking {
+  return { cabin, from, to, guests: 2, dog: false, name: "Ann", email: "ann@x.example", note: "" };
+}
+
+async function tries(kept: MemoryStore, owner: string): Promise<number> {
+  return kept.book(booking("2027-05-14", "2027-05-17"), owner, 400)?.id ?? 0;
+}
+
+describe("a stay", () => {
+  it("is had by one, and its last day is the next guest's first", () => {
+    const kept = new MemoryStore(true);
+    const { id } = kept.book(booking("2027-05-14", "2027-05-17"), "a", 400)!;
+    for (const [from, to] of [
+      ["2027-05-14", "2027-05-17"],
+      ["2027-05-16", "2027-05-20"],
+      ["2027-05-10", "2027-05-15"],
+      ["2027-05-15", "2027-05-16"],
+      ["2027-05-01", "2027-05-30"],
+    ]) {
+      expect(`${from} ${kept.book(booking(from, to), "b", 1) === null}`).toBe(`${from} true`);
+    }
+    expect(kept.book(booking("2027-05-17", "2027-05-20"), "b", 1) === null).toBe(false);
+    expect(kept.book(booking("2027-05-10", "2027-05-14"), "b", 1) === null).toBe(false);
+    expect(kept.book(booking("2027-05-14", "2027-05-17", "tarn"), "b", 1) === null).toBe(false);
+    expect(kept.taken("heron-point", "2027-05-15").map((span) => span.from).sort().join()).toBe(
+      "2027-05-14,2027-05-17",
+    );
+    expect(kept.taken("heron-point", "2027-05-17").map((span) => span.from).join()).toBe(
+      "2027-05-17",
+    );
+    expect(kept.full("2027-05-16", "2027-05-17").sort().join()).toBe("heron-point,tarn");
+    expect(kept.full("2027-05-20", "2027-05-22").length).toBe(0);
+    expect(kept.trip("a", id)!.euros).toBe(400);
+  });
+
+  it("is one's when many ask at the same moment, on as many threads", async () => {
+    const kept = new MemoryStore(true);
+    const asked: Promise<number>[] = [];
+    for (let i = 0; i < 16; i++) {
+      asked.push(spawn(tries(kept, `o${i}`)));
+    }
+    const got = (await Promise.all(asked)).filter((id) => id > 0);
+    expect(got.length).toBe(1);
+    expect(kept.taken("heron-point", "2027-01-01").length).toBe(1);
+  });
+
+  it("is seen and given back by its owner alone, once, and before it begins", () => {
+    const kept = new MemoryStore(true);
+    const { id } = kept.book(booking("2027-05-14", "2027-05-17"), "a", 400)!;
+    const later = kept.book(booking("2027-06-14", "2027-06-17"), "a", 300)!.id;
+    expect(kept.trips("a").map((one) => one.id).join()).toBe(`${later},${id}`);
+    expect(kept.trips("b").length).toBe(0);
+    expect(kept.trip("b", id) === null).toBe(true);
+    expect(kept.cancel("b", id, "2027-01-01")).toBe("late");
+    expect(kept.cancel("a", id, "2027-05-14")).toBe("late");
+    expect(kept.taken("heron-point", "2027-01-01").length).toBe(2);
+    expect(kept.cancel("a", id, "2027-05-13")).toBe("done");
+    expect(kept.cancel("a", id, "2027-05-13")).toBe("late");
+    expect(kept.trip("a", id)!.cancelled).toBe(true);
+    // Its nights are free again.
+    expect(kept.taken("heron-point", "2027-01-01").length).toBe(1);
+    expect(kept.full("2027-05-14", "2027-05-17").length).toBe(0);
+    expect(kept.book(booking("2027-05-14", "2027-05-17"), "b", 400) === null).toBe(false);
+  });
+
+  it("stands in a new calendar already, for nobody to see or give back", () => {
+    const kept = new MemoryStore();
+    expect(kept.taken("heron-point", "2000-01-01").length).toBe(14);
+    expect(kept.trips("").length).toBe(0);
+    expect(kept.cancel("", 0, "2000-01-01")).toBe("late");
+  });
+});
+
+describe("what a browser kept", () => {
+  it("is its own, and goes over to who signs in, each cabin once", () => {
+    const kept = new MemoryStore(true);
+    kept.setHeart("browser", "heron-point", true);
+    kept.setHeart("browser", "heron-point", true);
+    kept.setHeart("browser", "tarn", true);
+    kept.setHeart("p1", "tarn", true);
+    kept.setHeart("other", "tarn", true);
+    kept.book(booking("2027-05-14", "2027-05-17"), "browser", 400);
+    expect(kept.hearts("browser").join()).toBe("heron-point,tarn");
+    kept.moves("browser", "p1");
+    expect(kept.hearts("p1").sort().join()).toBe("heron-point,tarn");
+    expect(kept.hearts("browser").length).toBe(0);
+    expect(kept.hearts("other").join()).toBe("tarn");
+    expect(`${kept.trips("p1").length} ${kept.trips("browser").length}`).toBe("1 0");
+    kept.setHeart("p1", "tarn", false);
+    expect(kept.hearts("p1").join()).toBe("heron-point");
+    expect(kept.hearts("other").join()).toBe("tarn");
+  });
+});
+
+describe("what a browser asked just before somebody signs in with it", () => {
+  it("is theirs when it is a booking, and nothing of theirs is read by the old name", () => {
+    const kept = new MemoryStore(true);
+    const before = kept.book(booking("2027-06-14", "2027-06-17"), "browser", 400)!;
+    kept.moves("browser", "p1");
+    const made = kept.book(booking("2027-05-14", "2027-05-17"), "browser", 400)!;
+    expect(kept.trips("p1").map((one) => one.id).join()).toBe(`${made.id},${before.id}`);
+    expect(`${kept.trips("browser").length} ${kept.hearts("browser").length}`).toBe("0 0");
+    // Another browser is another one's.
+    kept.book(booking("2027-07-14", "2027-07-17"), "other", 400);
+    expect(kept.trips("p1").length).toBe(2);
+  });
+
+  it("changes nothing of theirs, neither what moved nor what they had long before", () => {
+    const kept = new MemoryStore(true);
+    const own = kept.book(booking("2027-07-14", "2027-07-17"), "p1", 400)!;
+    const moved = kept.book(booking("2027-06-14", "2027-06-17"), "browser", 400)!;
+    kept.setHeart("p1", "tarn", true);
+    kept.setHeart("browser", "heron-point", true);
+    kept.moves("browser", "p1");
+    for (const one of [own, moved]) {
+      expect(kept.cancel("browser", one.id, "2027-01-01")).toBe("moved");
+      expect(kept.trip("p1", one.id)!.cancelled).toBe(false);
+    }
+    for (const cabin of ["tarn", "heron-point"]) {
+      expect(kept.setHeart("browser", cabin, false)).toBe(false);
+    }
+    expect(kept.setHeart("browser", "driftwood", true)).toBe(false);
+    expect(kept.hearts("p1").sort().join()).toBe("heron-point,tarn");
+    expect(kept.hearts("browser").length).toBe(0);
+    // As who they are now it goes.
+    expect(kept.cancel("p1", moved.id, "2027-01-01")).toBe("done");
+    expect(kept.setHeart("p1", "tarn", false)).toBe(true);
+    expect(kept.hearts("p1").join()).toBe("heron-point");
+  });
+
+  it(
+    "is that person's for a minute only: a copy of the old cookie writes nothing into it later",
+    () => {
+      const kept = new MemoryStore(true);
+      kept.moves("browser", "p1", 1000);
+      kept.moves("other", "p2", 2000);
+      const last = 1000 + UNDER_WAY;
+      kept.book(booking("2027-05-14", "2027-05-17"), "browser", 400, last - 1);
+      kept.book(booking("2027-06-14", "2027-06-17"), "browser", 400, last);
+      expect(kept.trips("p1").map((one) => one.from).join()).toBe("2027-05-14");
+    },
+  );
+});
+
+describe("somebody", () => {
+  it("joins once with an address", () => {
+    const kept = new MemoryStore(true);
+    const ann = kept.join("ann@x.example", "Ann", "kept 1")!;
+    expect(kept.join("ann@x.example", "Eve", "kept 2") === null).toBe(true);
+    expect(kept.passwordOf("ann@x.example")).toBe("kept 1");
+    expect(kept.passwordOf("eve@x.example") === null).toBe(true);
+    expect(kept.person("ann@x.example")!.name).toBe("Ann");
+    expect(kept.person("ann@x.example")!.id).toBe(ann.id);
+  });
+
+  it("is signed in until they sign out, or for two weeks, in ten browsers at most", () => {
+    const kept = new MemoryStore(true);
+    const ann = kept.join("ann@x.example", "Ann", "kept")!;
+    const ben = kept.join("ben@x.example", "Ben", "kept")!;
+    const first = kept.begin(ann.id, 1000);
+    const bens = kept.begin(ben.id, 1000);
+    expect(kept.signed(first, 1000 + SESSION_LASTS - 1)!.name).toBe("Ann");
+    expect(kept.signed(first, 1000 + SESSION_LASTS) === null).toBe(true);
+    expect(kept.signed("", 1000) === null).toBe(true);
+    const second = kept.begin(ann.id, 2000);
+    kept.end(second);
+    expect(kept.signed(second, 2000) === null).toBe(true);
+    for (let i = 1; i < SESSIONS_FOR_ONE; i++) {
+      kept.begin(ann.id, 2000);
+    }
+    expect(kept.signed(first, 2000) === null).toBe(false);
+    kept.begin(ann.id, 2000);
+    expect(kept.signed(first, 2000) === null).toBe(true);
+    expect(kept.signed(bens, 2000)!.name).toBe("Ben");
+  });
+});
