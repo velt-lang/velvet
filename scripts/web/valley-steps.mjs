@@ -79,6 +79,8 @@ export default async function valley(hand) {
     return false;
   });
   if (LATE) {
+    // (Until the game has given up greeting: a second of its pictures, however long they take.)
+    await tab.evaluate("new Promise((go) => { let n = 0; const next = () => ++n > 90 ? go(n) : requestAnimationFrame(next); next(); })");
     await begin(WIDTH / 2, HEIGHT / 2);
     await mouse("mousePressed", "left", 1);
     await mouse("mouseReleased", "left");
