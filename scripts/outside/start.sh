@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Called by outside-test.sh --start, and with a third word "full" by --full: the app of docs/start.md, or the one of docs/full-stack.md which goes on
-# from it (scripts/outside/full, asked by full-page.mjs), as somebody has it who begins. Velvet's packages and Velt's server are published to a
+# from it (scripts/outside/full, asked by full-page.mjs), as somebody has it who begins; with "window", by --window, that of docs/window.md. Velvet's packages and Velt's server are published to a
 # folder of the trial's own and installed by version; then each step of the page is checked, and the server is run and asked. No registry server, nothing
 # of the user's cache, no path into the checkout. (The window's step comes with outside-test.sh --packages, which publishes what a window needs.)
 set -euo pipefail
 root=$1
 top=$2
 guide=${3:-start}
-page=$([ "$guide" = start ] && echo docs/start.md || echo docs/full-stack.md)
+case $guide in start) page=docs/start.md ;; full) page=docs/full-stack.md ;; window) page=docs/window.md; WINDOW=1 ;; esac
 export VELT_REGISTRY="$top/registry" VELT_BUILD_CACHE="$top/cache" VELT_HOME="$top/home"
 readonly VELT_REGISTRY VELT_HOME
 mkdir "$VELT_REGISTRY" "$VELT_HOME" "$top/said" "$top/publish"
@@ -29,9 +29,10 @@ cd "$root"
 version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
 # With $WINDOW=1 also what a window needs, and step 5: its graphics library is built for this machine, which takes ten minutes more.
 names="reactive core web-html web-ssr web router web-router session use rpc"
-steps=$([ "$guide" = start ] && echo "1 2 3 4" || (cd "$root/scripts/outside/full" && ls | sort -n | tr '\n' ' '))
+steps=$([ "$guide" = start ] && echo "1 2 3 4" || (cd "$root/scripts/outside/$guide" && ls | sort -n | tr '\n' ' '))
 if [ -n "${WINDOW:-}" ]; then
-  names="$names a11y layout threads wasm gpu app platform text scene native"; steps="$steps 5"
+  names="$names a11y layout threads wasm gpu app platform text scene native"
+  if [ "$guide" = start ]; then steps="$steps 5"; else names="reactive core router session use rpc headless a11y layout threads wasm gpu app platform text scene native native-router kit"; fi
   case "$(uname -s)/$(uname -m)" in
     MINGW*/x86_64|MSYS*/x86_64) host=x86_64-pc-windows-msvc ;;
     Linux/x86_64) host=x86_64-unknown-linux-gnu ;;
@@ -44,7 +45,8 @@ for name in $names; do
   copy_inputs "$root/packages/$name" "$dest" package.velt src native LICENSE LICENCE NOTICE
   (
     cd "$dest"
-    sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e "s/^    targets: \[.*\],$/    targets: [\"${host:-}\"],/" package.velt
+    sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e "s/^    targets: \[.*\],$/    targets: [\"${host:-}\"],/" package.velt
+    perl -0pi -e 's/^  devDependencies: \{.*?\},\n//ms' package.velt
     step "install-$name" install
     step "publish-$name" publish
   )
@@ -54,11 +56,30 @@ mkdir "$top/publish/http-server"
 cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src" "$top/publish/http-server/"
 (cd "$top/publish/http-server" && step install-http-server install && step publish-http-server publish)
 
-(bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL start: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
+[ "$guide" = window ] || (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL start: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
+free_port() { node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })'; }
+# What a step of docs/window.md is asked beside its tests, in its folder: the window without a screen over its server, and without one; and the last one is packed.
+window_step() {
+  local n=$1 port server bad=0
+  if [ -d tools ]; then
+    port=$(free_port)
+    sed -i.bak "s/3000/$port/g" src/server.velt
+    step "$n-server" build src/server.velt -o "$top/step$n.server"
+    step "$n-walk" build tools/walk.velt -o "$top/step$n.walk"
+    "$top/step$n.server" > "$top/said/$n-serves.txt" 2>&1 & server=$!
+    until grep -q "^books: " "$top/said/$n-serves.txt"; do kill -0 "$server" 2>/dev/null || { cat "$top/said/$n-serves.txt" >&2; return 1; }; sleep 0.1; done
+    BOOKS="http://127.0.0.1:$port" "$root/scripts/limit.pl" 120 "$top/step$n.walk" > "$top/said/$n-walked.txt" 2>&1 || bad=1
+    kill "$server"; wait "$server" 2>/dev/null || true
+    BOOKS="http://127.0.0.1:$port" "$root/scripts/limit.pl" 120 "$top/step$n.walk" nobody >> "$top/said/$n-walked.txt" 2>&1 || bad=1
+    if [ "$bad" = 0 ]; then echo "ok   start: $n-walked.txt"; else echo "FAIL start: $top/said/$n-walked.txt" >&2; tail -n 20 "$top/said/$n-walked.txt" >&2; fi
+  fi
+  if [ -f app.config.velt ] && [ "$(uname -s)" = Linux ]; then bash "$root/scripts/outside/pack-window.sh" "$root" "$top" "$n" || bad=1; fi
+  return "$bad"
+}
 # Each step of the page is an app by itself, in a folder of its own: installed by version, every file checked, and run.
 one_step() {
   local n=$1 bad=0 file port
-  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests
+  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests tools app.config.velt icon.png
   cd "$top/step$n"
   if grep -Eq 'registry:|path: |"workspace"' package.velt; then echo "start: step $n must use the registry alone"; exit 2; fi
   step "$n-install" install
@@ -74,8 +95,9 @@ one_step() {
     # The window's half without a screen: what it shows is made, its button pressed, and the shared component counts.
     step 5-window run src/unseen.velt && grep -qF 'window: the shared component counted a press' "$top/said/5-window.txt" || { echo "FAIL start: step 5's window" >&2; tail -n 20 "$top/said/5-window.txt" >&2; bad=1; }
   fi
+  if [ "$guide" = window ]; then window_step "$n"; exit $?; fi
   # The server, at a port that is free here (the page says 3000; only this copy says another), and its page in a browser.
-  port=$(node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+  port=$(free_port)
   sed -i.bak "s/3000/$port/g" src/server.velt
   step "$n-build" build src/server.velt -o "$top/step$n.program"
   if COMMON_NODE="$root/target/common/node" "$root/scripts/limit.pl" "${LIMIT:-900}" node "$root/scripts/outside/$guide-page.mjs" "$top/step$n" "$VELT_HOME/cache" "$top/step$n.program" "http://127.0.0.1:$port" "$n" > "$top/said/$n-page.txt" 2>&1; then
