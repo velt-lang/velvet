@@ -61,7 +61,7 @@ not tried, and neither is any browser on Android.
 - **Threads.** The castle's page is the only one of ours that has some: its stones fall in a second program, on several threads where the server sends `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`. Tried by hand:
   in Firefox (with its switch for WebGPU) they fall on three threads with the headers, and on one without, which the page says. In WebKitGTK, without WebGPU, only that second program was tried: on one thread without the headers.
   With them it never starts and nothing says so, as WebKitGTK calls the page isolated and has no `SharedArrayBuffer`: so ask for that, and not for `crossOriginIsolated`. Nothing is known of Safari by this.
-- **A worker that a worker starts** sometimes never runs in Firefox: 2 to 8 times in 120, with a script of one line. Started by the page it always did (150 times). Start workers from the page.
+- **A worker that a worker starts** sometimes never runs in Firefox: 1 to 8 times in 120, with a script of one line. Started by the page it always did (150 times). Start workers from the page.
 
 ## Trying it yourself
 
