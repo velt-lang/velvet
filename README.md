@@ -1,32 +1,27 @@
 # Velvet
 
-Native apps and 3D games for **macOS, Windows and Linux** from one source, written in TSX and compiled by
-[Velt](https://github.com/velt-lang/velt). No browser and no web view inside: Velvet lays out, draws and plays everything itself, on
-the GPU.
+One framework in TSX for apps, pages and games, compiled by [Velt](https://github.com/velt-lang/velt):
 
-![Lamplight, a small game made with Velvet](docs/images/lamplight.png)
+- **Windows** on macOS, Windows and Linux, which Velvet lays out and draws itself on the graphics card: no browser and no web view inside.
+- **Pages** that a server writes and a script takes over, with functions on the server that are called with their types.
+- **2D, 3D and games** on the card, in the same language. iPhone, iPad and Android are on their way.
+
+| ![Hearth, a music player whose window has the shape of the player and burns at its edge](docs/images/hearth.png) | ![Lamplight, a small game: a robot before a bridge between islands that float](docs/images/lamplight.png) |
+|---|---|
+| [Hearth](apps/player), a music player: a window of its own shape, with a fire drawn by the card | [Lamplight](apps/game), a small game: 3D, physics, sound, a gamepad |
+
+## Your first app
 
 ```tsx
-import { component, rgb, run, signal } from "velvet/native";
+import { Button } from "velvet/kit";
+import { component, run } from "velvet/native";
 
-const Counter = component(() => {
-  const count = signal<i64>(0);
+const Counter = component(({ signal }) => {
+  const count = signal(0);
   return () => (
-    <view style={{ padding: 24.0, gap: 12.0 }}>
+    <view style={{ padding: 24.0, gap: 12.0, align: "start" }}>
       <text>Count: {count.value}</text>
-      <view
-        style={{
-          padding: 8.0,
-          radius: 6.0,
-          background: rgb(0x3355aa),
-          hover: { background: rgb(0x4466cc) },
-        }}
-        onPress={() => {
-          count.value++;
-        }}
-      >
-        <text>Add</text>
-      </view>
+      <Button onPress={() => { count.value += 1; }}>Add one</Button>
     </view>
   );
 });
@@ -36,29 +31,9 @@ async function main() {
 }
 ```
 
-- **One language.** Layout, text, drawing, 3D, physics and sound are written in Velt, with C and Objective-C only where they
-  meet the system and the GPU, and in the sound's real-time thread.
-- **Three systems, one code.** An app never asks which system it is on. Windows, input methods, fonts, the clipboard, gamepads and
-  sound are each system's own, kept apart in `native/<os>` folders.
-- **Everything on the GPU:** Metal, Direct3D 12 and Vulkan, through [wgpu](https://github.com/gfx-rs/wgpu-native).
-- **Interfaces and games together.** Lists, text fields and menus stand beside 3D scenes, physics, sound and gamepads, in the same
-  language.
-- **Components as in [SignalX](https://github.com/signalxjs/core):** setup runs once and returns the render function; signals say
-  what changed.
+`component` takes a function that runs once, and returns what is shown as a second one, which runs again when something it read has changed: here `count`.
 
-## Your own app
-
-Velvet is a package, and an app is a project of its own that names it. **It is in no registry yet and nothing is released:** until then a
-project finds it in a clone of this repository beside it. Install Velt [as below](#velt) first, and Rust from <https://rustup.rs>, then, in
-a folder of your choice:
-
-```sh
-git clone https://github.com/velt-lang/velvet
-mkdir -p counter/src
-cd counter
-```
-
-Three files. `package.velt` says what the app is and uses:
+It takes [Velt](https://github.com/velt-lang/velt) 0.7.0, and on Linux a Vulkan driver, which most desktops have (Ubuntu's package is `mesa-vulkan-drivers`). In an empty folder, the lines above are `src/main.velt`, and beside `src` stands `package.velt`:
 
 ```ts
 import type { Package } from "velt/package";
@@ -68,133 +43,70 @@ export const pkg: Package = {
   version: "0.1.0",
   jsx: { importSource: "velvet/native" },
   allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"],
-  dependencies: { "velvet/native": "^0.1.0" },
+  dependencies: { "velvet/kit": "^0.1.0", "velvet/native": "^0.1.0" },
 };
 ```
 
-`package.local.velt` says where Velvet lies on this machine. It isn't committed, and goes away once Velvet is in a registry:
-
-```ts
-import type { LocalPackage } from "velt/package";
-
-export const local: LocalPackage = { dependencies: { "velvet/native": { path: "../velvet/packages/native" } } };
-```
-
-`src/main.velt` is the example above. Then
+Then
 
 ```sh
-export VELT_TOOLCHAIN=velvet
 velt install
 velt run
 ```
 
-builds it and opens its window. The first build also makes [wgpu-native](docs/wgpu-native.md), the library that draws, from its source:
-half a minute to a minute, once for each clone, and Velt fetches the C compiler it takes. `velt dev` in place of `velt run` keeps the app
-open and brings in what you save, and `velt build --release` makes the fast one.
+opens its window. `velt dev` in place of `velt run` keeps it open and brings in what you save; `velt build --release` makes the fast one.
 
-The app's own files, such as pictures and levels, lie in a folder `assets` beside `package.velt`, and `assets()` of `velvet/files` gives them by name, on
-every system.
+## And a page
 
-For a browser, `velt build --release --host velvet/wasm` makes a folder `target/velt/counter-web` with the page and its program, and no JavaScript is yours to
-write. It takes some minutes; Velt fetches what it needs for that, and uses an installed clang where it finds one. `scripts/web-app.sh <folder>` in the clone does the
-same, puts what belongs on a server into `target/velt/counter-page`, with the app's files, and shows it at an address of this machine. Without the script a server needs
-`index.html`, `page.mjs`, `velt_web.mjs`, `velt_modules.mjs`, `hosts` and `program.wasm`, and has to give `.wasm` as `application/wasm`. A page may draw only at an https
-address or on the machine itself, and takes a browser with WebGPU. `index.html` is written once: change it as you like.
+A page's component is written the same way, with HTML's tags:
 
-Velvet's other packages are named in the same way, `"velvet/kit": "^0.1.0"` for the components, and found by that one local file.
-`allowNative` lists those with code of the system's; `velt install` names what is missing there. `apps/hello` is such a project, as are most of
-`apps/`. Which package is for what: [docs/layers.md](docs/layers.md).
+```tsx
+import { component } from "velvet/web";
 
-## Three systems
-
-| | macOS | Windows | Linux |
-|---|---|---|---|
-| Runs on | Apple chips | Windows 11, x64 | x64, Wayland and X11 |
-| Graphics | Metal | Direct3D 12 | Vulkan |
-| Text | Core Text | DirectWrite, ICU | HarfBuzz, FreeType, fontconfig, ICU |
-| Sound | Core Audio | WASAPI | PipeWire or ALSA |
-| The same tests run there | yes | yes | yes |
-| Not there yet | | hyphenation; the first picture of a 3D app takes some seconds | real graphics cards beyond the two that it was tried on, one from NVIDIA and one from Intel |
-
-## State
-
-Early, and moving fast: names change without notice, and nothing is released yet. "Works" means that a test or an app of this repository
-runs it on all three systems, where the table doesn't say otherwise.
-
-| Part | Package | State |
-|---|---|---|
-| Components, signals, lists, slots, errors, async | `velvet/native` | works |
-| Styles, themes, looks by state, focus, keys, pointer, touch | `velvet/native` | works |
-| Scrolling, lists and tables of any length | `velvet/native` | works |
-| Text fields, menus, dialogs, popovers, tooltips | `velvet/native` | works |
-| Transforms, blur and glass, springs and transitions | `velvet/native` | works |
-| See-through windows, dropped files, the system's dialog for a folder, settings that are kept | `velvet/native` | works |
-| Component kit: buttons, fields, tables, trees, dates, colours, toasts, in light and dark | `velvet/kit` | works |
-| Layout (flexbox and grid), text, 2D drawing, PNG and JPEG pictures | `velvet/layout`, `velvet/text`, `velvet/scene`, `velvet/media` | works |
-| 3D: lamps, shadows, fog, bloom, sky, mirrors, glTF with animation | `velvet/3d` | works |
-| 3D as elements in TSX | `velvet/canvas3d` | works |
-| Shaders of your own on 3D things, in Velt or WGSL | `velvet/3d` | works |
-| Work of your own on the GPU, in Velt; the same function runs on the processor too | `velvet/gpu` | works |
-| Particles: rain, sparks, steam, dust | `velvet/3d/particles` | works |
-| Trees, wood, rock and moss made by rules; water that things float in | `velvet/3d/plants`, `velvet/3d/materials`, `velvet/3d/water` | works |
-| Models of millions of triangles | `velvet/3d/fine` | works |
-| Physics: bodies, joints, characters, cars, landscapes | `velvet/3d/physics` | works |
-| People: feet on the ground, borrowed movements, falling and getting up | `velvet/3d`, `velvet/3d/figure`, `velvet/3d/ragdoll` | works |
-| Crowds that find their ways | `velvet/3d/ways`, `velvet/3d/crowd` | works |
-| Games: actions for keys, mouse and gamepads, cameras, a steady loop | `velvet/3d/game` | works |
-| Levels as data files, seen in the running game when they are saved | `velvet/3d/levels` | works |
-| Sound: mixer, places in 3D, long files streamed, spectrum | `velvet/sound` | works |
-| What a frame costs and what the engine sees, shown over the app | `velvet/devtools` | works |
-| Screen readers | `velvet/a11y` | Linux: works with Orca. Windows: buttons and menus are told, fields not yet, and no reader was tried. macOS: not there |
-| An app as one file to hand on | `scripts/package.sh` | Linux: works, tried on clean systems. Windows: works, tried on one PC. macOS: written, not proved; nothing is signed |
-| In a browser: windows, input, text, 2D | `velvet/wasm` | new: `apps/hello` runs in Chromium on Linux, by its tests; no other browser and no phone was tried. No files, sound, input methods or screen readers yet |
-| Phones, online play, films in a game, graphics settings | | planned |
-
-`apps/` has what is made with it: *Lamplight* (the picture above) and *Hearth*, a music player, to be played, a city at night, a valley, and
-smaller ones. Start one in its folder, with `velt run --release`.
-
-Speed is measured, not hoped for: `apps/bench` has the pages and `docs/epics` the goals. Best so far, on an Apple M4 that was busy
-with other work: a frame of scrolling through 100,000 rows of unknown height takes 0.17 ms of CPU (median).
-
-## Velt
-
-Velvet needs a build of Velt newer than its last release (0.6.0), at commit `42d93977c2`, and an installed `velt` to link it with:
-
-```sh
-git clone https://github.com/velt-lang/velt && cd velt && git checkout 42d93977c2
-
-# macOS and Linux
-scripts/package.sh --no-bundled-linker --no-archive
-velt toolchain link velvet "$PWD/dist/<the folder it made>"
-
-# Windows, in Git Bash
-pwsh -NoProfile -File scripts/package.ps1 -NoBundledLinker -NoArchive
-velt toolchain link velvet "$(cygpath -m "$PWD")/dist/velt-0.6.0-x86_64-pc-windows-msvc"
+export const Count = component<{}>(({ signal }) => {
+  const pressed = signal(0);
+  return () => (
+    <button id="count" onClick={() => { pressed.value += 1; }}>
+      Pressed {pressed.value} times
+    </button>
+  );
+});
 ```
 
-The folder is `velt-0.6.0-aarch64-apple-darwin` on macOS and `velt-0.6.0-x86_64-unknown-linux-gnu` on Linux.
+The server writes it as `<button id="count">Pressed 0 times</button>`, so it can be read before any script is there. Then the page's script, made from this same
+file, takes that button over as it stands, and a press counts. [The first hour](docs/start.md) makes the whole of it, server and all.
 
-Building Velt takes Rust (rustup) and:
+## Where it goes on
 
-- **Windows:** Visual Studio's Build Tools with "Desktop development with C++", PowerShell 7, and Git for Windows.
-- **Linux:** clang 16 or newer. On Ubuntu 24.04: `build-essential clang lld git curl perl unzip`. Velvet itself needs no `-dev`
-  packages: the libraries of the desktop are opened when an app starts. To run it, there must be a Vulkan driver.
+- **[A page in a browser](docs/start.md)**, the first hour: a server, pages by their address, functions on the server that are called with their types.
+- **[An app in a window](docs/window.md)**: pages with a way back, a form, a server, a test, and the app packed. In lists: [styles and events](docs/styles.md), [the kit's components](docs/kit.md).
+- **[A whole app](docs/full-stack.md)**: what is kept, signing in, each person's own things.
+- **[A package of your own](docs/extending.md)**: components for every target or for one, and C where the system is asked.
+- **[A game](docs/game.md)**: a ground, somebody who walks, coins, a sound, settings. [Lamplight](apps/game) is a whole one to read.
+- **[Which package is for what](docs/packages.md)**, in a line each: windows, pages, 3D, physics, levels, particles, water and crowds.
+
+## What works where
+
+Velvet is young: names still change. "Yes" means that the tests and the apps of this repository run there. All else says what it is.
+
+| | macOS | Windows | Linux | In a browser | iPhone, iPad, Android |
+|---|---|---|---|---|---|
+| Tried on | Apple chips | Windows 11, x64 | x64, Wayland and X11; two real cards, NVIDIA and Intel | on Linux alone: pages in Chromium, Firefox and WebKitGTK, windows in Chromium and a little in Firefox ([what works in which](docs/framework/browsers.md)) | an iPad (M4), the simulator of an iPhone, a Pixel 9 Pro XL |
+| A window: text, lists, fields, dialogs, the kit | yes | yes | yes | new: small apps and the kit's gallery. It takes WebGPU, and was drawn in Chromium, and in Firefox behind a switch | on its way: a first app on the iPad and the Pixel, a demo of things that move on the iPad; the kit's gallery in simulator and emulator |
+| 3D, physics, games | yes | yes; the first picture takes some seconds | yes | new: Lamplight, played by a robot in Chromium | on its way: Lamplight on the iPad, played there by a person; built for Android, not tried |
+| Sound | yes | yes | yes | new; nobody has listened yet | on its way |
+| Pages with a server | the server: yes | the server: yes | the server: yes | the page: yes, its script made in a checkout of this repository so far | not tried |
+| Screen readers | buttons, fields and tables are told, as our tests ask for them by the system's own way; VoiceOver itself wasn't tried | the system is told of buttons and menus, not of fields; no reader was tried | tried with Orca | pages are HTML; a window in a page is told to the browser; no reader was tried | not proved |
+| Packed, to hand on | our own apps, and they start; not signed | our own apps, and they start; not signed | yes, tried on clean systems | a window: a folder with the page and its program, for any server with https; a page with its server: an archive for Linux | not yet |
+
+**Not yet, on any of them:** the system's dialog to save a file (one to open is there), a second window for an app of components, a menu bar of the app's own, an icon in the tray. A form or a function of
+`velvet/rpc` takes no files, and keeps no connection open (WebSocket). What a server keeps is up to the app, and no database comes with Velvet: [which file of an app changes for one](docs/full-stack-more.md#10-what-comes).
+
+**In your editor:** Velt's [extension for VS Code](https://marketplace.visualstudio.com/items?itemName=andtii.velt); for others, `velt lsp` is the language server.
 
 ## Working on Velvet itself
 
-In this repository, with that toolchain linked:
-
-```sh
-source scripts/env.sh
-velt install
-cd apps/hello && velt run
-```
-
-`scripts/env.sh` chooses the toolchain and leads the apps, which name Velvet by version, to the packages of this checkout. The graphics
-library takes Rust 1.93.1, which rustup fetches by itself. Without Rust the build ends with `building a Rust crate needs cargo (…): install
-Rust from https://rustup.rs, or use the package's published bundle`.
-
-`scripts/check.sh` runs every check. How the work is split and what comes next: `docs/epics/README.md`.
+[How to build it and its compiler](docs/working-on-velvet.md), and [how the work is split](docs/epics/README.md).
 
 ## Licence
 

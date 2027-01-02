@@ -3,8 +3,9 @@
 # scripts/outside-test.sh --start | --full | --window | --game [new folder]: each step of docs/start.md, docs/full-stack.md, docs/window.md or docs/game.md, as scripts/outside/start.sh says.
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
 # folder outside this one, in three parts:
-# - the app that README.md begins with, made as its part "Your own app" says it: its files and its commands are taken from there, word by
-#   word but for where the clone lies, and `velt run`, for which it is checked, built, and drawn off the screen;
+# - the app that README.md begins with, made as its part "Your first app" says it: its files and its commands are taken from there, word by
+#   word, but for `velt run`, for which it is checked, built, and drawn off the screen. Where a registry has the packages for its reader, a
+#   package.local.velt leads to packages/ here (--packages and --start install by version);
 # - our apps that name Velvet by version (velvet-version.pl finds them), their files as Git knows them and one package.local.velt above
 #   them that leads to packages/. Each is installed and checked with its tests. One is built too, another one with each commit, and one file of its
 #   tests is run and one of its tools or benches checked, by turns as well: all tests of the largest take ten minutes. With $APP (its
@@ -39,29 +40,31 @@ if [ "$mode" = packages ]; then
   bash "$root/scripts/outside/packages.sh" "$root" "$top"
   exit 0
 fi
-# (The compiler is the one that README.md's first block names, whatever was chosen before.)
-looks=$(source "$root/scripts/env.sh"; echo "VELVET_PICTURES=${VELVET_PICTURES:-}"; echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-}")
+# (The compiler is the one that scripts/env.sh names, whatever was chosen before.)
+looks=$(source "$root/scripts/env.sh"; echo "VELT_TOOLCHAIN=${VELT_TOOLCHAIN:-}"; echo "VELVET_PICTURES=${VELVET_PICTURES:-}"; echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-}")
 for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p') FONTCONFIG_FILE; do unset "$name"; done
+export VELT_TOOLCHAIN=$(sed -n 's/^VELT_TOOLCHAIN=//p' <<< "$looks"); [ -n "$VELT_TOOLCHAIN" ] || unset VELT_TOOLCHAIN
 # (No package comes from a registry: one that isn't here is missed.)
 export VELT_REGISTRY=http://127.0.0.1:9
 app=$top/counter
 
-# readme <which>: that block of code in README.md's part "Your own app", counted from 1.
+# readme <which>: that block of code in README.md's part "Your first app", counted from 1.
 readme() {
-  awk -v n="$1" '/^## / { on = $0 == "## Your own app" } on && /^```/ { in_it = !in_it; if (in_it) i++; next } on && in_it && i == n' "$root/README.md"
+  awk -v n="$1" '/^## / { on = $0 == "## Your first app" } on && /^```/ { in_it = !in_it; if (in_it) i++; next } on && in_it && i == n' "$root/README.md"
 }
-old() { echo "outside-test: README.md, \"Your own app\": $1" >&2; exit 1; }
-readme 1 | grep -qx 'git clone https://github.com/velt-lang/velvet' || old "the first block doesn't clone Velvet"
-cd "$top"; eval "$(readme 1 | grep -v '^git clone ')"
-[ "$PWD" = "$(cd "$app" && pwd)" ] && [ -d src ] || old "its first block doesn't lead into a folder counter with src"
+old() { echo "outside-test: README.md, \"Your first app\": $1" >&2; exit 1; }
+mkdir -p "$app/src"; cd "$app"
+readme 1 > src/main.velt; grep -q 'const Counter = component' src/main.velt || old "the first block isn't the Counter"
 readme 2 > package.velt; grep -q 'name: "counter"' package.velt || old "the second block isn't package.velt"
-readme 3 | sed "s#\"\.\./velvet/#\"$root/#" > package.local.velt; grep -qF "\"$root/packages/" package.local.velt || old "the third block doesn't lead to the clone"
-# The app as README.md begins with it, and the same component drawn without a window: the button's colour is to be where the button is.
-awk '/^```tsx/ { on = 1; next } /^```/ { if (on) exit } on' "$root/README.md" > "$app/src/main.velt"
-grep -q 'const Counter = component' "$app/src/main.velt" || { echo "outside-test: README.md has no Counter any more" >&2; exit 1; }
+cat > package.local.velt <<P
+import type { LocalPackage } from "velt/package";
+
+export const local: LocalPackage = { dependencies: { "velvet/native": { path: "$root/packages/native" } } };
+P
+# The same component drawn without a window: the button is to be where it is, in its colour, with its text.
 {
   printf '%s\n' 'import { encodePng, picture } from "velvet/testkit";' 'import { writeFileSync } from "velt/fs";'
-  sed '/^async function main/,$d' "$app/src/main.velt" | sed 's/, run,/,/'
+  sed '/^async function main/,$d' "$app/src/main.velt" | sed 's/, run }/ }/'
   cat <<'V'
 async function main() {
   const drawn = picture(320.0, 200.0, () => <Counter />);
@@ -70,18 +73,25 @@ async function main() {
     const i = (y * drawn.width + x) * 4;
     return drawn.pixels.slice(i, i + 3).join();
   };
-  // (Two pixels a point: near the button's right end, and the window's corner.)
-  let button = 0;
+  // (Two pixels a point.) The button has the theme's colour and light letters on it; the count stands above it, and the corner is the window's.
+  let [button, letters, words] = [0, 0, 0];
   for (let y: i64 = 0; y < drawn.height; y++) {
-    button += at(560, y) === "51,85,170" ? 1 : 0;
+    let [blue, light, dark] = [0, 0, 0];
+    for (let x: i64 = 64; x < 200; x++) {
+      const color = at(x, y);
+      blue += color === "61,99,221" ? 1 : 0;
+      light += color === "255,255,255" ? 1 : 0;
+      dark += color !== at(4, 4) ? 1 : 0;
+    }
+    if (blue > 60) {
+      button++;
+      letters += light;
+    } else if (button === 0) {
+      words += dark;
+    }
   }
-  let dark = 0;
-  for (let x: i64 = 48; x < 200; x++) {
-    dark += at(x, 64) === at(4, 4) ? 0 : 1;
-  }
-  // (Without the text the button would stand there, and be counted as it.)
-  if (button < 40 || dark < 10 || at(560, 64) !== "255,255,255" || at(4, 4) !== "255,255,255") {
-    console.error(`it isn't the counter: ${button} lines of the button, ${dark} dots of the text, corner ${at(4, 4)}`);
+  if (button < 40 || letters < 40 || words < 40 || at(4, 4) !== at(600, 380)) {
+    console.error(`it isn't the counter: ${button} lines of the button, ${letters} dots of its text, ${words} of the count, corner ${at(4, 4)}`);
     process.exit(1);
   }
   console.log(`drawn: ${drawn.width} x ${drawn.height}`);
@@ -97,15 +107,14 @@ step() { # <what> <command …>
   if "$root/scripts/limit.pl" "${LIMIT:-300}" "$@" > "$log" 2>&1; then echo "ok   outside: $name $((SECONDS - from))s"
   else echo "FAIL outside: $name"; grep -v 'unsafe' "$log" | grep -A 12 -E 'error|FAILED|limit:|panic' | head -n 40; return 1; fi
 }
-cd "$app"
+cd "$app"; echo "     outside: with $(velt --version)"
 while read -r line; do
   case $line in
-    "export "*) eval "$line"; echo "     outside: with $(velt --version)" ;;
     "velt run") step check velt check src/main.velt < /dev/null; step "debug build" velt build < /dev/null; ran=1 ;;
     velt\ *) step "${line#velt }" $line < /dev/null ;;
     *) old "what is to be done with \"$line\"?" ;;
   esac
-done <<< "$(readme 4)"
+done <<< "$(readme 3)"
 [ -n "${ran:-}" ] || old "the app isn't started"
 # (What draws without a window is a package more, which only this test takes.)
 sed -i.bak 's#^  dependencies: { #&"velvet/testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", #' package.velt
