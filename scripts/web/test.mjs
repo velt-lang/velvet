@@ -1,23 +1,25 @@
 // web: runs one built Velt module in Chromium: test.mjs <folder> <browser> <seconds>.
 
-import { until, withBrowser } from "./browser.mjs";
+import { Cannot, until, withBrowser } from "./browser.mjs";
 import { linesOf } from "./heard-lines.mjs";
 
 const [root, path, limitText = "60"] = process.argv.slice(2);
 const limit = Number(limitText) * 1000;
 const leaves = process.env.VELVET_WEB_LEAVE === "1";
-// (A page that is left is gone then, and not kept for Back.)
-const flags = leaves ? ["--disable-features=BackForwardCache"] : [];
 let failed = false;
 /** Servers that a page may meet, by a part of the file's name (files-browser.test.velt). Each asking is counted for the test. */
 const asked = [];
+/** Answers to addresses with `?held`, until a test lets them go (`Runner.release`). */
+const held = [];
 function odd(path, body, request, response) {
   // (The page of a packed app, which says which copy it is.)
   const variant = process.env.VELVET_WEB_VARIANT;
-  if (path === "/" && variant) return void response.writeHead(200, { "content-type": "text/html" }).end(`${body}`.replace("<title>", `<meta name="velvet.variant" content="${variant}"><title>`)), true;
+  const allows = process.env.VELVET_WEB_ALLOWS ? `<meta name="velvet.allows" content="${process.env.VELVET_WEB_ALLOWS}">` : "";
+  if (path === "/" && variant) return void response.writeHead(200, { "content-type": "text/html" }).end(`${body}`.replace("<title>", `<meta name="velvet.variant" content="${variant}">${allows}<title>`)), true;
   // (A server that answers with its first page where there is nothing.)
   if (path === "/assets.json" && process.env.VELVET_WEB_NO_LIST === "1") return void response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html>"), true;
   if (!path.startsWith("/assets/")) return false;
+  if (request.url.endsWith("?held")) return void held.push(() => response.writeHead(200).end(body)), true;
   asked.push(`${path.slice(8)} ${request.headers.range ?? "whole"}`);
   if (path.includes("no-pieces") && !path.includes("grown")) return void response.writeHead(200).end(body), true;
   if (path.includes("slow")) return void setTimeout(() => response.writeHead(200).end(body), 300), true;
@@ -39,7 +41,7 @@ function odd(path, body, request, response) {
 }
 
 try {
-  await withBrowser(root, { path, flags, odd, limit }, async ({ origin, send, evaluate, on }) => {
+  await withBrowser(root, { path, keeps: !leaves, odd, limit }, async ({ origin, send, evaluate, on }) => {
     on("Runtime.exceptionThrown", ({ exceptionDetails }) => {
       failed = true;
       console.error(exceptionDetails.exception?.description ?? "uncaught browser exception");
@@ -48,11 +50,16 @@ try {
     on("Runtime.bindingCalled", async ({ payload }) => {
       const { id, method, params } = JSON.parse(payload);
       const own = {
+        "Runner.release": async () => {
+          // (The browser says that it loads before its question is here.)
+          await until("a question that is held", () => held.length > 0, 5000);
+          return { result: { value: held.splice(0).map((go) => go()).length } };
+        },
         "Runner.asked": async () => ({ result: { value: asked.splice(0).join("; ") } }),
         "Runner.heard": async () => ({ result: { value: linesOf((await send("Accessibility.getFullAXTree")).nodes).join("\n") } }),
       }[method];
       const answer = await (own ? own() : send(method, params)).then((r) => ({ id, ok: true, value: JSON.stringify(r.result?.value ?? null) }),
-        (error) => ({ id, ok: false, value: `${error.message}` }));
+        (error) => ({ id, ok: false, value: `${error instanceof Cannot ? "left out: " : ""}${error.message}` }));
       // (A page that is left meanwhile takes no answer: `ended` says so.)
       await evaluate(`velvetWebTest.answered(${JSON.stringify(answer)})`).catch(() => {});
     });

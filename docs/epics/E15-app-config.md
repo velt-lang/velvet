@@ -209,7 +209,7 @@ the systems' rules.
 | `ios.privacy`, `mac.privacy` in the app and each package | First for Apple delivery. A permission prompt and a [privacy manifest](https://developer.apple.com/documentation/bundleresources/privacy-manifest-files) answer different questions. | Missing means undeclared. Do not infer “collects nothing”. Refuse known uses missing a required reason. Require review of the app's own collection declaration for store delivery: an iPhone's plan for the store stops while the file says nothing of `collected` or of `tracking`, and a copy for one's own device does not. |
 | `mac.minimum`, `windows.minimum`, `linux.minimum`, `ios.minimum`, `android.minimum` | First. Apple OS versions and Windows versions are text, Android uses an API number, Linux a glibc version. Keep the SDK used to compile outside the file. | Start with the target's supported floor, raised by dependencies. Print each cause. Refuse an explicit lower request or a binary needing more than advertised. |
 | `launch.image`, `.background`, `.darkBackground` | First for the initial native frame. Use a centred mark and solid colours within the [Android splash](https://developer.android.com/develop/ui/views/launch/splash-screen) and [Apple launch](https://developer.apple.com/documentation/bundleresources/information-property-list/uilaunchscreen) rules. | Use the system launch screen and ordinary icon. If only a light colour is supplied, use it for both. Animation belongs to the running app. |
-| `icon`, `android.icons.{foreground,background,monochrome}`, `ios.icons.{dark,tinted}` | First. Keep the plain PNG. Android takes [separate layers](https://developer.android.com/guide/practices/ui_guidelines/icon_design_adaptive) and an optional mask. Apple takes [appearances](https://developer.apple.com/documentation/xcode/configuring-your-app-icon). Badge each applicable variant. | From one image make the ordinary sizes. Leave extra appearances to the system. Reject half an adaptive pair. Without any icon use the default for a try and require artwork for a store submission. |
+| `icon`, `android.icons.{foreground,background,monochrome}`, `ios.icons.{dark,tinted}` | First. Keep the plain PNG. Android takes [separate layers](https://developer.android.com/guide/practices/ui_guidelines/icon_design_adaptive) and an optional mask. Apple takes [appearances](https://developer.apple.com/documentation/xcode/configuring-your-app-icon). What is clear in the dark one stays clear, as the system puts its own dark ground there; the packer makes the tinted one grey. Each is a square of at least 1024 pixels. Badge each applicable variant. | From one image make the ordinary sizes. Leave extra appearances to the system. Reject half an adaptive pair. Without any icon use the default for a try and require artwork for a store submission. |
 | `share.send` and `web.{id,shortName,scope,startUrl,display,themeColor,backgroundColor,icons}` | First with the corresponding share and web writers. Declare exported types and the installed page. | No declared share formats. An ordinary page without install metadata remains a page. |
 | `permissions.<name>` on a Mac | Written, by text alone: **no Mac has signed one yet**. The app's sentence goes into `Info.plist` under the Mac's own key (the place is [`NSLocationUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nslocationusagedescription) there, the calendar has a second name for a macOS before 14). Under the [hardened runtime](https://developer.apple.com/documentation/security/hardened-runtime), which Apple's notarization wants, the camera, the microphone, the place, the contacts, the calendar and the photos each need a right as well: the packer signs with those. | No sentence and no right, and no file of rights where there is none. A sentence in `mac.plist` is refused: it would come without its right. |
 | `rights.push`, `rights.groups`, `ios.entitlements`, `mac.entitlements` | Later with the owning feature. Check [push](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns) and [shared groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) against the signed app and profile. A declaration cannot grant a right. | No such rights. If requested without a matching account capability, stop before delivery. Ask for user consent separately. |
@@ -295,9 +295,20 @@ which wishes for the camera shows no button where the app left it out. A
 package has it from `velvet/platform`, as a library never imports
 `velvet/app`. A file without the line says no to all, and where nobody
 packed the app it says yes. (So does one that `scripts/package` packed
-from an `app.txt`: it has no such file.) A phone's host and a page hand over the name
-alone, so there it is no until they hand over the line too. It is a hint
-for what to show and protects nothing.
+from an `app.txt`: it has no such file.) A phone and a page have it where they have the
+name: `velvet.allows` in Android's manifest and in the page's head,
+`VelvetAllows` in an iPhone's `Info.plist`. The host tells it with
+`vui_host_allows`. It is a hint for what to show and protects nothing.
+
+A phone and a page always have such a view, so one that says nothing means
+no, whatever the copy is called. What starts an app for who works on it says
+`*` in place of a list, which is all. The page of `velt dev` has that in its
+head until it is packed; no packer writes it. On a computer all is allowed
+where no file lies beside the program.
+
+One rule reads the list everywhere: the names of `permissions`, as they are
+written there, with one blank between each two. One name that is none makes
+all of it nothing.
 
 **Not built: asking the person.** When the first package of ours needs it,
 one function in `velvet/platform`:

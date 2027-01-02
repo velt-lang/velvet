@@ -1,6 +1,39 @@
-# A sequence on the game clock
+# velvet/3d/sequences
 
-[The dawn flight](examples/dawn.sequence.json) lasts twelve seconds. Its
+Flights of a camera and moves of things along a timeline, read from a file and played on a game's own clock.
+
+**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64).
+
+```sh
+velt add velvet/3d/sequences
+```
+
+In `package.velt`: `allowNative: ["velvet/files", "velvet/gpu", "velvet/media"]`, as Velt asks before it uses a package's C.
+
+```ts
+import { Sequence } from "velvet/3d/sequences";
+
+const FLIGHT = `{ "format": "velvet-level 1", "things": [
+  { "kind": "sequence", "id": "rise", "duration": 2, "tracks": ["view"] },
+  { "kind": "camera-track", "id": "view" },
+  { "kind": "camera-key", "id": "low", "in": "view", "at": 0, "place": [0, 1, 0], "between": "straight" },
+  { "kind": "camera-key", "id": "high", "in": "view", "at": 2, "place": [0, 5, 0] }
+] }`;
+
+function main() {
+  const flight = Sequence.read("rise.sequence.json", FLIGHT).play();
+  flight.step(1.0);
+  console.log(flight.draw(1.0)[0].place.y.toFixed(1));
+}
+```
+
+```text
+3.0
+```
+
+## A sequence on the game clock
+
+[The dawn flight](https://github.com/velt-lang/velvet/blob/main/packages/sequences/examples/dawn.sequence.json) lasts twelve seconds. Its
 camera looks at the raft as it moves and ends facing a point the game supplies.
 
 ```velt
@@ -67,7 +100,7 @@ viewing radius and room for the player to move.
 ```velt
 // Once on request
 const deadline = performance.now() + 5000.0;
-const centre = game.position;
+const centre = { x: game.position.x, z: game.position.z };
 let far = radius;
 for (const p of plan.around) {
   const x = p.x - centre.x;

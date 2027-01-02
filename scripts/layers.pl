@@ -69,8 +69,8 @@ for my $file (sort glob('packages/*/package.velt'), glob('apps/*/package.velt'))
     if (-d && m{/(?:target|node_modules|velt_modules)$}) { $File::Find::prune = 1; return }
     return if !-f;
     $has_c{$name} = 1 if /\.(?:c|m|h)$/;
-    # (A .ts in src is one source for Velt and for a page's script; another .ts is the page's alone.)
-    return if !(/\.velt$/ || m{^\Q$folder\E/src/.*\.ts$}) || m{/package\.velt$};
+    # (A .ts or .tsx in src is one source for Velt and for a page's script; another is the page's alone.)
+    return if !(/\.velt$/ || m{^\Q$folder\E/src/.*\.tsx?$}) || m{/package\.velt$};
     my $ships = m{^\Q$folder\E/src/} && !/\.test\.velt$/;
     my $all = text($_);
     my $code = bare($all);

@@ -142,11 +142,9 @@ runs it on all three systems, where the table doesn't say otherwise.
 | People: feet on the ground, borrowed movements, falling and getting up | `velvet/3d`, `velvet/3d/figure`, `velvet/3d/ragdoll` | works |
 | Crowds that find their ways | `velvet/3d/ways`, `velvet/3d/crowd` | works |
 | Games: actions for keys, mouse and gamepads, cameras, a steady loop | `velvet/3d/game` | works |
-| Levels as data files, seen in the running game when they are saved | `velvet/3d/levels` | works; an editor for them is on its way |
+| Levels as data files, seen in the running game when they are saved | `velvet/3d/levels` | works |
 | Sound: mixer, places in 3D, long files streamed, spectrum | `velvet/sound` | works |
 | What a frame costs and what the engine sees, shown over the app | `velvet/devtools` | works |
-| Live editing: choose something in the running app, change its values, and they are written into its source | `velvet/tune` | works in the gallery; for any app on its way |
-| A code editor, made of these packages | `apps/code` | on its way |
 | Screen readers | `velvet/a11y` | Linux: works with Orca. Windows: buttons and menus are told, fields not yet, and no reader was tried. macOS: not there |
 | An app as one file to hand on | `scripts/package.sh` | Linux: works, tried on clean systems. Windows: works, tried on one PC. macOS: written, not proved; nothing is signed |
 | In a browser: windows, input, text, 2D | `velvet/wasm` | new: `apps/hello` runs in Chromium on Linux, by its tests; no other browser and no phone was tried. No files, sound, input methods or screen readers yet |

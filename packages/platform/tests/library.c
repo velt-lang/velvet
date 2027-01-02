@@ -51,6 +51,8 @@ static int refused(void) {
 static int mistaken(void) {
   played_turn = -2;
   vui_next next = vui_host_begin(wake, NULL);
+  // (A view that was given no list has said so: nobody is asked for anything.)
+  if (!vui_app_allows() || *vui_app_allows()) return printf("FAILED mistaken: it may ask for \"%s\"\n", vui_app_allows() ? vui_app_allows() : "what it likes");
   if (next.wants == VUI_WANTS_END && faults == 1 && played_ends == 1) return 0;
   return printf("FAILED mistaken: wants %d, %d faults, %d ends\n", next.wants, faults, played_ends);
 }

@@ -1,0 +1,336 @@
+// cabins (its server alone): what is kept, in memory under one lock. Under it there are loops and plain functions alone, no function handed to another (`find`,
+// `map`): the compiler lets nothing run there that could be any function of the program.
+
+import { randomBytes } from "velt/crypto";
+import { hexEncode } from "velt/encoding";
+import { allCabins } from "../cabins";
+import { later, today } from "../days";
+import type { Booking, Cabin, Span } from "../lines";
+import { noPassword } from "./passwords";
+import { SESSION_LASTS, SESSIONS_FOR_ONE, UNDER_WAY } from "./store";
+import type { Cancelled, Kept, Owner, Person, Store } from "./store";
+
+type Stay = {
+  id: number;
+  owner: string;
+  cabin: string;
+  from: string;
+  to: string;
+  guests: number;
+  euros: number;
+  cancelled: boolean;
+  /** For the host. */
+  name: string;
+  email: string;
+  note: string;
+  dog: boolean;
+};
+type Heart = { owner: string; cabin: string };
+type Row = { id: number; email: string; name: string; password: string };
+type Signed = { person: number; begun: number };
+type Moved = { from: string; to: string; at: number };
+
+class Rows {
+  stays: Stay[] = [];
+  hearts: Heart[] = [];
+  people: Row[] = [];
+  /** By the id that the cookie holds. */
+  sessions: Map<string, Signed> = new Map<string, Signed>();
+  /** Browsers that somebody has just signed in with. */
+  moved: Moved[] = [];
+  next: number = 1;
+}
+
+function stay(id: number, owner: string, booking: Booking, euros: number): Stay {
+  const { cabin, from, to, guests, name, email, note, dog } = booking;
+  return { id, owner, cabin, from, to, guests, euros, cancelled: false, name, email, note, dog };
+}
+
+/** Some stays for each cabin, always the same ones, counted from today: so a calendar has taken days to show. They are nobody's. */
+function begun(cabins: readonly Cabin[]): Stay[] {
+  const now = today();
+  const stays: Stay[] = [];
+  for (let i: i64 = 0; i < cabins.length; i++) {
+    let at = (i * 7) % 11 + 2;
+    for (let n: i64 = 0; n < 14; n++) {
+      const long = (i * 5 + n * 3) % 4 + 2;
+      const booking: Booking = {
+        cabin: cabins[i].slug,
+        from: later(now, at as f64),
+        to: later(now, (at + long) as f64),
+        guests: 2,
+        dog: false,
+        name: "",
+        email: "",
+        note: "",
+      };
+      stays.push(stay(0, "", booking, 0));
+      at += long + (i * 3 + n * 7) % 9 + 1;
+    }
+  }
+  return stays;
+}
+
+function kept(one: Stay): Kept {
+  const { id, cabin, from, to, guests, euros, cancelled } = one;
+  return { id, cabin, from, to, guests, euros, cancelled };
+}
+
+/** Where the person of this address stands; -1: nobody has it. */
+function addressed(rows: Rows, email: string): i64 {
+  for (let i: i64 = 0; i < rows.people.length; i++) {
+    if (rows.people[i].email === email) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/** Whose a booking is that `owner` asked for: the person's who has signed in since with that browser. */
+function whose(rows: Rows, owner: string, now: number): string {
+  for (const one of rows.moved) {
+    if (one.from === owner && now < one.at + UNDER_WAY) {
+      return one.to;
+    }
+  }
+  return owner;
+}
+
+/** The sessions that go when `person` begins one more at `now`: all that are too old, and the oldest of this one's past what one may have. */
+function outdated(rows: Rows, person: number, now: number): string[] {
+  const old: string[] = [];
+  const own: string[] = [];
+  for (const id of rows.sessions.keys()) {
+    const it = rows.sessions.get(id);
+    if (it === undefined || it.begun + SESSION_LASTS <= now) {
+      old.push(id);
+    } else if (it.person === person) {
+      own.push(id);
+    }
+  }
+  for (let i: i64 = 0; i <= (own.length as i64) - SESSIONS_FOR_ONE; i++) {
+    old.push(own[i]);
+  }
+  return old;
+}
+
+/** Without this owner's heart for the cabin. */
+function without(hearts: Heart[], owner: string, cabin: string): Heart[] {
+  const left: Heart[] = [];
+  for (const heart of hearts) {
+    if (heart.owner !== owner || heart.cabin !== cabin) {
+      left.push(heart);
+    }
+  }
+  return left;
+}
+
+export class MemoryStore implements Store {
+  /** (Requests come from several threads.) */
+  readonly #rows: shared<Mutex<Rows>> = shared(new Mutex<Rows>(new Rows()));
+  readonly nobody: string = noPassword();
+
+  /** `empty`: without the stays that a calendar has to show, for a test. */
+  constructor(empty: boolean = false) {
+    const stays = empty ? [] : begun(allCabins());
+    this.#rows.with((rows) => {
+      rows.stays = stays;
+    });
+  }
+
+  taken(cabin: string, now: string): Span[] {
+    // (Under the lock plain lists of texts alone; what a page knows is made of them outside it.)
+    const [from, to] = this.#rows.with((rows): [string[], string[]] => {
+      const begins: string[] = [];
+      const ends: string[] = [];
+      for (const one of rows.stays) {
+        if (one.cabin === cabin && !one.cancelled && one.to > now) {
+          begins.push(one.from);
+          ends.push(one.to);
+        }
+      }
+      return [begins, ends];
+    });
+    return from.map((day, i): Span => ({ from: day, to: to[i] }));
+  }
+  full(from: string, to: string): string[] {
+    return this.#rows.with((rows): string[] => {
+      const found: string[] = [];
+      for (const one of rows.stays) {
+        if (!one.cancelled && one.from < to && from < one.to) {
+          found.push(one.cabin);
+        }
+      }
+      return found;
+    });
+  }
+  book(booking: Booking, owner: Owner, euros: number, at?: number): Kept | null {
+    const now = at ?? Date.now();
+    return this.#rows.with((rows): Kept | null => {
+      for (const one of rows.stays) {
+        if (
+          one.cabin === booking.cabin &&
+          !one.cancelled &&
+          one.from < booking.to &&
+          booking.from < one.to
+        ) {
+          return null;
+        }
+      }
+      const made = stay(rows.next, whose(rows, owner, now), booking, euros);
+      rows.next += 1;
+      rows.stays.push(made);
+      return kept(made);
+    });
+  }
+  trips(owner: Owner): Kept[] {
+    return this.#rows.with((rows): Kept[] => {
+      const found: Kept[] = [];
+      for (let i = (rows.stays.length as i64) - 1; i >= 0; i--) {
+        if (rows.stays[i].owner === owner && owner !== "") {
+          found.push(kept(rows.stays[i]));
+        }
+      }
+      return found;
+    });
+  }
+  trip(owner: Owner, id: number): Kept | null {
+    for (const one of this.trips(owner)) {
+      if (one.id === id) {
+        return one;
+      }
+    }
+    return null;
+  }
+  cancel(owner: Owner, id: number, now: string): Cancelled {
+    const time = Date.now();
+    return this.#rows.with((rows): Cancelled => {
+      if (whose(rows, owner, time) !== owner) {
+        return "moved";
+      }
+      for (const one of rows.stays) {
+        if (one.id === id && one.owner === owner && owner !== "") {
+          if (one.cancelled || one.from <= now) {
+            return "late";
+          }
+          one.cancelled = true;
+          return "done";
+        }
+      }
+      return "late";
+    });
+  }
+  hearts(owner: Owner): string[] {
+    return this.#rows.with((rows): string[] => {
+      const found: string[] = [];
+      for (const heart of rows.hearts) {
+        if (heart.owner === owner) {
+          found.push(heart.cabin);
+        }
+      }
+      return found;
+    });
+  }
+  setHeart(owner: Owner, cabin: string, on: boolean): boolean {
+    const time = Date.now();
+    return this.#rows.with((rows): boolean => {
+      if (whose(rows, owner, time) !== owner) {
+        return false;
+      }
+      const left = without(rows.hearts, owner, cabin);
+      if (on) {
+        left.push({ owner, cabin });
+      }
+      rows.hearts = left;
+      return true;
+    });
+  }
+  moves(from: Owner, to: Owner, at?: number): void {
+    const now = at ?? Date.now();
+    this.#rows.with((rows) => {
+      // (Those of the last minute and no more, so the list is as long as so many sign in.)
+      const still: Moved[] = [{ from, to, at: now }];
+      for (const one of rows.moved) {
+        if (now < one.at + UNDER_WAY && one.from !== from) {
+          still.push(one);
+        }
+      }
+      rows.moved = still;
+      for (const one of rows.stays) {
+        if (one.owner === from && from !== "") {
+          one.owner = to;
+        }
+      }
+      const mine: string[] = [];
+      for (const heart of rows.hearts) {
+        if (heart.owner === from) {
+          mine.push(heart.cabin);
+        }
+      }
+      for (const cabin of mine) {
+        // (Both may have it: then it is one.)
+        const left = without(without(rows.hearts, from, cabin), to, cabin);
+        left.push({ owner: to, cabin });
+        rows.hearts = left;
+      }
+    });
+  }
+
+  join(email: string, name: string, password: string): Person | null {
+    const id = this.#rows.with((rows): number => {
+      if (addressed(rows, email) >= 0) {
+        return 0;
+      }
+      const made = rows.next;
+      rows.next += 1;
+      rows.people.push({ id: made, email, name, password });
+      return made;
+    });
+    return id === 0 ? null : { id, name };
+  }
+  passwordOf(email: string): string | null {
+    return this.#rows.with((rows): string | null => {
+      const at = addressed(rows, email);
+      return at < 0 ? null : rows.people[at].password;
+    });
+  }
+  person(email: string): Person | null {
+    const [id, name] = this.#rows.with((rows): [number, string] => {
+      const at = addressed(rows, email);
+      return at < 0 ? [0, ""] : [rows.people[at].id, rows.people[at].name];
+    });
+    return id === 0 ? null : { id, name };
+  }
+  begin(person: number, at?: number): string {
+    const now = at ?? Date.now();
+    const id = hexEncode(randomBytes(16));
+    this.#rows.with((rows) => {
+      for (const old of outdated(rows, person, now)) {
+        rows.sessions.delete(old);
+      }
+      rows.sessions.set(id, { person, begun: now });
+    });
+    return id;
+  }
+  signed(session: string, at?: number): Person | null {
+    const now = at ?? Date.now();
+    const [id, name] = this.#rows.with((rows): [number, string] => {
+      const it = rows.sessions.get(session);
+      if (it === undefined || now >= it.begun + SESSION_LASTS) {
+        return [0, ""];
+      }
+      for (const row of rows.people) {
+        if (row.id === it.person) {
+          return [row.id, row.name];
+        }
+      }
+      return [0, ""];
+    });
+    return id === 0 ? null : { id, name };
+  }
+  end(session: string): void {
+    this.#rows.with((rows) => {
+      rows.sessions.delete(session);
+    });
+  }
+}

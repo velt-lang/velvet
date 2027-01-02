@@ -7,6 +7,10 @@ publishing on the current host, a graphics device for the off-screen picture and
 Perl with JSON::PP. It starts no registry server, and has a home of
 the compiler of its own in its folder: nothing it installs lies in the user's cache afterwards, which it checks.
 
+**The blocks of code in the packages' pages** and in `docs/framework` are compiled in the checkout trial. A page's first one is a program of its own, which
+`scripts/publish-rehearsal.sh` runs. Of the others each is a part of something: `parts/` has what it takes for granted, and a line `//= <page> <n>` where the page's
+n-th block goes, word by word (`parts.pl`). A block that no file there has is a fault.
+
 `scripts/outside/pack-web.sh <new folder>` tries `velt pack web` in the same way, with `web-app`, an
 app of its own: a quarter of an hour, and Chromium.
 
@@ -45,6 +49,21 @@ No path into the checkout is available to the app.
 * Install again with only web entries and no permission for native libraries.
   The web app takes `icons` and `icons/web`. Its lock must be free of the window
   packages even when both entries are available in the registry.
+
+`scripts/outside-test.sh --window` does the same for `docs/window.md`, an app in a window. `steps.pl` holds, for this page and for
+`docs/start.md` and `docs/full-stack.md`, that the page shows every line in which a step differs from the one before, or leads to the whole file. Each step of `window/` is installed by version, checked and tested. Step 4 is walked through with its server, and once more
+where that is started only after the window has said that it isn't there. Step 6 is packed for Linux, unpacked elsewhere and started on a screen in memory,
+until its window is seen (`pack-window.sh`, `shown.sh`; where there is no `xvfb-run`, the trial says that it didn't start it).
+
+Packing asks for a Velt that links for older systems. A release does; the one of `scripts/framework-toolchain.sh` doesn't. So, once, from the checkout:
+
+```sh
+scripts/outside/link-kit.sh <new folder>                      # fetches Velt's source; says the name of the compiler it makes, which stays
+VELVET_TOOLCHAIN=<that name> scripts/outside-test.sh --window
+```
+
+`scripts/outside-test.sh` sets up the rest by itself. Before anything is installed or published, `start.sh` stops when a package, or a file in a folder above
+the trial, names another place for packages; the public registry is denied besides. `start-test.sh` shows that, and that no server outlives the trial.
 
 The guide for authors, `docs/extending.md`, shows the code of these packages. `perl scripts/outside/guide.pl`,
 which the trial runs first, fails when a block of code there is no longer in the file it names.

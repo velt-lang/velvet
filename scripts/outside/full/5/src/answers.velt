@@ -1,0 +1,111 @@
+import { handle, handleForm, handlers, ServerFnError } from "velvet/rpc/server";
+import { everyone } from "velvet/session";
+import { bookRules, books } from "./books";
+import { verifyPassword } from "./passwords";
+import { people } from "./people";
+import { store } from "./store";
+import { session, users } from "./users";
+
+export const bookAnswers = handlers(books, {
+  all: handle(books.all, {
+    authorize: everyone,
+    handler: async ({ input, inject }) => {
+      if (input.length > 100) {
+        throw new ServerFnError(400, "A hundred letters at most.");
+      }
+      return inject(store).found(input);
+    },
+  }),
+  one: handle(books.one, {
+    authorize: everyone,
+    handler: async ({ input, inject }) => {
+      const found = inject(store).one(input);
+      if (found === null) {
+        throw new ServerFnError(404, "We have no such book.");
+      }
+      return found;
+    },
+  }),
+  add: handleForm(books.add, {
+    // Whatever the page shows, everybody on the network can send this form: who may is said here.
+    authorize: users.signedIn,
+    check: bookRules,
+    // `who`: the one that `authorize` found. The book is theirs, whatever was sent: no field of a form says whose something is.
+    handler: async ({ input, who, inject }) => {
+      const title = input.title.trim();
+      const id = inject(store).add(title, input.year, who.name);
+      return { id, title, year: input.year, owner: who.name };
+    },
+    invalidates: () => ["books"],
+    // Where a browser goes that sent the form by itself, and what of it is filled in again when something was wrong.
+    next: () => "/",
+    refill: ["title", "year"],
+  }),
+  remove: handleForm(books.remove, {
+    authorize: users.signedIn,
+    // Who is signed in may call it; `allows` says for WHICH book: only their own. A book that isn't there is nobody's, and the answer is the
+    // same 403: nobody learns which numbers there are.
+    allows: ({ input, who, inject }) => inject(store).one(input.book)?.owner === who.name,
+    handler: async ({ input, inject }) => {
+      inject(store).remove(input.book);
+    },
+    invalidates: () => ["books"],
+    next: () => "/",
+  }),
+});
+
+/** One sentence, whether nobody has the name or the password is wrong: a stranger learns nothing of who is here. */
+const NOT_RIGHT = "The name or the password isn't right.";
+/** Kept as a password is, and no password fits it: an unknown name takes as long as a wrong password, because the same work is done against this. */
+const NOBODY =
+  "pbkdf2-sha256$600000$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+/** The longest name and password that are looked at: each round of a password's key hashes all of it. */
+const LONGEST = 200;
+
+export const peopleAnswers = handlers(people, {
+  me: handle(people.me, {
+    authorize: users.anyone,
+    handler: async ({ who }) => who?.name ?? "",
+  }),
+  signIn: handleForm(people.signIn, {
+    authorize: everyone,
+    check: (input, issues) => {
+      if (input.name === "" || input.name.length > LONGEST) {
+        issues.wrong("name", "A name, please.");
+      }
+      if (input.password === "" || input.password.length > LONGEST) {
+        issues.wrong("password", "A password, please.");
+      }
+    },
+    handler: async ({ input, request, response, inject }) => {
+      const kept = inject(store);
+      const password = kept.passwordOf(input.name);
+      const right = await verifyPassword(input.password, password ?? NOBODY);
+      if (!right || password === null) {
+        throw new ServerFnError(403, NOT_RIGHT);
+      }
+      // A new session at each signing in, and the one that the browser came with ends: what somebody else may have put there is nobody's.
+      const old = session.read(request);
+      if (old !== null) {
+        kept.end(old.id);
+      }
+      session.write(response.headers, { id: kept.begin(input.name) });
+    },
+    invalidates: () => ["me"],
+    next: () => "/",
+    // (Not the password: it is nowhere in the answer.)
+    refill: ["name"],
+  }),
+  signOut: handleForm(people.signOut, {
+    authorize: users.signedIn,
+    handler: async ({ request, response, inject }) => {
+      const kept = session.read(request);
+      if (kept !== null) {
+        inject(store).end(kept.id);
+      }
+      session.end(response.headers);
+    },
+    invalidates: () => ["me"],
+    next: () => "/",
+  }),
+});

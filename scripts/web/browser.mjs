@@ -5,7 +5,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { firefox } from "./firefox.mjs";
+import { asChromium, Cannot } from "./other-browsers.mjs";
 import { serve } from "./serve.mjs";
+import { webkit } from "./webkit.mjs";
 
 const STARTUP = 30000;
 let spawnError;
@@ -33,16 +36,42 @@ export async function until(what, ask, milliseconds) {
 /** What a page is told that its user wants: light colours, and motion. */
 export const CALM = [{ name: "prefers-color-scheme", value: "light" }, { name: "prefers-reduced-motion", value: "no-preference" }];
 
+export { Cannot };
+
+/** The other engines that a test may run in, by the word that $BROWSER has for them. */
+const OTHERS = { firefox, webkit };
+
+/** The same in one of them. (`flags` are Chromium's.) */
+async function withOther(folder, { name, odd, below, limit, scripts, keeps }, use) {
+  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd, below, process.env.VELVET_WEB_THREADS === "1");
+  const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
+  let driver, tab;
+  try {
+    driver = await OTHERS[name](profile, limit, until, { scripts, keeps });
+    tab = asChromium(driver, name, CALM);
+    const { send, evaluate, on } = tab;
+    await use({ origin: `http://127.0.0.1:${server.address().port}`, send, evaluate, on, child: driver.child });
+  } finally {
+    if (driver) await end(driver.child, tab?.leave);
+    driver?.free();
+    server.close();
+    server.closeAllConnections();
+    await removed(profile);
+  }
+}
+
 /**
  * Serves `folder` (`odd`, `below`: serve.mjs) and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. VELVET_WEB_THREADS=1: with the headers for threads. `tab`: `origin`;
+ * `path` may be the word "firefox" or "webkit" too (other-browsers.mjs); `scripts: false`: the pages' own scripts don't run; `keeps: false`: a page that is left is gone, and not kept for Back.
  * `send(method, params)`, a call of the protocol, which throws when there is no answer within `limit` ms; `evaluate(code)`, a value of the page's; `on(method, fn)`, an event of the protocol.
  */
-export async function withBrowser(folder, { path, flags = [], odd, below, limit = 60000 }, use) {
+export async function withBrowser(folder, { path, flags = [], odd, below, limit = 60000, scripts = true, keeps = true }, use) {
+  if (Object.hasOwn(OTHERS, path ?? "")) return withOther(folder, { name: path, odd, below, limit, scripts, keeps }, use);
   const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd, below, process.env.VELVET_WEB_THREADS === "1");
   const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
   // (A stand-in for a browser is a script, which Windows doesn't start by its name.)
   const [program, ...first] = path?.endsWith(".mjs") ? [process.execPath, path] : [path || findBrowser()];
-  const child = spawn(program, [...first, "--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags,
+  const child = spawn(program, [...first, "--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags, ...(keeps ? [] : ["--disable-features=BackForwardCache"]),
     "--no-first-run", "--no-default-browser-check", "--mute-audio", "about:blank"], { stdio: "ignore" });
   child.on("error", (error) => { spawnError = error; });
   let socket, leave;
@@ -95,6 +124,7 @@ export async function withBrowser(folder, { path, flags = [], odd, below, limit 
     const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.value;
     // The same on every machine, whatever its user wants. (A test may set others.)
     await send("Emulation.setEmulatedMedia", { features: CALM });
+    if (!scripts) await send("Emulation.setScriptExecutionDisabled", { value: true });
     await use({ origin: `http://127.0.0.1:${server.address().port}`, send, evaluate, on: (method, fn) => heard.set(method, fn) });
   } finally {
     // Asked to go it ends its other processes first, and nothing writes into its folder any more; a browser that is killed leaves them to end by themselves.
@@ -130,6 +160,8 @@ async function end(child, leave) {
     return;
   }
   child.kill();
+  if (await within(5000)) return;
+  child.kill("SIGKILL"); // (Firefox that waits for a page doesn't hear the first one)
   await within(5000);
 }
 

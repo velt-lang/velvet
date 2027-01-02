@@ -20,5 +20,5 @@ export declare class OutOfDate extends ServerFnError { constructor() }
 export declare class Unreachable extends Error {}
 
 export type FormState<I, O> = Form<I, O>;
-export interface FormStart<I> { first?: I; rules?: Rules<I> }
+export interface FormStart<I> { first?: I; rules?: Rules<I>; onNext?: (path: string) => void }
 export declare function useForm<I, O>(c: Setup, to: ServerForm<I, O>, start?: FormStart<I>): Form<I, O>;
