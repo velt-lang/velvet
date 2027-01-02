@@ -69,7 +69,8 @@ if [ -n "${RELEASE:-}" ]; then
 fi
 mkdir "$top/registry" "$top/said" "$top/alone" "$top/home" "$top/publisher"
 # The publisher's own, and another one for who installs. Of the user's only the C compiler is used, where it is there: it takes a minute to fetch.
-for zig in "${VELT_HOME:-$HOME/.velt}"/cache/zig/*/zig-*/zig; do [ ! -x "$zig" ] || export VELT_ZIG=$zig; done
+# (By its whole name on Windows: Git's shell finds `zig` there too, and Velt doesn't know the headers beside a compiler of that name as its own.)
+for zig in "${VELT_HOME:-$HOME/.velt}"/cache/zig/*/zig-*/zig; do [ ! -x "$zig.exe" ] || zig=$zig.exe; [ ! -x "$zig" ] || export VELT_ZIG=$zig; done
 export VELT_HOME=$top/publisher VELT_BUILD_CACHE=$top/cache
 
 # <log> <command of velt …>: run with a limit; its output is shown when it fails.
