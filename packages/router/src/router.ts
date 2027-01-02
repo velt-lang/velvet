@@ -41,6 +41,10 @@ export class Router {
   spot(): Spot {
     return this.#ahead.value ?? this.#moves.now.value;
   }
+  /** (This package only.) Whose title it says. */
+  titled(): Spot {
+    return this.spot();
+  }
   /** (This package only.) The app is where this one stood. */
   shown(): void {
     this.#ahead.value = null;
@@ -74,7 +78,7 @@ export class Router {
     return spot.title.value ?? spot.usual;
   }
   set title(title: string) {
-    this.spot().title.value = title;
+    this.titled().title.value = title;
     this.#moves.history.named(title);
   }
 
