@@ -4,7 +4,7 @@
 # limit.pl to look at.
 set -uo pipefail
 cd "$(dirname "$0")/.."; limit=${1:-scripts/limit.pl}
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 bad=0
 # <name> <exit code wanted> <what it says, a pattern> <command …>, with 200 MB for each program.
 is() {

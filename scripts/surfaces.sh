@@ -7,7 +7,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
 unset VELVET_GPU # without a GPU they pass, and prove little
-log=$(mktemp); trap 'rm -f "$log"' EXIT
+log=$(mktemp) || exit 1; trap 'rm -f "$log"' EXIT
 bad=0; untold=0
 waits="tests/loss.test.velt --filter never wait for a frame"
 # wanted <how many> <package's folder> <velt test's arguments>

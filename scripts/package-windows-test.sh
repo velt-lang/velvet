@@ -4,7 +4,7 @@
 # (That a package runs: scripts/package/try-windows.sh.)
 set -uo pipefail
 cd "$(dirname "$0")/.."
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/tools" "$work/windows/System32" "$work/out" "$work/root/scripts" "$work/source/apps/one"
 mkdir -p "$work/source/scripts/wgpu-native" "$work/source/packages/gpu"; cp packages/gpu/LICENCE-wgpu-native.txt "$work/source/packages/gpu/"
 cp scripts/wgpu-native/source.sh "$work/source/scripts/wgpu-native/"
