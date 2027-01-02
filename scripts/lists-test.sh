@@ -16,6 +16,16 @@ anew; is "both lists are what the code says" 0 ""
 anew; change packages/kit/src/button.velt 'Square, for a picture alone.' 'Round.'; is "another word in the code is told of" 1 "docs/kit.md isn't what the code says"
 anew; change packages/native/src/style.velt '  gap?: f64;' '  gap?: f64; hole?: f64;'; is "so is a new field of a style" 1 "docs/styles.md isn't what the code says"
 anew; change docs/kit.md '"primary" when not said.' 'blue.'; is "so is a list that somebody wrote in" 1 "docs/kit.md isn't what the code says"
-anew; change packages/kit/src/button.velt '  loading?: bool;' '  loading?: bool; } & Nobodys & {'; is "a type that it can't find ends it" 2 'what is the type "Nobodys"?'
+anew; change packages/kit/src/button.velt '  loading?: bool;' '  loading?: bool; } & Nobodys & {'; is "a type that it can't find ends it" 2 'what is the type "Nobodys" in kit/button?'
 anew; change packages/kit/src/lib.velt 'export { Button, ButtonProps } from "./button";' ''; is "a component that isn't given out any more is told of" 1 "docs/kit.md"
+anew; change packages/kit/src/button.velt 'export const Button = component<ButtonProps>(' 'export const Button = anotherWay<ButtonProps>('; is "a component that it can't read ends it" 2 "what is the kit's Button"
+anew; change packages/native/src/jsx-runtime.velt '  text: Common;' '  text: Common; picture: Common;'; is "a tag without a part of the page ends it" 2 "<picture> takes Common"
+anew; change packages/native/src/jsx-runtime.velt '  text: Common;' '  text: Valued;'; is "so does one that takes something else" 2 "<text> takes Valued"
+anew; change packages/native/src/event.velt '  stop(): void {' $'  /** Far away. */\n  goes(\n    far: f64,\n    away: bool,\n  ): void {\n  }\n  stop(): void {'; is "a new word of an event is told of, also one over several lines" 1 "docs/styles.md isn't"
+anew; change packages/native/src/event.velt '  stop(): void {' '  static far = 1; stop(): void {'; is "what an event has that it can't read ends it" 2 "what is this of a class? static far"
+# The table and the tree have each a `LookProps` of their own file: what is said of one isn't the other's.
+under() { awk -v h="## $1" '/^## / { on = $0 == h } on' "$work/it/docs/kit.md"; }
+anew; change packages/kit/src/tree.velt "The tree's name, for a reader." "How the tree is called."; is "a word of the tree's own is told of" 1 "docs/kit.md isn't what the code says"
+perl scripts/lists.pl "$work/it" && [[ $(under TreeView) == *"How the tree is called."* ]] && [[ $(under Table) != *"How the tree is called."* ]] && [[ $(under Table) == *'`fixedColumns`'* ]] && [[ $(under TreeView) != *'`fixedColumns`'* ]] \
+  && echo "ok   two types of one name are two" || { echo "FAIL the table and the tree have what is the other's"; bad=1; }
 exit $bad
