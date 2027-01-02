@@ -60,7 +60,9 @@ async function proxy(tell, folder) {
     const { "accept-encoding": _, ...headers } = request.headers; // (what is written before a script is no gzip)
     const on = ask(request.url, { method: request.method, headers }, (answer) => {
       const mimeType = (answer.headers["content-type"] ?? "").split(";")[0];
-      const type = request.headers["sec-fetch-dest"] === "document" || mimeType === "text/html" ? "Document" : mimeType === "text/css" ? "Stylesheet" : request.headers["sec-fetch-dest"] === "script" || mimeType.endsWith("javascript") ? "Script" : "Other";
+      // (What it is for says the browser. Where it says nothing, what it asks for, as it does for a page.)
+      const of = request.headers["sec-fetch-dest"];
+      const type = of === "document" || (of === undefined && mimeType === "text/html" && /text\/html/.test(request.headers.accept)) ? "Document" : mimeType === "text/css" ? "Stylesheet" : of === "script" || mimeType.endsWith("javascript") ? "Script" : "Other";
       tell("answered", { type, response: { status: answer.statusCode, mimeType, url: seen } });
       if (type === "Script" && answer.statusCode === 200) {
         delete answer.headers["content-length"];
@@ -93,6 +95,16 @@ async function proxy(tell, folder) {
   return Object.assign(server, { coming });
 }
 
+/**
+ * From one page to another. `look`: which page is there and how far it is, or null where nobody answers; `leave(old)` only sends off. So the old page has to be known before that:
+ * it is still there for a while, and would be taken for the new one.
+ */
+export async function arrive(where, look, leave, limit, until) {
+  const from = await until("the page that is to be left", look, limit);
+  await leave(from);
+  await until(`WebKit to be at ${where}`, async () => { const at = await look(); return at && at[0] !== from[0]; }, limit);
+}
+
 /** Whether a process was started for this browser's folder: that name is in its surroundings, is made for one run, and no other process has it. Not known is no. */
 function isOf(pid, profile) {
   try { return readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`XDG_DATA_HOME=${profile}`); } catch { return false; }
@@ -105,7 +117,7 @@ export function endStarted(file, profile, kill = process.kill) {
   if (pid > 1 && isOf(pid, profile)) try { kill(pid, "SIGKILL"); } catch { /* it has just ended by itself */ }
 }
 
-export async function webkit(profile, limit, until, { scripts }) {
+export async function webkit(profile, limit, until, { scripts, keeps }) {
   const binary = process.env.WEBKIT || PLACES.find(existsSync);
   if (!binary) throw new Error("web-test: no WebKitGTK was found: apt-get install webkit2gtk-driver");
   // (The driver starts the browser, and leaves it when it dies itself. So the browser writes its number down. First of all: if this can't be written, nothing runs yet.)
@@ -122,8 +134,8 @@ export async function webkit(profile, limit, until, { scripts }) {
   }
   const child = spawn("WebKitWebDriver", [`--port=${port}`], { stdio: "ignore", env });
   child.on("error", (error) => { failed = error; });
-  const call = async (method, path, body) => {
-    const answer = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(limit) }).then((r) => r.json());
+  const call = async (method, path, body, most = limit) => {
+    const answer = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(most) }).then((r) => r.json());
     if (answer.value?.error) throw new Error(`web-test: WebKit: ${path.split("/").slice(3).join("/")}: ${answer.value.message || answer.value.error}`);
     return answer.value;
   };
@@ -135,7 +147,7 @@ export async function webkit(profile, limit, until, { scripts }) {
   let session, over = false;
   try {
     await until("WebKit's driver", async () => { if (failed) throw failed; return (await call("GET", "/status")).ready; }, 30000);
-    const args = ["--automation", `--proxy=http://127.0.0.1:${between.address().port}`, ...(scripts ? [] : ["--enable-javascript=FALSE"])];
+    const args = ["--automation", `--proxy=http://127.0.0.1:${between.address().port}`, ...(scripts ? [] : ["--enable-javascript=FALSE"]), ...(keeps ? [] : ["--enable-page-cache=FALSE"])];
     session = `/session/${(await call("POST", "/session", { capabilities: { alwaysMatch: { acceptInsecureCerts: true, pageLoadStrategy: "none", timeouts: { script: limit }, "webkitgtk:browserOptions": { binary: starts, args } } } })).sessionId}`;
   } catch (error) { child.kill(); end(); throw failed ?? error; }
 
@@ -148,13 +160,13 @@ export async function webkit(profile, limit, until, { scripts }) {
     return answer;
   };
   /** Which page is there, and whether all of it came. */
-  const state = async () => {
-    const answer = await call("POST", `${session}/execute/sync`, { args: [], script: `${LISTENS} return { at: [performance.timeOrigin, document.readyState], said: velvetSaid.splice(0) };` });
+  const state = async (most) => {
+    const answer = await call("POST", `${session}/execute/sync`, { args: [], script: `${LISTENS} return { at: [performance.timeOrigin, document.readyState], said: velvetSaid.splice(0) };` }, most);
     hear(answer);
     return answer.at;
   };
-  /** The same while it may be changing: null then. */
-  const look = () => state().catch(() => null);
+  /** The same while it may be changing: null then. (Asked in the moment in which one page goes and the next comes, its driver never answers: so it is asked again soon.) */
+  const look = () => state(1000).catch(() => null);
   let [told, looking] = [null, false];
   const watch = async () => {
     looking = true;
@@ -167,13 +179,11 @@ export async function webkit(profile, limit, until, { scripts }) {
       await new Promise((go) => setTimeout(go, 20));
     }
   };
-  const go = async (url) => {
-    const from = await look();
-    told ??= from?.[0] ?? null; // (the empty page that it began with is no news)
+  const go = (url) => arrive(url ?? "the same page anew", look, ([old]) => {
+    told ??= old; // (the empty page that it began with is no news)
     if (!looking) void watch();
-    await call("POST", url === null ? `${session}/refresh` : `${session}/url`, url === null ? {} : { url });
-    await until(`WebKit to be at ${url}`, async () => { const at = await look(); return at && at[0] !== from?.[0]; }, limit);
-  };
+    return call("POST", url === null ? `${session}/refresh` : `${session}/url`, url === null ? {} : { url });
+  }, limit, until);
   return Object.assign(driver, {
     child,
     async evaluate(code) {
