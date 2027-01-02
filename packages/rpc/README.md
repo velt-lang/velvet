@@ -1,7 +1,36 @@
-# velvet/rpc: functions on a server
+# velvet/rpc
 
 A function that runs on the server is called from a page, a window or a phone as if it stood beside the caller, with its types. The caller gets
-the call and never the body. What is decided and why: [E39](../../docs/epics/E39-server-functions.md).
+the call and never the body. What is decided and why: [E39](https://github.com/velt-lang/velvet/blob/main/docs/epics/E39-server-functions.md).
+
+**Runs on:** the server, wherever Velt does, tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64). Called from a page's script in browsers, tested in Chromium, and from a window of `velvet/native`.
+
+```sh
+velt add velvet/session
+velt add velvet/rpc
+```
+
+All of it in one file, with the asker of `velvet/rpc/testing` in the network's place:
+
+```ts
+import { serverFn } from "velvet/rpc";
+import { handle, handlers } from "velvet/rpc/server";
+import { TestAsker } from "velvet/rpc/testing";
+import { everyone } from "velvet/session";
+
+const lines = { greet: serverFn<string, string>("greet") };
+const answers = handlers(lines, {
+  greet: handle(lines.greet, { authorize: everyone, handler: async ({ input }) => `Hello ${input}` }),
+});
+
+async function main() {
+  console.log(await new TestAsker(answers).run(() => lines.greet("Ann")));
+}
+```
+
+```text
+Hello Ann
+```
 
 ## Three files
 

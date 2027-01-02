@@ -22,7 +22,7 @@ const Row = component<{ book: Book } & Define.Slot<"default">>(({ props, slots, 
 | `packages/core` | `velvet/core` | component, props, slots, models, stores, data; no tag, no screen | [L1](L1-core.md) |
 | `packages/web-ssr` | `velvet/web/ssr` | HTML from a server | [L3](L3-web-ssr.md) |
 | `packages/web` | `velvet/web` | a page: takeover, lists, events, inputs | [L4](L4-web.md), [L5](L5-web-inputs.md) |
-| `packages/web-html` | `velvet/web/html` | HTML's tags as types, and the `Html` both write to; not published | [L6](L6-web-html.md) |
+| `packages/web-html` | `velvet/web/html` | HTML's tags as types, and the `Html` both write to; published for those two, and no app names it | [L6](L6-web-html.md) |
 | `apps/shop` | | the web shop | [L10](L10-shop.md) |
 | `apps/` | | the example in a window, and a component package without tags | [L11](L11-native-example.md) |
 | `common`, tests | | safety and speed | [L12](L12-safety-speed.md) |

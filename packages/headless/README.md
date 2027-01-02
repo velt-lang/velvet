@@ -3,6 +3,32 @@
 Components without a look, for every target. Each has its state and what the keys do; what is shown is the app's, by slots. Their files have no
 tag (`jsxImportSource` is `velvet/core`), so the same component stands in a window, in a page and in a server's HTML.
 
+**Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64); a page's script in browsers, tested in Chromium.
+
+```sh
+velt add velvet/web
+velt add velvet/headless
+```
+
+In `package.velt`: `jsx: { importSource: "velvet/web" }`. A button that shows and hides a part of a page. In a window the tags are others and the rest is the same:
+
+```tsx
+// src/said.velt
+import { Disclosure } from "velvet/headless";
+import { component } from "velvet/web";
+
+export const Said = component<{}>(({ signal }) => {
+  const open = signal(false);
+  return () => (
+    <Disclosure model={open} slots={{
+      button: (d) => <button aria-expanded={d.open} onClick={() => d.toggle()}>What readers said</button>,
+      panel: (d) => <div hidden={!d.open}>A fine book.</div>,
+    }} />
+  );
+});
+```
+
+
 A component lets go of its tag when it ends. So an app may keep what its slots are given, a dialog's state for a window's layer say, and sets
 nothing to null: late events then do nothing. Who makes one of the classes without its component calls `end()` when what shows it goes.
 
