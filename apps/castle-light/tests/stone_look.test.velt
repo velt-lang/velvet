@@ -17,30 +17,65 @@ type Given = {
   /** Where the stone's middle is, and where it was. */
   at?: f32[];
   was?: f32[];
-  /** The light in the front's middle, and how much more there is a metre to the right. */
+  /** It stands on its end: a quarter of a turn, about the way one looks. */
+  turned?: bool;
+  /** The light in the front's middle, or `from` so far (metres) to the right of it, and how much more there is a metre further to the right. */
   light?: f32;
+  from?: f32;
   more?: f32;
+  /** One looks at the joint between it and another stone to its right, which has this light. */
+  beside?: f32;
 };
 
-const shown = new Shown(Format.Rgba8);
+/** Made by the first test that has a card. */
+let made: Shown | null = null;
+
+function shown(): Shown {
+  const one = made ?? new Shown(Format.Rgba8);
+  made = one;
+  return one;
+}
+
+/** Whether there is no card, and it was said. */
+function without(): bool {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU)");
+    return true;
+  }
+  return false;
+}
+
+/** Half the way from one stone's middle to the next one's: 6 mm are between them. */
+const NEXT: f32 = HALVES[0] + 0.003;
+/** The joint between both is a pixel beside the middle: a card works in squares of two by two pixels, and it has to go through one. */
+const JOINT: f32 = 1.0 / (SIZE as f32);
+
+/** What is seen at `u` and `v` from the middle of the front: the stone's number and the light there. */
+function seenAt(u: f32, v: f32, of: Given): [f32, f32] {
+  const { beside, turned } = of;
+  const light = (of.light ?? 0.5) + (of.more ?? 0.0) * (u - (of.from ?? 0.0));
+  if (beside !== undefined) {
+    const on = Math.abs(u - JOINT) > 0.003 && Math.abs(v) < HALVES[1];
+    return [on ? (u < JOINT ? 1.0 : 2.0) : -1.0, u < JOINT ? light : beside];
+  }
+  const [a, b] = turned ?? false ? [v, u] : [u, v];
+  return [Math.abs(a) < HALVES[0] && Math.abs(b) < HALVES[1] ? 1.0 : -1.0, light];
+}
 
 /** Its front: red, green and blue of each pixel; pixels beside the stone are black. */
-async function front({ far, at, was, light, more }: Given): Promise<f64[][]> {
-  const [d, here] = [far ?? 1.0, at ?? [0.0, 5.0, 0.0]];
+async function front(of: Given): Promise<f64[][]> {
+  const [d, here] = [of.far ?? 1.0, of.at ?? [0.0, 5.0, 0.0]];
   const [x, y, z] = [here[0], here[1], here[2] + HALVES[2]];
-  const first = was ?? here;
   const look = new Look(SIZE as i32, SIZE as i32);
-  const places: f32[] = [];
-  const lights: f32[] = [];
-  const ways: f32[] = [];
+  const [places, lights, ways]: [f32[], f32[], f32[]] = [[], [], []];
   for (let b: i64 = 0; b < SIZE; b++) {
     for (let a: i64 = 0; a < SIZE; a++) {
       const u = ((a as f32 + 0.5) / (SIZE as f32) - 0.5) * d;
       const v = (0.5 - (b as f32 + 0.5) / (SIZE as f32)) * d;
-      const on = Math.abs(u) < HALVES[0] && Math.abs(v) < HALVES[1];
-      places.push(x + u, y + v, z, on ? 1.0 : -1.0);
-      ways.push(0.0, 0.0, 1.0, on ? 1.0 : 0.0);
-      lights.push((light ?? 0.5) + (more ?? 0.0) * u, 0.0, 0.0, 0.0);
+      const [number, light] = seenAt(u, v, of);
+      places.push(x + u, y + v, z, number);
+      ways.push(0.0, 0.0, 1.0, number > 0.0 ? 1.0 : 0.0);
+      lights.push(light, 0.0, 0.0, 0.0);
     }
   }
   const all = SIZE as i32;
@@ -50,34 +85,19 @@ async function front({ far, at, was, light, more }: Given): Promise<f64[][]> {
   look.where.writeFloats(0, 0, all, all, places);
   look.facing.writeFloats(0, 0, all, all, ways);
   lit.writeFloats(0, 0, all, all, lights);
-  const pose = (p: f32[]): GpuArray<f32> => new GpuArray<f32>([
-    p[0],
-    p[1],
-    p[2],
-    1.0,
-    0.0,
-    0.0,
-    0.0,
-    1.0,
-  ]);
-  const eye = new GpuArray<f32>([
-    2.0,
-    0.0,
-    0.0,
-    -2.0 * x,
-    0.0,
-    2.0,
-    0.0,
-    -2.0 * y,
-    0.0,
-    0.0,
-    -1.0,
-    z + d,
-    x,
-    y,
-    z + d,
-    1.0,
-  ]);
+  const q: f32[] = of.turned ?? false ? [0.0, 0.0, 0.70710678, 0.70710678] : [0.0, 0.0, 0.0, 1.0];
+  const offs: f32[] = of.beside === undefined ? [0.0, 0.0] : [JOINT - NEXT, JOINT + NEXT];
+  const pose = (p: f32[], by: f32[]): GpuArray<f32> => new GpuArray<f32>(
+    offs.flatMap((off): f32[] => [p[0] + off, p[1], p[2], 1.0, ...by]),
+  );
+  const eye = new GpuArray<f32>(
+    [
+      [2.0, 0.0, 0.0, -2.0 * x],
+      [0.0, 2.0, 0.0, -2.0 * y],
+      [0.0, 0.0, -1.0, z + d],
+      [x, y, z + d, 1.0],
+    ].flatMap((row): f32[] => row),
+  );
   // (No flame, and no eye that grass would stand before.)
   const lamps = new GpuArray<f32>([0.0, 0.0, 0.0, 0.0]);
   const around = new Around(1, [x, y, z, 1.0, 0.0, 0.0, 0.0, 1.0], Format.Rgba8);
@@ -85,8 +105,9 @@ async function front({ far, at, was, light, more }: Given): Promise<f64[][]> {
   around.found.set([0x80000000]);
   around.before(look.where, lamps, eye, 1.0);
   const seen = { light: lit, look, mirror, lamps, eye };
-  const [poses, rest] = [pose(here), pose(first)];
-  shown.draw(into, { ...seen, poses, rest, halves: new GpuArray<f32>(HALVES) }, around);
+  const [poses, rest] = [pose(here, q), pose(of.was ?? here, [0.0, 0.0, 0.0, 1.0])];
+  const halves = new GpuArray<f32>([...HALVES, ...HALVES]);
+  shown().draw(into, { ...seen, poses, rest, halves }, around);
   const got = await into.readAsync();
   around.dispose();
   look.dispose();
@@ -113,8 +134,7 @@ function mean(of: f64[][], c: i64, u: f64, v: f64, w: f64, h: f64): f64 {
 
 describe("a stone near by", () => {
   it("is darker along all four of its edges than within", async () => {
-    if (!hasGpu()) {
-      console.log("skipped (no GPU)");
+    if (without()) {
       return;
     }
     const of = await front({});
@@ -129,20 +149,59 @@ describe("a stone near by", () => {
     }
   });
 
-  it("is brighter at the edge towards the light", async () => {
-    if (!hasGpu()) {
+  it("is darker along its edges also where it stands on its end", async () => {
+    if (without()) {
       return;
     }
-    // (The same light at both edges' own places is taken out by looking from both sides.)
-    const [right, left] = [await front({ more: 0.6 }), await front({ more: -0.6 })];
-    const edge = (of: f64[][], u: f64): f64 =>
-      mean(of, 0, u, -0.15, 0.012, 0.3) / mean(of, 0, u > 0.0 ? 0.3 : -0.35, -0.15, 0.05, 0.3);
-    expect(edge(right, 0.376) > edge(left, 0.376) * 1.03).toBe(true);
-    expect(edge(left, -0.388) > edge(right, -0.388) * 1.03).toBe(true);
+    const of = await front({ turned: true });
+    const within = mean(of, 0, -0.1, -0.3, 0.2, 0.6);
+    for (const [u, v, w, h] of [
+      [-0.2, -0.35, 0.012, 0.7],
+      [0.188, -0.35, 0.012, 0.7],
+      [-0.15, 0.388, 0.3, 0.012],
+      [-0.15, -0.4, 0.3, 0.012],
+    ] as f64[][]) {
+      expect(mean(of, 0, u, v, w, h) < within * 0.9).toBe(true);
+    }
+  });
+
+  it("is brighter at the edge towards the light", async () => {
+    if (without()) {
+      return;
+    }
+    // (Each edge has the same light in both pictures: only from where it comes is another.)
+    for (const [from, u] of [
+      [0.385, 0.379],
+      [-0.385, -0.391],
+    ] as f64[][]) {
+      const to = await front({ from: from as f32, more: (from > 0.0 ? 1.0 : -1.0) * 0.6 as f32 });
+      const off = await front({ from: from as f32, more: (from > 0.0 ? -1.0 : 1.0) * 0.6 as f32 });
+      expect(mean(to, 0, u, -0.15, 0.012, 0.3) > mean(off, 0, u, -0.15, 0.012, 0.3) * 1.05).toBe(
+        true,
+      );
+    }
+  });
+
+  it("has nothing of the light of the stone beside it", async () => {
+    if (without()) {
+      return;
+    }
+    const [same, other] = [await front({ beside: 0.5 }), await front({ beside: 3.0 })];
+    let [left, right] = [0, 0];
+    for (let i: i64 = 0; i < same.length; i++) {
+      const is = same[i].every((n, c) => n === other[i][c]);
+      if (!is && i % SIZE <= SIZE / 2) {
+        left += 1;
+      } else if (!is) {
+        right += 1;
+      }
+    }
+    expect(left).toBe(0);
+    expect(right > 2000).toBe(true);
   });
 
   it("looks the same wherever it lies, with the moss that it had in the castle", async () => {
-    if (!hasGpu()) {
+    if (without()) {
       return;
     }
     // (In a torch's light moss shows by how little blue there is for its green.)
@@ -163,7 +222,7 @@ describe("a stone near by", () => {
   });
 
   it("has its joint as far as a pixel is less than one wide, and paler there", async () => {
-    if (!hasGpu()) {
+    if (without()) {
       return;
     }
     /** How much darker its lowest row of pixels is than its middle. */
@@ -183,11 +242,14 @@ describe("a stone near by", () => {
   });
 
   it("is one colour from afar", async () => {
-    if (!hasGpu()) {
+    if (without()) {
       return;
     }
     const of = (await front({ far: 10.1 })).filter((p) => p[0] > 0.0);
     expect(of.length > 30).toBe(true);
     expect(of.every((p) => p.every((n, c) => n === of[0][c]))).toBe(true);
+    // (The last one that needs it.)
+    shown().dispose();
+    made = null;
   });
 });
