@@ -8,6 +8,6 @@ source "$here/scripts/env.sh"
 out=${1:-$here/target/router-page}
 built=$here/target/router-web
 cd "$here/packages/native-router"
-velt build --release --host velvet/wasm tests/page/main.velt -o "$built"
+"$here/scripts/web/build-page.sh" "$built" tests/page/main.velt
 node "$here/scripts/web/page-folder.mjs" "$here/packages/native-router/tests/page" "$built" "$out"
 echo "$out"

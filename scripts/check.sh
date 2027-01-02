@@ -57,6 +57,7 @@ step limits scripts/limit-test.sh
 step "what breaks tell" scripts/mutate-test.sh
 step "what doesn't build" scripts/dev-test.sh
 step "traps are told of" scripts/bare-traps-test.sh
+step "a page is built into its folder again" scripts/web/build-page-test.sh
 step "no app lets an editor in" scripts/no-editor.sh
 step "an editor let in is told of" scripts/no-editor-test.sh
 if [ "$(uname -s)" = Linux ]; then step "what isn't packed" scripts/package-test.sh; fi
