@@ -49,6 +49,8 @@ velt run --release --backend cranelift bench/whole.velt foot 8 1
 velt run --release --backend cranelift bench/whole.velt slant 6 1 target/slant.bin
 ```
 
+Beside a recording lies `slant.bin.ball.txt`: a line for each frame with the middle of the ball, which is 3 m across in `slant` and 2.5 m else.
+
 It asks for eight small steps: with the four that are usual its towers of 30 and 42 courses tremble and never sleep.
 
 ## Recording
