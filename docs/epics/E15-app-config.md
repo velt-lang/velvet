@@ -295,9 +295,20 @@ which wishes for the camera shows no button where the app left it out. A
 package has it from `velvet/platform`, as a library never imports
 `velvet/app`. A file without the line says no to all, and where nobody
 packed the app it says yes. (So does one that `scripts/package` packed
-from an `app.txt`: it has no such file.) A phone's host and a page hand over the name
-alone, so there it is no until they hand over the line too. It is a hint
-for what to show and protects nothing.
+from an `app.txt`: it has no such file.) A phone and a page have it where they have the
+name: `velvet.allows` in Android's manifest and in the page's head,
+`VelvetAllows` in an iPhone's `Info.plist`. The host tells it with
+`vui_host_allows`. It is a hint for what to show and protects nothing.
+
+A phone and a page always have such a view, so one that says nothing means
+no, whatever the copy is called. What starts an app for who works on it says
+`*` in place of a list, which is all. The page of `velt dev` has that in its
+head until it is packed; no packer writes it. On a computer all is allowed
+where no file lies beside the program.
+
+One rule reads the list everywhere: the names of `permissions`, as they are
+written there, with one blank between each two. One name that is none makes
+all of it nothing.
 
 **Not built: asking the person.** When the first package of ours needs it,
 one function in `velvet/platform`:

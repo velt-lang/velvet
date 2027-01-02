@@ -753,7 +753,8 @@ With neither the app isn't packed, and the packer says which package asks and wh
 ```
 
 **The package looks before it asks.** `appAllows` of `velvet/platform` says whether the app said yes. When it didn't, show no button and ask nobody:
-an iPhone ends a program that asks without a reason.
+an iPhone ends a program that asks without a reason. While you work on an app it says yes to all. An `index.html` of your own says so with
+`<meta name="velvet.allows" content="*">`, which the packer puts the app's own list in place of.
 
 **`scripts/outside/microphones/src/lib.velt`**
 ```ts
@@ -769,12 +770,12 @@ export function microphones(): number | null {
 - **It is a hint for what to show, and protects nothing.** The app's yes isn't the person's: the system asks them at the first use, and they may say
   no, then or later. Take that as an ordinary answer, and never ask at the start or when a package is imported.
 - **Under `velt dev` and `velt run` it is always true,** for nobody packed the app. Try the other answer with a packed copy.
-- **On a phone and for a window in a page it is false for now:** their hosts don't hand the app's answer over yet.
+- **On a phone it comes with the phones:** an app that is packed for one today says no. A window in a page knows it.
 - There is no function of Velvet's yet that asks the person. The package's own C does it, by what each system has for it.
 - **What the systems do with the answer.** A Mac and an iPhone get the sentence, and a Mac's app the right that goes with it. Android gets the
   permission, without the sentence. Windows and Linux are told nothing: there the person's own settings decide, where there are any.
 
-`scripts/outside/asks.sh` packs the app with each of the three answers and starts it. (No Mac and no Windows has run it yet.)
+`scripts/outside/asks.sh` packs the app with each of the three answers and starts it. (Linux and a Mac have run it, Windows not yet.)
 
 **How others do it.** With [Expo](https://docs.expo.dev/guides/permissions/) a library adds its permissions by itself, with a ready sentence, and
 [Android](https://developer.android.com/build/manage-manifests) lays the libraries' into the app's; an app takes out what it doesn't want. **Not
