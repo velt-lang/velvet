@@ -179,7 +179,7 @@ test("with `keepPrevious` what was found is asked for anew while the server stil
     data = useData(() => key.value, outside.ask, { keepPrevious: true });
     return () => <p>{states(data)}</p>;
   }), root);
-  const now = async () => { await settled(); return [root.textContent, data.there, outside.asked.length]; };
+  const now = async () => { await settled(); return [root.textContent, (data as unknown as { there: boolean }).there, outside.asked.length]; };
   outside.asked[0].answer("A");
   same(await now(), ["ready A -", true, 1]);
   key.value = "b";
