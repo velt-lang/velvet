@@ -118,6 +118,10 @@ export class ShadowMap {
   #own: i64 = -1;
   #time: f64 = 0.0;
   #placeMoved: bool = false;
+  /** In so many pictures without a break it moved, or something left it; and so many pictures ago. */
+  #stales: i64 = 0;
+  #since: i64 = 0;
+  #deeper: bool = false; // Something rose above all in it: what it keeps has depths of another range.
   #lookedAt: i64 = -1;
   #stillPictures: i64 = 0;
   #top: f64 = -Infinity;
@@ -154,6 +158,7 @@ export class ShadowMap {
     this.due = true;
     this.staticDue = false;
     this.moving = false;
+    this.#stales = 0;
   }
 
   /** The grid moves with the size. Keep both while the slice fits, including its margin. */
@@ -162,8 +167,7 @@ export class ShadowMap {
     if (needed === old && needed === this.#needed && !this.#widening) {
       return needed;
     }
-    const last = this.#needed;
-    const growing = this.#widening;
+    const [last, growing] = [this.#needed, this.#widening];
     this.#needed = needed;
     const was = this.#place.turn;
     if (was.x !== turn.x || was.y !== turn.y || was.z !== turn.z || was.w !== turn.w) {
@@ -205,7 +209,6 @@ export class ShadowMap {
     };
     // What is smaller than a pixel would only flicker.
     this.list.cast(world, frustum, r / this.#side);
-    this.#classify(world);
     // As deep as what is in it, so that nothing is cut off.
     let top = c.dot(z) + r;
     const [list, n] = [this.list.seen, this.list.count];
@@ -223,8 +226,10 @@ export class ShadowMap {
       most = high > most ? high : most;
     }
     top = Math.max(top, (most as f64) + r * 1e-3);
+    this.#deeper = top > this.#top;
     this.#top = Math.max(this.#top, top);
     top = this.#top;
+    this.#classify(world);
     const depth = top - (c.dot(z) - r);
     const view = turned(place.turn, c + z * (top - c.dot(z)));
     this.toClip = Mat4.orthographic(2.0 * r, 2.0 * r, 0.0, depth) * view;
@@ -286,8 +291,7 @@ export class ShadowMap {
     const [list, n, changedAt] = [this.list.seen, this.list.count, world.changedAt];
     // Holes are in the materials. (Not in those that only came: what wears one of them has changed itself.)
     const materials = world.materialVersion - world.arrivals;
-    let due = this.#version < 0 || (this.list.holes && this.#materials !== materials);
-    due = due || this.#ownChanged(world);
+    let due = this.#version < 0 || this.#ownChanged(world) || (this.list.holes && this.#materials !== materials);
     if (this.kept !== null && due) {
       this.staticDue = true;
     }
@@ -304,8 +308,7 @@ export class ShadowMap {
 
   /** Separates the current search once; the marks describe the last retained layer. */
   #classify(world: World): void {
-    const before = this.#lookedAt;
-    const marking = this.#drawn;
+    const [before, marking] = [this.#lookedAt, this.#drawn];
     const first = before < 0;
     this.wholeDue = false;
     const current = this.list.seen;
@@ -320,10 +323,8 @@ export class ShadowMap {
     }
     this.#stillSlots.length = 0;
     this.#moverSlots.length = 0;
-    let stood: i64 = 0;
-    let placedCount: i64 = 0;
-    let alteredCount: i64 = 0;
-    let stale = this.staticDue;
+    let [stood, placedCount, alteredCount]: [i64, i64, i64] = [0, 0, 0];
+    let stale = this.staticDue || this.#deeper;
     let anyPlaced = false;
     for (let i: i64 = 0; i < n; i++) {
       const s = current[i] as i32;
@@ -347,8 +348,16 @@ export class ShadowMap {
       this.#placeMoved ||
       (this.list.holes && this.#materials !== materials) ||
       (this.#ownChanged(world) && !timed);
+    // At a step, or when something left, the retained layer itself is drawn anew, or the next picture would draw that whole too. (Two steps in a row may
+    // be both ways across the grid; a map that goes on moving has no use for it.)
+    const again = this.#placeMoved || left;
+    if (again) {
+      this.#stales = this.#since < 2 ? this.#stales + 1 : 1;
+      this.#since = 0;
+    }
+    const anew = again && this.#stales < 3 && this.kept !== null && placedCount > 0;
     // A moving map or time-driven caster needs the old whole-map path; its retained layer stays stale.
-    if (this.#placeMoved || timed) {
+    if (this.#placeMoved && !anew || timed) {
       this.wholeDue = true;
       this.staticDue = this.staticDue || this.kept !== null;
       this.moving = false;
@@ -356,7 +365,7 @@ export class ShadowMap {
       this.#lookedAt = world.version;
       return;
     }
-    if (alteredCount > 0 || left) {
+    if (alteredCount > 0 || left && !anew) {
       this.wholeDue = true; // An altered or missing caster makes the retained layer unsafe to copy.
       this.staticDue = this.staticDue || this.kept !== null;
       this.moving = false;
@@ -477,8 +486,7 @@ export class ShadowMap {
   }
 
   copyKept(): void {
-    const target = this.target;
-    const kept = this.kept;
+    const { target, kept } = this;
     if (target !== null && kept !== null) {
       target.writeTexture(kept);
     }
@@ -494,6 +502,7 @@ export class ShadowMap {
 
   /** Retained storage is useful only while a map is being used by a moving scene. */
   ageStillMap(): void {
+    this.#since += 1;
     if (this.kept === null || this.moving) {
       this.#stillPictures = 0;
       return;
@@ -509,6 +518,7 @@ export class ShadowMap {
     this.kept = null;
     this.staticDue = false;
     this.moving = false;
+    this.#stales = 0;
     this.#stillPictures = 0;
   }
 
