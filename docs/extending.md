@@ -628,8 +628,8 @@ With neither the app isn't packed, and the packer says which package asks and wh
 ```
 
 **The package looks before it asks.** `appAllows` of `velvet/platform` says whether the app said yes. When it didn't, show no button and ask nobody:
-an iPhone ends a program that asks without a reason. While you work on an app it says yes to all. On a phone and in a page that is a copy named `dev`
-without a list; an `index.html` of your own says so with `<meta name="velvet.variant" content="dev">`, which the packer puts its own in place of.
+an iPhone ends a program that asks without a reason. While you work on an app it says yes to all. An `index.html` of your own says so with
+`<meta name="velvet.allows" content="*">`, which the packer puts the app's own list in place of.
 
 **`scripts/outside/microphones/src/lib.velt`**
 ```ts

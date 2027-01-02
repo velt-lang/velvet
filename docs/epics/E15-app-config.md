@@ -301,10 +301,10 @@ name: `velvet.allows` in Android's manifest and in the page's head,
 `vui_host_allows`. It is a hint for what to show and protects nothing.
 
 A phone and a page always have such a view, so one that says nothing means
-no. Only the copy of who works on the app has all there, and its view says
-so: by the variant's name `dev` and no list. The page of `velt dev` has that
-name in its head until it is packed. On a computer all is allowed where no
-file lies beside the program.
+no, whatever the copy is called. What starts an app for who works on it says
+`*` in place of a list, which is all. The page of `velt dev` has that in its
+head until it is packed; no packer writes it. On a computer all is allowed
+where no file lies beside the program.
 
 One rule reads the list everywhere: the names of `permissions`, as they are
 written there, with one blank between each two. One name that is none makes

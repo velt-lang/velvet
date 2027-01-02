@@ -44,6 +44,7 @@ const MOST = 64 << 20;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 /** What the app said yes to (native/vui.h: vui_app_allows). */
 const NAMES = /^[A-Za-z ]{1,255}$/;
+/** In place of names: all, as the page says while somebody works on the app (velvet/wasm's index.html). */
 const ALL = "*";
 /** (Coarse: what one points with first here is a finger, as on a tablet; with a mouse at it some browsers say it is fine.) */
 const [DARKER, STILLER, COARSE] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce", "pointer: coarse"];
@@ -216,8 +217,8 @@ export default function platformHost(host, page, start) {
     cannot,
     variant_wrong: () => (variant !== null && !NAME.test(variant) ? 1 : 0),
     variant_text: () => (variant !== null && NAME.test(variant) ? put(1, variant) : 0),
-    // (A page always says something: where it says nothing that is a no. Only who works on the app has all, by the page's own word.)
-    allows_text: () => put(100, allows === null ? (variant === "dev" ? ALL : "") : NAMES.test(allows) ? allows : ""),
+    // (A page always says something: where it says nothing that is a no, whatever its copy is called.)
+    allows_text: () => put(100, allows === ALL || NAMES.test(allows) ? allows : ""),
     now: () => performance.now() / 1000,
     less_motion: () => still,
     less_transparency: () => plain,
@@ -363,6 +364,6 @@ platformHost.page = (page, program) => {
   };
   // Which copy of the app this is, as the packer wrote it into the page.
   const variant = document.querySelector('meta[name="velvet.variant"]')?.content ?? null;
-  const allows = document.querySelector('meta[name="velvet.allows"]')?.content ?? null;
+  const allows = document.querySelector('meta[name="velvet.allows"]')?.content ?? "";
   return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), plain: wish(PLAINER), strong: wish(STRONGER), touched: wish(COARSE), times, variant, allows };
 };

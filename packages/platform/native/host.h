@@ -51,7 +51,8 @@ vui_next vui_host_begin(void (*wake)(void *context), void *context);
 void vui_host_variant(const char *name);
 // What the app said yes to (the camera, the microphone …), as the packer wrote it beside that name: the names of app.config.velt with a blank
 // between them, "" for none. Before `vui_host_begin`, once. Not called, or NULL: it said yes to nothing, which is right for a package
-// that was packed before this was there; but to all where the variant is "dev", the copy of who works on the app. The program asks for it with `vui_app_allows`.
+// that was packed before this was there.
+// "*": to all. No packer writes that: it is for what starts an app for who works on it. The program asks for it with `vui_app_allows`.
 void vui_host_allows(const char *names);
 // The system ends the app. It seldom says so, and may end the process at any moment without: nothing relies on this call, and what
 // must be kept is kept when the app goes behind. Nothing is called after it.
