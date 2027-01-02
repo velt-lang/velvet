@@ -1,25 +1,67 @@
 // physics (internal): `bearLoads`, what presses those that are laid down asleep. A heap that came to rest knows how hard its bodies push each
-// other. One that is laid asleep doesn't, and would give way whole where it is first hit. So that is worked out once: from the topmost down, each
-// hands on to what it lies on what it bears and its own weight, shared out so that it doesn't tip.
+// other. One that is laid asleep doesn't, and would give way whole where it is first hit. So that is worked out once: each, after all that lie
+// on it, hands on to what it lies on what it bears and its own weight, shared out so that it doesn't tip.
+//
+// Only for what lies level on something, and hangs on no joint. What leans, what would tip, what holds each other up in a ring, and all that
+// carries such a one is left as it was laid: it finds its weight when it wakes.
 
 import { Vec3 } from "velvet/math";
 import type { Contacts } from "./contacts";
-import { Groups } from "./groups";
 import { fraction } from "./pressed";
 import { HEAPED } from "./solver";
 import { DYNAMIC, NONE, Store } from "./store";
 
-/** A contact holds up or presses down when it is no steeper than this: the cosine. */
-const LEVEL: f64 = 0.7;
+/** Level is what pushes straight up or down, to within a degree: the cosine. And what pushes straight aside bears nothing: the sine. */
+const LEVEL: f64 = 0.9998;
+const ASIDE: f64 = 0.02;
 
-/** So often points that would have to pull are left out, and the rest shared out anew. */
-const ROUNDS: i64 = 4;
+/** A point bears when it is no further off than this: metres. */
+const TOUCHES: f64 = 0.0005;
+
+/** So much of its reach may the load lie beyond what holds a body up: the bodies beside it help to hold it that far. */
+const BEYOND: f64 = 0.1;
 
 /** Where a body is held up: the point, and from its middle to there along the two level axes. */
-struct Foot {
+export struct Foot {
   readonly point: i32;
   readonly x: f64;
   readonly y: f64;
+}
+
+/** What a body of the heap is here: how many that lie on it aren't worked out yet, and whether it is one of those that are left alone. */
+class Laid {
+  readonly b: i32;
+  above: i64 = 0;
+  /** Its load is another one than it was: by what was laid on it, or on what lies on it. */
+  changed: bool = false;
+  leans: bool = false;
+
+  constructor(b: i32) {
+    this.b = b;
+  }
+}
+
+/** How contact `e >> 1` holds up the body whose side `e` is: 1 straight up, -1 it presses straight down on it, 0 neither; 2 it does so aslant. */
+function lifts(contacts: Contacts, e: i32, up: Vec3): i32 {
+  let is: i32 = 0;
+  for (let p = contacts.patch[e >> 1]; p !== NONE; p = contacts.nextPatch[p]) {
+    if (!near(contacts, p)) {
+      continue;
+    }
+    const way = contacts.normal[p].dot(up) * ((e & 1) === 0 ? -1.0 : 1.0);
+    const now: i32 = way >= LEVEL ? 1 : way <= -LEVEL ? -1 : Math.abs(way) <= ASIDE ? 0 : 2;
+    is = is === 0 || is === now ? now : now === 0 ? is : 2;
+  }
+  return is;
+}
+
+function near(contacts: Contacts, p: i32): bool {
+  for (let q = p * 4; q < p * 4 + contacts.points[p]; q++) {
+    if (contacts.gap[q] <= TOUCHES) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** `fresh`: contacts that were just found between bodies that stand or sleep. `h`: how long a small step is. */
@@ -29,116 +71,187 @@ export function bearLoads(s: Store, contacts: Contacts, fresh: i32[], gravity: V
     return;
   }
   const up = gravity * (-1.0 / strength);
-  const [all, slot] = [[] as i32[], new Map<i32, i32>()];
-  for (const k of fresh) {
-    for (const b of [s.body[contacts.a[k]], s.body[contacts.b[k]]]) {
-      if (s.kind[b] === DYNAMIC && s.slot[b] === NONE && s.pressed[b] === 0.0 && !slot.has(b)) {
-        slot.set(b, all.length as i32);
-        all.push(b);
-      }
+  const [all, slot, heaps] = gathered(s, contacts, fresh, up);
+  const u = across(up);
+  const v = up.cross(u);
+  const ready: i64[] = [];
+  for (let i: i64 = 0; i < (all.length as i64); i++) {
+    if (all[i].above === 0) {
+      ready.push(i);
     }
   }
-  if (all.length === 0) {
-    return;
-  }
-  const mass = heaps(s, contacts, fresh, all, slot, up);
-  const order = all.map((b, i) => ({ b, most: mass[i], high: s.place[b].dot(up) }));
-  order.sort((p, q) => p.high !== q.high ? q.high - p.high : (p.b - q.b) as f64);
   const feet: Foot[] = [];
-  const u =
-    Math.abs(up.x) < 0.9
-      ? up.cross({ x: 1.0, y: 0.0, z: 0.0 }).normalized()
-      : up.cross({ x: 0.0, y: 1.0, z: 0.0 }).normalized();
-  const v = up.cross(u);
-  for (const { b, most } of order) {
-    feet.length = 0;
+  for (let n: i64 = 0; n < (ready.length as i64); n++) {
+    const it = all[ready[n]];
+    const b = it.b;
     let [load, loadX, loadY] = [0.0, 0.0, 0.0];
+    feet.length = 0;
     for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
-      const k = e >> 1;
-      for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
-        const lifts = contacts.normal[p].dot(up) * ((e & 1) === 0 ? -1.0 : 1.0);
-        if (Math.abs(lifts) < LEVEL) {
-          continue;
-        }
+      const way = lifts(contacts, e, up);
+      it.leans = it.leans || way === 2;
+      if (way !== 1 && way !== -1) {
+        continue;
+      }
+      for (let p = contacts.patch[e >> 1]; p !== NONE; p = contacts.nextPatch[p]) {
         for (let q = p * 4; q < p * 4 + contacts.points[p]; q++) {
           const arm = contacts.place[q] - s.place[b];
-          if (lifts > 0.0) {
-            feet.push({ point: q, x: arm.dot(u), y: arm.dot(v) });
+          const [x, y] = [arm.dot(u), arm.dot(v)];
+          if (way === 1) {
+            if (contacts.gap[q] <= TOUCHES) {
+              feet.push({ point: q, x, y });
+            } else if (it.changed) {
+              contacts.push[q] = 0.0;
+            }
           } else {
             load += contacts.push[q];
-            loadX += contacts.push[q] * arm.dot(u);
-            loadY += contacts.push[q] * arm.dot(v);
+            loadX += contacts.push[q] * x;
+            loadY += contacts.push[q] * y;
           }
         }
       }
     }
-    // (As the solver does it: what is pressed counts as heavier, and has to be held up as such.)
-    const light = s.light[b];
-    s.pressed[b] = Math.min(load / (h * strength), most * HEAPED);
-    share(
-      contacts,
-      feet,
-      load + h * strength / (light * fraction(s.pressed[b], light)),
-      loadX,
-      loadY,
-    );
+    if (it.changed && !it.leans) {
+      // (As the solver does it: what is pressed counts as heavier, and has to be held up as such.)
+      const light = s.light[b];
+      const pressed = Math.min(load / (h * strength), heaps[ready[n]] * HEAPED);
+      const own = h * strength / (light * fraction(pressed, light));
+      it.leans = !share(contacts.push, feet, load + own, loadX, loadY, s.outer[b] * BEYOND);
+      if (!it.leans) {
+        s.pressed[b] = pressed;
+      }
+    }
+    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+      if (lifts(contacts, e, up) !== 1) {
+        continue;
+      }
+      const o = slot.get(s.body[(e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1]]);
+      if (o === undefined) {
+        continue;
+      }
+      const below = all[o];
+      below.changed = below.changed || it.changed;
+      below.leans = below.leans || it.leans;
+      below.above -= 1;
+      if (below.above === 0) {
+        ready.push(o);
+      }
+    }
   }
 }
 
-/** The mass of the heap that each of `all` is in: of what lies on one another. What only stands beside it bears nothing of it. */
-function heaps(
+/** The sleepers of all heaps that `fresh` is in, where each stands in that list, and the mass of its heap: of what lies on one another. */
+function gathered(
   s: Store,
   contacts: Contacts,
   fresh: i32[],
-  all: i32[],
-  slot: Map<i32, i32>,
   up: Vec3,
-): f64[] {
-  const groups = new Groups();
-  groups.begin(all.length as i64);
+): [Laid[], Map<i32, i64>, f64[]] {
+  const [all, slot, heaps] = [[] as Laid[], new Map<i32, i64>(), [] as f64[]];
   for (const k of fresh) {
-    const [i, j] = [slot.get(s.body[contacts.a[k]]), slot.get(s.body[contacts.b[k]])];
-    const p = contacts.patch[k];
-    if (i !== undefined && j !== undefined && Math.abs(contacts.normal[p].dot(up)) >= LEVEL) {
-      groups.join(i, j);
+    for (const first of [s.body[contacts.a[k]], s.body[contacts.b[k]]]) {
+      if (!sleeps(s, first)) {
+        continue;
+      }
+      if (!slot.has(first)) {
+        const from = all.length as i64;
+        let mass = 0.0;
+        slot.set(first, from);
+        all.push(new Laid(first));
+        for (let i = from; i < (all.length as i64); i++) {
+          const it = all[i];
+          mass += 1.0 / s.light[it.b];
+          it.leans = s.joint[it.b] !== NONE;
+          for (let e = s.contact[it.b]; e !== NONE; e = contacts.next[e]) {
+            const way = lifts(contacts, e, up);
+            const o = s.body[(e & 1) === 0 ? contacts.b[e >> 1] : contacts.a[e >> 1]];
+            if (way !== 1 && way !== -1 || !sleeps(s, o)) {
+              continue;
+            }
+            it.above += way === -1 ? 1 : 0;
+            if (!slot.has(o)) {
+              slot.set(o, all.length as i64);
+              all.push(new Laid(o));
+            }
+          }
+        }
+        for (let i = from; i < (all.length as i64); i++) {
+          heaps.push(mass);
+        }
+      }
+      all[slot.get(first) ?? 0].changed = true;
     }
   }
-  const sum = new Array<f64>(all.length as i64).fill(0.0);
-  for (let i: i64 = 0; i < (all.length as i64); i++) {
-    sum[groups.top(i as i32)] += 1.0 / s.light[all[i]];
-  }
-  return all.map((_, i) => sum[groups.top(i as i32)]);
+  return [all, slot, heaps];
 }
 
-/** Shares `load`, which turns by `loadX` and `loadY`, out on `feet`, as evenly as it can without tipping. */
-function share(contacts: Contacts, feet: Foot[], load: f64, loadX: f64, loadY: f64): void {
-  for (let round: i64 = 0; round < ROUNDS && feet.length > 0; round++) {
-    // Each bears a + b x + c y: three sums that have to come out.
-    const n = feet.length;
-    let [x, y, xx, xy, yy] = [0.0, 0.0, 1.0e-9, 0.0, 1.0e-9];
-    for (const f of feet) {
-      x += f.x;
-      y += f.y;
-      xx += f.x * f.x;
-      xy += f.x * f.y;
-      yy += f.y * f.y;
-    }
-    const [mx, my] = [x / n, y / n];
-    const [sxx, sxy, syy] = [xx - x * mx, xy - x * my, yy - y * my];
-    const [tx, ty] = [loadX - load * mx, loadY - load * my];
-    const det = Math.max(sxx * syy - sxy * sxy, 1.0e-18);
-    const [b, c] = [(tx * syy - ty * sxy) / det, (ty * sxx - tx * sxy) / det];
-    let least = 0.0;
-    for (const f of feet) {
-      const bears = load / n + b * (f.x - mx) + c * (f.y - my);
-      contacts.push[f.point] = Math.max(bears, 0.0);
-      least = Math.min(least, bears);
-    }
-    if (least >= 0.0) {
-      return;
-    }
-    const held = feet.filter((f) => contacts.push[f.point] > 0.0);
-    feet.length = 0;
-    feet.push(...held);
+function sleeps(s: Store, b: i32): bool {
+  return s.slot[b] === NONE && s.kind[b] === DYNAMIC;
+}
+
+/** A level axis. */
+function across(up: Vec3): Vec3 {
+  const other: Vec3 =
+    Math.abs(up.x) < 0.9 ? { x: 1.0, y: 0.0, z: 0.0 } : { x: 0.0, y: 1.0, z: 0.0 };
+  return up.cross(other).normalized();
+}
+
+/**
+ * Shares `load`, which turns by `loadX` and `loadY`, out on `feet`, as evenly as it can without tipping, into `pushes`. False: it would tip, as
+ * the load lies further than `beyond` outside of them, and nothing is pushed.
+ */
+export function share(
+  pushes: f64[],
+  feet: Foot[],
+  load: f64,
+  loadX: f64,
+  loadY: f64,
+  beyond: f64,
+): bool {
+  for (const f of feet) {
+    pushes[f.point] = 0.0;
   }
+  const held = feet.slice();
+  while (held.length > 0) {
+    // Each bears a + b x + c y: three sums that have to come out.
+    const n = held.length;
+    let [mx, my] = [0.0, 0.0];
+    for (const f of held) {
+      mx += f.x / n;
+      my += f.y / n;
+    }
+    let [xx, xy, yy] = [1.0e-9, 0.0, 1.0e-9];
+    for (const f of held) {
+      xx += (f.x - mx) * (f.x - mx);
+      xy += (f.x - mx) * (f.y - my);
+      yy += (f.y - my) * (f.y - my);
+    }
+    const [tx, ty] = [loadX - load * mx, loadY - load * my];
+    const det = xx * yy - xy * xy;
+    const [b, c] = [(tx * yy - ty * xy) / det, (ty * xx - tx * xy) / det];
+    let [least, worst] = [load * -1.0e-9, -1];
+    let [sumX, sumY] = [0.0, 0.0];
+    for (const [i, f] of held.entries()) {
+      const bears = load / n + b * (f.x - mx) + c * (f.y - my);
+      if (bears < least) {
+        [least, worst] = [bears, i];
+      }
+      pushes[f.point] = Math.max(bears, 0.0);
+      sumX += pushes[f.point] * f.x;
+      sumY += pushes[f.point] * f.y;
+    }
+    if (worst < 0.0) {
+      // (Beyond what holds it up, no points make the turning come out.)
+      if (Math.abs(sumX - loadX) + Math.abs(sumY - loadY) <= load * beyond) {
+        return true;
+      }
+      break;
+    }
+    // The one that would have to pull most bears nothing, and the rest are asked again.
+    pushes[held[worst].point] = 0.0;
+    held.splice(worst, 1);
+  }
+  for (const f of feet) {
+    pushes[f.point] = 0.0;
+  }
+  return false;
 }
