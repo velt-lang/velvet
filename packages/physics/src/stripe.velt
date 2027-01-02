@@ -1,6 +1,9 @@
 // physics (internal): one worker's blocks of a large heap. Each has private
 // rows. Only the six velocity components of a body also on the border travel.
-import { Rows } from "./rows";
+import type { Contacts } from "./contacts";
+import { Patch, Rows, Softs } from "./rows";
+import { Soft } from "./soft";
+import { NONE, Store } from "./store";
 import { Vec3 } from "velvet/math";
 import { Backoff } from "velt/sync";
 
@@ -44,6 +47,13 @@ export class Stripe {
   offset: i64 = 0;
   /** End of the interior rows. On the lead the border follows them. */
   end: i64 = 0;
+  /** Private, in solve order. No worker reads the contact table or another lane. */
+  readonly #patches: Patch[] = [];
+  readonly #places: Vec3[] = [];
+  readonly #gaps: f64[] = [];
+  readonly #pushes: f64[] = [];
+  softs: Softs = { moving: Soft.stiff, fixed: Soft.stiff };
+  scale: f64 = 1.0;
   readonly #rests: Backoff = Backoff.create();
 
   constructor(board: shared<Board>) {
@@ -57,6 +67,35 @@ export class Stripe {
     }
     this.cross.length = 0;
     this.offset = 0;
+    this.#patches.length = 0;
+    this.#places.length = 0;
+    this.#gaps.length = 0;
+    this.#pushes.length = 0;
+  }
+
+  get count(): i32 {
+    return this.#patches.length as i32;
+  }
+
+  /** Copy only the live points. Their impulses are from the preceding step. */
+  add(s: Store, c: Contacts, k: i32, a: i32, b: i32): void {
+    for (let p = c.patch[k]; p !== NONE; p = c.nextPatch[p]) {
+      this.#patches.push(Patch.of(s, c, k, p, a, b));
+      for (let q = p * 4; q < p * 4 + c.points[p]; q++) {
+        this.#places.push(c.place[q]);
+        this.#gaps.push(c.gap[q]);
+        this.#pushes.push(c.push[q]);
+      }
+    }
+  }
+
+  /** After dispatch, on whichever thread takes the lane. */
+  prepare(rows: Rows): void {
+    let first: i32 = 0;
+    for (const patch of this.#patches) {
+      rows.fill(patch, this.#places, this.#gaps, this.#pushes, first, this.softs, this.scale);
+      first += patch.count;
+    }
   }
 
   /** One rendezvous per sweep, including the final bounce. */
@@ -85,6 +124,9 @@ export class Stripe {
   }
 
   inside(rows: Rows, h: f64, steps: i64, sweep: i64, lead: bool): void {
+    if (sweep === 0) {
+      this.prepare(rows);
+    }
     // Restore before moving. Both copies integrate the very same speed.
     if (!lead && sweep > 0) {
       this.receive(rows);

@@ -75,6 +75,36 @@ export function pushes(contacts: Contacts, k: i32): bool {
   return (contacts.state[k] & TRIGGER) === 0 && contacts.patch[k] !== NONE;
 }
 
+/** All the inputs of a patch apart from its points. No reference to the world. */
+export struct Patch {
+  readonly k: i32;
+  readonly p: i32;
+  readonly a: i32;
+  readonly b: i32;
+  readonly cA: Vec3;
+  readonly cB: Vec3;
+  readonly n: Vec3;
+  readonly count: i32;
+  readonly friction: f64;
+  readonly back: f64;
+  readonly rub: Vec3;
+  readonly twist: f64;
+
+  static of(s: Store, c: Contacts, k: i32, p: i32, a: i32, b: i32): Patch {
+    return {
+      k, p, a, b,
+      cA: s.place[s.body[c.a[k]]],
+      cB: s.place[s.body[c.b[k]]],
+      n: c.normal[p],
+      count: c.points[p],
+      friction: c.friction[k],
+      back: c.restitution[k],
+      rub: c.rub[p],
+      twist: c.twist[p],
+    };
+  }
+}
+
 export class Rows {
   /** What the bodies do, two rows each: speed and spin; how far each has moved and turned in this step. The first two are of all that stands. */
   readonly speed: Vec3[] = [];
@@ -143,80 +173,87 @@ export class Rows {
   touch(
     s: Store, contacts: Contacts, k: i32, a: i32, b: i32, softs: Softs, scale: f64,
   ): void {
+    for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
+      this.fill(
+        Patch.of(s, contacts, k, p, a, b), contacts.place, contacts.gap, contacts.push, p * 4, softs, scale,
+      );
+    }
+  }
+
+  /** The same arithmetic on the caller's contact table or a worker's packed points. */
+  fill(
+    patch: Patch, places: Vec3[], gaps: f64[], pushesAt: f64[], first: i32, softs: Softs, scale: f64,
+  ): void {
+    const { a, b, cA, cB, n, count } = patch;
     const [speed, points] = [this.speed, this.points];
     const [mA, mB] = [this.light[a], this.light[b]];
     const [iA, iB] = [this.easy[a], this.easy[b]];
-    const [cA, cB] = [s.place[s.body[contacts.a[k]]], s.place[s.body[contacts.b[k]]]];
     const [vA, wA, vB, wB] = [speed[a * 2], speed[a * 2 + 1], speed[b * 2], speed[b * 2 + 1]];
-    for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
-      const n = contacts.normal[p];
-      const count = contacts.points[p];
-      let middle = contacts.place[p * 4];
-      for (let i: i32 = 1; i < count; i++) {
-        middle = middle + contacts.place[p * 4 + i];
-      }
-      middle = middle * (1.0 / (count as f64));
-      const from = points.length as i32;
-      const fixed = mA === 0.0 || mB === 0.0;
-      let fast = 0.0;
-      let given = 0.0;
-      for (let q = p * 4; q < p * 4 + count; q++) {
-        const place = contacts.place[q];
-        const [armA, armB] = [(place - cA).cross(n), (place - cB).cross(n)];
-        const [spinA, spinB] = [iA.times(armA), iB.times(armB)];
-        const speed = (vB - vA).dot(n) + wB.dot(armB) - wA.dot(armA);
-        fast = Math.min(fast, speed);
-        points.push({
-          armA,
-          armB,
-          spinA,
-          spinB,
-          gap: contacts.gap[q],
-          mass: 1.0 / (mA + mB + armA.dot(spinA) + armB.dot(spinB)),
-          speed,
-          far: place.distanceTo(middle),
-        });
-        this.push.push(contacts.push[q] * scale);
-        given += contacts.push[q] * scale;
-        this.most.push(0.0);
-      }
-      const [toA, toB] = [middle - cA, middle - cB];
-      const { u, v } = tangents(n);
-      const [uA, uB, wa, wb] = [toA.cross(u), toB.cross(u), toA.cross(v), toB.cross(v)];
-      const [iuA, iuB] = [iA.times(uA), iB.times(uB)];
-      const kuu = mA + mB + uA.dot(iuA) + uB.dot(iuB);
-      const kvv = mA + mB + wa.dot(iA.times(wa)) + wb.dot(iB.times(wb));
-      const kuv = wa.dot(iuA) + wb.dot(iuB);
-      const det = 1.0 / Math.max(kuu * kvv - kuv * kuv, 1.0e-300);
-      const around = n.dot(iA.times(n)) + n.dot(iB.times(n));
-      this.rows.push({
-        a,
-        b,
-        from,
-        to: from + count,
-        soft: fixed ? softs.fixed : softs.moving,
-        lightA: mA,
-        lightB: mB,
-        n,
-        friction: contacts.friction[k],
-        u,
-        v,
-        toA,
-        toB,
-        uu: kvv * det,
-        uv: -kuv * det,
-        vv: kuu * det,
-        twist: count > 1 && around > 0.0 ? 1.0 / around : 0.0,
-        hits: fast <= -BOUNCE || given * (mA + mB) > BOUNCE,
-        back: contacts.restitution[k],
-      });
-      this.whole.push(0.0);
-      this.rubU.push(contacts.rub[p].dot(u) * scale);
-      this.rubV.push(contacts.rub[p].dot(v) * scale);
-      this.twist.push(count > 1 ? contacts.twist[p] * scale : 0.0);
-      this.patch.push(p);
-      this.contact.push(k);
+    let middle = places[first];
+    for (let i: i32 = 1; i < count; i++) {
+      middle = middle + places[first + i];
     }
+    middle = middle * (1.0 / (count as f64));
+    const from = points.length as i32;
+    const fixed = mA === 0.0 || mB === 0.0;
+    let fast = 0.0;
+    let given = 0.0;
+    for (let q = first; q < first + count; q++) {
+      const place = places[q];
+      const [armA, armB] = [(place - cA).cross(n), (place - cB).cross(n)];
+      const [spinA, spinB] = [iA.times(armA), iB.times(armB)];
+      const speed = (vB - vA).dot(n) + wB.dot(armB) - wA.dot(armA);
+      fast = Math.min(fast, speed);
+      points.push({
+        armA,
+        armB,
+        spinA,
+        spinB,
+        gap: gaps[q],
+        mass: 1.0 / (mA + mB + armA.dot(spinA) + armB.dot(spinB)),
+        speed,
+        far: place.distanceTo(middle),
+      });
+      this.push.push(pushesAt[q] * scale);
+      given += pushesAt[q] * scale;
+      this.most.push(0.0);
+    }
+    const [toA, toB] = [middle - cA, middle - cB];
+    const { u, v } = tangents(n);
+    const [uA, uB, wa, wb] = [toA.cross(u), toB.cross(u), toA.cross(v), toB.cross(v)];
+    const [iuA, iuB] = [iA.times(uA), iB.times(uB)];
+    const kuu = mA + mB + uA.dot(iuA) + uB.dot(iuB);
+    const kvv = mA + mB + wa.dot(iA.times(wa)) + wb.dot(iB.times(wb));
+    const kuv = wa.dot(iuA) + wb.dot(iuB);
+    const det = 1.0 / Math.max(kuu * kvv - kuv * kuv, 1.0e-300);
+    const around = n.dot(iA.times(n)) + n.dot(iB.times(n));
+    this.rows.push({
+      a,
+      b,
+      from,
+      to: from + count,
+      soft: fixed ? softs.fixed : softs.moving,
+      lightA: mA,
+      lightB: mB,
+      n,
+      friction: patch.friction,
+      u,
+      v,
+      toA,
+      toB,
+      uu: kvv * det,
+      uv: -kuv * det,
+      vv: kuu * det,
+      twist: count > 1 && around > 0.0 ? 1.0 / around : 0.0,
+      hits: fast <= -BOUNCE || given * (mA + mB) > BOUNCE,
+      back: patch.back,
+    });
+    this.whole.push(0.0);
+    this.rubU.push(patch.rub.dot(u) * scale);
+    this.rubV.push(patch.rub.dot(v) * scale);
+    this.twist.push(count > 1 ? patch.twist * scale : 0.0);
+    this.patch.push(patch.p);
+    this.contact.push(patch.k);
   }
 
   /**
