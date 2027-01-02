@@ -11,6 +11,7 @@ Vulkan. An app of Velt's needs a coming Velt, which makes the library; until the
 | `packages/platform/native/android/system.c` | the system's part of `native/common`: the clock, the folder for settings, the user's wishes, links that go out, the clipboard |
 | `packages/gpu/native/android/vulkan.c` | `os.h` of the gpu package |
 | `scripts/android/graphics.sh` | the graphics library for arm64 and x86_64, from the crate in the gpu package |
+| `scripts/android/app.sh`, `stage.sh`, `tree.py` | one of our apps as an `.apk`, by a coming Velt: from a copy of the repository made ready for it, with `hosting.velt`, the turns of an app on a phone |
 | `scripts/android/library.sh` | our C and the app behind it as one library |
 | `scripts/android/classes.sh` | the host's Java as `classes.dex`; beside the Java, with the sums of what it is made of, it is in Git |
 | `scripts/android/pack.sh` | the `.apk`, by the SDK's own tools |
@@ -37,7 +38,7 @@ steps are written for a phone of 393 points' width at 2.75 pixels a point (1080 
 `ANDROID_I_WANT_MY_TCG=yes` and `-accel off` in some five minutes, and ends with the first device on Vulkan: `NO_CARD=1` for `library.sh` makes the app without a
 card there, and all but the pixels is tried.
 `tests/android/reader/reader.sh` is a screen reader for tries: with `apps/hello` in the emulator it presses and focuses the nodes themselves, as TalkBack
-does for its user, and no finger is in it.
+does for its user, and no finger is in it. With the picture of `host.sh` installed it also goes to what is scrolled out of sight, which the app must then show.
 
 `tests/android/sound.sh` is for `apps/player`; the keyboard for tries has an app beside it that takes the sound from it as a call or another app does.
 
@@ -48,6 +49,8 @@ Seen on a phone (a Mali-G715, Android 17): 120 pictures a second without a fault
 - **The app outlives its activity.** `Host` is the process's: the library is loaded and `vui_host_begin` called once. The manifest lists every
   change that would make the activity anew (turning, size, language, font, dark colours), so it stays; and should the system end it
   all the same, the next one goes on with the running app.
+- **What was packed** stands in the manifest beside the activity: `velvet.variant`, which copy this is, and `velvet.allows`, what the app said yes to
+  (`appAllows`). The host tells both before the program begins.
 - **No loop of ours.** Each call gives back when the next turn is due and what is wanted, in one number (`Native`): a turn becomes a
   message to the first thread, a picture a call of the `Choreographer`, asked for one at a time. Who wants none gets none.
 - **`wake` from any thread** writes to an eventfd that the first thread's looper listens to. So no thread of the app's needs to be known to Java.

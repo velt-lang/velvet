@@ -2,7 +2,7 @@
 # scripts/server-needs-test.sh: what server-needs.pl refuses and what it lets be, in a small repository of its own.
 set -uo pipefail
 cd "$(dirname "$0")/.."; check=$PWD/scripts/server-needs.pl
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 cd "$work" && mkdir -p packages/{core,web,reactive}/src || exit 1
 bad=0
 # <package> <its name> <more of its package.velt>

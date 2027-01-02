@@ -8,13 +8,13 @@ here=$(cd "$(dirname "$0")" && pwd); from=$(cd "$1" && pwd)
 steps=${2:-$here/loading-steps.mjs}; rows=${3:-$here/page-mutations.txt}
 [ -f "$steps" ] && [ -f "$rows" ] || { echo "page-mutate: no $steps or no $rows" >&2; exit 2; }
 steps=$(cd "$(dirname "$steps")" && pwd)/$(basename "$steps")
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 opens() { LIMIT=${LIMIT:-20} node "$here/app-test.mjs" "$1" "$steps" > "$work/said" 2>&1; }
 opens "$from" || { cat "$work/said"; echo "page-mutate: it fails unchanged"; exit 1; }
 bad=0
 while IFS= read -r row; do
   [ -n "$row" ] && [ "${row:0:1}" != "#" ] || continue
-  copy=$(mktemp -d "$work/XXXXXX"); cp -R "$from/." "$copy/"
+  copy=$(mktemp -d "$work/XXXXXX") || exit 1; cp -R "$from/." "$copy/"
   ROW=$row perl -e '
     my ($file, $old, $new) = map { s/^\s+|\s+$//gr } split / \|(?= |$)/, $ENV{ROW}, -1;
     for ($old, $new) { s/\\n/\n/g; s/\\\|/|/g }

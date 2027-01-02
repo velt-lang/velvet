@@ -3,7 +3,7 @@
 # It needs a browser ($BROWSER) and builds one small test of velvet/platform a few times: a minute or two.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 bad=0
 # <what it shows> <how its line begins> <0: all is well, 1: red> <the row, without its test> [its test] [its package]
 is() {

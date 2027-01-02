@@ -15,12 +15,12 @@
 #include <stdbool.h>
 
 #define FREETYPE_FUNCTIONS(X) \
-  X(FT_Init_FreeType) X(FT_New_Face) X(FT_Done_Face) X(FT_Set_Char_Size) X(FT_Select_Size) X(FT_Load_Glyph) X(FT_Outline_Translate) \
+  X(FT_Init_FreeType) X(FT_New_Face) X(FT_New_Memory_Face) X(FT_Done_Face) X(FT_Set_Char_Size) X(FT_Select_Size) X(FT_Load_Glyph) X(FT_Outline_Translate) \
   X(FT_Outline_Transform) X(FT_Outline_EmboldenXY) X(FT_Outline_Get_BBox) X(FT_Outline_Get_Bitmap) X(FT_Get_MM_Var) \
   X(FT_Done_MM_Var) X(FT_Get_Var_Design_Coordinates) X(FT_Set_Var_Design_Coordinates) X(FT_Palette_Data_Get) \
   X(FT_Palette_Select) X(FT_Get_Color_Glyph_Layer)
 #define HARFBUZZ_FUNCTIONS(X) \
-  X(hb_blob_create_from_file) X(hb_blob_destroy) X(hb_face_create) X(hb_face_destroy) X(hb_face_get_upem) \
+  X(hb_blob_create) X(hb_blob_create_from_file) X(hb_blob_destroy) X(hb_face_create) X(hb_face_destroy) X(hb_face_get_upem) \
   X(hb_font_create) X(hb_font_set_scale) X(hb_font_set_var_coords_design) X(hb_font_get_nominal_glyph) \
   X(hb_font_get_glyph_h_advance) X(hb_font_get_glyph_extents) X(hb_ot_metrics_get_position) X(hb_buffer_create) X(hb_buffer_destroy) \
   X(hb_buffer_clear_contents) X(hb_buffer_add_utf16) X(hb_buffer_set_direction) X(hb_buffer_set_script) \
@@ -46,6 +46,7 @@ bool vt_libraries(void);
 #ifndef VTEXT_LIBS_OWN
 #define FT_Init_FreeType vt_FT_Init_FreeType
 #define FT_New_Face vt_FT_New_Face
+#define FT_New_Memory_Face vt_FT_New_Memory_Face
 #define FT_Done_Face vt_FT_Done_Face
 #define FT_Set_Char_Size vt_FT_Set_Char_Size
 #define FT_Select_Size vt_FT_Select_Size
@@ -62,6 +63,7 @@ bool vt_libraries(void);
 #define FT_Palette_Data_Get vt_FT_Palette_Data_Get
 #define FT_Palette_Select vt_FT_Palette_Select
 #define FT_Get_Color_Glyph_Layer vt_FT_Get_Color_Glyph_Layer
+#define hb_blob_create vt_hb_blob_create
 #define hb_blob_create_from_file vt_hb_blob_create_from_file
 #define hb_blob_destroy vt_hb_blob_destroy
 #define hb_face_create vt_hb_face_create

@@ -150,6 +150,50 @@ static NSFont *of_family(NSString *family, CGFloat weight) {
   return is_named((CTFontRef)f, family) ? f : nil;
 }
 
+// The fonts that were opened from bytes. One descriptor for each, kept: two that are made of the same bytes are two fonts to Core Text, and each
+// look would give another face.
+static struct { const uint8_t *bytes; CTFontDescriptorRef font; } *opened;
+static int32_t opened_count;
+// Their faces, by weight: a font of bytes at a weight on its axis is another font to Core Text each time it is made, also of one descriptor.
+static struct { const uint8_t *bytes; int32_t weight, face; } *weighed;
+static int32_t weighed_count;
+
+// (No bold and no slant is made up, as for the fonts of files.)
+int32_t vtext_open_bytes(const vtext_font *font, int32_t weight, int32_t italic) {
+  (void)italic;
+  for (int32_t i = 0; i < weighed_count; i++) {
+    if (weighed[i].bytes == font->bytes && weighed[i].weight == weight) return weighed[i].face;
+  }
+  @autoreleasepool {
+    int32_t at = 0;
+    while (at < opened_count && opened[at].bytes != font->bytes) at++;
+    CTFontDescriptorRef d = at < opened_count ? opened[at].font : NULL;
+    if (!d) {
+      NSData *bytes = [NSData dataWithBytesNoCopy:(void *)font->bytes length:(NSUInteger)font->size freeWhenDone:NO];
+      d = CTFontManagerCreateFontDescriptorFromData((CFDataRef)bytes);
+      if (!d) return -1;
+    }
+    CTFontRef f = (CTFontRef)[(id)CTFontCreateWithFontDescriptor(d, USUAL, NULL) autorelease];
+    if (at == opened_count) {
+      // (What is no font is given back by the caller, and its place may be another's then.)
+      if (!f) {
+        CFRelease(d);
+        return -1;
+      }
+      opened = realloc(opened, (size_t)(opened_count + 1) * sizeof *opened);
+      opened[opened_count].bytes = font->bytes;
+      opened[opened_count++].font = d;
+    }
+    if (!f) return -1;
+    int32_t face = vtext_face_of((CTFontRef)[(id)weighted(f, weight) autorelease]);
+    weighed = realloc(weighed, (size_t)(weighed_count + 1) * sizeof *weighed);
+    weighed[weighed_count].bytes = font->bytes;
+    weighed[weighed_count].weight = weight;
+    weighed[weighed_count++].face = face;
+    return face;
+  }
+}
+
 int32_t vtext_find(const char *family, int32_t weight, int32_t italic) {
   @autoreleasepool {
     CGFloat w = weight_of(weight);

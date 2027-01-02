@@ -31,25 +31,44 @@ quiet() {
   sleep 8
   if say | sed '1,/^paused 1/d' | grep -q pictures; then echo "FAIL $1"; failed=1; else echo "ok   $1"; fi
 }
+# A tap, Back at once, and a tap again after a rest: the keyboard is there then. On a slow machine Back can come before the keyboard was asked
+# for: then it is the app's ("back 3" in the log), nothing was sent away, and it is tried once more, five times at most.
+sent_away() {
+  local n until now
+  for n in 1 2 3 4 5; do
+    "$adb" logcat -c; "$adb" shell "input tap 300 600; input keyevent BACK; sleep 3; input tap 300 600" > /dev/null 2>&1
+    until=$((SECONDS + ${DEADLINE:-40})) now=
+    while [ $SECONDS -lt $until ]; do
+      now=$(say | tr '\n' '|')
+      if echo "$now" | grep -qE '(^|\|)back 3.*finger 0: 3'; then break; fi
+      if echo "$now" | grep -qE 'finger 0: 3.*finger 0: 3.*keyboard [1-9]'; then echo "ok   $1"; return; fi
+      sleep 0.3
+    done
+    echo "$now" | grep -qE '(^|\|)back 3' || break
+    echo "     (Back came before the keyboard was asked for: once more)"
+    step "the keyboard that came after all goes" 'keyboard 0' 'back' -- input keyevent BACK
+  done
+  echo "FAIL $1: no second keyboard"; say | sed 's/^/     /' | tail -12; failed=1
+}
 # A camera in the glass is played where the system can, so that there is an edge. (Turned, it lies at the left; at the top the system
 # may keep a bar of its own, or none.)
-# (It is played so:) (It looks again when the display changes: hence the pixels a point.)
-camera=$("$adb" shell cmd overlay list | tr -d '\r' | sed -n 's/^\[.\] \(.*cutout\.emulation.*\)/\1/p' | head -1)
-# (On a fresh device the overlay comes some seconds after the word: waited for until the display itself has a cutout.)
-if [ -n "$camera" ]; then
-  "$adb" shell "cmd overlay enable --user 0 $camera; wm density 320; wm density reset"
-  until=$((SECONDS + ${DEADLINE:-40}))
-  until "$adb" shell dumpsys display | tr -d '\r' | grep -qE 'DisplayCutout\{insets=Rect\([0-9, -]*[1-9]'; do
-    [ $SECONDS -lt $until ] || { echo "FAIL the played camera doesn't come"; failed=1; break; }
-    sleep 0.3
-  done
-fi
+# (It is played so, each time by the same one, alone: the system puts one that was used at the end of its list, and some have an edge at both ends.)
+# (It looks again when the display changes: hence the pixels a point.)
+cameras=$("$adb" shell cmd overlay list | tr -d '\r' | sed -n 's/^\[.\] \(.*cutout\.emulation.*\)/\1/p' | sort)
+camera=$(echo "$cameras" | grep '\.hole$' || echo "$cameras" | head -1)
+[ -z "$camera" ] || "$adb" shell "cmd overlay enable-exclusive --user 0 --category $camera; wm density 320; wm density reset"
 "$adb" shell "am force-stop $app; settings put system accelerometer_rotation 0; settings put system user_rotation 0" >/dev/null
-step "begins once, with its size" 'begin.*focus 1.*size 3[0-9.]* x [78]|begin.*size 3[0-9.]* x [78].*focus 1' -- am start -n $main
+step "begins once, with what was packed and its size" 'packed as 007, yes to camera photos.*begin.*focus 1.*size 3[0-9.]* x [78]|packed as 007, yes to camera photos.*begin.*size 3[0-9.]* x [78].*focus 1' -- am start -n $main
 step "a finger, where it goes down and where it is lifted" 'finger 0: 1 at 1.*finger 0: 3 at 2' -- input swipe 300 600 600 1200 300
 step "turned: another size, the same app" 'size [78][0-9.]* x 3' 'begin|paused|no surface' -- settings put system user_rotation 1
 once "turned"
-[ -z "$camera" ] || if say | grep -Eq 'covered [0-9.]+ 0.0 0.0 [1-9]'; then echo "ok   the camera's edge turns along"; else echo "FAIL the camera's edge"; failed=1; fi
+# (On a fresh device the played camera comes some seconds after the word, and the app is told of it then.)
+edge() { say | grep -Eq 'covered [0-9.]+ 0.0 0.0 [1-9]'; }
+if [ -n "$camera" ]; then
+  until=$((SECONDS + ${DEADLINE:-40}))
+  until edge || [ $SECONDS -ge $until ]; do sleep 0.3; done
+  if edge; then echo "ok   the camera's edge turns along"; else echo "FAIL the camera's edge"; failed=1; fi
+fi
 step "turned back" 'size 3[0-9.]* x [78]' 'begin|paused' -- settings put system user_rotation 0
 once "turned back"
 step "behind: it pauses" 'focus 0.*paused 1' 'begin' -- input keyevent HOME
@@ -96,8 +115,7 @@ if "$adb" shell ime list -s | grep -q velvet.keyboard; then
   step "a tap on what is typed into brings it again" 'keyboard [1-9]' -- input tap 300 600
   step "and back takes it once more" 'keyboard 0' 'back' -- input keyevent BACK
   # Back as the keyboard begins to come, when the host may have told no height of it yet.
-  step "sent away as it begins to come, a tap still brings it" 'finger 0: 3.*finger 0: 3.*keyboard [1-9]' -- \
-    "input tap 300 600; input keyevent BACK; sleep 3; input tap 300 600"
+  sent_away "sent away as it begins to come, a tap still brings it"
   step "and it goes" 'keyboard 0' 'back' -- input keyevent BACK
 else
   echo "     (without keyboard/: typing and the keyboard's height are not tried)"

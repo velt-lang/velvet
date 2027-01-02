@@ -83,13 +83,11 @@ static vtext_metrics metrics_of(IDWriteFontFace5 *font) {
 
 // --- Finding one
 
-// `font` as a face; one with an axis for the weight is brought to it exactly, where the family's list has only steps.
-static IDWriteFontFace5 *made_of(IDWriteFont *font, int32_t weight) {
+// `plain`, which it takes over, as a face; one with an axis for the weight is brought to it exactly, where a family's list has only steps.
+static IDWriteFontFace5 *brought_to(IDWriteFontFace *plain, int32_t weight) {
   enum { AXES = 32 };
-  IDWriteFontFace *plain = NULL;
   IDWriteFontFace5 *out = NULL;
   IDWriteFontResource *all = NULL;
-  if (FAILED(IDWriteFont_CreateFontFace(font, &plain))) return NULL;
   IDWriteFontFace_QueryInterface(plain, &IID_IDWriteFontFace5, (void **)&out);
   IDWriteFontFace_Release(plain);
   if (!out || !IDWriteFontFace5_HasVariations(out) || FAILED(IDWriteFontFace5_GetFontResource(out, &all))) return out;
@@ -116,6 +114,10 @@ static IDWriteFontFace5 *made_of(IDWriteFont *font, int32_t weight) {
   }
   IDWriteFontResource_Release(all);
   return out;
+}
+static IDWriteFontFace5 *made_of(IDWriteFont *font, int32_t weight) {
+  IDWriteFontFace *plain = NULL;
+  return SUCCEEDED(IDWriteFont_CreateFontFace(font, &plain)) ? brought_to(plain, weight) : NULL;
 }
 
 // The number of a face, which it takes over.
@@ -230,6 +232,46 @@ int32_t vtext_add(const char *path) {
   for (int32_t i = 0; i < answer_count; i++) free(answers[i].family);
   answer_count = 0;
   return 1;
+}
+
+int32_t vtext_open_bytes(const vtext_font *font, int32_t weight, int32_t italic) {
+  static IDWriteInMemoryFontFileLoader *loader;
+  IDWriteFactory *f = (IDWriteFactory *)vtext_factory();
+  if (!loader) {
+    IDWriteInMemoryFontFileLoader *made = NULL;
+    if (FAILED(IDWriteFactory5_CreateInMemoryFontFileLoader((IDWriteFactory5 *)f, &made))) return -1;
+    if (FAILED(IDWriteFactory_RegisterFontFileLoader(f, (IDWriteFontFileLoader *)made))) {
+      IDWriteInMemoryFontFileLoader_Release(made);
+      return -1;
+    }
+    loader = made;
+  }
+  // One file for all faces of the same bytes: a file made anew is another font to DirectWrite, and its faces have other numbers.
+  static struct { const uint8_t *bytes; IDWriteFontFile *file; } *files;
+  static int32_t file_count;
+  int32_t at = 0;
+  while (at < file_count && files[at].bytes != font->bytes) at++;
+  IDWriteFontFile *file = at < file_count ? files[at].file : NULL;
+  // (Without an owner DirectWrite takes a copy of its own: what is no font is given back then, and its place may be another's.)
+  if (!file && FAILED(IDWriteInMemoryFontFileLoader_CreateInMemoryFontFileReference(loader, f, font->bytes, (UINT32)font->size, NULL, &file))) return -1;
+  BOOL known = FALSE;
+  DWRITE_FONT_FILE_TYPE kind;
+  DWRITE_FONT_FACE_TYPE like;
+  UINT32 fonts = 0;
+  const DWRITE_FONT_SIMULATIONS made_up = (weight >= 600 && font->light ? DWRITE_FONT_SIMULATIONS_BOLD : DWRITE_FONT_SIMULATIONS_NONE) |
+                                          (italic && font->upright ? DWRITE_FONT_SIMULATIONS_OBLIQUE : DWRITE_FONT_SIMULATIONS_NONE);
+  IDWriteFontFace *plain = NULL;
+  if (SUCCEEDED(IDWriteFontFile_Analyze(file, &known, &kind, &like, &fonts)) && known && fonts == 1)
+    IDWriteFactory_CreateFontFace(f, like, 1, &file, 0, made_up, &plain);
+  IDWriteFontFace5 *face = plain ? brought_to(plain, weight) : NULL;
+  if (at == file_count && face) {
+    files = realloc(files, (size_t)(file_count + 1) * sizeof *files);
+    files[file_count].bytes = font->bytes;
+    files[file_count++].file = file;
+  } else if (at == file_count) {
+    IDWriteFontFile_Release(file);
+  }
+  return face ? number_of(face, weight, italic) : -1;
 }
 
 static const face *face_at(int32_t number) {

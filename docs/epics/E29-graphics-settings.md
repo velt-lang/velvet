@@ -53,7 +53,7 @@ So its values are steps or factors, and never the scene's own metres. A renderer
 | `plants` | 0.5 to 1.5 | how far leaves, ferns and grass are drawn, and how dense | triangles | at once |
 | `detail` | 0.5 to 2 | `fineError`, and where simpler forms begin | triangles | at once |
 | `textures` | `low`, `medium`, `high` | the largest size kept on the card, `fineMemory`, sharpness at a slant | memory | as they are read again |
-| `aim` | pictures a second: 30, 60, the screen's, or any number between | how often one is drawn, and how small `size` may get for it | heat, battery | at once |
+| `aim` | pictures a second: 30, 60, "auto", the screen's, or any number between | how often one is drawn, and how small `size` may get for it | heat, battery | at once |
 
 - **No restart and no long stop.** A value that needs other shaders holds only when they are made: until then the picture stays as it was,
   not half of each. `Renderer.prepare` and `Unready` do that work today; new is that `samples` can change after the renderer is made.
@@ -132,6 +132,9 @@ renderer.shown(seconds, interval);           // after each picture that was show
 - **The aim is a wish and no quality:** a line of its own in `graphics.settings`, that no level says and none takes back. It is kept with the rest.
 - **What isn't drawn is left out evenly.** `every` says how many of the screen's pictures there are to one of the game's: 2 for 60 on a screen of 120. Where the aim is no whole part of the
   screen's rate it is the next that is more: 72 for 60 on a screen of 144. On a slower screen than the aim it is the screen's own.
+- **"auto" is sixty, and more where there is room:** each of a quick screen's turns once sixty were held for five seconds at the largest size. By trying, as for the size, since a card
+  that rests tells nothing of what more it could do. At the third turn missed of sixteen it is sixty again, and the next try comes twice as late, up to five minutes. The size stays
+  as it is meanwhile. It needs `renderer.shown`.
 - **A size chosen by hand stays,** also when the aim is missed.
 - **The bounds go with what is chosen.** Something set by hand to more than the level has moves the least size up to that of the first level that has as much: the shadows of a high
   level aren't drawn in the coarse picture of a low one. The size goes on from where it is.

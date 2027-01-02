@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/outside-test.sh --packages [new folder]: the separate trial with a local directory registry.
-# scripts/outside-test.sh --start | --full [new folder]: each step of docs/start.md or docs/full-stack.md, as scripts/outside/start.sh says.
+# scripts/outside-test.sh --start | --full | --window [new folder]: each step of docs/start.md, docs/full-stack.md or docs/window.md, as scripts/outside/start.sh says.
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
 # folder outside this one, in two parts:
 # - the app that README.md begins with, made as its part "Your own app" says it: its files and its commands are taken from there, word by
@@ -19,18 +19,18 @@ mode=checkout
 if [ "${1:-}" = --packages ]; then mode=packages; shift; fi
 if [ "${1:-}" = --start ]; then mode=start; shift; fi
 if [ "${1:-}" = --full ]; then mode=full; shift; fi
+if [ "${1:-}" = --window ]; then mode=window; shift; fi
 if [ $# = 0 ]; then top=$(mktemp -d); trap 'rm -rf "$top"' EXIT; else mkdir "$1"; top=$(cd "$1" && pwd); fi
 case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
-if [ "$mode" = start ]; then
-  bash "$root/scripts/outside/start.sh" "$root" "$top"
-  exit 0
-fi
-if [ "$mode" = full ]; then
-  bash "$root/scripts/outside/start.sh" "$root" "$top" full
-  exit 0
+if [ "$mode" = start ] || [ "$mode" = full ] || [ "$mode" = window ]; then
+  # (The compiler of this checkout, or the one that $VELVET_TOOLCHAIN names, and Velt's packages.)
+  source "$root/scripts/env.sh"
+  bash "$root/scripts/outside/start.sh" "$root" "$top" "$mode" & trial=$!
+  trap 'kill "$trial"; wait "$trial"; exit 143' INT TERM
+  wait "$trial" && exit 0 || exit $?
 fi
 if [ "$mode" = packages ]; then
   bash "$root/scripts/outside/packages.sh" "$root" "$top"
@@ -121,6 +121,8 @@ import type { LocalPackage } from "velt/package";
 export const local: LocalPackage = { dependencies: { "velvet/native": { path: "$root/packages/native" } } };
 P
 for a in "${apps[@]}"; do (cd apps && git ls-files -z -- "$a" | tar --null -T - -cf - | tar -C "$top/apps" -xf -); done
+# (Of a file of Velt the compiler says that it takes something out of the app's folder; of its other scripts nobody would.)
+for a in "${apps[@]}"; do perl "$root/scripts/outside/reaches.pl" "$top/apps/$a" || { echo "FAIL outside: $a takes something out of its folder"; exit 1; }; done
 # (What an app is built from that it makes itself, as tune does of the gallery beside it: its tools/copies.velt.)
 of() {
   cd "$top/apps/$1" || return; step "$1, install" velt install || return
@@ -132,7 +134,8 @@ at=(); for a in "${apps[@]}"; do (of "$a") & at+=($!); done
 bad=0; for p in "${at[@]}"; do wait "$p" || bad=1; done
 [ $bad = 0 ] || exit 1
 cd "$top/apps/$one"
-step "$one, debug build" velt build
+# (What apps share is no program: it has no file to begin with.)
+if [ -e src/main.velt ] || grep -q '^  entry: ' package.velt; then step "$one, debug build" velt build; fi
 # those <file …>: the ones of them that are there, each in a line; only one of them, by turns, unless the app was named.
 those() {
   local there=() f; for f in "$@"; do [ ! -e "$f" ] || there+=("$f"); done
@@ -152,6 +155,7 @@ if [ "$one" = tune ]; then
   done
 fi
 while read -r f; do
+  [ -n "$f" ] || continue
   step "$one, $f" env ${with[@]+"${with[@]}"} velt test "$f" < /dev/null
   grep -q '^test result: ok' "$said/$(log "$one, $f")" || { echo "FAIL outside: no test in $f of $one ran"; exit 1; }
 done <<< "$(those "${tests[@]}")"
@@ -171,3 +175,7 @@ if "$root/scripts/limit.pl" "${LIMIT:-300}" velt check src/leaves.velt > "$said/
   echo "FAIL outside: an import out of $one was found"; exit 1
 elif ! grep -q 'packages/math/src/vec3' "$said/leaves.txt"; then echo "FAIL outside: what is wrong with an import out of $one?"; cat "$said/leaves.txt"; exit 1; fi
 echo "ok   outside: an import out of $one is refused"
+printf '%s\n' 'import { until } from "../../../scripts/web/browser.mjs";' > src/leaves.mjs
+if perl "$root/scripts/outside/reaches.pl" "$top/apps/$one" > "$said/reaches.txt"; then echo "FAIL outside: a script that reaches out of $one wasn't seen"; exit 1
+elif ! grep -q 'src/leaves.mjs: ../../../scripts/web/browser.mjs leads out' "$said/reaches.txt"; then echo "FAIL outside: what is wrong with a script that reaches out of $one?"; cat "$said/reaches.txt"; exit 1; fi
+echo "ok   outside: so is a script that reaches out of it"

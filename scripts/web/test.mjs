@@ -14,7 +14,8 @@ const asked = [];
 function odd(path, body, request, response) {
   // (The page of a packed app, which says which copy it is.)
   const variant = process.env.VELVET_WEB_VARIANT;
-  if (path === "/" && variant) return void response.writeHead(200, { "content-type": "text/html" }).end(`${body}`.replace("<title>", `<meta name="velvet.variant" content="${variant}"><title>`)), true;
+  const allows = process.env.VELVET_WEB_ALLOWS ? `<meta name="velvet.allows" content="${process.env.VELVET_WEB_ALLOWS}">` : "";
+  if (path === "/" && variant) return void response.writeHead(200, { "content-type": "text/html" }).end(`${body}`.replace("<title>", `<meta name="velvet.variant" content="${variant}">${allows}<title>`)), true;
   // (A server that answers with its first page where there is nothing.)
   if (path === "/assets.json" && process.env.VELVET_WEB_NO_LIST === "1") return void response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html>"), true;
   if (!path.startsWith("/assets/")) return false;

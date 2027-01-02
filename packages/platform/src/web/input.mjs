@@ -36,7 +36,9 @@ function listen(page, say, mac, signal) {
   const fingers = []; // by our number: the browser's, and where it is
   const prints = new Map(); // by code: what it types alone and with Shift, as far as it was seen
   typing.open(say);
-  page.hold?.open(say, signal); // (hold.mjs: not there in a program that never holds the pointer)
+  // (hold.mjs and pads.mjs: not there in a program that never holds the pointer, or asks for no gamepads)
+  page.hold?.open(say, signal);
+  page.pads?.open(say, signal);
   const { field } = typing;
   /** Where the page's focus may be while the program has the keyboard. */
   const all = [canvas, field, page.heard].filter(Boolean);
@@ -225,10 +227,11 @@ function listen(page, say, mac, signal) {
     if (has === focused) return;
     focused = has;
     page.has = has;
-    if (!has) page.hold?.end();
+    if (!has) [page.hold, page.pads].forEach((one) => one?.end());
     if (!has) for (const code of [...down.keys()]) keyUp(code, 0);
     open(!has);
     say({ kind: FOCUS, a: has ? 1 : 0, b: has ? from : 0 });
+    if (has) page.pads?.begin();
     from = 0;
   };
   for (const at of all) {

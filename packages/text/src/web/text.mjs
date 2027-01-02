@@ -15,6 +15,10 @@ const WIDE = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
 const COLOUR = /\p{Emoji_Presentation}|\ufe0f/u;
 const KINDS = { "": "system-ui, sans-serif", emoji: "sans-serif" };
 
+/** A list of families as CSS has to have it: a name such as "acme/marks" stands in quotes there. */
+const quoted = (families) =>
+  families.split(",").map((f) => (/^\s*["']/.test(f) || /^\s*-?[a-z_][\w\s-]*$/i.test(f) ? f : JSON.stringify(f.trim()))).filter((f) => f !== '""').join(",") || KINDS[""];
+
 export default function textHost({ memory }, page) {
   const board = new OffscreenCanvas(8, 8);
   const pen = board.getContext("2d", { willReadFrequently: true });
@@ -28,7 +32,7 @@ export default function textHost({ memory }, page) {
   const keep = (thing) => (things.set(++next, thing), next);
 
   const face = (families, weight, italic) => {
-    const name = `${italic ? "italic " : ""}${weight} SIZEpx ${KINDS[families] ?? (families || KINDS[""])}`;
+    const name = `${italic ? "italic " : ""}${weight} SIZEpx ${KINDS[families] ?? quoted(families)}`;
     let n = byName.get(name);
     if (n === undefined) {
       n = faces.push({ name, widths: new Map(), metrics: null }) - 1;
@@ -50,13 +54,32 @@ export default function textHost({ memory }, page) {
     return w;
   };
   // A font of the page's own styles may come after the first text: what is laid out from then on is measured with it.
-  page.told = {
-    fonts() {
-      for (const f of faces) {
-        f.widths.clear();
-        f.metrics = null;
-      }
-    },
+  const again = () => {
+    for (const f of faces) {
+      f.widths.clear();
+      f.metrics = null;
+    }
+  };
+  page.told = { fonts: again };
+  /** The fonts that the program brought, as they were given: what tells two apart. */
+  const brought = [];
+  const adding = new Map();
+  const added = async ({ bytes, family, weight, least, most, italic }) => {
+    const named = brought.filter((b) => b.family === family.toLowerCase());
+    if (named.some((b) => b.bytes.length === bytes.length && b.bytes.every((n, i) => n === bytes[i]))) return 1;
+    if (named.some((b) => b.weight === weight && b.italic === italic)) return -1;
+    const one = { family: family.toLowerCase(), bytes, weight, italic };
+    brought.push(one);
+    try {
+      // (Its name as it is: with the quotes of a list around it, it would be called so with them.)
+      const font = new FontFace(family, bytes, { weight: least < most ? `${least} ${most}` : `${weight}`, style: italic ? "italic" : "normal" });
+      (globalThis.document?.fonts ?? globalThis.fonts).add(await font.load());
+    } catch {
+      brought.splice(brought.indexOf(one), 1);
+      return 0;
+    }
+    again();
+    return 1;
   };
   const numberOf = (letter) => {
     let n = byLetter.get(letter);
@@ -243,6 +266,16 @@ export default function textHost({ memory }, page) {
         into[index] |= SEGMENT | (isWordLike ? WORD : 0);
       }
       into[text.length] |= GRAPHEME | SEGMENT;
+    },
+    // (The bytes are lent for this call alone.)
+    font_begin: (given, family, weight, least, most, italic) => (adding.set(++next, { bytes: given.slice(), family, weight, least, most, italic }), next),
+    async font_run(id) {
+      adding.set(id, await added(adding.get(id)));
+    },
+    font_end(id) {
+      const done = adding.get(id);
+      adding.delete(id);
+      return done;
     },
     picture,
     pixels(into) {

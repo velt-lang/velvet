@@ -1,0 +1,256 @@
+// text's tests: a font made here, a TrueType file with the letters it is given: whatever weight, slope and name of its own a test wants. Nobody's
+// font is copied, and no file lies about.
+
+/** A letter: its character, how far it goes, and its outline in straight lines (y up, 1000 to the em), a list x, y, x, y … for each contour. */
+export type Letter = { code: i64; advance: i64; contours: i64[][] };
+
+export type Made = {
+  name: string;
+  weight?: i64;
+  italic?: bool;
+  /** The parts its size is counted in, 1000 when not said; and how many of them lie above the line, 800. */
+  em?: i64;
+  ascent?: i64;
+  letters: readonly Letter[];
+};
+
+/** A box as a contour, clockwise, as what is filled goes. */
+export function box(x: i64, y: i64, width: i64, height: i64): i64[] {
+  return [x, y, x, y + height, x + width, y + height, x + width, y];
+}
+
+const FOUR: readonly i64[] = [0, 1, 2, 3];
+
+/** Bytes that grow, the high one first. */
+class Bytes {
+  readonly all: u8[] = [];
+
+  u8(...numbers: i64[]): Bytes {
+    for (const n of numbers) {
+      this.all.push((n & 255) as u8);
+    }
+    return this;
+  }
+  u16(...numbers: i64[]): Bytes {
+    for (const n of numbers) {
+      const _ = this.u8(n >> 8, n);
+    }
+    return this;
+  }
+  u32(...numbers: i64[]): Bytes {
+    for (const n of numbers) {
+      const _ = this.u16(n >> 16, n);
+    }
+    return this;
+  }
+  add(more: readonly u8[]): Bytes {
+    for (const b of more) {
+      this.all.push(b);
+    }
+    return this;
+  }
+  /** Zeros up to the next place that `by` divides. */
+  pad(by: i64): Bytes {
+    while (this.all.length % by !== 0) {
+      this.all.push(0);
+    }
+    return this;
+  }
+}
+
+function sumOf(bytes: readonly u8[]): i64 {
+  let sum: i64 = 0;
+  for (let i: i64 = 0; i < bytes.length; i++) {
+    sum += (bytes[i] as i64) << (24 - 8 * (i % 4));
+  }
+  return sum & 0xffffffff;
+}
+
+type Box = { x0: i64; y0: i64; x1: i64; y1: i64 };
+
+function around(contours: readonly i64[][]): Box {
+  const b: Box = { x0: 32767, y0: 32767, x1: -32768, y1: -32768 };
+  for (const c of contours) {
+    for (let i: i64 = 0; i < c.length; i += 2) {
+      [b.x0, b.x1] = [b.x0 < c[i] ? b.x0 : c[i], b.x1 > c[i] ? b.x1 : c[i]];
+      [b.y0, b.y1] = [b.y0 < c[i + 1] ? b.y0 : c[i + 1], b.y1 > c[i + 1] ? b.y1 : c[i + 1]];
+    }
+  }
+  return b;
+}
+
+/** A letter as the table `glyf` has it. */
+function outline(contours: readonly i64[][]): u8[] {
+  if (contours.length === 0) {
+    return [];
+  }
+  const b = around(contours);
+  const out = new Bytes().u16(contours.length, b.x0, b.y0, b.x1, b.y1);
+  let last: i64 = -1;
+  for (const c of contours) {
+    last += (c.length as i64) / 2 as i64;
+    const _ = out.u16(last);
+  }
+  let done = out.u16(0);
+  // Each point is on the line, and its places are words.
+  for (let i: i64 = 0; i <= last; i++) {
+    done = out.u8(1);
+  }
+  for (const axis of [0 as i64, 1 as i64]) {
+    let was: i64 = 0;
+    for (const c of contours) {
+      for (let i = axis; i < c.length; i += 2) {
+        done = out.u16(c[i] - was);
+        was = c[i];
+      }
+    }
+  }
+  return out.pad(4).all;
+}
+
+/** The characters to glyphs: format 12, a group for each. */
+function characters(letters: readonly Letter[]): u8[] {
+  const out = new Bytes()
+    .u16(0, 1, 3, 10)
+    .u32(12)
+    .u16(12, 0)
+    .u32(16 + 12 * letters.length, 0, letters.length);
+  for (let i: i64 = 0; i < letters.length; i++) {
+    const _ = out.u32(letters[i].code, letters[i].code, i + 1);
+  }
+  return out.all;
+}
+
+function names(name: string): u8[] {
+  const text = new Bytes();
+  for (let i: i64 = 0; i < name.length; i++) {
+    const _ = text.u16(name.charCodeAt(i) as i64);
+  }
+  const ids: i64[] = [1, 2, 3, 4, 6];
+  const out = new Bytes().u16(0, ids.length, 6 + 12 * ids.length);
+  for (const id of ids) {
+    const _ = out.u16(3, 1, 0x409, id, text.all.length, 0);
+  }
+  return out.add(text.all).all;
+}
+
+/** The file's bytes. */
+export function madeFont(made: Made): u8[] {
+  const letters = [...made.letters].sort((a, b) => (a.code - b.code) as f64);
+  const [weight, italic] = [made.weight ?? 400, made.italic ?? false];
+  const above = made.ascent ?? 800;
+  const em = made.em ?? 1000;
+  const under = em - above;
+  const places = new Bytes().u32(0);
+  const shapes = new Bytes();
+  const steps = new Bytes();
+  // The first is the letter for what is missing: a frame.
+  const missing: Letter = {
+    code: 0,
+    advance: 600,
+    contours: [box(50, 0, 500, 700), [100, 50, 500, 50, 500, 650, 100, 650]],
+  };
+  let [widest, points, contours]: [i64, i64, i64] = [0, 0, 0];
+  for (const l of [missing, ...letters]) {
+    let done = shapes.add(outline(l.contours));
+    done = places.u32(shapes.all.length);
+    done = steps.u16(l.advance, l.contours.length === 0 ? 0 : around(l.contours).x0);
+    widest = widest > l.advance ? widest : l.advance;
+    const all = l.contours.reduce((n: i64, c) => n + ((c.length as i64) / 2 as i64), 0);
+    points = points > all ? points : all;
+    contours = contours > l.contours.length ? contours : l.contours.length;
+  }
+  const count: i64 = letters.length + 1;
+  const first = letters.length > 0 ? letters[0].code : 0;
+  const final = letters.length > 0 ? letters[letters.length - 1].code : 0;
+  const low = (n: i64): i64 => (n > 0xffff ? 0xffff : n);
+  const looks = new Bytes()
+    .u16(4, 500, weight, 5, 0, 650, 600, 0, 75, 650, 600, 0, 350, 50, 300, 0)
+    .u8(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    .u32(0, 0, 0, 0)
+    .u8(77, 65, 68, 69)
+    .u16(
+      italic ? 1 : weight >= 700 ? 32 : 64,
+      low(first),
+      low(final),
+      above,
+      -under,
+      0,
+      above,
+      under,
+    )
+    .u32(1, 0)
+    .u16(500, 700, 0, 32, 1);
+  const tables: [string, u8[]][] = [
+    ["OS/2", looks.all],
+    ["cmap", characters(letters)],
+    ["glyf", shapes.all],
+    [
+      "head",
+      new Bytes()
+        .u32(0x00010000, 0x00010000, 0, 0x5f0f3cf5)
+        .u16(0x000b, em)
+        .u32(0, 0, 0, 0)
+        .u16(0, -under, em, above, (weight >= 700 ? 1 : 0) + (italic ? 2 : 0), 8, 2, 1, 0).all,
+    ],
+    [
+      "hhea",
+      new Bytes()
+        .u32(0x00010000)
+        .u16(above, -under, 0, widest, 0, 0, widest, 1, 0, 0, 0, 0, 0, 0, 0, count).all,
+    ],
+    ["hmtx", steps.all],
+    ["loca", places.all],
+    [
+      "maxp",
+      new Bytes().u32(0x00010000).u16(count, points, contours, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0).all,
+    ],
+    ["name", names(made.name)],
+    ["post", new Bytes().u32(0x00030000, 0).u16(-100, 50).u32(0, 0, 0, 0, 0).all],
+  ];
+  const head = new Bytes().u32(0x00010000).u16(tables.length, 128, 3, tables.length * 16 - 128);
+  const body = new Bytes();
+  const start: i64 = 12 + tables.length * 16;
+  let fixes: i64 = 0;
+  for (const [tag, bytes] of tables) {
+    fixes = tag === "head" ? start + body.all.length + 8 : fixes;
+    let done = head.u8(...FOUR.map((i) => tag.charCodeAt(i) as i64));
+    done = head.u32(sumOf(bytes), start + body.all.length, bytes.length);
+    done = body.add(bytes).pad(4);
+  }
+  const all = head.add(body.all).all;
+  const whole = new Bytes().u32((0xb1b0afba - sumOf(all)) & 0xffffffff).all;
+  for (let i: i64 = 0; i < 4; i++) {
+    all[fixes + i] = whole[i];
+  }
+  return all;
+}
+
+/** Several fonts in one file, a .ttc. */
+export function collection(fonts: readonly u8[][]): u8[] {
+  const out = new Bytes().u32(0x74746366, 0x00010000, fonts.length as i64);
+  const start: i64 = 12 + fonts.length * 4;
+  let at = start;
+  for (const f of fonts) {
+    const _ = out.u32(at);
+    at += f.length;
+  }
+  for (const f of fonts) {
+    // Each font's tables count from the file's start.
+    const from: i64 = out.all.length;
+    const moved = [...f];
+    for (let i: i64 = 0; i < (f[5] as i64); i++) {
+      const row = 12 + i * 16 + 8;
+      let old: i64 = 0;
+      for (const k of FOUR) {
+        old = old * 256 + (f[row + k] as i64);
+      }
+      const now = new Bytes().u32(old + from).all;
+      for (let k: i64 = 0; k < 4; k++) {
+        moved[row + k] = now[k];
+      }
+    }
+    const _ = out.add(moved);
+  }
+  return out.all;
+}

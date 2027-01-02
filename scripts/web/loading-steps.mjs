@@ -1,5 +1,5 @@
 // web: what the page shows while an app's program comes (app-test.mjs, for a folder that scripts/web-app.sh made of any app): from servers that
-// compress, that don't, and that break off.
+// compress, that don't, and that break off; and from the one that we have ourselves, which compresses.
 import { gzipSync } from "node:zlib";
 
 const PIECES = 8;
@@ -9,7 +9,7 @@ let packed;
 
 /** The program in eight pieces, one after the other. */
 export function odd(path, body, _, response) {
-  if (!path.endsWith("/program.wasm")) return false;
+  if (way === "ours" || !path.endsWith("/program.wasm")) return false;
   const headers = { "content-type": "application/wasm", "cache-control": "no-store" };
   const sent = way === "gzip" ? (packed ??= gzipSync(body, { level: 1 })) : body;
   if (way === "gzip") headers["content-encoding"] = "gzip";
@@ -53,6 +53,12 @@ export default async function loading(hand) {
     hand.check("it is full at the end, and not before", bar.at(-1) === 1 && bar[bar.length >> 1] < 0.9);
     hand.check("the words stay until the first picture, and go then", await tab.evaluate("words && document.querySelector('#says').hidden && !document.querySelector('#loaded')"));
   }
+  way = "ours";
+  await hand.open(`(${watch})();`);
+  await hand.started();
+  const [come, is] = await tab.evaluate(`(() => { const p = performance.getEntriesByType("resource").find((r) => r.name.endsWith("/program.wasm")); return [p.encodedBodySize, p.decodedBodySize]; })()`);
+  hand.check(`our own server sends the program smaller: ${come} bytes of ${is}`, come > 0 && come < is / 2);
+  hand.check("and the bar is full at the end with it", await tab.evaluate("bar.at(-1) === 1"));
   way = "broken";
   await hand.open(`(${watch})();`);
   const broken = await hand.says();

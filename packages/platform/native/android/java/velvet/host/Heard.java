@@ -22,7 +22,7 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
   private static final int NAME = 0, DESCRIPTION = 1, VALUE = 2, PLACEHOLDER = 3, SAID = 4, STATES_SAID = 5, CLASS = 6;
   // native/common/heard.h and vui.h, as far as they are used here.
   private static final int CAN_PRESS = 1, CAN_FOCUS = 2, CAN_STEP = 4, CAN_SET_TEXT = 16, CAN_OPEN = 64, CAN_CLOSE = 128,
-                           CAN_DISMISS = 512, CAN_SCROLL = 2048;
+                           CAN_SHOW = 256, CAN_DISMISS = 512, CAN_SCROLL = 2048;
   private static final int ASK_NAMED = 4096;
   private static final int PAGE_UP = 11, PAGE_DOWN = 12;
   private static final int NODE_WHOLE = 1, NODE_STOP = 4;
@@ -120,6 +120,7 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
     if (texts == null) return null;
     AccessibilityNodeInfo n = AccessibilityNodeInfo.obtain(view, virtual);
     int states = (int) numbers[STATES], can = (int) numbers[CAN];
+    int checked = states & 3, expanded = states >> 2 & 3, selected = states >> 4 & 3;
     boolean field = texts[CLASS].equals("android.widget.EditText");
     n.setPackageName(view.getContext().getPackageName());
     n.setClassName(texts[CLASS].isEmpty() ? "android.view.View" : texts[CLASS]);
@@ -128,6 +129,8 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
     n.setImportantForAccessibility(true);
     // A field's text is its value, and its name what it is called; anything else is called by its name, with what is said of it.
     String value = texts[SAID].isEmpty() ? texts[VALUE] : texts[SAID];
+    // How it is now, in the app's own words: required, invalid, and a value beside a name.
+    String state = texts[STATES_SAID];
     if (field) {
       n.setText(value);
       n.setHintText(texts[NAME].isEmpty() ? texts[PLACEHOLDER] : texts[NAME]);
@@ -138,14 +141,18 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
       // What is a text is one to the reader too: it reads it, and spells it when asked, which a description isn't for.
       n.setText(texts[NAME].isEmpty() ? value : texts[NAME]);
     } else {
-      // (Android 10 has no place for a value: there it is said after the name.)
-      boolean both = !texts[NAME].isEmpty() && !value.isEmpty(), apart = Build.VERSION.SDK_INT >= 30;
-      n.setContentDescription(texts[NAME].isEmpty() ? value : both && !apart ? texts[NAME] + ", " + value : texts[NAME]);
-      if (both && apart) n.setStateDescription(value);
+      n.setContentDescription(texts[NAME].isEmpty() ? value : texts[NAME]);
+      if (!texts[NAME].isEmpty()) state = joined(value, state);
     }
-    String more = texts[DESCRIPTION];
-    if (!texts[STATES_SAID].isEmpty()) more = more.isEmpty() ? texts[STATES_SAID] : texts[STATES_SAID] + ", " + more;
-    if (!more.isEmpty()) n.setTooltipText(more);
+    if (!state.isEmpty()) {
+      // (Android 10 has no place for it: there it is said after the name. So it is where the system says "checked" or "not checked" of its
+      // own accord, which a state of ours would take the place of; "mixed" is none of the two, and takes it.)
+      if (Build.VERSION.SDK_INT >= 30 && (checked == 0 || checked == 3)) n.setStateDescription(state);
+      else if (field) n.setHintText(joined(text(n.getHintText()), state));
+      else if (n.getText() != null) n.setText(joined(text(n.getText()), state));
+      else n.setContentDescription(joined(text(n.getContentDescription()), state));
+    }
+    if (!texts[DESCRIPTION].isEmpty()) n.setTooltipText(texts[DESCRIPTION]);
     double s = view.scale();
     int[] at = new int[2];
     view.getLocationOnScreen(at);
@@ -153,7 +160,6 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
         (int) Math.ceil((places[0] + places[2]) * s), (int) Math.ceil((places[1] + places[3]) * s));
     box.offset(at[0], at[1]);
     n.setBoundsInScreen(box);
-    int checked = states & 3, expanded = states >> 2 & 3, selected = states >> 4 & 3;
     n.setEnabled((states >> 7 & 1) == 0);
     n.setCheckable(checked != 0);
     n.setChecked(checked >= 2);
@@ -174,6 +180,7 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
     }
     if ((can & CAN_OPEN) != 0 && expanded != 2) n.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND);
     if ((can & CAN_CLOSE) != 0 && expanded == 2) n.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE);
+    if ((can & CAN_SHOW) != 0) n.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN);
     if ((can & CAN_DISMISS) != 0) n.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS);
     // Its other actions by their names, which are the app's own words: each has an id of its own above Android's.
     long id = numbers[ID];
@@ -183,6 +190,13 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
       if (name != null) n.addAction(new AccessibilityNodeInfo.AccessibilityAction(FIRST_NAMED + i, name));
     }
     return n;
+  }
+
+  private static String text(CharSequence s) {
+    return s == null ? "" : s.toString();
+  }
+  private static String joined(String a, String b) {
+    return a.isEmpty() ? b : b.isEmpty() ? a : a + ", " + b;
   }
 
   private static final int FIRST_NAMED = 0x01000000;
@@ -198,6 +212,9 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
       looked = on ? virtual : View.NO_ID;
       view.invalidate();
       tell(virtual, on ? AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED : AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);
+      // What is scrolled out of sight has a node too. The reader goes on to it, and the app brings it into sight; of a list that makes its
+      // rows as they are needed the next ones come with that, so that the reader doesn't end at the last one made.
+      if (on) Host.next(Native.ask(0, id, CAN_SHOW, 0, 0, 0, null));
       return true;
     }
     int ask, which = 0;
@@ -207,6 +224,7 @@ final class Heard extends AccessibilityNodeProvider implements AccessibilityMana
     else if (action == AccessibilityNodeInfo.ACTION_EXPAND) ask = CAN_OPEN;
     else if (action == AccessibilityNodeInfo.ACTION_COLLAPSE) ask = CAN_CLOSE;
     else if (action == AccessibilityNodeInfo.ACTION_DISMISS) ask = CAN_DISMISS;
+    else if (action == AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.getId()) ask = CAN_SHOW;
     else if (action == AccessibilityNodeInfo.ACTION_SET_TEXT) {
       CharSequence given = with == null ? null : with.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE);
       ask = CAN_SET_TEXT;
