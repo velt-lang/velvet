@@ -94,6 +94,9 @@ static void wake(void *info) {
   if (variant) {
     vui_host_variant([variant isKindOfClass:NSString.class] ? [variant UTF8String] : NULL);
   }
+  // What the app said yes to stands beside it. One packed before this was written has none, and then it said yes to nothing.
+  id allows = [NSBundle.mainBundle objectForInfoDictionaryKey:@"VelvetAllows"];
+  if ([allows isKindOfClass:NSString.class]) vui_host_allows([allows UTF8String]);
   vui_host_begin(wake, NULL); // (Its answer waits: each later call gives another, and there is no view yet.)
   return YES;
 }
