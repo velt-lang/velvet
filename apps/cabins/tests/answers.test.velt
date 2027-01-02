@@ -2,19 +2,19 @@
 // (The program's one store is asked, which has stays for some months already: each test has a cabin and days of its own, far ahead.)
 
 import { describe, expect, it } from "velt/test";
-import { createServerApp, ServerApp } from "velvet/rpc/server";
+import { defineSignInBrake, ServerApp } from "velvet/rpc/server";
 import { allCabins } from "../src/cabins";
 import { later, today } from "../src/days";
 import type { Booking, Cabin } from "../src/lines";
 import { priceOf } from "../src/price";
-import { cabinAnswers } from "../src/server/answers";
-import { tripAnswers } from "../src/server/booked";
-import { Brake, FREE } from "../src/server/brake";
-import { peopleAnswers } from "../src/server/people";
+import { appOf } from "../src/server/app";
 import { named } from "../src/server/site";
 import { KEPT } from "../src/server/store";
 
 const HOME = "https://stillwater.example";
+const KEY = "a key of at least thirty-two bytes, for tests alone";
+/** So many misses the brake on guessing lets by. */
+const FREE = 3;
 
 class Clock {
   now: number = 1000000;
@@ -24,6 +24,8 @@ class Clock {
 class Browser {
   readonly app: ServerApp;
   readonly from: string;
+  /** What a server of our own before this one wrote down: who asked it. "": there is none. */
+  forwarded: string = "";
   jar: Map<string, string> = new Map<string, string>();
 
   constructor(app: ServerApp, from: string = "203.0.113.1") {
@@ -43,6 +45,9 @@ class Browser {
     }
     if (pairs.length > 0) {
       headers.set("cookie", pairs.join("; "));
+    }
+    if (this.forwarded !== "") {
+      headers.set("x-forwarded-for", this.forwarded);
     }
     const request = new Request(`${HOME}/rpc/${name}`, {
       method: "POST",
@@ -84,16 +89,9 @@ class Browser {
 }
 
 /** The server's app, with few rounds for a password. */
-function app(clock: Clock = new Clock()): ServerApp {
-  return createServerApp({
-    functions: [
-      ...cabinAnswers(),
-      ...tripAnswers(),
-      ...peopleAnswers(new Brake(() => clock.now), 10),
-    ],
-    known: HOME,
-    onError: (_, _name, _id) => {},
-  });
+function app(clock: Clock = new Clock(), proxies: number = 0): ServerApp {
+  const signIns = defineSignInBrake({ keys: () => [KEY], at: () => HOME, now: () => clock.now });
+  return appOf(signIns, HOME, proxies, 10);
 }
 
 function dogs(yes: boolean, at: i64): Cabin {
@@ -292,6 +290,8 @@ describe("signing in", () => {
       // Another address from there is no way round it; somebody elsewhere isn't kept out.
       expect((await eve.signIn("one@x.example"))[0]).toBe(429);
       expect((await ann.signIn("four@x.example"))[0]).toBe(200);
+      // (Nor in a browser that was never here.)
+      expect((await new Browser(all, "203.0.113.4").signIn("four@x.example"))[0]).toBe(200);
       clock.now += 2000;
       expect((await eve.signIn("four@x.example", "guess"))[0]).toBe(403);
       expect((await eve.signIn("four@x.example"))[1].includes("Wait 4 seconds")).toBe(true);
@@ -299,4 +299,34 @@ describe("signing in", () => {
       expect((await eve.signIn("four@x.example"))[0]).toBe(200);
     },
   );
+  it("counts together with joining, whichever of them was tried", async () => {
+    const all = app();
+    await new Browser(all).join("five@x.example");
+    const eve = new Browser(all, "203.0.113.5");
+    for (let i = 0; i < FREE; i++) {
+      expect((await eve.join(`eve${i}@x.example`))[0]).toBe(200);
+    }
+    expect((await eve.signIn("five@x.example"))[0]).toBe(429);
+    const ben = new Browser(all, "203.0.113.6");
+    for (let i = 0; i < FREE; i++) {
+      expect((await ben.signIn("five@x.example", `guess ${i}`))[0]).toBe(403);
+    }
+    expect((await ben.join("ben@x.example"))[0]).toBe(429);
+  });
+
+  it("counts each caller alone behind a server of our own", async () => {
+    const all = app(new Clock(), 1);
+    await new Browser(all).join("six@x.example");
+    const eve = new Browser(all, "10.0.0.1");
+    eve.forwarded = "203.0.113.7";
+    for (let i = 0; i < FREE; i++) {
+      expect((await eve.signIn(`nobody${i}@x.example`))[0]).toBe(403);
+    }
+    // What she writes in front of that server's own note is no way round it.
+    eve.forwarded = "203.0.113.99, 203.0.113.7";
+    expect((await eve.signIn("six@x.example"))[0]).toBe(429);
+    const ann = new Browser(all, "10.0.0.1");
+    ann.forwarded = "203.0.113.8";
+    expect((await ann.signIn("six@x.example"))[0]).toBe(200);
+  });
 });
