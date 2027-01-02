@@ -172,6 +172,7 @@ test("an open modal dialog in a row that another order moves stays above the pag
   await settled();
   order.value = ["c", "a", "b"];
   await settled();
-  same([root.querySelector("dialog") === dialog, root.textContent, modal(root), active()], [true, "ca", true, "kept"]);
+  // (Without `moveBefore`, as in Safari, it falls out of the top layer: docs/framework/L5-web-inputs.md.)
+  same([root.querySelector("dialog") === dialog, root.textContent, modal(root), active()], [true, "ca", "moveBefore" in root, "kept"]);
   end();
 });

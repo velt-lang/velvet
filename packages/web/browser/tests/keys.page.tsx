@@ -56,3 +56,26 @@ test("a key in a form of ten fields renders only what shows that field, changes 
   seen.disconnect();
   end();
 });
+
+test("who types in a row goes on typing when the rows are sorted, also where the browser can only take a row out and put it in again", async (root) => {
+  const own = Object.getOwnPropertyDescriptor(Element.prototype, "moveBefore");
+  delete (Element.prototype as { moveBefore?: unknown }).moveBefore;
+  try {
+    const rows = new Signal(["a", "b", "c"]);
+    const end = await shown(component(() => () => <ul>{rows.value.map((k) => <li key={k}><input id={k} /></li>)}</ul>), root);
+    for (const k of ["a", "b", "c"]) {
+      const field = root.querySelector<HTMLInputElement>(`#${k}`)!;
+      field.value = "half a word";
+      field.focus();
+      field.setSelectionRange(4, 6);
+      for (const next of [["c", "a", "b"], ["b", "c", "a"], ["a", "b", "c"]]) {
+        rows.value = next;
+        await settled();
+        same([[...root.querySelectorAll("input")].map((e) => e.id), document.activeElement === field, field.selectionStart, field.selectionEnd], [next, true, 4, 6]);
+      }
+    }
+    end();
+  } finally {
+    if (own) Object.defineProperty(Element.prototype, "moveBefore", own);
+  }
+});

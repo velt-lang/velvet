@@ -87,7 +87,7 @@ export async function webkit(profile, limit, until, { scripts }) {
   try {
     await until("WebKit's driver", async () => { if (failed) throw failed; return (await call("GET", "/status")).ready; }, 30000);
     const args = ["--automation", `--proxy=http://127.0.0.1:${between.address().port}`, ...(scripts ? [] : ["--enable-javascript=FALSE"])];
-    session = `/session/${(await call("POST", "/session", { capabilities: { alwaysMatch: { pageLoadStrategy: "none", "webkitgtk:browserOptions": { binary, args } } } })).sessionId}`;
+    session = `/session/${(await call("POST", "/session", { capabilities: { alwaysMatch: { pageLoadStrategy: "none", timeouts: { script: limit }, "webkitgtk:browserOptions": { binary, args } } } })).sessionId}`;
   } catch (error) { child.kill(); end(); throw failed ?? error; }
 
   const hear = (answer) => { for (const one of answer?.said ?? []) "threw" in one ? driver.tell("threw", one.threw) : driver.tell("said", one); };

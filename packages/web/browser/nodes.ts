@@ -26,8 +26,15 @@ export function make(shape: Shape, parent: Element): Node {
   return (shape.kept[svg] ??= built(shape, svg === 1)).cloneNode(true);
 }
 
-/** Puts `node`, new or from elsewhere in `parent`, before `before` (null: last). One that only moves keeps its focus, its scrolling and its frames, where the browser can. */
+/**
+ * Puts `node`, new or from elsewhere in `parent`, before `before` (null: last). One that only moves keeps its focus, its scrolling and its frames, where the browser can.
+ * Safari can't: there the focus is given back, so that who types in a row goes on typing when the rows are sorted.
+ */
 export function put(parent: any, node: Node, before: Node | null): void {
   if (node.parentNode === parent && parent.moveBefore) parent.moveBefore(node, before);
-  else parent.insertBefore(node, before);
+  else {
+    const had = document.activeElement as HTMLElement | null;
+    parent.insertBefore(node, before);
+    if (had !== document.activeElement) had!.focus({ preventScroll: true });
+  }
 }
