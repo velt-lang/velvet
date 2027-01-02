@@ -556,11 +556,12 @@ const all = pages([layout(Shell, [page(books, BooksPage, { title: "Books" }), pa
 |---|---|
 | slot `bar` | is given `title`, `canGoBack`, `back()`, `actions` (the page's buttons, or null) and `scrolled` (null where the page doesn't say) |
 | slot `tabs` | where the table has some (`tab` of `velvet/router/tabs`): is given `tabs`, each with `title`, `icon`, `open` and `go()`, the number of the `open` one, and `scrolled` |
-| slot `frame` | is given `bar`, `tabs` and `pages` as they are made, and `state`; puts them together. Without it the bar stands before the pages, the tabs behind them |
+| slot `frame` | is given `bar`, `listBar` (of a list beside its page, else null), `tabs` and `pages` as they are made, and `state`; puts them together. Without it the bar stands before the pages, the tabs behind them |
+| `state.listWide(width)`, `state.list` | so wide is a list beside its page from now on, 0: the page comes over it (`list` of `velvet/router/tabs`); and the list that stands there now. The slot `bar` is asked for both then, and `over` says which it is. Who has a `frame` of their own has to say the width, else `listBar` is always null |
 | `formFor(width)` | where tabs stand in a room so wide: `"bottom"`, `"side"` from 600, `"wide"` from 1,000 |
 | `<ScreenActions>` | in a page: what is in it is shown in the bar over that page, for as long as it is the one that is seen |
 | `screenPage(c)` | in a page's setup, `c` its context: what the page says to its bar; for a target, which tells it `scrolls(top)` |
-| `state.covers(edges, beside?)`, `state.covered`, `state.beside` | how much of each page lies under what floats over it: who shows the bar says it, the pages read it. What the system covers isn't in it. `beside`: the room that is taken beside the pages |
+| `state.covers(edges, taken?)`, `state.covered`, `state.taken` | how much of each page lies under what floats over it: who shows the bar says it, the pages read it. What the system covers isn't in it. `taken`: the room that is taken beside the pages |
 
 - **`scrolled.down`** changes when the page is scrolled more than 8 points the other way, so a hand that rests makes no bar jump. `scrolled.top` changes
   in each picture: for an effect or a style, and no render.
