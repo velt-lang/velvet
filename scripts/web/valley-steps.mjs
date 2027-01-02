@@ -64,7 +64,8 @@ export default async function valley(hand) {
     }
     return false;
   });
-  for (const [i, throws] of all.entries()) {
+  // ($FINGERS=only: without the round, which takes long on a card in software.)
+  for (const [i, throws] of process.env.FINGERS === "only" ? [] : all.entries()) {
     const [name, par] = ENDS[i];
     for (const [n, s] of throws.entries()) {
       await says(`${name}'s throw ${n + 1}`, (now) => now.includes(`${name}: throw ${n + 1}, `));
@@ -90,5 +91,23 @@ export default async function valley(hand) {
       if (!last || i < all.length - 1) await key("Enter", "Enter");
     }
   }
+  // Another round, by finger: a tap beside the disc shows that there are fingers, and the view goes down; then the disc is pulled back and let go.
+  if (process.env.FINGERS !== "only") await key("Enter", "Enter");
+  await says("the first tee again", (now) => now.includes("Shore: throw 1, "));
+  const finger = (type, x, y) => tab.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y, id: 1 }] });
+  await tab.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  const before = (await hand.look(0, 0, 0, 0)).sum;
+  await finger("touchStart", 60, 200);
+  await finger("touchEnd");
+  await wait("a picture for fingers", async () => (await hand.look(0, 0, 0, 0)).sum !== before);
+  await new Promise((done) => setTimeout(done, 5000));
+  await hand.keep("valley-finger");
+  const disc = [WIDTH / 2, HEIGHT * 0.68];
+  await finger("touchStart", ...disc);
+  for (let down = 10; down <= 60; down += 10) await finger("touchMove", disc[0], disc[1] + down);
+  hand.check("nothing flies while the finger is down", (await title()).includes("throw 1, "));
+  await finger("touchEnd");
+  const flies = await says("a throw by finger", (now) => now.includes("throw 1 in the air") || now.includes("throw 1 lies"));
+  hand.check(`by finger: ${flies}`, true);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 }
