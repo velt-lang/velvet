@@ -13,6 +13,7 @@
 //     drawn()             called for the first picture that is handed over: the page's own words go then
 //     full()              the card has as many pictures as it may (gpu's gpu.mjs; not there in a program without it): the program is asked for none
 //     free()              called when it has room again
+//     fault()             what the page says when the program has ended by an error, where a module knows better than the page (gpu's gpu.mjs)
 //
 // A program may run where there is no document, in a worker. So a module that needs the document has two halves. `make.page(page, program)`
 // is the other one, made first, on the page; what it gives is how things stand at the start, and `make(host, page, start)` gets that. The two only
