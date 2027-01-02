@@ -22,6 +22,12 @@ new; app inside 0.1.0 ^0.1.0; is "an app that names Velvet by version and is a m
 new; app outside workspace workspace; is "one that is left out and doesn't" 1 'apps/outside is left out of velt.workspace.velt'
 new; echo '  dependencies: { "velvet/native": "^0.0.9" },' > README.md; is "a README that is older" 1 'README.md asks for ^0.0.9, and Velvet is 0.1.0'
 is "and gets the new number too" 0 'Velvet is 0.2.0 now' --set 0.2.0; has README.md '"velvet/native": "^0.2.0"' "which it has then"
+new; mkdir -p docs scripts/outside/start/1 scripts/outside/caption
+guide() { echo "  dependencies: { \"velvet/web\": \"$2\", \"velt/net/http/server\": \"^0.1.0\" }," > "$1"; }
+guide docs/start.md ^0.1.0; guide scripts/outside/start/1/package.velt ^0.1.0; guide scripts/outside/caption/package.velt ^0.0.9
+is "a guide's package that is older" 1 'scripts/outside/caption/package.velt asks for ^0.0.9, and Velvet is 0.1.0'
+is "and all of the guides get the new number" 0 'Velvet is 0.2.0 now' --set 0.2.0
+for it in docs/start.md scripts/outside/start/1/package.velt scripts/outside/caption/package.velt; do has "$it" '"velvet/web": "^0.2.0", "velt/net/http/server": "^0.1.0"' "$it has it, and Velt's server keeps its own"; done
 new; rm -r apps/outside; is "one that is left out and gone" 1 "leaves out apps/outside, which isn't there"
 new; app inside 0.1.0 ^0.2.0; is "their folders alone, whatever they ask for" 0 $'apps/inside\napps/outside' --apps
 new; is "a new number" 0 'Velvet is 0.2.0 now, also for 1 apps' --set 0.2.0

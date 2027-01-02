@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # scripts/outside-test.sh --packages [new folder]: the separate trial with a local directory registry.
-# scripts/outside-test.sh --start | --full [new folder]: each step of docs/start.md or docs/full-stack.md, as scripts/outside/start.sh says.
+# scripts/outside-test.sh --start | --full | --window [new folder]: each step of docs/start.md, docs/full-stack.md or docs/window.md, as scripts/outside/start.sh says.
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
 # folder outside this one, in two parts:
 # - the app that README.md begins with, made as its part "Your own app" says it: its files and its commands are taken from there, word by
@@ -19,18 +19,18 @@ mode=checkout
 if [ "${1:-}" = --packages ]; then mode=packages; shift; fi
 if [ "${1:-}" = --start ]; then mode=start; shift; fi
 if [ "${1:-}" = --full ]; then mode=full; shift; fi
+if [ "${1:-}" = --window ]; then mode=window; shift; fi
 if [ $# = 0 ]; then top=$(mktemp -d); trap 'rm -rf "$top"' EXIT; else mkdir "$1"; top=$(cd "$1" && pwd); fi
 case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
-if [ "$mode" = start ]; then
-  bash "$root/scripts/outside/start.sh" "$root" "$top"
-  exit 0
-fi
-if [ "$mode" = full ]; then
-  bash "$root/scripts/outside/start.sh" "$root" "$top" full
-  exit 0
+if [ "$mode" = start ] || [ "$mode" = full ] || [ "$mode" = window ]; then
+  # (The compiler of this checkout, or the one that $VELVET_TOOLCHAIN names, and Velt's packages.)
+  source "$root/scripts/env.sh"
+  bash "$root/scripts/outside/start.sh" "$root" "$top" "$mode" & trial=$!
+  trap 'kill "$trial"; wait "$trial"; exit 143' INT TERM
+  wait "$trial" && exit 0 || exit $?
 fi
 if [ "$mode" = packages ]; then
   bash "$root/scripts/outside/packages.sh" "$root" "$top"
