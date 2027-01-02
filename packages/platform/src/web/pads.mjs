@@ -18,17 +18,21 @@ export default function padsHost(host, page) {
   /** Of each place: nothing, or its pad as the page told it. */
   const places = Array(PADS).fill(null);
   let names = 0;
+  /** Which listening it is: the page says it with all that it tells, as what it says of an earlier one may come after its end. */
+  let time = 0;
+  const now = (take) => (of, ...given) => void (of === time && take(...given));
   page.told = {
-    came: (i, name, shakes) => void (places[i] = { name, shakes, values: Array(ALL).fill(0), down: Array(BUTTONS).fill(false) }),
-    went: (i) => void (places[i] = null),
-    part(i, which, value, down) {
+    came: now((i, name, shakes) => (places[i] = { name, shakes, values: Array(ALL).fill(0), down: Array(BUTTONS).fill(false) })),
+    went: now((i) => (places[i] = null)),
+    part: now((i, which, value, down) => {
       places[i].values[which] = value;
       if (which < BUTTONS) places[i].down[which] = down;
-    },
+    }),
   };
   const imports = {
-    pads_start: () => page.tell("start"),
+    pads_start: () => page.tell("start", ++time),
     pads_stop() {
+      time++;
       places.fill(null);
       page.tell("stop");
     },
@@ -60,7 +64,7 @@ padsHost.page = (page, program) => {
   /** Of each place: nothing, or which of the browser's pads has it, and what was told of it. */
   const places = Array(PADS).fill(null);
   const strange = new Set();
-  let [say, started, picture] = [null, false, 0];
+  let [say, started, picture, time] = [null, false, 0, 0];
 
   /** Those that are there. One whose buttons the browser doesn't know has them in an order of its own: nobody could say which is which. */
   const all = () => {
@@ -81,7 +85,7 @@ padsHost.page = (page, program) => {
     const place = places[i];
     if (place.values[which] === value && place.down[which] === down) return;
     [place.values[which], place.down[which]] = [value, down];
-    program.tell("part", i, which, value, down);
+    program.tell("part", time, i, which, value, down);
     say?.(which < BUTTONS ? { kind: BUTTON, a: i, b: which, c: down ? 1 : 0, x: value } : { kind: AXIS, a: i, b: which - BUTTONS, x: value });
   };
   const rest = (i) => {
@@ -102,7 +106,7 @@ padsHost.page = (page, program) => {
       if (place === null || found.some((pad) => is(place, pad))) return;
       rest(i);
       places[i] = null;
-      program.tell("went", i);
+      program.tell("went", time, i);
       say?.({ kind: PAD, a: i, b: 0 });
     });
     for (const pad of found) {
@@ -111,7 +115,7 @@ padsHost.page = (page, program) => {
         i = places.indexOf(null);
         if (i < 0) continue;
         places[i] = { index: pad.index, id: pad.id, values: Array(ALL).fill(0), down: Array(ALL).fill(false), shaken: 0 };
-        program.tell("came", i, nameOf(pad.id), shakes(pad));
+        program.tell("came", time, i, nameOf(pad.id), shakes(pad));
         say?.({ kind: PAD, a: i, b: 1 });
       }
       if (page.has && say) take(i, pad);
@@ -131,7 +135,7 @@ padsHost.page = (page, program) => {
     if (!motors) return;
     const mine = ++place.shaken; // what an earlier one goes on with is no longer wanted
     const on = (left) => {
-      if (mine !== place.shaken) return;
+      if (mine !== place.shaken || !places.includes(place)) return;
       const duration = Math.min(left, LONGEST);
       motors.playEffect("dual-rumble", { duration, strongMagnitude: strong, weakMagnitude: weak })
         .then((how) => how === "complete" && left > duration && on(left - duration), () => {});
@@ -157,8 +161,8 @@ padsHost.page = (page, program) => {
     end: () => places.forEach((place, i) => place && rest(i)),
   };
   program.told = {
-    start() {
-      started = true;
+    start(of) {
+      [started, time] = [true, of];
       turn();
     },
     stop() {
