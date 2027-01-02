@@ -1,0 +1,103 @@
+// platform: the copy of a checkout from which an app is made for Android (scripts/android/stage.sh, tree.py): it holds what the checkout has now, and nothing
+// but what the script made itself is ever removed. In a small repository of the test's own.
+import { existsSync, mkdirSync, rmSync } from "velt/fs";
+import { platform, tmpdir } from "velt/os";
+import { pid } from "velt/process";
+import { exec } from "velt/process/child";
+import { expect, it } from "velt/test";
+
+const GIT = "git -c user.name=a -c user.email=a@b.invalid";
+
+/** A repository with the scripts, a package and the app `one`, and beside it a folder `out` with somebody's own file in it. */
+async function repository(name: string): Promise<string> {
+  const at = `${tmpdir()}/velvet-stage-${name}-${pid()}`;
+  mkdirSync(at, { recursive: true });
+  const made = await exec("sh", [
+    "-c",
+    `mkdir -p '${at}/repo/scripts/android' '${at}/out' && cp ../../scripts/android/stage.sh ../../scripts/android/tree.py ../../scripts/android/hosting.velt '${at}/repo/scripts/android' && ` +
+      `cd '${at}/repo' && ${GIT} init -q && mkdir -p packages/platform/src apps/one/src && echo 1 > packages/platform/src/lib.velt && ` +
+      "echo 1 > apps/one/src/main.velt && echo 1 > apps/one/app.config.velt && echo 1 > velt.workspace.velt && echo 1 > velt.lock.json && " +
+      `git add . && echo mine > '${at}/out/own' && echo mine > '${at}/own'`,
+  ]);
+  expect(`${made.code} ${made.stderr}`).toBe("0 ");
+  return at;
+}
+
+async function stage(at: string, app: string, folder: string): Promise<string> {
+  const ran = await exec("sh", [
+    "-c",
+    `VELT_DOES=numbers bash '${at}/repo/scripts/android/stage.sh' '${app}' '${folder}'`,
+  ]);
+  return `${ran.code} ${ran.stderr.trim()}`;
+}
+
+// (For Android one builds on a Mac or on Linux.)
+if (platform() !== "win32") {
+  it("has only what the checkout has now, and nothing made for another processor", async () => {
+    const at = await repository("twice");
+    const staged = `${at}/out/staged`;
+    expect(await stage(at, "one", `${at}/out`)).toBe("0 ");
+    expect(existsSync(`${staged}/tree/apps/one/app.config.velt`)).toBe(true);
+    expect(existsSync(`${staged}/tree/packages/platform/src/phone/hosting.velt`)).toBe(true);
+    // The first build: what it leaves, and then a file gone from the checkout.
+    const built = await exec("sh", [
+      "-c",
+      `cd '${staged}' && mkdir -p program/arm64-v8a library/arm64-v8a tree/packages/platform/target tree/apps/one/target && ` +
+        "echo 1 > library/arm64-v8a/libone.so && echo kept > tree/packages/platform/target/slow && echo kept > tree/apps/one/target/slow && " +
+        `cd '${at}/repo' && rm apps/one/app.config.velt && git rm -q --cached velt.lock.json`,
+    ]);
+    expect(`${built.code} ${built.stderr}`).toBe("0 ");
+    expect(await stage(at, "one", `${at}/out`)).toBe("0 ");
+    const left = [
+      "tree/apps/one/app.config.velt",
+      "tree/velt.lock.json",
+      "program/arm64-v8a",
+      "library/arm64-v8a",
+      "../staged-before",
+    ].filter((path) => existsSync(`${staged}/${path}`));
+    expect(left.join()).toBe("");
+    const there = [
+      "tree/apps/one/src/main.velt",
+      "tree/packages/platform/target/slow",
+      "tree/apps/one/target/slow",
+      "../own",
+    ].filter((path) => !existsSync(`${staged}/${path}`));
+    expect(there.join()).toBe("");
+    rmSync(at, { recursive: true });
+  });
+
+  it("is made for an app of the checkout only, and a name it refuses touches nothing", async () => {
+    const at = await repository("names");
+    const said: string[] = [];
+    for (const name of ["", ".", "..", "../..", "one/..", "/", "-rf", "two", "One"]) {
+      const answer = await stage(at, name, `${at}/new`);
+      if (!answer.startsWith("2 stage.sh: ") || existsSync(`${at}/new`)) {
+        said.push(`'${name}': ${answer}`);
+      }
+    }
+    expect(said).toEqual([]);
+    expect(existsSync(`${at}/own`) && existsSync(`${at}/repo/apps/one/src/main.velt`)).toBe(true);
+    rmSync(at, { recursive: true });
+  });
+
+  it("never lies in the checkout, nor in the place of what somebody else made", async () => {
+    const at = await repository("places");
+    expect(await stage(at, "one", `${at}/repo/target`)).toContain("lies in the checkout");
+    // A folder by that name with something of somebody's, and a link that leads back to the checkout.
+    const theirs = await exec("sh", [
+      "-c",
+      `mkdir -p '${at}/out/staged' '${at}/link' && echo mine > '${at}/out/staged/own' && ln -s '${at}/repo' '${at}/link/staged'`,
+    ]);
+    expect(theirs.code).toBe(0);
+    expect(await stage(at, "one", `${at}/out`)).toContain("isn't of its making");
+    expect(existsSync(`${at}/out/staged/own`)).toBe(true);
+    expect(await stage(at, "one", `${at}/link`)).toContain("isn't of its making");
+    expect(existsSync(`${at}/repo/apps/one/src/main.velt`)).toBe(true);
+    // tree.py writes into what it is given: never into the checkout.
+    const itself = await exec("python3", [`${at}/repo/scripts/android/tree.py`, `${at}/repo`]);
+    expect(itself.code).toBe(1);
+    expect(itself.stderr).toContain("is no copy that stage.sh made");
+    expect(existsSync(`${at}/repo/packages/platform/src/phone`)).toBe(false);
+    rmSync(at, { recursive: true });
+  });
+}
