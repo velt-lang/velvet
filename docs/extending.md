@@ -649,7 +649,7 @@ export function microphones(): number | null {
 - **What the systems do with the answer.** A Mac and an iPhone get the sentence, and a Mac's app the right that goes with it. Android gets the
   permission, without the sentence. Windows and Linux are told nothing: there the person's own settings decide, where there are any.
 
-`scripts/outside/asks.sh` packs the app with each of the three answers and starts it. (No Mac and no Windows has run it yet.)
+`scripts/outside/asks.sh` packs the app with each of the three answers and starts it. (Linux and a Mac have run it, Windows not yet.)
 
 **How others do it.** With [Expo](https://docs.expo.dev/guides/permissions/) a library adds its permissions by itself, with a ready sentence, and
 [Android](https://developer.android.com/build/manage-manifests) lays the libraries' into the app's; an app takes out what it doesn't want. **Not

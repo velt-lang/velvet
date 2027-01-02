@@ -294,7 +294,8 @@ the app said yes to. `appAllows("camera")` reads it, so that a package
 which wishes for the camera shows no button where the app left it out. A
 package has it from `velvet/platform`, as a library never imports
 `velvet/app`. A file without the line says no to all, and where nobody
-packed the app it says yes. A phone and a page have it where they have the
+packed the app it says yes. (So does one that `scripts/package` packed
+from an `app.txt`: it has no such file.) A phone and a page have it where they have the
 name: `velvet.allows` in Android's manifest and in the page's head,
 `VelvetAllows` in an iPhone's `Info.plist`. The host tells it with
 `vui_host_allows`. It is a hint for what to show and protects nothing.
