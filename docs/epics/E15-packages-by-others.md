@@ -417,5 +417,5 @@ Each row is at most a day. Start with a failing case and keep the proof outside 
 | 9 | The packer takes them along on Linux, Windows and a Mac; its plan names them; a moved app reads them | 0.7.0 |
 | 10 | A page's list has them; a picture by its name comes back after a lost graphics card | 0.7.0 |
 | 11 | Register fonts from bytes and test distinct faces | 0.7.0, after the packer |
-| 12 | Prove D on desktop with the settings file and permission checks | 0.7.0, after the packer |
+| 12 | Prove D on desktop with the settings file and permission checks: `scripts/outside/asks.sh`. Seen on Linux; a Mac and Windows are to come | 0.7.0, after the packer |
 | 13 | Bind resource reads, then camera access, one piece per phone host for each | Later |
