@@ -1,0 +1,42 @@
+#!/usr/bin/env perl
+# scripts/publish/record.pl [--against <file> [--partial]] <registry's address> <version> [package …]: what a registry has of these packages at that version, a line
+# for each: its name, `files` or a system, and the checksum of its files or of the library for that system. It only reads.
+# --against: compares with such a record, and takes the packages from it. Everything has to be there and the same; with --partial what isn't there yet is counted
+# and is no fault: for going on after a failure, or before the first command.
+use strict; use warnings;
+use Getopt::Long 'GetOptions'; use HTTP::Tiny; use JSON::PP 'decode_json';
+GetOptions('against=s' => \my $against, partial => \my $partial) or exit 2;
+my ($at, $version, @names) = @ARGV;
+defined $version && $at =~ m{^(?:http://127\.0\.0\.1:\d+|https://[\w.-]+)$} or die "record: an address and a version, see the file's beginning\n";
+my $local = $at =~ /^http:/;
+delete @ENV{grep { /_proxy$/i } keys %ENV} if $local;
+my $http = HTTP::Tiny->new(timeout => 60, max_redirect => 0, verify_SSL => 1);
+my %want;
+if (defined $against) {
+  open my $in, '<', $against or die "record: can't read $against: $!\n";
+  while (<$in>) { my ($name, $what, $sum) = split or next; $want{"$name $what"} = $sum; push @names, $name if $what eq 'files' }
+}
+@names or die "record: of which packages?\n";
+my %have;
+for my $name (@names) {
+  my $answer = $http->get("$at/api/v1/$name/index");
+  if ($answer->{status} == 404) { next }
+  $answer->{success} or die "record: $name: $at says $answer->{status} $answer->{reason}\n";
+  my ($entry) = grep { $_->{version} eq $version } @{ decode_json($answer->{content})->{versions} } or next;
+  $have{"$name files"} = $entry->{checksum};
+  $have{"$name $_"} = $entry->{native}{$_} for keys %{ $entry->{native} // {} };
+}
+if (!defined $against) {
+  my @missing = grep { !$have{"$_ files"} } @names;
+  print "$_ $have{$_}\n" for sort keys %have;
+  die "record: not there: @missing\n" if @missing;
+  exit 0;
+}
+my ($bad, $open) = (0, 0);
+for (sort keys %want) {
+  if (!defined $have{$_}) { $open++; if (!$partial) { print "$_: isn't there\n"; $bad = 1 } }
+  elsif ($have{$_} ne $want{$_}) { print "$_: is another one than in $against\n"; $bad = 1 }
+}
+for (sort keys %have) { if (!defined $want{$_}) { print "$_: is there, and not in $against\n"; $bad = 1 } }
+print scalar(keys %want) - $open, ' of ', scalar(keys %want), " are there\n";
+exit $bad;

@@ -68,6 +68,7 @@ for name in reactive core router headless web-html web-ssr web a11y layout threa
     cd "$dest"
     sed -i.bak -e "s/\"workspace\"/\"$version\"/g" \
       -e '/^  devDependencies: {.*},$/d' \
+      -e '/^    prebuilt: {$/,/^    },$/d' \
       -e "s/^    targets: \[.*\],$/    targets: [\"$host\"],/" package.velt
     if grep -Eq 'registry:|"workspace"|devDependencies:|path: ' package.velt; then
       echo "outside: check the manifest of $name before publishing"; exit 2

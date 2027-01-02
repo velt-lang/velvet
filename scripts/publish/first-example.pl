@@ -16,7 +16,11 @@ $readme =~ /\A# \Q$name\E\n/ or wrong("doesn't begin with \"# $name\"");
 $readme =~ /^\*\*Runs on:\*\* \S/m or wrong('doesn\'t say what it runs on ("**Runs on:** …")');
 my ($shell) = $readme =~ /^```sh\n(.*?)^```$/ms;
 # (With what has to be there beside it, such as the package whose tags its example writes.)
+# Nothing but that, and packages of Velvet's: what stands in a README runs here.
 my @add = ($shell // '') =~ /^velt (add .+)$/mg;
+for (split /\n/, $shell // '') {
+  m{^velt add (?:--dev )?velvet(?:/[a-z0-9-]+)+$} || $_ eq 'velt build --release --host velvet/wasm' or wrong("has another command than this runs: $_");
+}
 (grep { /^add (?:--dev )?\Q$name\E$/ } @add) or wrong("doesn't say `velt add $name` in its first block of sh");
 my ($before, $example, $prints) = $readme =~ /^(.*?)^```tsx?\n(.*?)^```\n(?:\s*^```text\n(.*?)^```$)?/ms;
 # (The one package that is a page, and nothing to import, has a command in its example's place.)
