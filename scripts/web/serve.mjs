@@ -3,8 +3,39 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { brotliCompress, constants, gzip } from "node:zlib";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".mjs": "text/javascript", ".wasm": "application/wasm" };
+
+/** What gets smaller on its way: a program to a fifth, which counts for whoever looks at it from another machine. */
+const SHRINKS = new Set([".html", ".mjs", ".wasm"]);
+/** (At 4 a program of 15 MB takes a quarter of a second and is 3.0 MB; at 9 two seconds more make it 2.7.) */
+const WAYS = {
+  br: (body) => promisify(brotliCompress)(body, { params: { [constants.BROTLI_PARAM_QUALITY]: 4, [constants.BROTLI_PARAM_SIZE_HINT]: body.length } }),
+  gzip: (body) => promisify(gzip)(body),
+};
+/** The last that was made of each file, by its way: a build takes the place of the one before. */
+const made = new Map();
+
+/** The way that the header `Accept-Encoding` likes best of those here, or undefined. */
+function wayOf(accepts = "") {
+  const likes = new Map(accepts.split(",").map((one) => one.trim().split(/\s*;\s*q=/)).map(([name, q = "1"]) => [name, Number(q)]));
+  return Object.keys(WAYS).filter((way) => likes.get(way) > 0).sort((a, b) => likes.get(b) - likes.get(a))[0];
+}
+
+/** `body`, which is what `file` has now, made smaller that way; undefined where that fails, and then it is tried again the next time. */
+async function smaller(file, body, way) {
+  const key = `${way} ${file}`;
+  let have = made.get(key);
+  if (!have?.of.equals(body)) made.set(key, (have = { of: body, body: WAYS[way](body) }));
+  try {
+    return await have.body;
+  } catch {
+    if (made.get(key) === have) made.delete(key);
+    return undefined;
+  }
+}
 
 /** `body`, or the piece of it that the header `Range` asks for; what such a server says of it. */
 function pieceOf(body, range) {
@@ -22,7 +53,7 @@ function pieceOf(body, range) {
  */
 export function serve(folder, port, told = () => {}, odd = () => false, below = "/") {
   const base = resolve(folder);
-  const server = createServer((request, response) => {
+  const server = createServer(async (request, response) => {
     let path = request.url;
     try {
       path = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
@@ -33,11 +64,18 @@ export function serve(folder, port, told = () => {}, odd = () => false, below = 
       if (relative(base, file).startsWith("..")) throw new Error("outside");
       const whole = readFileSync(file);
       if (odd(path, whole, request, response)) return;
-      const { status, body, headers } = pieceOf(whole, request.headers.range);
+      // (A piece is of the file as it is, and only GET asks for one.)
+      const range = request.method === "GET" ? request.headers.range : undefined;
+      const way = range === undefined && SHRINKS.has(extname(file)) ? wayOf(request.headers["accept-encoding"]) : undefined;
+      const small = way === undefined ? undefined : await smaller(file, whole, way);
+      if (response.destroyed) return; // whoever asked has gone meanwhile
+      const { status, body, headers } = small === undefined ? pieceOf(whole, range) : { status: 200, body: small, headers: { "content-encoding": way } };
+      if (SHRINKS.has(extname(file))) headers.vary = "accept-encoding";
       // Always the newest build.
       response.writeHead(status, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-store", "content-length": body.length, ...headers });
       response.end(body);
     } catch {
+      if (response.headersSent) return void response.destroy();
       told(path);
       response.writeHead(404).end("not found");
     }
