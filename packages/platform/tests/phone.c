@@ -83,7 +83,8 @@ int main(void) {
   vui_told_variant("store");
   IS(!*vui_app_variant() && vui_app_variant_wrong());
 
-  // What the app said yes to: one that is too long is nothing, and not a part of it; one after it comes too late.
+  // What the app said yes to: where no view says it nobody knows; one that is too long is nothing, and not a part of it; one after it comes too late.
+  IS(!vui_app_allows());
   char names[VUI_ALLOWS_MOST + 2];
   memset(names, 'x', sizeof names - 1);
   names[sizeof names - 1] = 0;

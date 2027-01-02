@@ -36,6 +36,7 @@ function listen(page, say, mac, signal) {
   const fingers = []; // by our number: the browser's, and where it is
   const prints = new Map(); // by code: what it types alone and with Shift, as far as it was seen
   typing.open(say);
+  page.hold?.open(say, signal); // (hold.mjs: not there in a program that never holds the pointer)
   const { field } = typing;
   /** Where the page's focus may be while the program has the keyboard. */
   const all = [canvas, field, page.heard].filter(Boolean);
@@ -79,7 +80,7 @@ function listen(page, say, mac, signal) {
     say({ kind: TOUCH, a: n, b, c: modsOf(e), x: f.x, y: f.y, w: f.w, z: when(e) });
   };
   on(canvas, "pointerdown", (e) => {
-    canvas.setPointerCapture(e.pointerId);
+    if (!document.pointerLockElement) canvas.setPointerCapture(e.pointerId); // (one that is held can't be caught, and the browser would throw)
     if (e.pointerType !== "touch") return;
     e.preventDefault(); // else the browser makes a mouse of it
     if (document.activeElement !== field) canvas.focus({ preventScroll: true });
@@ -90,6 +91,7 @@ function listen(page, say, mac, signal) {
     place(e);
     if (e.buttons === 0) for (const b of [...pressed.keys()]) letGo(b, e); // a release that went elsewhere
     if (e.button >= 0) return; // no movement: another button went down or up, which `mousedown` tells
+    if (page.hold?.moved(e, modsOf(e))) return;
     say({ kind: MOVE, c: modsOf(e), ...at, z: when(e) });
   });
   on(canvas, "pointerup", (e) => e.pointerType === "touch" && touch(e, END));
@@ -223,6 +225,7 @@ function listen(page, say, mac, signal) {
     if (has === focused) return;
     focused = has;
     page.has = has;
+    if (!has) page.hold?.end();
     if (!has) for (const code of [...down.keys()]) keyUp(code, 0);
     open(!has);
     say({ kind: FOCUS, a: has ? 1 : 0, b: has ? from : 0 });

@@ -1,0 +1,312 @@
+// physics (internal): a heap that is laid down asleep knows what presses whom, as one that came to rest by itself does.
+
+import { describe, expect, it } from "velt/test";
+import { Body, Quat, Shape, vec3, World } from "../src/lib";
+import { Foot, share } from "../src/laid";
+import { DT, Faults, floor } from "./help";
+
+/** A wall of `wide` by `high` stones in a bond, its ends level; asleep from the start, or come to rest by itself. */
+function wall(wide: i64, high: i64, asleep: bool): [World, Body[]] {
+  const w = new World({ threads: 1, substeps: 8 });
+  floor(w);
+  const all: Body[] = [];
+  for (let y: i64 = 0; y < high; y++) {
+    const odd = y % 2 === 1;
+    for (let x: i64 = 0; x < wide + (odd ? 1 : 0); x++) {
+      // (Half stones at the ends of each second course.)
+      const end = odd && (x === 0 || x === wide);
+      const at =
+        odd
+          ? (x === 0 ? -0.2 : x === wide ? (wide as f64) * 0.8 - 0.6 : (x as f64) * 0.8 - 0.4)
+          : (x as f64) * 0.8;
+      all.push(
+        w.add({
+          shape: Shape.box(end ? 0.394 : 0.794, 0.4, 0.8),
+          density: 2300.0,
+          position: vec3(at, (y as f64 + 0.5) * 0.4, 0.0),
+          asleep,
+        }),
+      );
+    }
+  }
+  for (let i = 0; i < 1200 && (i < 1 || w.awake > 0); i++) {
+    w.step(DT);
+  }
+  expect(w.awake).toBe(0);
+  return [w, all];
+}
+
+/** How hard `b` is held up by what it lies on. */
+function heldUp(w: World, b: Body): f64 {
+  const [s, c, row] = [w.store, w.contacts, w.row(b)];
+  let sum = 0.0;
+  for (let e = s.contact[row]; e !== -1; e = c.next[e]) {
+    const up = c.pushOf(e >> 1).y * ((e & 1) === 0 ? -1.0 : 1.0);
+    sum += Math.max(up, 0.0);
+  }
+  return sum;
+}
+
+describe("a heap laid down asleep", () => {
+  it("is held up in each course as one that came to rest", () => {
+    const [[laid, stones], [settled, others]] = [wall(8, 12, true), wall(8, 12, false)];
+    const bad = new Faults();
+    for (let y = 0.2; y < 4.8; y += 0.4) {
+      let [is, should] = [0.0, 0.0];
+      for (const [i, b] of stones.entries()) {
+        if (Math.abs(laid.position(b).y - y) < 0.1) {
+          is += heldUp(laid, b);
+          should += heldUp(settled, others[i]);
+        }
+      }
+      bad.check(
+        is > 0.0 && Math.abs(is / should - 1.0) < 0.05,
+        () => `at ${y} m: ${is} for ${should}`,
+      );
+    }
+    expect(bad.text).toBe("");
+  });
+
+  it("wakes about as many of its stones for the same ball, and loses about as many", () => {
+    const told = [true, false].map((asleep) => {
+      const [w, all] = wall(16, 16, asleep);
+      const before = all.map((b) => w.position(b).y);
+      w.add({
+        shape: Shape.sphere(0.5),
+        density: 7850.0,
+        position: vec3(6.0, 1.4, 5.0),
+        velocity: vec3(0.0, 0.0, -30.0),
+        continuous: true,
+      });
+      let most = 0.0;
+      for (let i = 0; i < 180; i++) {
+        w.step(DT);
+        most = Math.max(most, w.awake as number);
+      }
+      return [most, all.filter((b, i) => before[i] - w.position(b).y > 0.2).length];
+    });
+    const [[most, fell], [should, lost]] = told;
+    const said = `${most} awake for ${should}, ${fell} fell for ${lost}`;
+    expect(most < should * 1.5 && fell <= lost * 1.5 + 5.0 && fell > 2.0 ? "" : said).toBe("");
+  });
+
+  it("stays where it was laid, also a beam that lies on one end more than on the other", () => {
+    const w = new World({ threads: 1 });
+    floor(w);
+    const [left, right] = [vec3(-1.0, 0.5, 0.0), vec3(0.4, 0.5, 0.0)].map(
+      (position) => w.add({ shape: Shape.box(0.4, 1.0, 1.0), position, asleep: true }),
+    );
+    const beam = w.add({
+      shape: Shape.box(4.0, 0.2, 1.0),
+      position: vec3(0.0, 1.1, 0.0),
+      rotation: Quat.none,
+      asleep: true,
+    });
+    w.step(DT);
+    // Its middle is nearer to the right one: by the lever that bears 1.0 of 1.4.
+    const [l, r] = [heldUp(w, left), heldUp(w, right)];
+    const weights = heldUp(w, beam);
+    expect(w.awake).toBe(0);
+    expect(r > l && weights > 0.0 ? "" : `${l} ${r}`).toBe("");
+    w.wake(beam);
+    for (let i = 0; i < 120; i++) {
+      w.step(DT);
+    }
+    expect(w.position(beam).distanceTo(vec3(0.0, 1.1, 0.0))).toBeLessThan(0.01);
+  });
+
+  it(
+    "shares a load out by its lever, leaves out what would have to pull, and takes nothing that tips",
+    () => {
+      const corner: Foot[] = [
+        { point: 0, x: 0.0, y: 0.0 },
+        { point: 1, x: 1.0, y: 0.0 },
+        { point: 2, x: 0.0, y: 1.0 },
+      ];
+      const shares = (load: f64, x: f64, y: f64, beyond: f64 = 0.0): string => {
+        const pushes = [9.0, 9.0, 9.0];
+        const held = share(pushes, corner, load, load * x, load * y, beyond + 1.0e-6);
+        return `${held} ${pushes.map((p) => p.toFixed(3)).join(" ")}`;
+      };
+      expect(shares(8.0, 0.25, 0.25)).toBe("true 4.000 2.000 2.000");
+      // On the edge between the first two, just beyond it, and far beyond.
+      expect(shares(8.0, 0.5, 0.0)).toBe("true 4.000 4.000 0.000");
+      expect(shares(8.0, 0.5, -0.05, 0.1)).toBe("true 4.000 4.000 0.000");
+      expect(shares(8.0, 0.5, -0.05)).toBe("false 0.000 0.000 0.000");
+      expect(shares(8.0, 3.0, 3.0, 0.1)).toBe("false 0.000 0.000 0.000");
+    },
+  );
+
+  it("knows it of what is laid on it later, down to the ground", () => {
+    const box = (y: f64) => ({
+      shape: Shape.box(1.0, 1.0, 1.0),
+      position: vec3(0.0, y + 0.5, 0.0),
+      asleep: true,
+    });
+    const pressed = (steps: number): string => {
+      const w = new World({ threads: 1 });
+      floor(w);
+      const all: Body[] = [];
+      for (let y = 0; y < 5; y++) {
+        all.push(w.add(box(y)));
+        if (y % steps === steps - 1) {
+          w.step(DT);
+        }
+      }
+      w.step(DT);
+      expect(w.awake).toBe(0);
+      return all
+        .map((b) => `${heldUp(w, b).toFixed(6)} ${w.store.pressed[w.row(b)].toFixed(6)}`)
+        .join(", ");
+    };
+    const once = pressed(5);
+    expect(pressed(1)).toBe(once);
+    expect(pressed(2)).toBe(once);
+  });
+
+  it("bears nothing across a gap, and doesn't touch there", () => {
+    const w = new World({ threads: 1 });
+    floor(w);
+    const feet = [-1.5, 0.0, 1.5].map((x, i) => {
+      const high = i === 1 ? 0.99 : 1.0;
+      return w.add({
+        shape: Shape.box(0.4, high, 1.0),
+        position: vec3(x, high * 0.5, 0.0),
+        asleep: true,
+      });
+    });
+    const beam = w.add({
+      shape: Shape.box(4.0, 0.2, 1.0),
+      position: vec3(0.0, 1.1, 0.0),
+      asleep: true,
+    });
+    w.step(DT);
+    const begun = w.events.filter(
+      (e) => e.begin && (e.a.index === beam.index || e.b.index === beam.index),
+    );
+    expect(begun.length).toBe(2);
+    const own = heldUp(w, feet[1]);
+    // The middle one bears itself alone, the outer ones half of the beam each.
+    expect(heldUp(w, feet[0])).toBeGreaterThan(own * 1.5);
+    expect(Math.abs(heldUp(w, feet[0]) / heldUp(w, feet[2]) - 1.0)).toBeLessThan(0.001);
+    expect(w.store.pressed[w.row(feet[1])]).toBe(0.0);
+  });
+
+  it("leaves alone what leans, what hangs on a joint, and what carries such a one", () => {
+    for (const kind of ["leans", "joined"]) {
+      const w = new World({ threads: 1 });
+      floor(w);
+      const below = w.add({
+        shape: Shape.box(2.0, 1.0, 2.0),
+        position: vec3(0.0, 0.5, 0.0),
+        asleep: true,
+      });
+      const turned = kind === "leans" ? Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), 0.03) : Quat.none;
+      const on = w.add({
+        shape: Shape.box(1.0, 1.0, 1.0),
+        position: vec3(0.0, kind === "leans" ? 1.5148 : 1.5, 0.0),
+        rotation: turned,
+        asleep: true,
+      });
+      if (kind === "joined") {
+        w.addJoint({ kind: "ball", a: on, anchor: vec3(0.0, 0.5, 0.0) });
+        w.store.sleep(w.row(on));
+      }
+      w.step(DT);
+      expect(`${kind} ${heldUp(w, below)}`).toBe(`${kind} 0`);
+    }
+  });
+
+  it("bears by the tread of a step and not by its riser, where both are of one body", () => {
+    const w = new World({ threads: 1 });
+    // A tread at y = 0 that goes on to x = 1, and a riser there.
+    const points: f32[] = [
+      -3.0,
+      0.0,
+      -3.0,
+      1.0,
+      0.0,
+      -3.0,
+      1.0,
+      0.0,
+      3.0,
+      -3.0,
+      0.0,
+      3.0,
+      1.0,
+      2.0,
+      -3.0,
+      1.0,
+      2.0,
+      3.0,
+    ];
+    w.add({ type: "fixed", shape: Shape.mesh(points, [0, 2, 1, 0, 3, 2, 1, 2, 5, 1, 5, 4]) });
+    const crate = w.add({
+      shape: Shape.box(1.0, 1.0, 1.0),
+      position: vec3(0.5, 0.5, 0.0),
+      asleep: true,
+    });
+    w.step(DT);
+    const [s, c, row] = [w.store, w.contacts, w.row(crate)];
+    let [aside, up, patches] = [0.0, 0.0, 0];
+    for (let e = s.contact[row]; e !== -1; e = c.next[e]) {
+      const push = c.pushOf(e >> 1);
+      aside += Math.abs(push.x) + Math.abs(push.z);
+      up += Math.abs(push.y);
+      for (let p = c.patch[e >> 1]; p !== -1; p = c.nextPatch[p]) {
+        patches++;
+      }
+    }
+    expect(patches).toBeGreaterThan(1);
+    expect(aside).toBe(0.0);
+    expect(up).toBeGreaterThan(0.0);
+    const begun = w.events.filter((e) => e.begin);
+    expect(begun.map((e) => Math.abs(e.normal.y).toFixed(3))).toEqual(["1.000"]);
+  });
+
+  it("tells of an older support that bears only by what is laid on later", () => {
+    const w = new World({ threads: 1 });
+    floor(w);
+    const feet = [-1.0, 0.0, 1.0].map(
+      (x) => w.add({ shape: Shape.box(0.2, 1.0, 1.0), position: vec3(x, 0.5, 0.0), asleep: true }),
+    );
+    // Its middle is over the one at the left end, as most of it stands out there: the right one bears nothing yet.
+    const beam = w.add({
+      shape: Shape.box(4.0, 0.2, 1.0),
+      position: vec3(-0.95, 1.1, 0.0),
+      asleep: true,
+    });
+    w.step(DT);
+    const touches = (b: Body): bool => w.events.some(
+      (e) =>
+        e.begin &&
+        [e.a.index, e.b.index].includes(b.index) &&
+        [e.a.index, e.b.index].includes(beam.index),
+    );
+    expect(touches(feet[2])).toBe(false);
+    w.add({
+      shape: Shape.box(0.4, 0.4, 0.4),
+      density: 8000.0,
+      position: vec3(0.95, 1.4, 0.0),
+      asleep: true,
+    });
+    w.step(DT);
+    expect(touches(feet[2])).toBe(true);
+  });
+
+  it("gives what floats no weight", () => {
+    const w = new World({ threads: 1 });
+    floor(w);
+    const light = w.add({
+      shape: Shape.box(1.0, 1.0, 1.0),
+      position: vec3(0.0, 0.5, 0.0),
+      gravityScale: 0.0,
+      asleep: true,
+    });
+    w.step(DT);
+    expect(heldUp(w, light)).toBe(0.0);
+    w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: vec3(0.0, 1.5, 0.0), asleep: true });
+    w.step(DT);
+    expect(heldUp(w, light)).toBeGreaterThan(0.0);
+  });
+});

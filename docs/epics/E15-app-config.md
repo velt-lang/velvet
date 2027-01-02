@@ -300,6 +300,16 @@ name: `velvet.allows` in Android's manifest and in the page's head,
 `VelvetAllows` in an iPhone's `Info.plist`. The host tells it with
 `vui_host_allows`. It is a hint for what to show and protects nothing.
 
+A phone and a page always have such a view, so one that says nothing means
+no. Only the copy of who works on the app has all there, and its view says
+so: by the variant's name `dev` and no list. The page of `velt dev` has that
+name in its head until it is packed. On a computer all is allowed where no
+file lies beside the program.
+
+One rule reads the list everywhere: the names of `permissions`, as they are
+written there, with one blank between each two. One name that is none makes
+all of it nothing.
+
 **Not built: asking the person.** When the first package of ours needs it,
 one function in `velvet/platform`:
 
