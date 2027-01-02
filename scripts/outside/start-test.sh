@@ -49,6 +49,11 @@ echo 'export const other = { registry: "https://registry.example" };' >> "$work/
 is "and nothing was published" "$(asked)" 0
 cp "$work/kept" "$work/velt/packages/http-server/package.velt"
 
+sed 's/version: "0.1.0"/version: "0.1.0", dependencies: { "velvet\/core": { path: "..\/core" } }/' "$work/kept" > "$work/velt/packages/http-server/package.velt"
+: > "$RECORD"; mkdir "$work/path"; (trial "$work/path") > "$work/said" 2>&1; is "so does one that takes a package from a folder" $? 2
+is "and nothing was published" "$(asked)" 0
+cp "$work/kept" "$work/velt/packages/http-server/package.velt"
+
 mkdir -p "$work/above/two"; echo > "$work/above/package.local.velt"
 : > "$RECORD"; (trial "$work/above/two") > "$work/said" 2>&1; is "a file above that leads elsewhere ends it" $? 2
 is "and nothing was published" "$(asked)" 0
