@@ -29,7 +29,7 @@ const DISC = `(() => { const c = document.querySelector("#app"); const s = devic
 /** $LATE=1: only the first throw, by who opens the page behind another one and comes to it with a click. */
 const LATE = process.env.LATE === "1";
 const AWAY = `{ let away = true; const has = document.hasFocus.bind(document); document.hasFocus = () => !away && has();
-  addEventListener("pointerdown", () => { if (away) { away = false; dispatchEvent(new Event("focus")); } }, true); }`;
+  addEventListener("pointerdown", () => { if (away) { away = false; document.activeElement.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); } }, true); }`;
 
 export default async function valley(hand) {
   const { tab } = hand;
