@@ -1,5 +1,5 @@
 // web: castle as a page in Chromium: scripts/web/app-test.mjs <the page's folder, as scripts/web/castle-page.sh says it> scripts/web/castle-page-steps.mjs
-// [a folder for pictures]. The castle stands; a press drops a ball that breaks the wall there and nothing far from it; the page's button builds it up
+// [a folder for pictures]. The castle stands; a press throws a ball that breaks the wall there and nothing far from it; the page's button builds it up
 // again; a drag goes around it, and the wheel comes nearer.
 import { until } from "./browser.mjs";
 
@@ -31,15 +31,18 @@ export default async function castle(hand) {
   await hand.keep("castle-stands");
   const [hit, elsewhere] = [await squares(HIT), await squares(ELSEWHERE)];
   await hand.press(W * 0.66, H * 0.385);
-  await until("a hole where the ball came down", async () => (await there()) && far(await squares(HIT), hit) > 60, LIMIT);
+  // (The ball begins beside the eye, and hides much of the picture at first: also what is far from the hole.)
+  await until(
+    "a hole where it came down, and all far from it as before",
+    async () => (await there()) && far(await squares(HIT), hit) > 60 && far(await squares(ELSEWHERE), elsewhere) < 60,
+    LIMIT,
+  );
   await hand.keep("castle-hit");
-  const other = far(await squares(ELSEWHERE), elsewhere);
-  hand.check(`what is far from it stands (${other.toFixed(0)} of 60)`, other < 60);
   await button(0);
   await until("all of it again", async () => (await there()) && far(await squares(HIT), hit) < 20, LIMIT);
-  await mouse("mousePressed", 300, 200, 1);
-  for (const x of [320, 380, 440]) await mouse("mouseMoved", x, 180, 1);
-  await mouse("mouseReleased", 440, 180, 0);
+  await mouse("mousePressed", 300, 120, 1);
+  for (const x of [320, 380, 440]) await mouse("mouseMoved", x, 100, 1);
+  await mouse("mouseReleased", 440, 100, 0);
   await until("another side of it", async () => (await there()) && far(await squares(ELSEWHERE), elsewhere) > 60, LIMIT);
   await hand.keep("castle-around");
   const around = await squares([0, 0, 1, 1]);
