@@ -27,7 +27,7 @@ again.page = (page, program) => {
   for (const name of ["gesturestart", "gesturechange"]) document.addEventListener(name, (e) => e.preventDefault(), { passive: false });
   const look = "font: 1rem system-ui, sans-serif; min-height: 3rem; min-width: 3rem; touch-action: manipulation; padding: .7rem 1.1rem; border: 0; border-radius: 2rem; color: #221a10; cursor: pointer; background: ";
   const bar = made("div", "position: fixed; left: calc(env(safe-area-inset-left) + .8rem); right: calc(env(safe-area-inset-right) + .8rem); bottom: calc(env(safe-area-inset-bottom) + 1.6rem); display: flex; flex-wrap: wrap; justify-content: center; gap: .6rem; pointer-events: none");
-  const line = made("div", "position: fixed; left: calc(env(safe-area-inset-left) + .8rem); right: .8rem; top: calc(env(safe-area-inset-top) + .6rem); font: .8rem ui-monospace, monospace; color: #e8dcc8; text-shadow: 0 0 4px #000; pointer-events: none");
+  const line = made("div", "position: fixed; left: calc(env(safe-area-inset-left) + .8rem); right: calc(env(safe-area-inset-right) + .8rem); top: calc(env(safe-area-inset-top) + .6rem); font: .8rem ui-monospace, monospace; color: #e8dcc8; text-shadow: 0 0 4px #000; pointer-events: none");
   const button = (text, back, press) => {
     const one = made("button", `${look}${back}; pointer-events: auto`, text);
     one.addEventListener("click", () => press(one));
