@@ -35,6 +35,12 @@ function taker() {
 }
 const made = (it, over = null) => useForm(context, { first: FIRST, rules, send: it.take }, over);
 
+test("an app's own `send` is handed the values alone: a second parameter keeps what it is when nobody says it", async () => {
+  const saving = useForm(context, { first: FIRST, send: async (book, preview = false) => `${book.year} ${preview}` });
+  await saving.send();
+  assert.equal(saving.result, "2027 false");
+});
+
 test("fields have the first values and change through their models; the app's own stay", () => {
   const adding = made(taker());
   const title = adding.field("title");
