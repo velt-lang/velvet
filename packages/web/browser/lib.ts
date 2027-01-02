@@ -1,29 +1,29 @@
 // velvet/web: the page's half, what apps import in a browser. (Its types are index.d.ts, which tsc reads in its place.)
 
-import type { Context } from "./cx";
-import { owned, Owner, owner, takeover } from "./owner";
-import { child, target } from "./part";
+import type { Context } from "velvet/core/page/cx";
+import { owned, Owner, owner, takeover } from "velvet/reactive/page/owner";
+import { child, target } from "velvet/core/page/part";
 import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
 import { ErrorPart } from "./errors";
-import { Scoped } from "./scope";
+import { Scoped } from "velvet/core/page/scope";
 import { onSeen } from "./sleep";
-import { page } from "./sent";
-import { build, unread } from "./signal";
+import { page } from "velvet/core/page/sent";
+import { build, unread } from "velvet/reactive/page/signal";
 
-export type { Begun } from "./begins";
+export type { Begun } from "velvet/core/page/begins";
 export { carried } from "./carried";
-export { refreshLoads } from "./refresh";
-export { ownPath } from "./own-path";
+export { refreshLoads } from "velvet/core/page/refresh";
+export { ownPath } from "velvet/core/page/own-path";
 export { Portal } from "./portal";
 export { focusWrong } from "./wrong";
-export { Ref, ref } from "./ref";
+export { Ref, ref } from "velvet/core/page/ref";
 export { TrustedHtml, trustedHtml } from "./trusted";
-export { replace } from "./replace";
-export { Computed, Signal } from "./signal";
-export { defineInjectable, Injectable } from "./stores";
-export { debounce, numberOrNull, numeric, trimmed, view, whenLeft } from "./view";
+export { replace } from "velvet/reactive/page/replace";
+export { Computed, Signal } from "velvet/reactive/page/signal";
+export { defineInjectable, Injectable } from "velvet/core/page/stores";
+export { debounce, numberOrNull, numeric, trimmed, view, whenLeft } from "velvet/reactive/page/view";
 
 // What the files that know no element take from a page (part.ts).
 target.shown = patched;

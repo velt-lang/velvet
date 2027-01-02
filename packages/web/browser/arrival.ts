@@ -3,7 +3,7 @@
 
 import { idOf, type Move } from "velvet/router/page";
 import type { BrowserHistory } from "./address";
-import type { N } from "./part";
+import type { N } from "velvet/core/page/part";
 
 export class Arrival {
   /** The entry of the history whose page is on the screen. */

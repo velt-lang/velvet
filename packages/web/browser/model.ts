@@ -1,9 +1,9 @@
 // An input's two ways to a value. Only a page with a `model` on a tag has this in its script: transform.mjs gives it to the templates that need it.
 
-import { effect, owned, owner, Owner } from "./owner";
-import { Bound, type Model } from "./props";
-import { unread } from "./signal";
-import { decimal, type Later } from "./view";
+import { effect, owned, owner, Owner } from "velvet/reactive/page/owner";
+import { Bound, type Model } from "velvet/core/page/props";
+import { unread } from "velvet/reactive/page/signal";
+import { decimal, type Later } from "velvet/reactive/page/view";
 
 declare const __DEV__: boolean;
 

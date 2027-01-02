@@ -4,7 +4,7 @@ import { loading, type Context } from "./cx";
 import type { Place } from "./part";
 import { live } from "./refresh";
 import { awaited, leave, sent, wait, waitNoMore } from "./sent";
-import { Signal, unread } from "./signal";
+import { Signal, unread } from "velvet/reactive/page/signal";
 
 export type DataKey = string | (string | number | boolean | null)[] | null;
 export type Keyed = DataKey | (() => DataKey);

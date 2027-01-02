@@ -5,7 +5,7 @@
 import { Handler } from "./handler";
 import { bindModel } from "./model";
 import { LINKS, more, setAttr } from "./place";
-import type { Model } from "./props";
+import type { Model } from "velvet/core/page/props";
 
 declare const __DEV__: boolean;
 
