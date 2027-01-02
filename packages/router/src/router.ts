@@ -41,6 +41,14 @@ export class Router {
   spot(): Spot {
     return this.#ahead.value ?? this.#moves.now.value;
   }
+  /** (This package only.) Whose title it says. */
+  titled(): Spot {
+    return this.spot();
+  }
+  /** (This package only.) The page that is seen has this title. */
+  named(title: string): void {
+    this.#moves.history.named(title);
+  }
   /** (This package only.) The app is where this one stood. */
   shown(): void {
     this.#ahead.value = null;
@@ -70,12 +78,12 @@ export class Router {
 
   /** The page's title. A page may set it when it knows it, `router.title = book.title`; the next page has its own again. */
   get title(): string {
-    const spot = this.spot();
+    const spot = this.titled();
     return spot.title.value ?? spot.usual;
   }
   set title(title: string) {
-    this.spot().title.value = title;
-    this.#moves.history.named(title);
+    this.titled().title.value = title;
+    this.named(title);
   }
 
   /** Goes there; where one is already nothing happens. As a handler: `onClick={() => r.push(home.to())}`. An error in a guard is for the error scope around the pages. */
