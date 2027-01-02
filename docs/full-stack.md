@@ -554,8 +554,6 @@ right for another book's page and wrong here: the list would be empty for a mome
 
 **`scripts/outside/full/5/src/pages.velt`**
 ```tsx
-  const { props } = c;
-  const r = c.inject(router);
   // Other words are another question. What was found stays until its answer is there, so the list doesn't blink at each letter.
   const all = c.useData(() => ["books", props.query.q], () => books.all(props.query.q), {
     keepPrevious: true,
@@ -563,21 +561,13 @@ right for another book's page and wrong here: the list would be empty for a mome
 ```
 
 The form is an ordinary one. Without a script the browser sends it by itself, with `GET`, which puts the field's name and text into the address:
-the page that comes back is the one of `/?q=…`. With the script each letter goes there at once, by `replace` and not by `push`, or "back" would take
-one letter away. The button is for who has no script.
+the page that comes back is the one of `/?q=…`. The button is for who has no script.
 
 **`scripts/outside/full/5/src/pages.velt`**
 ```tsx
       <form id="find" role="search" action="/" method="get" onSubmit={(e) => e.preventDefault()}>
         <label>
-          Look for{" "}
-          <input
-            id="q"
-            type="search"
-            name="q"
-            value={props.query.q}
-            onInput={(e) => r.replace(home.to({ q: e.currentTarget.value }))}
-          />
+          Look for <input id="q" type="search" name="q" model={words} />
         </label>
         <noscript>
           <button>Find</button>
@@ -586,6 +576,22 @@ one letter away. The button is for who has no script.
       <p id="count" role="status">
         {all.value?.length ?? 0} found
       </p>
+```
+
+With the script each letter goes into the address at once. The field has a signal of its own for that, and two watches: the address follows the field,
+by `replace` and not by `push`, or "back" would take one letter away; and the field follows the address, so that the link to all books empties it.
+
+**`scripts/outside/full/5/src/pages.velt`**
+```tsx
+  // What stands in the field. The address follows it, and it follows the address: "All books" empties the field.
+  const words = c.signal(props.query.q);
+  c.watch(() => words.value, (now) => r.replace(home.to({ q: now })));
+  c.watch(
+    () => props.query.q,
+    (now) => {
+      words.value = now;
+    },
+  );
 ```
 
 A new list changes only what differs: a book that was there and still is keeps its element, as each has its `key`. What a form `invalidates`,
@@ -615,8 +621,7 @@ The test asks the function as a stranger does, and with more than it takes:
 Nobody waits here for somebody to stop typing. Each letter is a question, and the one before it is ended. Where a question is dear, a search over a
 large database say, wait a moment before the address changes.
 
-More: a page with many filters in its address, and none of them asked of the server:
-[`apps/cabins/src/pages/filters.tsx`](../apps/cabins/src/pages/filters.tsx).
+More: what a load does with another key, an error and an answer that comes late, in [`packages/core/src/data.velt`](../packages/core/src/data.velt).
 
 ## What you can do now
 
