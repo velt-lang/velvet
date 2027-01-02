@@ -416,3 +416,16 @@ database's address is read by the server from its environment as it starts; `web
 value, and `START.txt` is made of that.
 
 Later: pages that are written once, while packing, and need no server.
+
+## What only you have while you work on it
+
+Tools, a panel of figures, a level that changes with its file: an app needs them while it is made, and nobody else should get them. They stand in a file of their own,
+beside one that has nothing, and `package.velt` says which is taken:
+
+```ts
+  imports: { "#extras": { development: "./src/with-tools.velt", default: "./src/no-tools.velt" } },
+```
+
+The app writes `import { extras } from "#extras";`. Both files export the same names with the same types. `velt dev`, `velt run`, `velt test`, `velt check` and a plain
+`velt build` take the first, `velt build --release` and `velt pack` the second, and then nothing of the tools is in the program. So **give away only what was built with
+`--release`**. `velt check` reads the first file alone: make a release now and then to hear of the other. `apps/game` does it so.
