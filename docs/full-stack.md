@@ -431,11 +431,10 @@ server, `KNOWN` is the address with https that they see, and then it is.
 In a test somebody is signed in without a cookie: `new TestAsker(bookAnswers).as(users, { name: "ann" })`.
 
 `BOOKS_PEOPLE` is for trying alone: its people are parted by blanks, so no password has one, and a password on a command line stays in the shell's
-history. What this step leaves open, on purpose, until [the second part](full-stack-more.md): nothing slows somebody down who tries a thousand
-passwords.
+history. What this step leaves open, on purpose, until step 6: nothing slows somebody down who tries a thousand passwords.
 
 More: [`defineSession`](../packages/session/src/session.velt), [`defineAccess`](../packages/session/src/access.velt); what the shelf does beyond
-this, a session that gets too old and a brake: [`apps/shelf/README.md`](../apps/shelf/README.md).
+this, a session that gets too old: [`apps/shelf/README.md`](../apps/shelf/README.md).
 
 ## 4. Each person's own things
 
