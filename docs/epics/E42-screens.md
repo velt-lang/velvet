@@ -1,7 +1,7 @@
 # E42: screens: how one page follows another, and what stands around them (a plan)
 
 **Folder:** `packages/native-router` (how a window shows the router's levels), one file of `packages/native` (following a finger), later
-`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** decided on 1 January 2027, as it stands here; part 1 is built but for the kit's own values (`pages` in `Adapt`); of parts 2 to 4 **the behaviour, the bar and the tabs are built** (pieces 1 and 2 in part 4: `velvet/router/tabs`, `velvet/headless/screens`, `velvet/kit/screens`, and the gallery's page "Screens"); lists and slots in `adapt` are planned and not built. **Stands on:** the router in a window and its
+`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** decided on 1 January 2027, as it stands here; part 1 is built but for the kit's own values (`pages` in `Adapt`); of parts 2 to 4 **the behaviour, the bar, the tabs and a list beside its page are built** (pieces 1 to 3 in part 4: `velvet/router/tabs`, `velvet/headless/screens`, `velvet/kit/screens`, and the gallery's page "Screens"); slots in `adapt` are planned and not built. **Stands on:** the router in a window and its
 kept pages ([E38](E38-router.md)), and the looks that adapt to where an app runs ([E9](E9-adapt.md)).
 
 **The question:** a phone has screens that slide, a swipe that leads back, a bar with a title, tabs. Is that something the phone's target has, or
@@ -200,7 +200,9 @@ where they were scrolled. On a desk the bar stays, a little lower. A page that c
   first page. A link, also one from outside, goes to the tab that has its page.
 - **Back:** first within the tab; from another tab's first page to the first tab; from there out of the app.
 - **A list:** beside its page, another row takes that page's place, and back doesn't go through each of them. Alone in the room, its page comes over it
-  as pages do here. Nothing chosen yet: the place beside is empty, or shows what the list gives for it (`empty`).
+  as pages do here. Nothing chosen yet: the place beside is empty, or shows what the list gives for it (`empty`). What is opened from the page itself lies
+  over it, with a way back in its bar; choosing another row ends that too, and asks first about what isn't saved. Each of the two has a bar of its own.
+  The list knows which row is the chosen one: `besideOf(r)?.chosen` of `velvet/router/tabs`, null where the page lies over it.
 - **Keys and readers:** the tabs are links, one of them the current page; a page's title is its heading.
 
 ## 3. A design of your own
@@ -227,7 +229,7 @@ where an app runs through `adapt`, as every look does ([E9](E9-adapt.md)): `adap
 
 | Slot | Draws | Is given |
 |---|---|---|
-| `bar` | the bar over one column | `title`, `canGoBack`, `back()`, `actions`, `scrolled` |
+| `bar` | the bar over one column: with a list beside its page it is asked for twice, and `over` says for which | `title`, `canGoBack`, `back()`, `actions`, `scrolled` |
 | `tabs` | all of them, in whatever form | `tabs`, `open`, `form`, `scrolled` |
 | `tab` | what is in one of ours; the press and what a reader hears stay | `title`, `icon`, `open`, `form` |
 | `frame` | how bar, tabs and columns are put together | the parts as they are made, and `state`, which is told what they cover |
@@ -302,6 +304,7 @@ window gives the nearest full ground in place of glass, for every design at once
 ![Both designs over the same pages, in the gallery](images/screens-running.png)
 ![Both with tabs, narrow and wide, in the gallery](images/screens-tabs-running.png)
 ![The glass over each of the gallery's colours, light and dark](images/screens-tabs-colours.png)
+![A list beside its page, nothing chosen and one chosen, ours and glass, light and dark](images/screens-list-running.png)
 
 **Not there:** light that is bent at the edge, and shapes that flow into one another. For that an app's own shader would have to be given what lies
 behind its element, which none is today. It is a piece of its own, in `velvet/scene`, and not promised here.
@@ -320,7 +323,8 @@ while it runs. What can only be done in our design is a fault of the piece.
 1. **(Built.)** The behaviour and the bar: title, back, buttons, `scrolled`, `float` and what is covered; the slots `bar` and `frame`.
 2. **(Built.)** Tabs: a list of pages for each in the router, the slots `tabs` and `tab`, and where they stand by the room there is. Left for later: a
    reader hears the open tab as selected, as no system's word for "the current page" is in the platform's header yet.
-3. A list beside its page, and the widths.
+3. **(Built.)** A list beside its page (`list` of `velvet/router/tabs`), each under its own bar, and the widths (`widths`, `listWidth`). A page's finger
+   that leads back is for one that lies over another: beside each other nothing moves.
 4. The slots in `adapt`.
 5. The shelf and its window show all of it; a phone, a tablet and a desk tried by hand.
 6. In a browser.
