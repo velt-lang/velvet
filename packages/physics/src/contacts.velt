@@ -6,6 +6,7 @@ import { Found } from "./found";
 import { ContactEvent } from "./handles";
 import { NAMELESS } from "./onsurface";
 import { Pairs } from "./pairs";
+import { fraction } from "./pressed";
 import { SURFACE } from "./shape";
 import { DYNAMIC, FIXED, KINEMATIC, NEAR, NONE, Store } from "./store";
 import { Box3, Vec3, ZERO } from "velvet/math";
@@ -85,6 +86,8 @@ export class Contacts {
   #oldRub: Vec3[] = [];
   #oldTwist: f64[] = [];
   #wake: i32[] = [];
+  /** Counts the wakings. */
+  #wakes: i64 = 0;
   /** Sleeping bodies that were pushed in the last step: the next one wakes them. */
   #pushedAsleep: i32[] = [];
   /** New contacts of bodies that both sleep or stand: the next step looks at them once. */
@@ -228,6 +231,7 @@ export class Contacts {
 
   remove(s: Store, k: i32): void {
     if ((this.state[k] & TOUCHING) !== 0) {
+      this.#left(s, k);
       this.#tell(s, k, false, ZERO, ZERO, 0.0, 0.0);
     }
     const [a, b] = [this.a[k], this.b[k]];
@@ -274,27 +278,46 @@ export class Contacts {
       }
       e = next;
     }
+    // (Its row may be another body's before the next step. Whoever only loses a collider is woken by who takes that away.)
+    const gone = s.body[c];
+    let kept: i64 = 0;
+    for (let i: i64 = 0; i < (this.#pushedAsleep.length as i64); i++) {
+      if (this.#pushedAsleep[i] !== gone) {
+        this.#pushedAsleep[kept] = this.#pushedAsleep[i];
+        kept += 1;
+      }
+    }
+    this.#pushedAsleep.length = kept as f64;
   }
 
-  /** Wakes a body and all that it touches, directly or through others that can move. */
-  wake(s: Store, body: i32): void {
+  /**
+   * Wakes a body and all that it touches, directly or through others that can move. Not `heap`: it alone, with what it is joined to, as
+   * beside something that moves inside a heap: the others sleep on, like fixed bodies, until it is their turn. Nobody else wakes when it is
+   * awake already: a figure that walks on a castle is given a speed in each step, and may not wake all of it each time.
+   */
+  wake(s: Store, body: i32, heap: bool = true): void {
     s.still[body] = 0.0;
     if (s.slot[body] !== NONE) {
       return;
     }
-    const stack = this.#wake;
+    const [stack, seen] = [this.#wake, s.woken];
+    this.#wakes += 1;
     stack.length = 0;
     stack.push(body);
     while (stack.length > 0) {
       const b = stack.pop() ?? body;
-      if (s.slot[b] !== NONE) {
+      if (seen[b] === this.#wakes || !heap && s.slot[b] !== NONE) {
         continue;
       }
+      seen[b] = this.#wakes;
+      // (One that is awake already may lie between others that sleep.)
       s.rouse(b);
       for (let e = s.contact[b]; e !== NONE; e = this.next[e]) {
         const k = e >> 1;
         const other = s.body[(e & 1) === 0 ? this.b[k] : this.a[k]];
-        if ((this.state[k] & (TOUCHING | TRIGGER)) === TOUCHING && s.kind[other] === DYNAMIC) {
+        if (
+          heap && (this.state[k] & (TOUCHING | TRIGGER)) === TOUCHING && s.kind[other] === DYNAMIC
+        ) {
           stack.push(other);
         }
         this.#activate(s, k);
@@ -306,6 +329,11 @@ export class Contacts {
         }
       }
     }
+  }
+
+  /** `b` sleeps beside what has moved: the next step wakes it. */
+  wakeNext(b: i32): void {
+    this.#pushedAsleep.push(b);
   }
 
   /** Puts a body to sleep, and the contacts nobody needs any more with it. */
@@ -324,7 +352,7 @@ export class Contacts {
     for (let i: i64 = 0; i < (this.#pushedAsleep.length as i64); i++) {
       const b = this.#pushedAsleep[i];
       if (s.stamp[b] !== 0) {
-        this.wake(s, b);
+        this.wake(s, b, false);
       }
     }
     this.#pushedAsleep.length = 0;
@@ -377,7 +405,7 @@ export class Contacts {
           ? x
           : s.slot[y] === NONE && s.kind[y] === DYNAMIC ? y : NONE;
       if (asleep !== NONE && this.#hits(k, asleep === x ? y : x, s, ahead)) {
-        this.wake(s, asleep);
+        this.wake(s, asleep, false);
       }
     }
   }
@@ -403,6 +431,46 @@ export class Contacts {
       const [x, y] = [s.body[a], s.body[b]];
       this.wake(s, s.kind[x] === DYNAMIC ? x : y);
       this.wake(s, s.kind[y] === DYNAMIC ? y : x);
+    }
+  }
+
+  /**
+   * Gives `b`, which is awake, its real weight against pushes. What held up the greater one is too much for that: all that it touches
+   * pushes it less, to match.
+   */
+  lighten(s: Store, b: i32): void {
+    const own = s.light[b];
+    const before = own * fraction(s.pressed[b], own);
+    for (let e = s.contact[b]; e !== NONE; e = this.next[e]) {
+      const k = e >> 1;
+      const o = s.body[(e & 1) === 0 ? this.b[k] : this.a[k]];
+      const other = s.slot[o] === NONE ? 0.0 : s.light[o] * fraction(s.pressed[o], s.light[o]);
+      this.ease(k, (before + other) / (own + other));
+    }
+    s.unload(b);
+  }
+
+  /** How `a` pushed `b` in the last small step, rubbing too: an impulse. */
+  pushOf(k: i32): Vec3 {
+    let sum = ZERO;
+    for (let p = this.patch[k]; p !== NONE; p = this.nextPatch[p]) {
+      let push = 0.0;
+      for (let q = p * 4; q < p * 4 + this.points[p]; q++) {
+        push += this.push[q];
+      }
+      sum = sum + this.normal[p] * push + this.rub[p];
+    }
+    return sum;
+  }
+
+  /** Makes all that contact `k` pushed, and will begin the next step with, `scale` times as large. */
+  ease(k: i32, scale: f64): void {
+    for (let p = this.patch[k]; p !== NONE; p = this.nextPatch[p]) {
+      for (let q = p * 4; q < p * 4 + this.points[p]; q++) {
+        this.push[q] *= scale;
+      }
+      this.rub[p] = this.rub[p] * scale;
+      this.twist[p] *= scale;
     }
   }
 
@@ -456,10 +524,25 @@ export class Contacts {
     }
   }
 
+  /** What touched at `k` has gone: who sleeps there wakes, as it may have lain on it, however slowly that went away. */
+  #left(s: Store, k: i32): void {
+    if ((this.state[k] & TRIGGER) !== 0) {
+      return;
+    }
+    const [x, y] = [s.body[this.a[k]], s.body[this.b[k]]];
+    if (s.slot[x] === NONE && s.kind[x] === DYNAMIC) {
+      this.wakeNext(x);
+    }
+    if (s.slot[y] === NONE && s.kind[y] === DYNAMIC) {
+      this.wakeNext(y);
+    }
+  }
+
   #part(s: Store, k: i32): void {
     this.held[k] = ZERO;
     if ((this.state[k] & TOUCHING) !== 0) {
       this.state[k] = this.state[k] & ~TOUCHING;
+      this.#left(s, k);
       this.#tell(s, k, false, ZERO, ZERO, 0.0, 0.0);
     }
   }
@@ -473,7 +556,8 @@ export class Contacts {
     const before = (this.state[k] & TOUCHING) !== 0;
     if (did) {
       const [x, y] = [s.body[this.a[k]], s.body[this.b[k]]];
-      if (s.slot[x] === NONE && s.kind[x] === DYNAMIC) {
+      // (What lay there before is no news: it wakes when that goes away, or pushes it aside for long.)
+      if (before) {} else if (s.slot[x] === NONE && s.kind[x] === DYNAMIC) {
         this.#pushedAsleep.push(x);
       } else if (s.slot[y] === NONE && s.kind[y] === DYNAMIC) {
         this.#pushedAsleep.push(y);
@@ -637,6 +721,7 @@ export class Contacts {
     f.indices("freePatches", this.#freePatches);
     f.indices("pushedAsleep", this.#pushedAsleep);
     f.indices("fresh", this.#fresh);
+    this.#wakes = f.whole("wakes", this.#wakes);
     this.#pairs.restartFields(f);
   }
 }

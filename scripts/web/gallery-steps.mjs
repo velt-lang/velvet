@@ -2,10 +2,11 @@
 // the wheel scrolls, and it follows the browser's own text size.
 
 export default async function gallery(hand) {
-  await hand.tab.send("Emulation.setDeviceMetricsOverride", { width: 1040, height: 720, deviceScaleFactor: 1, mobile: false });
+  const wide = (width) => hand.tab.send("Emulation.setDeviceMetricsOverride", { width, height: 720, deviceScaleFactor: 1, mobile: false });
+  // So wide that the names stand beside the page with the large text too. From the start: while a page's size changes its picture is empty.
+  await wide(1280);
   await hand.open();
   console.log(`first picture after ${await hand.started()} ms`);
-  await hand.keep("gallery");
 
   // The browser's text size twice as large and back, while the page is open; then from the start. (Looked at is the heading: further down something turns.)
   const textSize = (px) => hand.tab.send("Page.setFontSizes", { fontSizes: { standard: px } });
@@ -22,8 +23,10 @@ export default async function gallery(hand) {
   await hand.started();
   hand.check("and it is so from the first picture on", (await hand.seen(...title)) === large);
   await textSize(16);
+  await wide(1040);
   await hand.open();
   await hand.started();
+  await hand.keep("gallery");
 
   const saved = [604, 612, 120, 28];
   const never = await hand.seen(...saved);

@@ -3,7 +3,7 @@
 import { router } from "velvet/router/page";
 import type { Router } from "velvet/router/page";
 import { block, template } from "./block";
-import type { Context } from "./cx";
+import type { Context } from "velvet/core/page/cx";
 
 /** The attributes in their order, and what stands between the tags. */
 const A = template(["a", {}, [["href", 0], ["class", 1], ["id", 2], ["title", 3], ["aria-current", 4], ["onClick", 5]], [6]], [2, 2, 2, 2, 2, 3, 0]);

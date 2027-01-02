@@ -8,7 +8,8 @@ final class Native {
   private Native() {}
 
   // vui_next in one number: the upper half the milliseconds to the next turn (-1: none), the lower half the bits WANTS_...
-  static final int WANTS_PICTURE = 1, WANTS_KEYBOARD = 2, WANTS_BACK = 4, WANTS_TEXT = 8, WANTS_END = 16, WANTS_HEARD = 32;
+  static final int WANTS_PICTURE = 1, WANTS_KEYBOARD = 2, WANTS_BACK = 4, WANTS_TEXT = 8, WANTS_END = 16, WANTS_HEARD = 32,
+                   WANTS_KEYBOARD_ANEW = 64;
   static final int FRONT_BEHIND = 0, FRONT_SEEN = 1, FRONT_INPUT = 2;
   static final int BEGIN = 1, MOVE = 2, END = 3, CANCEL = 4; // of a finger, and of "back"
   static final int TEXT_MARK = 0, TEXT_INSERT = 1, TEXT_UNMARK = 2, TEXT_SELECT = 3;

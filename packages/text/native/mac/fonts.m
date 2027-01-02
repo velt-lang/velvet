@@ -1,5 +1,5 @@
 // system.h on CoreText: faces, and glyphs as pixels. Compiled without ARC: every Create and Copy has its CFRelease.
-#import <Cocoa/Cocoa.h>
+#include "system_fonts.h"
 #import <CoreText/CoreText.h>
 #include <pthread.h>
 

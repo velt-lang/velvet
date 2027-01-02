@@ -78,6 +78,9 @@ if "$adb" shell ime list -s | grep -q velvet.keyboard; then
   step "and then it stands" 'typed 2 bytes.*: 4 in all.*before the caret 4' -- "$(keys finish)"
   step "the delete key takes one letter" 'in place of 3 to 4: 3 in all' -- "$(keys key --ei a 67)"
   step "Return" 'edit 80' -- "$(keys key --ei a 66)"
+  step "composed once more" 'composed 2 bytes' -- "$(keys compose --es text zz)"
+  step "a tap there leaves what is composed, and the keyboard" 'finger 0: 3' 'keyboard: a field|keyboard 0|typed|composed' -- input tap 300 600
+  step "and then that stands" 'typed 2 bytes' -- "$(keys finish)"
   # A password: the keyboard is told so and reads nothing; what it says late to the field before reaches nobody. (What the keyboard
   # gets for an answer is the system's own matter, which wraps the connection: that nothing is typed is what counts.)
   step "a word before the password" 'typed 2 bytes' -- "$(keys commit --es text no); $(keys hold)"
@@ -92,6 +95,10 @@ if "$adb" shell ime list -s | grep -q velvet.keyboard; then
   step "back takes the keyboard first" 'keyboard 0' 'back' -- input keyevent BACK
   step "a tap on what is typed into brings it again" 'keyboard [1-9]' -- input tap 300 600
   step "and back takes it once more" 'keyboard 0' 'back' -- input keyevent BACK
+  # Back as the keyboard begins to come, when the host may have told no height of it yet.
+  step "sent away as it begins to come, a tap still brings it" 'finger 0: 3.*finger 0: 3.*keyboard [1-9]' -- \
+    "input tap 300 600; input keyevent BACK; sleep 3; input tap 300 600"
+  step "and it goes" 'keyboard 0' 'back' -- input keyevent BACK
 else
   echo "     (without keyboard/: typing and the keyboard's height are not tried)"
   step "a finger away from the middle" 'finger 0: 3' -- "input keyevent KEYCODE_K; input tap 300 600"
