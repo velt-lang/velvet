@@ -4,7 +4,6 @@ import {
   gpu,
   GpuCode,
   gpuCode,
-  Texture2D,
   Vec2f,
   vec2f,
   vec2i,
@@ -13,17 +12,14 @@ import {
   vec4f,
   WritableTexture2D,
 } from "velt/gpu";
-import { BALL_FROM, entersBall } from "./balls";
+import { BALL, BALL_FROM, entersBall } from "./balls";
 import type { Eye } from "./camera";
-import { byLot, drawn, LAMP, off } from "./lamps";
+import { LAMP, off, whole } from "./lamps";
 import { turnedBack } from "./segment";
 import { BOX, meetsBox, STONE, WIDE } from "./tree";
 
 /** So far (metres) a mirror sees stones. */
 const FAR: f32 = 60.0;
-/** So many times two rays tell how much light is at a mirrored place: nothing smooths it later. */
-const RAYS: u32 = 3;
-const EACH: f32 = 1.0 / 3.0;
 
 /** Not 0, which nothing can be divided by. */
 function some(x: f32): f32 {
@@ -128,14 +124,18 @@ export function nearest(
   }
 }
 
+/** So many places across (and up) is what a ball mirrors, whatever its size in the picture. */
+export const TILE: i32 = 128;
+/** Without a ray to them the torches count as so much seen. */
+const SEEN: f32 = 0.6;
+
 /**
- * Of each pixel with a ball what it mirrors: the number of it (a stone's from 1, 0 the ground, -1 the sky, a ball's), the light there, how much of a flame
- * is seen, and how far up it looks.
+ * What the balls mirror, one square of `TILE` for each beside the other: across and up in it goes the way in which the ball's surface looks, as one sees it.
+ * Of each place the number of what is mirrored (a stone's from 1, 0 the ground, -1 the sky, a ball's), the light there, how much of a flame is seen, and how
+ * far up it looks. So what it costs depends neither on the picture nor on how near a ball is.
  */
 @gpu
 export function mirrored(
-  where: Texture2D,
-  facing: Texture2D,
   into: WritableTexture2D,
   eye: Eye,
   lamps: readonly f32[],
@@ -149,14 +149,22 @@ export function mirrored(
 ): void {
   for (let y: i32 = 0; y < into.size().y; y++) {
     for (let x: i32 = 0; x < into.size().x; x++) {
-      const at = where.load(vec2i(x, y), 0);
-      if (at.w < BALL_FROM) {
+      const own = (x / TILE) as u32;
+      const u = ((x % TILE) as f32 + 0.5) / (TILE as f32) * 2.0 - 1.0;
+      const v = 1.0 - (y as f32 + 0.5) / (TILE as f32) * 2.0;
+      const radius = balls[own * BALL + 3];
+      if (radius <= 0.0 || u * u + v * v > 1.0) {
         into.store(vec2i(x, y), vec4f(-1.0, 0.0, 0.0, 0.0));
         continue;
       }
-      const n = facing.load(vec2i(x, y), 0).xyz.normalize();
-      const way = (at.xyz - eye.from.xyz).normalize().reflect(n);
-      const from = off(at.xyz, n);
+      const n =
+        eye.across.xyz.normalize() * u +
+        eye.up.xyz.normalize() * v -
+        eye.far.xyz * Math.sqrt(1.0 - u * u - v * v);
+      const at =
+        vec3f(balls[own * BALL], balls[own * BALL + 1], balls[own * BALL + 2]) + n * radius;
+      const way = (at - eye.from.xyz).normalize().reflect(n);
+      const from = off(at, n);
       const hit = nearest(stones, low, middle, high, from, way, FAR);
       let far = hit.x;
       let number: f32 = -1.0;
@@ -173,7 +181,7 @@ export function mirrored(
         side = vec3f(0.0, 1.0, 0.0);
       }
       for (let b: u32 = 0; b < 8; b++) {
-        const one = entersBall(balls, b, from, way);
+        const one = b === own ? 1e9 : entersBall(balls, b, from, way);
         if (one < far) {
           far = one;
           number = BALL_FROM;
@@ -184,11 +192,7 @@ export function mirrored(
       }
       let light: f32 = 0.0;
       if (number >= 0.0) {
-        const there = from + way * far;
-        for (let r: u32 = 0; r < RAYS; r++) {
-          const by = drawn(lamps, cells, there, side, (y * 8192 + x) as u32 + r * 0x1b873593);
-          light += by.x * byLot(lamps, stones, low, middle, high, balls, there, side, by, 2) * EACH;
-        }
+        light = whole(lamps, cells, from + way * far, side) * SEEN;
       }
       let glow: f32 = 0.0;
       const count = (lamps.length as u32) / LAMP;
@@ -197,7 +201,7 @@ export function mirrored(
         const along = to.dot(way);
         if (along > 0.0 && along < far + 0.1) {
           const beside = to - way * along;
-          glow += Math.exp(-beside.dot(beside) * 220.0);
+          glow += Math.exp(-beside.dot(beside) * 60.0);
         }
       }
       into.store(vec2i(x, y), vec4f(number, light, glow, number < 0.0 ? way.y : side.y));
