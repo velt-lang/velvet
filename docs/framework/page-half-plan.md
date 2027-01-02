@@ -44,11 +44,12 @@ page's own, since only a page takes a part out again or waits for the answer's e
 
 ## Where a page's file lies
 
-Beside `src/`, in the package's folder `browser`, as the router's, the calls' and the core's `wire.ts` do: `packages/reactive/browser`, `packages/core/browser`. A `.ts`
-below `src/` is one source for Velt and for a page (the router's `src/*.ts`): `velt check` of a package reads every one of them as a module of its own, and `velt fmt` sets
-its form. A page's own file is no such source: it has constructors with a type of their own, a `Map` with more members, `__DEV__`. It was tried in `src/page/`: the
-check of `velvet/reactive` was red, and 15 of the 21 files had another form than `velt fmt`'s, one of which it couldn't read at all. Beside `src/` neither looks at them; `tsc`, the joiner and the page's tests do. `any.pl` counts both folders; `function-casts.pl` is about what
-a Velt program is made of, and looks at `src/` alone. When `velt build --js` is in use, a `#name` has to name its `browser` file there; that is to be tried with it.
+Beside `src/`, in the package's folder `browser`, as the router's, the calls' and the core's `wire.ts` do: `packages/reactive/browser`, `packages/core/browser`.
+A `.ts` below `src/` is one source for Velt and for a page (the router's `src/*.ts`): `velt check` of a package reads every one of them as a module of its own,
+and `velt fmt` sets its form. A page's own file is no such source: it has constructors with a type of their own, a `Map` with more members, `__DEV__`. It was
+tried in `src/page/`: the check of `velvet/reactive` was red, and 15 of the 21 files had another form than `velt fmt`'s, one of which it couldn't read at all.
+Beside `src/` neither looks at them; `tsc`, the joiner and the page's tests do. `any.pl` counts both folders; `function-casts.pl` is about what a Velt program
+is made of, and looks at `src/` alone. When `velt build --js` is in use, a `#name` has to name its `browser` file there; that is to be tried with it.
 
 ## What it costs in the two limits
 
