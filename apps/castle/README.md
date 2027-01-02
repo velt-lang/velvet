@@ -5,6 +5,8 @@ takes its torches along, what it held up follows, the rest stands. No stone is g
 the land, the water and the fire are made by code. The plan and what came of it: [E43](../../docs/epics/E43-castle.md).
 
 ![The castle from above](../../docs/images/castle/above.jpg)
+![At the gate](../../docs/images/castle/gate.jpg)
+![A ball has struck the tall tower](../../docs/images/castle/falling.jpg)
 
 **A press** throws a ball from the sky onto that place. **A drag** goes around the castle and over it, the wheel or two fingers come nearer to what they
 point at, two fingers shift it. On a page there are buttons: build it up again (in a window: the key R), slow motion, and how fine the picture is (Auto, Best,
