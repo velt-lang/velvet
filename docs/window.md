@@ -686,5 +686,6 @@ what you write there.
 
 ## Where it goes on
 
-[A whole app](full-stack.md): what is kept, signing in, and things that only their owner may take away. [Writing a package](extending.md). And
+[More in a window](window-more.md): things that move, long lists, dragging, a file that somebody opens. What there is, in lists: [styles and events](styles.md), and
+[the kit's components](kit.md). [A whole app](full-stack.md): what is kept, signing in, and things that only their owner may take away. [Writing a package](extending.md). And
 [`apps/shelf-window`](../apps/shelf-window), a window over a server with both.

@@ -30,3 +30,5 @@ async function main() {
   await run({ title: "likes", width: 320.0, height: 120.0 }, () => <Likes />);
 }
 ```
+
+[All components and what each takes](https://github.com/velt-lang/velvet/blob/main/docs/kit.md).
