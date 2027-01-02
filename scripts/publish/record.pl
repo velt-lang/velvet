@@ -33,12 +33,14 @@ if (!defined $against) {
   die "record: not there: @missing\n" if @missing;
   exit 0;
 }
-my ($bad, $open) = (0, 0);
+my $bad = 0;
 for (sort keys %want) {
   my ($name) = split;
-  if (!defined $have{$_}) { $open++; if (!$partial || $there{$name}) { print "$_: isn't there", ($there{$name} ? ', though the version is' : ''), "\n"; $bad = 1 } }
+  if (!defined $have{$_}) { if (!$partial || $there{$name}) { print "$_: isn't there", ($there{$name} ? ', though the version is' : ''), "\n"; $bad = 1 } }
   elsif ($have{$_} ne $want{$_}) { print "$_: is another one than in $against\n"; $bad = 1 }
 }
 for (sort keys %have) { if (!defined $want{$_}) { print "$_: is there, and not in $against\n"; $bad = 1 } }
-print scalar(keys %want) - $open, ' of ', scalar(keys %want), " are there\n";
+# (Packages and libraries apart: a registry that has libraries itself lists one for each system. Ours lie in our release, and their sums in the packages.)
+my @of = ([packages => grep { / files$/ } keys %want], [libraries => grep { !/ files$/ } keys %want]);
+print join(', ', map { my ($what, @all) = @$_; @all ? scalar(grep { defined $have{$_} } @all) . ' of ' . @all . " $what" : () } @of), " are there\n";
 exit $bad;

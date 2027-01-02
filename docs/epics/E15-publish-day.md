@@ -29,7 +29,7 @@ packages go out twice in a day and not three times.** The rehearsal holds all fo
 | 4 | The 21 files come together on the machine that publishes, in one folder with nothing else in it | `shasum -a 256` of each is the same there as where it was made | all |
 | 5 | **The owner:** the release `v0.7.0` of this repository, at the frozen commit, with the 21 files | `perl scripts/publish/released.pl . 0.7.0 <folder>`: fetches each address without an account, and holds it against the folder | the release can be taken away, as long as nothing is published that names it |
 | 6 | The last rehearsal, on the machine that publishes, in a fresh checkout of the frozen commit: `DAY=1 RELEASE=<folder> scripts/publish-rehearsal.sh`. All is as in step 7, but for the registry, which is this machine's | green. It leaves in the folder `record.txt`, each package and the sum of what was sent, and `commit.txt` | all |
-| 7 | **The owner. For good:** [the commands](#the-commands), in that checkout. Nobody touches it until it is over | `record.pl` says "50 of 50 are there" | `velt yank` hides a version and leaves it there |
+| 7 | **The owner. For good:** [the commands](#the-commands), in that checkout. Nobody touches it until it is over | `record.pl` says "50 of 50 packages are there" | `velt yank` hides a version and leaves it there |
 | 8 | On each system, in an empty folder with an empty cache, from the public registry: README's counter and its window; a page that a server writes, and a press on it; a small game | all three are right | as 7 |
 | 9 | README.md and the guides go out, then it is told | | |
 
@@ -51,7 +51,7 @@ cd ../text && velt native build --target <system> --archive <folder>
 
 ```sh
 velt --version                                                                # 0.7.0
-bash scripts/publish/before.sh <folder> https://registry.veltpm.com 0.7.0      # 0 of 50 are there; 21 libraries are there as they were made; ok
+bash scripts/publish/before.sh <folder> https://registry.veltpm.com 0.7.0      # 0 of 50 packages are there; 21 libraries are there as they were made; ok
 velt login https://registry.veltpm.com                                        # the account that the owner named
 velt owner list velvet                                                        # nobody, or that account
 ```
@@ -61,7 +61,7 @@ rehearsal as it is, a library at GitHub's address is another than in the folder,
 
 ```sh
 velt publish --workspace
-perl scripts/publish/record.pl --against <folder>/record.txt https://registry.veltpm.com 0.7.0    # 50 of 50 are there
+perl scripts/publish/record.pl --against <folder>/record.txt https://registry.veltpm.com 0.7.0    # 50 of 50 packages are there
 ```
 
 Tried on Linux, with stand-ins on the machine itself for GitHub's release and for the registry, and Linux' libraries alone: steps 3, 5 (the comparing), 6 and 7, this one also cut after 6

@@ -26,10 +26,13 @@ while [ "$(dirname "$above")" != "$above" ]; do
 done
 perl "$here/no-other-registry.pl" packages velt.workspace.velt || no "something here leads elsewhere"
 # (`velt publish` itself makes the records of the C headers, in the packages with C.)
-changed=$(git status --short | grep -vE '^\?\? packages/[a-z0-9-]+/c-headers\.json$' || true)
+# (What git says is taken first: a git that fails says nothing either, and that is no clean checkout.)
+if ! status=$(git status --short); then no "git can't say how this checkout is"; fi
+changed=$(grep -vE '^(\?\? packages/[a-z0-9-]+/c-headers\.json)?$' <<< "$status" || true)
 [ -z "$changed" ] || no "this checkout isn't the commit as it is: $changed"
 if [ -s "$folder/commit.txt" ] && [ -s "$folder/record.txt" ]; then
-  [ "$(git rev-parse HEAD)" = "$(cat "$folder/commit.txt")" ] || no "this is $(git rev-parse HEAD), and the last rehearsal had $(cat "$folder/commit.txt")"
+  head=$(git rev-parse HEAD) || head='no commit'
+  [ "$head" = "$(cat "$folder/commit.txt")" ] || no "this is $head, and the last rehearsal had $(cat "$folder/commit.txt")"
   perl "$here/record.pl" --against "$folder/record.txt" --partial "$registry" "$version" || no "what $registry has isn't what was rehearsed"
 else no "the last rehearsal left no commit.txt and record.txt in $folder"; fi
 grep -q "^  version: \"$version\"," velt.workspace.velt || no "velt.workspace.velt has another number than $version"

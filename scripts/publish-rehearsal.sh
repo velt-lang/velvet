@@ -63,7 +63,10 @@ while :; do
   above=$(dirname "$above")
 done
 [ -z "${RELEASE:-}" ] || RELEASE=$(cd "$RELEASE" && pwd) || stop "no folder ${RELEASE:-}"
-[ -z "${RELEASE:-}" ] || [ -z "$(git -C "$root" status --short)" ] || stop "with RELEASE the checkout has to be its commit as it is"
+if [ -n "${RELEASE:-}" ]; then
+  status=$(git -C "$root" status --short) || stop "git can't say how this checkout is"
+  [ -z "$status" ] || stop "with RELEASE the checkout has to be its commit as it is"
+fi
 mkdir "$top/registry" "$top/said" "$top/alone" "$top/home" "$top/publisher"
 # The publisher's own, and another one for who installs. Of the user's only the C compiler is used, where it is there: it takes a minute to fetch.
 for zig in "${VELT_HOME:-$HOME/.velt}"/cache/zig/*/zig-*/zig; do [ ! -x "$zig" ] || export VELT_ZIG=$zig; done
