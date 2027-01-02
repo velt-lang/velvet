@@ -61,6 +61,7 @@ step "what is packed for a Mac" scripts/package-mac-test.sh
 step tests scripts/dev.sh test
 step builds scripts/dev.sh build hello bench gallery
 step "used from outside" scripts/outside-test.sh
+step "a guide's trial publishes nowhere else" scripts/outside/start-test.sh
 step "bytes are plain with models" scripts/plain-bytes.sh
 step "no array is a view" scripts/no-views.sh
 step "the gallery tuned" scripts/tune.sh test

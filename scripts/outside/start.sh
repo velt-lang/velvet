@@ -10,10 +10,13 @@ guide=${3:-start}
 case $guide in start) page=docs/start.md ;; full) page=docs/full-stack.md ;; window) page=docs/window.md; WINDOW=1 ;; esac
 export VELT_REGISTRY="$top/registry" VELT_BUILD_CACHE="$top/cache" VELT_HOME="$top/home"
 readonly VELT_REGISTRY VELT_HOME
+# (Nor the public registry, whatever a package says, nor anybody's word for it.)
+export VELT_DENY_DEFAULT_REGISTRY=1; unset VELT_REGISTRY_TOKEN
 mkdir "$VELT_REGISTRY" "$VELT_HOME" "$top/said" "$top/publish"
 [ -n "${VELT_PACKAGES:-}" ] || { echo "start: Velt's own packages aren't on this machine (scripts/framework-toolchain.sh fetches them)" >&2; exit 2; }
 
 perl "$root/scripts/outside/guide.pl" "$root/$page"
+[ "$guide" != window ] || (cd "$root" && perl scripts/outside/steps.pl "$page" scripts/outside/window)
 
 step() {
   local log="$top/said/$1.txt"; shift
@@ -40,39 +43,76 @@ if [ -n "${WINDOW:-}" ]; then
     *) echo "start: no window's packages for this machine" >&2; exit 2 ;;
   esac
 fi
+# Each as it lies here, without what only this repository has; then Velt's server, which is in no registry before Velt 0.7.0.
 for name in $names; do
   dest="$top/publish/$name"
   copy_inputs "$root/packages/$name" "$dest" package.velt src native 'LICEN*' 'NOTICE*' 'COPYING*'
   ls "$dest"/LICEN* > /dev/null 2>&1 || cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$dest/"
-  (
-    cd "$dest"
-    sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e "s/^    targets: \[.*\],$/    targets: [\"${host:-}\"],/" package.velt
-    perl -0pi -e 's/^  devDependencies: \{.*?\},\n//ms' package.velt
-    step "install-$name" install
-    step "publish-$name" publish
-  )
+  sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^    prebuilt: {$/,/^    },$/d' -e "s/^    targets: \[.*\],$/    targets: [\"${host:-}\"],/" "$dest/package.velt"
+  perl -0pi -e 's/^  devDependencies: \{.*?\},\n//ms' "$dest/package.velt"
 done
-# Velt's server, which is in no registry before Velt 0.7.0: into the trial's own, as the app will find it then.
 mkdir "$top/publish/http-server"
-cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src" "$VELT_PACKAGES"/../LICENSE-* "$top/publish/http-server/"
-(cd "$top/publish/http-server" && step install-http-server install && step publish-http-server publish)
+cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src" "$top/publish/http-server/"
+cp "$VELT_PACKAGES"/../LICENSE-* "$top/publish/http-server/" 2> /dev/null || echo "start: Velt's licence isn't beside its packages" >&2
+# Before anything is installed or published: nothing says another registry than the trial's, or another place for a package; neither one of them nor a
+# file in a folder above, which velt would read too.
+for it in "$top"/publish/*/package.velt; do
+  if grep -En 'registry|"workspace"|devDependencies|(path|git): ' "$it"; then echo "start: $it names a place of its own for packages. Nothing was published" >&2; exit 2; fi
+done
+above=$top
+while :; do
+  for it in package.local.velt velt.workspace.velt package.velt; do
+    [ ! -e "$above/$it" ] || { echo "start: $above/$it would count for the trial. Nothing was published" >&2; exit 2; }
+  done
+  next=$(dirname "$above"); [ "$next" != "$above" ] || break; above=$next
+done
+for name in $names http-server; do
+  (cd "$top/publish/$name" && step "install-$name" install && step "publish-$name" publish)
+done
 
 [ "$guide" = window ] || (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL start: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
 free_port() { node -e 'const s = require("node:net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })'; }
 # What a step of docs/window.md is asked beside its tests, in its folder: the window without a screen over its server, and without one; and the last one is packed.
+# What a step has started and is still there: ended with it, however it ends.
+server='' walk=''
+ends() {
+  local it
+  for it in $server $walk; do kill "$it" 2> /dev/null || true; wait "$it" 2> /dev/null || true; done
+  server='' walk=''
+}
+# <file> <begin of a line> <process> <seconds>: waits until the file has that line; not when the process has ended, nor longer.
+says() {
+  local until=$((SECONDS + $4))
+  until grep -q "^$2" "$1" 2> /dev/null; do
+    if ! kill -0 "$3" 2> /dev/null || [ $SECONDS -ge $until ]; then echo "FAIL start: $1 never said \"$2\"" >&2; tail -n 20 "$1" >&2; return 1; fi
+    sleep 0.1
+  done
+}
+# The server of step <n>, until it listens.
+serves() {
+  "$top/step$1.server" > "$top/said/$1-serves.txt" 2>&1 & server=$!
+  says "$top/said/$1-serves.txt" "books: " "$server" "${READY:-60}"
+}
 window_step() {
-  local n=$1 port server bad=0
+  local n=$1 port bad=0 said=$top/said/$1-walked.txt
   if [ -d tools ]; then
     port=$(free_port)
     sed -i.bak "s/3000/$port/g" src/server.velt
-    step "$n-server" build src/server.velt -o "$top/step$n.server"
-    step "$n-walk" build tools/walk.velt -o "$top/step$n.walk"
-    "$top/step$n.server" > "$top/said/$n-serves.txt" 2>&1 & server=$!
-    until grep -q "^books: " "$top/said/$n-serves.txt"; do kill -0 "$server" 2>/dev/null || { cat "$top/said/$n-serves.txt" >&2; return 1; }; sleep 0.1; done
-    BOOKS="http://127.0.0.1:$port" "$root/scripts/limit.pl" 120 "$top/step$n.walk" > "$top/said/$n-walked.txt" 2>&1 || bad=1
-    kill "$server"; wait "$server" 2>/dev/null || true
-    BOOKS="http://127.0.0.1:$port" "$root/scripts/limit.pl" 120 "$top/step$n.walk" nobody >> "$top/said/$n-walked.txt" 2>&1 || bad=1
-    if [ "$bad" = 0 ]; then echo "ok   start: $n-walked.txt"; else echo "FAIL start: $top/said/$n-walked.txt" >&2; tail -n 20 "$top/said/$n-walked.txt" >&2; fi
+    export BOOKS="http://127.0.0.1:$port"
+    step "$n-server" build src/server.velt -o "$top/step$n.server" || return 1
+    step "$n-walk" build tools/walk.velt -o "$top/step$n.walk" || return 1
+    serves "$n" || return 1
+    "$root/scripts/limit.pl" 120 "$top/step$n.walk" > "$said" 2>&1 || bad=1
+    ends
+    # And once more without a server: it is started when the window has said that there is none, and the walk is told so by a line.
+    mkfifo "$top/step$n.up"
+    "$root/scripts/limit.pl" 120 "$top/step$n.walk" later < "$top/step$n.up" > "$said.later" 2>&1 & walk=$!
+    exec 3> "$top/step$n.up"
+    says "$said.later" "window: nobody is there" "$walk" 900 && serves "$n" && echo "now" >&3 && wait "$walk" || bad=1
+    exec 3>&-
+    ends
+    cat "$said.later" >> "$said"
+    if [ "$bad" = 0 ]; then echo "ok   start: $n-walked.txt"; else echo "FAIL start: $said" >&2; tail -n 20 "$said" >&2; fi
   fi
   if [ -f app.config.velt ] && [ "$(uname -s)" = Linux ]; then bash "$root/scripts/outside/pack-window.sh" "$root" "$top" "$n" || bad=1; fi
   return "$bad"
@@ -80,6 +120,7 @@ window_step() {
 # Each step of the page is an app by itself, in a folder of its own: installed by version, every file checked, and run.
 one_step() {
   local n=$1 bad=0 file port
+  trap ends EXIT; trap 'exit 143' TERM
   copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests tools app.config.velt icon.png
   cd "$top/step$n"
   if grep -Eq 'registry:|path: |"workspace"' package.velt; then echo "start: step $n must use the registry alone"; exit 2; fi
@@ -110,6 +151,9 @@ one_step() {
 }
 # The steps know nothing of each other, so they run side by side, as many as limit.pl has places; what each said is shown in the page's order.
 running=()
+# (Whoever stops the trial stops all that it started, before its folder goes.)
+stop_all() { local it; for it in $(pgrep -P "$1" 2> /dev/null); do stop_all "$it"; done; kill "$1" 2> /dev/null || true; }
+trap 'for one in "${running[@]}"; do stop_all "${one#*:}"; done; wait; exit 143' INT TERM
 for n in $steps; do
   (one_step "$n") > "$top/said/step$n.txt" 2>&1 &
   running+=("$n:$!")
