@@ -13,7 +13,8 @@ static void (*wake_host)(void *);
 static void *host;
 static void (*fault)(const char *);
 int played_refusal, played_turn, played_end, played_ends; // as tests/library.c has it play: what it gives, and how often it was ended
-static int started, app, waits, timer_over;
+int played_throws, played_last; // the app's own code threw: the program says so in its second turn after the app's end; such turns
+static int started, app, waits, timer_over, settled;
 static struct timespec began;
 static pthread_t other;
 static atomic_int worked;
@@ -44,6 +45,11 @@ int32_t velt_start(void (*wake)(void *context), void *context) {
 }
 int64_t velt_run_ready(void) {
   if (!started || played_turn) return played_turn ? played_turn : -3;
+  if (settled) {
+    // What waited for the app's end: a turn that leaves more to do at once, then the one in which the error is thrown on.
+    if (++played_last == 2 && played_throws && fault) fault("the app threw");
+    return played_last < 2 ? 0 : -1;
+  }
   if (!app) {
     app = 1;
     clock_gettime(CLOCK_MONOTONIC, &began);
@@ -61,9 +67,9 @@ int32_t velt_end(void) {
   played_ends++;
   if (!started) stop("an end without a start");
   if (timer_over) pthread_join(other, NULL);
-  started = app = timer_over = 0;
+  started = app = timer_over = settled = 0;
   atomic_store(&worked, 0);
   return played_end;
 }
 int32_t velvet_hear(void) { return app; }
-int32_t velvet_settle(void) { return atomic_load(&worked); }
+int32_t velvet_settle(void) { return settled = atomic_load(&worked); }

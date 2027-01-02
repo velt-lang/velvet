@@ -12,6 +12,9 @@ let failed = false;
 /** Servers that a page may meet, by a part of the file's name (files-browser.test.velt). Each asking is counted for the test. */
 const asked = [];
 function odd(path, body, request, response) {
+  // (The page of a packed app, which says which copy it is.)
+  const variant = process.env.VELVET_WEB_VARIANT;
+  if (path === "/" && variant) return void response.writeHead(200, { "content-type": "text/html" }).end(`${body}`.replace("<title>", `<meta name="velvet.variant" content="${variant}"><title>`)), true;
   // (A server that answers with its first page where there is nothing.)
   if (path === "/assets.json" && process.env.VELVET_WEB_NO_LIST === "1") return void response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html>"), true;
   if (!path.startsWith("/assets/")) return false;
@@ -50,14 +53,15 @@ try {
       }[method];
       const answer = await (own ? own() : send(method, params)).then((r) => ({ id, ok: true, value: JSON.stringify(r.result?.value ?? null) }),
         (error) => ({ id, ok: false, value: `${error.message}` }));
-      await evaluate(`velvetWebTest.answered(${JSON.stringify(answer)})`);
+      // (A page that is left meanwhile takes no answer: `ended` says so.)
+      await evaluate(`velvetWebTest.answered(${JSON.stringify(answer)})`).catch(() => {});
     });
     await send("Runtime.enable");
     await send("Runtime.addBinding", { name: "velvetAct" });
     await send("Page.enable");
     await send("Page.bringToFront"); // it has the keyboard, as the tab somebody looks at
     await send("Page.navigate", { url: `${origin}/${process.env.VELVET_WEB_MESSAGES === "1" ? "?messages" : ""}` });
-    await (leaves ? left(origin, send, evaluate) : ended(evaluate));
+    await (leaves ? left(origin, send, evaluate) : ended(origin, send, evaluate));
   });
 } catch (error) {
   console.error(error.stack ?? error);
@@ -75,13 +79,26 @@ async function left(origin, send, evaluate) {
 }
 
 /** The program ends by itself, and what it said is told. */
-async function ended(evaluate) {
-  await until("Velt program", async () => evaluate("globalThis.velvetWebTest?.done"), limit).catch(async (late) => {
+async function ended(origin, send, evaluate) {
+  /** When the test's own page began, which tells it from any other, also of the same place. */
+  let began = null;
+  const how = await until("Velt program", async () => {
+    const [at, now, done] = JSON.parse(await evaluate("JSON.stringify([location.origin, performance.timeOrigin, globalThis.velvetWebTest?.done])"));
+    if (at === origin) began ??= now;
+    return began !== null && now !== began ? "left" : done ? "done" : null;
+  }, limit).catch(async (late) => {
     // How far it came. (One that never waits gives no answer to this either.)
     const said = await until("its output", () => evaluate("velvetWebTest.lines.join('')"), 2000).catch(() => "");
     console.log(said);
     throw late;
   });
+  if (how === "left") {
+    // A test that went back further than it had come, or a link that the browser followed by itself: the program is gone, and would be waited for until the deadline. What it
+    // had said is still there for a page of the same place.
+    await send("Page.navigate", { url: `${origin}/elsewhere` });
+    console.log(await until("its output", () => evaluate("location.pathname === '/elsewhere' && (sessionStorage.velvetSaid || ' ')"), 5000));
+    throw new Error("web-test: a test left the page, and its program with it");
+  }
   const state = JSON.parse(await evaluate("JSON.stringify({ done: velvetWebTest.done, exit: velvetWebTest.exit, error: velvetWebTest.error, lines: velvetWebTest.lines })"));
   console.log(state.lines.join(""));
   if (process.env.VELVET_TEST_RESULT === "1" && !state.lines.some((line) => line.includes("test result:"))) {

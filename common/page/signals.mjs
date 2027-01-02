@@ -2,7 +2,7 @@
 // framework's half for a page, with frame.ts>. $COMMON_NODE as in build.mjs.
 
 import { createRequire } from "node:module";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -10,10 +10,12 @@ import { fileURLToPath } from "node:url";
 const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
 const ui = resolve(process.argv[2]), packages = fileURLToPath(new URL("../../packages/", import.meta.url));
 const read = (file) => readFileSync(`${packages}${file}`, "utf8");
-const tests = read("reactive/tests/frame.test.velt"), paths = read("core/tests/own-path.test.velt").replace("../src/own-path", "./own-path").replace(/^import .*"velt\/test";$/m, "");
+// The page's signals and its core, in their packages beside `ui` once they have moved; before, files of `ui`.
+const pages = (name) => resolve(ui, `../../${name}/browser`), at = (name, file) => (existsSync(`${pages(name)}/${file}.ts`) ? `${pages(name)}/${file}` : `${ui}/${file}`);
+const tests = read("reactive/tests/frame.test.velt"), paths = read("core/tests/own-path.test.velt").replace('"../src/own-path"', JSON.stringify(at("core", "own-path"))).replace(/^import .*"velt\/test";$/m, "");
 const { outputFiles } = await build({
-  stdin: { contents: `${tests}\n${paths}`.replace(/"\.\.\/src\/frame(\/objects)?"/g, '"./frame"'), resolveDir: ui, loader: "ts" }, bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning",
-  define: { __DEV__: "false" }, external: ["velt/test"],
+  stdin: { contents: `${tests}\n${paths}`.replace(/"\.\.\/src\/frame(\/objects)?"/g, JSON.stringify(at("reactive", "frame"))), resolveDir: ui, loader: "ts" }, bundle: true, write: false, format: "iife", target: "es2022", logLevel: "warning",
+  define: { __DEV__: "false" }, external: ["velt/test"], alias: { "velvet/core/page": pages("core"), "velvet/reactive/page": pages("reactive") },
 });
 const all = [];
 let around = "";

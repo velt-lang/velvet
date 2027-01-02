@@ -1,0 +1,101 @@
+// app (internal): what Google's store is given of an Android's app (`.aab`): the one module that `bundletool` makes the bundle of, with each file
+// where a module has it, and how the bundle came out of it. The store makes the file for each phone itself, and puts what lies in `root/` at that
+// one's root. Nothing is opened or started here (android-store.velt). The layout: https://developer.android.com/guide/app-bundle/app-bundle-format.
+
+import { utf8Encode } from "velt/encoding";
+import { AndroidParts, Apk, libraryOf, unfitForAndroid } from "./android";
+import { askedOfAndroid } from "./elf";
+import { machinePath, Place } from "./paths-inside";
+import { Entry, unfit } from "./tar";
+import { heldInZip, unlikeEntries, Zipped, zipOf } from "./zip";
+
+/**
+ * How the store makes the files for phones: the app's files and its packages' lie in them as they are, where the host reads them, and the
+ * libraries at a multiple of 16 KB, as newer phones map them.
+ */
+export const BUNDLE_CONFIG: string = [
+  "{",
+  '  "compression": { "uncompressedGlob": ["assets/**", "package-assets/**"] },',
+  '  "optimizations": { "uncompressNativeLibraries": { "enabled": true, "alignment": "PAGE_ALIGNMENT_16K" } }',
+  "}",
+  "",
+].join("\n");
+
+/** Where a module has what `aapt2` made, or "" for what it has no place for. */
+function placeIn(path: string): string {
+  return path === "AndroidManifest.xml"
+    ? `manifest/${path}`
+    : path === "resources.pb" || path.startsWith("res/") ? path : "";
+}
+
+const plain = (path: string, bytes: u8[]): Entry => ({ path, starts: false, bytes });
+
+/** The module of `parts`, whose `linked` is in the store's form. It is checked as an `.apk` is (`unsignedApk`), and nothing is given when anything is wrong. */
+export function bundleModule(parts: AndroidParts, places: readonly Place[]): Apk {
+  const made = new Apk();
+  const library = libraryOf(parts.name);
+  let linked: Zipped[] = [];
+  try {
+    made.wrong.push(...unfitForAndroid(askedOfAndroid(parts.library), library));
+    linked = heldInZip(parts.linked);
+  } catch (e) {
+    made.wrong.push((e as Error).message.replace("app: ", ""));
+    return made;
+  }
+  const entries: Entry[] = [
+    plain("dex/classes.dex", parts.classes),
+    plain(library, parts.library),
+    plain("root/LICENCES.txt", utf8Encode(parts.licences)),
+    ...parts.assets.map(
+      (one) => plain(one.path.startsWith("assets/") ? one.path : `root/${one.path}`, one.bytes),
+    ),
+  ];
+  for (const one of linked) {
+    const to = placeIn(one.path);
+    if (to === "") {
+      made.wrong.push(`aapt2 made ${one.path}, for which a bundle has no place`);
+    } else {
+      entries.push(plain(to, one.bytes));
+    }
+  }
+  if (!linked.some((one) => one.path === "AndroidManifest.xml")) {
+    made.wrong.push("aapt2 made no manifest: nothing is packed");
+  }
+  for (const entry of entries) {
+    const why = [machinePath(entry.path, entry.bytes, places), unfit(entry.path)];
+    made.wrong.push(...why.filter((one) => one !== ""));
+  }
+  if (made.wrong.length > 0) {
+    return made;
+  }
+  const bytes = zipOf(entries);
+  made.wrong.push(...unlikeEntries(heldInZip(bytes), entries));
+  if (made.wrong.length === 0) {
+    made.bytes = bytes;
+    made.entries.push(...entries);
+  }
+  return made;
+}
+
+/** What `bundletool` and the signature add to a bundle: these, and what lies in these folders. */
+const ADDED: readonly string[] = ["BundleConfig.pb", "base/native.pb", "base/assets.pb"];
+const ADDED_IN: readonly string[] = ["META-INF/", "BUNDLE-METADATA/"];
+/** `bundletool` reads these and writes them anew. */
+const REWRITTEN: readonly string[] = ["base/manifest/AndroidManifest.xml", "base/resources.pb"];
+
+/** What the signed bundle `held` has otherwise than its module's `entries`, a sentence each. */
+export function unlikeBundle(held: readonly Zipped[], entries: readonly Entry[]): string[] {
+  const own = held.filter(
+    (one) => !ADDED.includes(one.path) && !ADDED_IN.some((folder) => one.path.startsWith(folder)),
+  );
+  const wanted = entries.map((one) => {
+    const path = `base/${one.path}`;
+    const found = REWRITTEN.includes(path) ? held.find((other) => other.path === path) : undefined;
+    return plain(path, found === undefined ? one.bytes : found.bytes);
+  });
+  const wrong = unlikeEntries(own, wanted);
+  if (!held.some((one) => one.path === "BundleConfig.pb")) {
+    wrong.push("the bundle has no BundleConfig.pb");
+  }
+  return wrong;
+}

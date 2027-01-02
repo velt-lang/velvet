@@ -73,15 +73,21 @@ import("./velt_web.mjs").then(async ({ loadVelt, Deferred }) => {
   const gpuResponse = await fetch("./gpu.mjs");
   const gpuModule = gpuResponse.ok ? await import("./gpu.mjs") : null;
   let rt;
-  const host = { canvas, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
+  const host = { canvas, home: new URL("./", import.meta.url).href, Deferred, memory: () => rt.memory, starts: [], surface: () => 0 };
   const [made, page] = [{}, { canvas }];
+  // Only what the program calls is there, as on a page that `velt build --host` makes. (A program that can't be had says so further down.)
+  const called = await fetch("./program.wasm").then((answer) => WebAssembly.compileStreaming(answer))
+    .then((program) => new Set(WebAssembly.Module.imports(program).map(({ module }) => module)), () => null);
   for (const name of ["typing", "heard", "platform", "input", "text", "kept", "way", "files", "media", "mixer", "sound"]) {
+    if (called && !called.has(`velvet:${name}`)) continue;
     const { default: make } = await import(`./${name}.mjs`);
     await make.ready?.(host);
     const [toProgram, toPage] = ends();
     made[`velvet:${name}`] = make(host, toPage, make.page?.(page, toProgram));
   }
-  const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true, canvas });
+  const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true, canvas, free: () => host.free?.() });
+  host.full = () => gpu?.full ?? false;
+  result.host = host;
   rt = await loadVelt(fetch("./program.wasm").then((response) => {
     if (!response.ok) throw new Error(`no wasm: HTTP ${response.status}`);
     return response;

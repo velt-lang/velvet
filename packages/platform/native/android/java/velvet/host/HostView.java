@@ -10,6 +10,7 @@ import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.WindowInsets;
+import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
@@ -20,6 +21,7 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
   private final Edges edges;
   private final Fingers fingers = new Fingers();
   private final Typing typing = new Typing(this);
+  final Heard heard;
   private Surface surface; // null: there is none
   private int width, height;
   private final double[] told = new double[7]; // the last numbers of `tell`; the first is 0 when a surface is new
@@ -35,6 +37,26 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
     setDefaultFocusHighlightEnabled(false);
     getHolder().setFormat(PixelFormat.RGBA_8888);
     getHolder().addCallback(this);
+    heard = new Heard(this);
+    setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
+  }
+
+  // --- A screen reader: the app's nodes are this view's, though none of them is a view.
+
+  @Override
+  public AccessibilityNodeProvider getAccessibilityNodeProvider() {
+    return heard;
+  }
+
+  @Override
+  public boolean dispatchHoverEvent(MotionEvent e) {
+    return heard.hover(e) || super.dispatchHoverEvent(e);
+  }
+
+  @Override
+  protected void onAttachedToWindow() {
+    super.onAttachedToWindow();
+    heard.look();
   }
 
   boolean current() {
@@ -120,6 +142,7 @@ final class HostView extends SurfaceView implements SurfaceHolder.Callback2 {
   public boolean onTouchEvent(MotionEvent e) {
     if (!current()) return false;
     int n = fingers.read(e, scale());
+    if (e.getActionMasked() == MotionEvent.ACTION_DOWN) Sound.back();
     if (n > 0) Host.next(Native.fingers(0, fingers.all, n, Keys.mods(e.getMetaState())));
     if (e.getActionMasked() == MotionEvent.ACTION_UP) performClick();
     return true;

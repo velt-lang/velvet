@@ -1,6 +1,7 @@
 // native: `useWindow`, what a component may ask of the window it is in. It is core's own and not platform's `Window`: a
 // stage without a window has one too, so what uses it can be tested and photographed.
 
+import { EdgeSwipe } from "./edge-swipe";
 import { elements } from "./element";
 import { inject, injectable, Signal, signal } from "velvet/reactive";
 import {
@@ -9,12 +10,16 @@ import {
   ChooseOptions,
   Covered,
   linkKind,
+  System,
+  systemName,
   TitleButtons,
   TouchPhase,
   WindowPlace,
 } from "velvet/platform";
 import { Free } from "./position";
 import { Style } from "./style";
+import { Color, WHITE } from "velvet/scene";
+import { TEXT_MOST, textSize } from "./text-size";
 
 /** Below so many points across a window is narrow, when nobody says another number: a phone upright, and a small window of a desktop. */
 const NARROW: f64 = 600.0;
@@ -36,15 +41,29 @@ export type WindowWork = {
   choose?: (options: ChooseOptions) => Promise<Chosen>;
 };
 
+/** How large a window is now, in the app's points. */
+export struct WindowSize {
+  readonly width: f64;
+  readonly height: f64;
+}
+
 /** What a window begins with. */
 export type WindowState = {
   title?: string;
   alwaysOnTop?: bool;
   transparent?: bool;
   place?: WindowPlace;
+  /** As large as its place when it isn't said. */
+  size?: WindowSize;
   titleButtons?: TitleButtons;
   /** Its screen is one for fingers: `touch` holds before the first of them came, so the first picture is the right one. */
   fingers?: bool;
+  /** As if the app were built for that one; the real one when it isn't said. */
+  system?: System;
+  /** False: no system finds the finger that goes back, so the window does (`leadsBack` of velvet/platform). */
+  leadsBack?: bool;
+  /** What is seen behind the app. */
+  background?: Color;
 };
 
 /** What hears of a finger on its way back: `AppWindow.onBack`. */
@@ -79,21 +98,33 @@ export class AppWindow {
   readonly #transparent: Signal<bool>;
   /** Whole, not a signal of an object, whose parts could be changed one by one: `#moves` tells who reads it. */
   #place: WindowPlace;
+  /** How large it is now, in its own points. (`#place` is what it goes back to: maximized it is larger, and a page never has one of its own.) */
+  readonly #size: Signal<WindowSize>;
   readonly #moves: Signal<i64>;
+  #zoom: f64 = 1.0;
+  #framed: bool = false;
   readonly #buttons: Signal<TitleButtons>;
   /** Who may say no when the user closes it. */
   #asked: (() => bool)[] = [];
-  /** What covers it: top, right, bottom, left, the keyboard; null: nothing ever did. `#moves` tells who reads it. */
+  /** What covers it, in its own points: top, right, bottom, left, the keyboard; null: nothing ever did. `#moves` tells who reads it. */
   #covered: f64[] | null = null;
   /** Only once somebody asks, or the system tells. */
   #paused: Signal<bool> | null = null;
   /** Whether the last press was a finger's, and the same for who follows it: only once somebody asks. */
   #finger: bool = false;
+  /** The system it plays; null: none. */
+  readonly #system: System | null;
   #touch: Signal<bool> | null = null;
+  /** What it is a `part` of. */
+  #around: AppWindow | null = null;
   /** Who would go back. */
   #backs: Back[] = [];
   /** A finger is on its way back, and the last of them is told of it. */
   #followed: Back | null = null;
+  /** What is seen behind the app, where nothing of it is: what covers a part of it whole may stand on the same. */
+  readonly background: Color;
+  /** (Core's own.) The finger that goes back from the edge; null where that is the system's. */
+  readonly edge: EdgeSwipe | null;
   /** Who takes links, and those that wait for somebody. */
   #follows: ((url: string) => void)[] = [];
   #links: string[] = [];
@@ -105,9 +136,13 @@ export class AppWindow {
     this.#top = signal(state.alwaysOnTop ?? false);
     this.#transparent = signal(state.transparent ?? false);
     this.#place = state.place ?? NOWHERE;
+    this.#size = signal<WindowSize>(state.size ?? sizeOf(this.#place));
     this.#moves = signal<i64>(0);
     this.#buttons = signal<TitleButtons>(state.titleButtons ?? NO_BUTTONS);
     this.#finger = state.fingers ?? false;
+    this.background = state.background ?? WHITE;
+    this.#system = state.system ?? null;
+    this.edge = state.leadsBack === false ? new EdgeSwipe() : null;
   }
 
   /** There is one: this isn't of a stage alone. */
@@ -120,6 +155,13 @@ export class AppWindow {
    * the oldest stage that has the keyboard, and a new one counts as having it: is this empty, an earlier test left a stage behind.
    */
   readonly announced: string[] = [];
+
+  /** (For a stage that is shown in this window's.) One that does the same, of which the system covers nothing. */
+  part(): AppWindow {
+    const one = new AppWindow(this.#work, { system: this.#system ?? undefined });
+    one.#around = this;
+    return one;
+  }
 
   /** `announce`, in this window. */
   announce(text: string, urgent: bool = false): void {
@@ -302,7 +344,7 @@ export class AppWindow {
 
   #edge(which: i64): f64 {
     const _ = this.#moves.value;
-    return this.#covered?.[which] ?? 0.0;
+    return (this.#covered?.[which] ?? 0.0) / this.#zoom;
   }
 
   /**
@@ -310,6 +352,14 @@ export class AppWindow {
    * the screen, which stands so high from the bottom edge, over what is covered there. All 0 on a desktop. `inside` is made of it.
    */
   get covered(): Covered {
+    const edges = this.edges;
+    return this.#framed
+      ? { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0, keyboard: edges.keyboard }
+      : edges;
+  }
+
+  /** (Core's own.) The same, for who keeps the app off it: the frame of a `Scale` with bars. */
+  get edges(): Covered {
     return {
       top: this.#edge(0),
       right: this.#edge(1),
@@ -320,14 +370,14 @@ export class AppWindow {
   }
 
   /**
-   * (Core's own.) What is left of a window `wide` by `high` when the covered edges and the keyboard are taken off: where a menu, a dialog or
+   * (Core's own.) What is left of a window `wide` by `high`, in the app's points, when the covered edges and the keyboard are taken off: where a menu, a dialog or
    * a toast may be. It follows nothing: who changes `covered` has the stage laid out.
    */
   free(wide: f64, high: f64): Free {
-    const c = this.#covered;
-    if (c === null) {
+    if (this.#covered === null) {
       return { left: 0.0, top: 0.0, wide, high };
     }
+    const c = this.#covered.map((points) => points / this.#zoom);
     const below = Math.max(c[2], c[4]);
     return {
       left: c[3],
@@ -335,6 +385,14 @@ export class AppWindow {
       wide: Math.max(0.0, wide - c[3] - c[1]),
       high: Math.max(0.0, high - c[0] - below),
     };
+  }
+
+  /** (Core's own.) So much of its width and height no edge covers, in its own points. The keyboard, which comes and goes, doesn't count. */
+  bare(wide: f64, high: f64): { width: f64; height: f64 } {
+    const c = this.#covered;
+    return c === null
+      ? { width: wide, height: high }
+      : { width: Math.max(1.0, wide - c[1] - c[3]), height: Math.max(1.0, high - c[0] - c[2]) };
   }
 
   /**
@@ -349,11 +407,12 @@ export class AppWindow {
    * They are 0 on a desktop, so nobody asks where the app runs.
    */
   get inside(): Style {
+    const { top, right, bottom, left, keyboard } = this.covered;
     return {
-      paddingTop: this.#edge(0),
-      paddingRight: this.#edge(1),
-      paddingBottom: Math.max(this.#edge(2), this.#edge(4)),
-      paddingLeft: this.#edge(3),
+      paddingTop: top,
+      paddingRight: right,
+      paddingBottom: Math.max(bottom, keyboard),
+      paddingLeft: left,
     };
   }
 
@@ -365,8 +424,17 @@ export class AppWindow {
     return this.#pointing().value;
   }
 
+  /**
+   * The system the app was built for, or the one that its stage plays. It never changes. For a kit's provider, whose looks may differ by it,
+   * and for nobody else: a component of an app asks for `touch` and `narrow`.
+   */
+  get systemBuiltFor(): System {
+    return this.#system ?? systemName();
+  }
+
   /** (Core's own.) A press, by a finger or by something else. */
   pointed(finger: bool): void {
+    this.#around?.pointed(finger);
     this.#finger = finger;
     if (this.#touch !== null) {
       this.#touch.value = finger;
@@ -380,17 +448,35 @@ export class AppWindow {
   }
 
   /**
-   * There is little room across: the window, without what is covered at its sides, is less than 600 points wide. A stage without a
-   * window has no width, and is wide. A look may differ by it (the kit's `adapt`), and a component of an app may read it.
+   * There is little room across: the window, without what is covered at its sides, is less than 600 of the app's points wide, or so many more as the
+   * person wants text larger (twice at most, as a kit's controls). A stage without a window has no width, and is wide. A look may differ by it (the kit's `adapt`), and a component of an app may read it.
    */
   get narrow(): bool {
     return this.narrowBelow(NARROW);
   }
 
+  /** (Core's own.) Whether all of the app is in a frame that keeps off what is covered: then nothing of the app is, and it is told so. */
+  framed(on: bool): void {
+    if (on !== this.#framed) {
+      this.#framed = on;
+      this.#moves.value++;
+    }
+  }
+
+  /** (Core's own.) One of the app's points is so many of the window's from now on: who asks how wide it is asks anew. */
+  zoomed(by: f64): void {
+    if (by !== this.#zoom) {
+      this.#zoom = by;
+      // (Who reads its place hears of it.)
+      this.#moves.value++;
+    }
+  }
+
   /** The same for another number than 600. */
   narrowBelow(below: f64): bool {
-    const { width } = this.place;
-    return width > 0.0 && width - this.#edge(1) - this.#edge(3) < below;
+    const width = this.size.width;
+    return width > 0.0 &&
+      width - this.#edge(1) - this.#edge(3) < below * textSize.growth(TEXT_MOST);
   }
 
   /**
@@ -408,7 +494,8 @@ export class AppWindow {
    *
    * `follows`: where the system shows a finger on its way back, it hears each step of that way, "begin", "move" and then "end" or "cancel", with how
    * `far` it is (0 to 1) and `from` which edge, so that a page can go along under the finger. After "end" `go` is called; after "cancel" nothing
-   * is. A back without a way (a button) is `go` alone.
+   * is. A back without a way (a button) is `go` alone. In a computer's window a finger that goes inwards from its left edge is such a way,
+   * and the button at a mouse's side that means "back" is one without.
    */
   onBack(go: () => void, follows: BackWay | null = null): () => void {
     const one = new Back(go, follows);
@@ -510,6 +597,17 @@ export class AppWindow {
   }
 
   /**
+   * How large it is now, in the app's points, and who reads it in a render or an effect follows it. It is so while it is maximized too, and for a
+   * page, whose size is the browser's: `place` is then another. Both are 0 for a stage without a window.
+   */
+  get size(): WindowSize {
+    const _ = this.#moves.value;
+    const { width, height } = this.#size.value;
+    // (It is kept in the window's own points, and the app's may be larger, by a `Scale`.)
+    return { width: width / this.#zoom, height: height / this.#zoom };
+  }
+
+  /**
    * How much of the window's top the system's own buttons take, in points: from its `left` edge, from its `right` edge, and
    * how high the bar is that they stand in. It is for an app that draws its title bar itself, with `titleBar: "overlay"`:
    *
@@ -539,13 +637,24 @@ export class AppWindow {
     this.#transparent.value = on;
   }
 
-  /** (Core's own.) It was moved, or has another size. */
-  setPlace(place: WindowPlace): void {
+  /** (Core's own.) It is so large from now on, in its own points. Its place is told later, once a turn. */
+  resized(width: f64, height: f64): void {
+    this.#size.value = { width, height };
+  }
+
+  /** (Core's own.) It was moved, or has another size: `size` now, where that isn't its place's. */
+  setPlace(place: WindowPlace, size: WindowSize = sizeOf(place)): void {
+    // (Told apart: who keeps its place hears nothing of a size that isn't its own.)
+    this.#size.value = size;
     if (!samePlace(place, this.#place)) {
       this.#place = place;
       this.#moves.value++;
     }
   }
+}
+
+function sizeOf(place: WindowPlace): WindowSize {
+  return { width: place.width, height: place.height };
 }
 
 function samePlace(a: WindowPlace, b: WindowPlace): bool {

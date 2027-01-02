@@ -1,0 +1,196 @@
+// app (internal): the notices that go along with a packed app, from the packages it reaches. A package names them in its
+// `src/app.needs.velt`: `notices`, a title and a file each. The licences beside a `package.velt` that it doesn't name go along by
+// themselves, and it is said. What is reached goes along, unless a notice names the systems it is for (`systems`) and this is none of them.
+// A notice that is named and can't be had stops the packing, whatever the system. Nothing is opened here: the caller hands in how a file is read.
+
+import { utf8Decode } from "velt/encoding";
+import { Data } from "../../data";
+import { Disk, Gathered, Lying } from "../../project";
+import { read } from "../../read";
+import { Tree } from "./assets";
+import { isLicence } from "./licence-files";
+import { Notice, Notices } from "./notices";
+
+/** The package that brings the packer, and with it Velvet's own licences and Velt's: they stand first, and never fail. */
+const OWN = "velvet/app";
+
+const nameOf = (one: Lying): string => one.led.split(" -> ").at(-1) ?? one.led;
+
+/** A text shorter than this names a licence and isn't one: that it stands in another says nothing. */
+const SHORT: i64 = 100;
+
+/** How the files are looked at. `systems`: what is packed for; a server for the web is a program for Linux too. */
+export type Looking = {
+  disk: Disk;
+  tree: Tree;
+  bytes: (path: string) => u8[] | null;
+  systems: readonly string[];
+};
+
+/** The texts that the package `led` named for other systems: it has named them, so they don't go along as forgotten ones. */
+type Elsewhere = { led: string; text: string };
+
+/** The text of the file `path`, which must really lie in `folder`, into `into`; or what is wrong with it, as a sentence's end. */
+function textIn(folder: string, path: string, looking: Looking, into: Notice): string {
+  const real = looking.disk.real(`${folder}/${path}`);
+  if (real === null) {
+    return "is missing";
+  }
+  if (!real.startsWith(`${folder}/`)) {
+    return "leads out of the package: nothing is read there";
+  }
+  const all = looking.bytes(real);
+  if (all === null) {
+    return "can't be read";
+  }
+  try {
+    into.text = utf8Decode(all);
+  } catch (e) {
+    return "is no text in UTF-8";
+  }
+  return into.text.trim() === "" ? "is empty" : "";
+}
+
+/** A title of one line: with a line's end in it a package could write headings of its own between the others. */
+function isLine(title: string): bool {
+  let plain = title.trim() !== "";
+  for (let i: i64 = 0; i < (title.length as i64); i += 1) {
+    const unit = title.charCodeAt(i as f64);
+    plain =
+      plain && unit >= 32 && unit !== 127 && unit !== 0x85 && unit !== 0x2028 && unit !== 0x2029;
+  }
+  return plain;
+}
+
+/** The notices that `one` names into `into`, or `elsewhere`; or why one can't be had, with the line that names it. */
+function named(
+  one: Lying,
+  notices: Data,
+  looking: Looking,
+  into: Notices,
+  elsewhere: Elsewhere[],
+): string {
+  for (const line of notices.items) {
+    const file = line.at("file")?.text ?? "";
+    const notice: Notice = { title: line.at("title")?.text ?? "", text: "" };
+    const at = `${one.led}/src/app.needs.velt:${line.line}`;
+    if (!isLine(notice.title)) {
+      return `${at}\nThe title of the notice ${file} is not one line of text.`;
+    }
+    const why = textIn(one.folder, file, looking, notice);
+    if (why !== "") {
+      return `${at}\nThe notice ${file} ${why}.`;
+    }
+    const only = line.at("systems");
+    if (only !== null && only.items.length === 0) {
+      return `${at}\nThe notice ${file} is for no system. Name one, or leave systems out.`;
+    }
+    if (only === null || only.items.some((system) => looking.systems.includes(system.text))) {
+      into.all.push(notice);
+    } else {
+      elsewhere.push({ led: one.led, text: notice.text.trim() });
+    }
+  }
+  return "";
+}
+
+/** Whether `text` goes along already, in one of `all`. */
+function within(all: readonly Notice[], text: string): bool {
+  const short = (text.length as i64) < SHORT;
+  return all.some((one) => short ? one.text.trim() === text : one.text.includes(text));
+}
+
+/** The names of the licences in `folder`, in their order. */
+function licencesIn(folder: string, looking: Looking): string[] {
+  return (looking.tree.names(folder) ?? [])
+    .filter((name) => isLicence(name) && looking.tree.plain(`${folder}/${name}`))
+    .toSorted();
+}
+
+/**
+ * The licences beside the `package.velt` of `one` that it doesn't name, into `into`. A member of a workspace without any has the
+ * workspace's, as it is published with those. Gives whether the package has one. A text that goes along already isn't said twice.
+ */
+function unnamed(
+  one: Lying,
+  workspace: string,
+  looking: Looking,
+  into: Notices,
+  elsewhere: readonly Elsewhere[],
+): bool {
+  const own = licencesIn(one.folder, looking);
+  const folder = own.length === 0 && one.member ? workspace : one.folder;
+  const files = own.length === 0 && one.member ? licencesIn(workspace, looking) : own;
+  const taken: string[] = [];
+  for (const file of files) {
+    const notice: Notice = { title: `${nameOf(one)}, ${file}`, text: "" };
+    const why = textIn(folder, file, looking, notice);
+    if (why !== "") {
+      into.notes.push(`${one.led}: its licence ${file} ${why}, and does not go along`);
+    } else if (elsewhere.some((its) => its.led === one.led && its.text === notice.text.trim())) {
+      continue;
+    } else if (!within(into.all, notice.text.trim())) {
+      into.all.push(notice);
+      taken.push(file);
+    }
+  }
+  if (taken.length > 0) {
+    into.notes.push(`${one.led} does not name ${taken.join(", ")}: it goes along`);
+  }
+  // (A member of the app's own workspace is the app's own code: nobody is asked for its licence.)
+  return files.length > 0 || one.member;
+}
+
+/** The notices of the packages in `found`, whose files were checked already: Velvet's own first, then by the packages' names. */
+export function packageNotices(found: Gathered, looking: Looking): Notices {
+  const all = new Notices();
+  const stopped = (why: string): Notices => {
+    all.all.splice(0);
+    all.wrong = why;
+    return all;
+  };
+  const own = found.packages.filter((one) => nameOf(one) === OWN);
+  const others = found.packages
+    .filter((one) => nameOf(one) !== OWN)
+    .toSorted((a, b) => nameOf(a) < nameOf(b) ? -1 : 1);
+  const bare: string[] = [];
+  const naming: string[] = [];
+  const elsewhere: Elsewhere[] = [];
+  let brought: i64 = 0;
+  for (const one of [...own, ...others]) {
+    const needs = found.libraries.find((library) => library.led === one.led)?.needs;
+    const notices =
+      needs === undefined
+        ? null
+        : read(needs.text, needs.file, "needs").data?.at("notices") ?? null;
+    if (notices === null) {
+      continue;
+    }
+    naming.push(one.led);
+    const why = named(one, notices, looking, all, elsewhere);
+    if (why !== "") {
+      return stopped(why);
+    }
+    brought += nameOf(one) === OWN ? (notices.items.length as i64) : 0;
+  }
+  if (own.length === 0) {
+    return stopped(
+      `The app reaches no ${OWN}, which brings Velvet's licences. Add it to devDependencies in package.velt.`,
+    );
+  }
+  if (brought === 0) {
+    return stopped(
+      `${OWN} brings no notices, and Velvet's licences have to go along. Install it anew.`,
+    );
+  }
+  // (After those that are named, so that a text that is in one of them isn't said again.)
+  for (const one of [...own, ...others]) {
+    if (!unnamed(one, found.lock, looking, all, elsewhere) && !naming.includes(one.led)) {
+      bare.push(nameOf(one));
+    }
+  }
+  if (bare.length > 0) {
+    all.notes.push(`no licence was found of: ${bare.join(", ")}`);
+  }
+  return all;
+}

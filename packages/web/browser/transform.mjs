@@ -3,7 +3,7 @@
 // parser; esbuild calls it for .tsx. The library's side is block.ts.
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 const ts = createRequire(process.env.COMMON_NODE + "/")("typescript");
 
@@ -20,8 +20,8 @@ export const blocks = {
     build.onLoad({ filter: /\.tsx$/ }, (args) => ({ contents: transform(args.path, readFileSync(args.path, "utf8")), loader: "ts" }));
     // A file of an app or of a package that is no `.tsx` may still hand a context on and load through it: a `.ts`, or a script as a package that comes built has it.
     build.onLoad({ filter: /\.(?:ts|[cm]?jsx?)$/ }, (args) => {
-      // (The page's half itself, the files beside this one, takes it in by its own imports.)
-      if (dirname(args.path) === HERE) return undefined;
+      // (The page's half itself, in its three folders, takes it in by its own imports. These alone: an app may have a folder `browser` of its own.)
+      if (HALF.includes(dirname(args.path))) return undefined;
       const text = readFileSync(args.path, "utf8");
       // (Nor is the framework's own file of a style's rules a script that writes the word: it comes with the code it would ask for.)
       const contents = /[\\/]web-html[\\/]src[\\/](?:style|raw)\.ts$/.test(args.path) ? text : withStyle(text, withData(text));
@@ -32,6 +32,8 @@ export const blocks = {
 
 /** (A path of this system, as esbuild's are: with \ on Windows.) */
 const HERE = dirname(fileURLToPath(import.meta.url));
+/** The page's half: the files beside this one, and its signals and core once they are in their packages (also where all of it is a copy). */
+const HALF = [HERE, resolve(HERE, "../../core/browser"), resolve(HERE, "../../reactive/browser")];
 /** A file that writes `useData` anywhere takes in what loads; no other does, so a page without data has none of its code. */
 export const withData = (text) => (text.includes("useData") ? `import "ui/data";\n${text}` : text);
 /**
@@ -152,7 +154,7 @@ export function transform(path, text) {
       } else if (ts.isJsxExpression(c)) {
         if (!c.expression) continue;
         if (ts.isStringLiteral(c.expression)) { out.push(c.expression.text); continue; }
-        if (raw === RUNS) { leftOut(c, "a text that a program worked out, in a script that runs; data belongs in a script of a JSON type"); continue; }
+        if (raw === RUNS) { leftOut(c, "a text that a program worked out, in a script that runs"); continue; }
         out.push(holes.length);
         kinds.push(raw || ts.isTemplateExpression(c.expression) ? TEXT : ANY);
         holes.push(raw ? `_raw(${raw}, ${source(c.expression)})` : source(c.expression));
@@ -181,14 +183,14 @@ export function transform(path, text) {
         else if (ts.isJsxExpression(c)) { if (c.expression) kids.push(source(c.expression)); }
         else kids.push(jsx(c));
       }
-      if (kids.length > 0) props.push(`children: ${kids.length === 1 ? kids[0] : `[${kids.join(", ")}]`}`);
+      if (kids.length > 0) props.push(`children: ${kids.length === 1 ? kids[0] : `_k([${kids.join(", ")}])`}`);
     }
     const key = keyOf(n);
     return `_c(${parts(n).tagName.getText(file)}, { ${props.join(", ")} }${key ? `, ${key}` : ""})`;
   }
 
   const body = source(file);
-  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r", "modalDialog as _d", "raw as _raw", "rawHtml as _h"];
+  const names = ["block as _b", "template as _tpl", "child as _c", "spread as _s", "model as _m", "style as _st", "attributes as _sp", "elementRef as _r", "modalDialog as _d", "raw as _raw", "rawHtml as _h", "written as _k"];
   return withStyle(text, withData(`import { ${names.join(", ")} } from "ui/jsx";\n${templates.join("\n")}\n${body}`));
 }
 

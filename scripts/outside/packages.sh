@@ -61,7 +61,7 @@ version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
 
 # Prepare independent publishers in dependency order. Only the current host
 # needs a native library. Test-only dependencies stay in the checkout.
-for name in reactive core headless web-html web-ssr web a11y layout threads wasm gpu app platform text scene native; do
+for name in reactive core router headless web-html web-ssr web a11y layout threads wasm gpu app platform text scene native; do
   dest="$top/publish/$name"
   copy_inputs "$root/packages/$name" "$dest" package.velt src native LICENSE LICENCE NOTICE
   (
@@ -80,8 +80,8 @@ for name in reactive core headless web-html web-ssr web a11y layout threads wasm
   )
 done
 
-for name in caption root-label icons icons-web icons-native outlines outlines-web outlines-native picker app; do
-  copy_inputs "$root/scripts/outside/$name" "$top/$name" package.velt src wrong tests
+for name in caption root-label icons icons-web icons-native outlines outlines-web outlines-native picker machine machine-web machine-native app; do
+  copy_inputs "$root/scripts/outside/$name" "$top/$name" package.velt src native wrong tests
   (
     cd "$top/$name"
     if grep -Eq 'registry:|path: |"workspace"' package.velt; then
@@ -130,6 +130,21 @@ step outlines run src/outline.velt && grep -F "outlines: every command in both c
 step outlines-server run src/outline-server.velt && grep -F "outlines: the ring as a picture of the page" "$top/said/outlines-server.txt" || bad=1
 step outlines-window run src/outline-window.velt && grep -F "outlines: sharp at two scales, one picture for the same mark, none new for a colour" "$top/said/outlines-window.txt" || bad=1
 
+step outlines-many run src/outline-many.velt && grep -F "come back after a full card and a lost one" "$top/said/outlines-many.txt" || bad=1
+# A package with C of its own: published here for every system it names, so from one machine; its window's half, and its web half on a server.
+for target in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+  [ -d "$VELT_REGISTRY/machine/native/1.0.0.native/$target" ] || { echo "FAIL outside: machine/native isn't there for $target" >&2; bad=1; }
+done
+step machine-server run src/machine-server.velt && grep -F "machine: a server says nothing of its own" "$top/said/machine-server.txt" || bad=1
+step machine-window run src/machine-window.velt && grep -F "machine: a window says what its own C found" "$top/said/machine-window.txt" || bad=1
+step machine-in-browser check src/machine-words.velt --target wasm32-unknown-unknown || bad=1
+# An app that takes the window's half and doesn't allow its C is told so when it installs, by name.
+mkdir -p "$top/not-allowed/src"; echo 'function main() {}' > "$top/not-allowed/src/main.velt"
+printf '%s\n' 'import type { Package } from "velt/package";' 'export const pkg: Package = { name: "not-allowed", version: "1.0.0", dependencies: { "machine/native": "^1.0.0" } };' > "$top/not-allowed/package.velt"
+if (cd "$top/not-allowed" && invoke install) > "$top/said/not-allowed.txt" 2>&1; then echo "FAIL outside: C that nobody allowed was installed" >&2; bad=1
+elif grep -q 'machine/native' "$top/said/not-allowed.txt" && grep -q allowNative "$top/said/not-allowed.txt"; then echo "ok   outside: C that nobody allowed is refused by name"
+else echo "FAIL outside: refused for another reason" >&2; head -c 1500 "$top/said/not-allowed.txt" >&2; bad=1; fi
+
 # A timeout, a failure in a dependency or a different error is never a pass.
 for file in wrong/*.velt; do
   report="$top/said/${file##*/}.json"
@@ -144,13 +159,13 @@ done
 # The same web entries without the window's dependencies or native permissions.
 # Check the resolved graph too, in case an indirect dependency brings them back.
 mkdir -p "$top/web-only/src"
-cp src/{trip,page,server,pick,outline,outline-server}.velt "$top/web-only/src/"
-sed -E '/^  allowNative:/d; /^    "((icons|outlines)\/native|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
+cp src/{trip,page,server,pick,outline,outline-server,machine-server}.velt "$top/web-only/src/"
+sed -E '/^  allowNative:/d; /^    "((icons|outlines|machine)\/native|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
 cd "$top/web-only"
-if grep -Eq 'allowNative|icons/native|outlines/native|velvet/(gpu|scene|native|platform)' package.velt; then exit 2; fi
+if grep -Eq 'allowNative|icons/native|outlines/native|machine/native|velvet/(gpu|scene|native|platform)' package.velt; then exit 2; fi
 step web-only-install install
 grep -Fq '"icons/web"' velt.lock.json || { echo "FAIL outside: icons/web missing from lock" >&2; exit 1; }
-if grep -En '"((icons|outlines)/native|velvet/(gpu|scene|native|platform|text))"' velt.lock.json; then
+if grep -En '"((icons|outlines|machine)/native|velvet/(gpu|scene|native|platform|text))"' velt.lock.json; then
   echo "FAIL outside: a window dependency reached the web app" >&2
   exit 1
 fi
@@ -164,6 +179,9 @@ grep -F 'picker: nothing, then the boat' "$top/said/web-only-picker.txt"
 step web-only-outlines run src/outline.velt
 step web-only-outlines-server run src/outline-server.velt
 grep -F 'outlines: the ring as a picture of the page' "$top/said/web-only-outlines-server.txt"
+# (Nor does a package with C: its web half names none, so nothing is allowed here and none is fetched.)
+step web-only-machine run src/machine-server.velt
+grep -F 'machine: a server says nothing of its own' "$top/said/web-only-machine.txt"
 # The page in a browser without a window: its script is made of the app's files and of the packages as they were installed here, and a press
 # changes what two of them show. ($BROWSER: the browser; esbuild and typescript are those of the common apps.)
 (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL outside: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }
@@ -172,6 +190,11 @@ if COMMON_NODE="$root/target/common/node" "$root/scripts/limit.pl" "${LIMIT:-900
 else
   echo "FAIL outside: $top/said/page.txt" >&2; grep -v '^    at ' "$top/said/page.txt" | tail -n 20 | cut -c1-2000 >&2; bad=1
 fi
+# What a set of icons weighs, and that a mark nobody names is in neither the program nor the page's script.
+mkdir "$top/many"
+if COMMON_NODE="$root/target/common/node" node "$root/scripts/outside/many.mjs" "$top/many" "$VELT_HOME/cache" > "$top/said/many.txt" 2>&1; then
+  echo "ok   outside: many.txt"; grep '^many: ' "$top/said/many.txt"
+else echo "FAIL outside: $top/said/many.txt" >&2; tail -n 20 "$top/said/many.txt" | cut -c1-2000 >&2; bad=1; fi
 if [ "$(ls "$users" 2> /dev/null || true)" != "$had" ]; then
   echo "FAIL outside: the trial left something in $users" >&2; bad=1
 fi

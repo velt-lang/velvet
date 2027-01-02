@@ -2,7 +2,7 @@
 
 import { Block } from "./block";
 import { order } from "./order";
-import { Child, Part, type Key, type N } from "./part";
+import { Child, Part, type Key, type N } from "velvet/core/page/part";
 import { removeNodes, TextPart } from "./text";
 import { part } from "./place-part";
 import { Cursor } from "./cursor";
@@ -92,10 +92,17 @@ export class ListPart extends Part {
   }
 }
 
+/** In a development build: what stands between a component's tags. It comes as an array and is no list: each has its place in the source, and needs no key. */
+const between = __DEV__ ? new WeakSet<unknown[]>() : null;
+export function written(kids: unknown[]): unknown[] {
+  if (__DEV__) between!.add(kids);
+  return kids;
+}
+
 const keyOf = (v: unknown): Key => (v instanceof Child || v instanceof Block ? v.key : undefined);
 
 function check(v: unknown[]): void {
-  if (!__DEV__) return;
+  if (!__DEV__ || between!.has(v)) return;
   const seen = new Set<Key>();
   for (const x of v) {
     const key = keyOf(x);

@@ -147,7 +147,7 @@ background: {
 },
 ```
 
-The optional package's `needs.velt` declares the native support. The
+The optional package's `app.needs.velt` declares the native support. The
 following is the part for scheduled refresh. A finish-only app can use
 the same refresh opportunity to resume an interrupted send.
 

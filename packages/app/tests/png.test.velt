@@ -1,0 +1,147 @@
+// app: an app's picture as it is read, made smaller and written: each kind of PNG gives the same pixels, and what is none is refused.
+// The files are written here, byte by byte. (By hand, once: of Hello's icon another reader had the same pixels.)
+import { deflate } from "velt/compress";
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Picture, pictureOf, pngOf, sized } from "../src/tools/pack/png";
+
+const four = (n: i64): u8[] => [
+  (n >> 24) as u8,
+  ((n >> 16) & 255) as u8,
+  ((n >> 8) & 255) as u8,
+  (n & 255) as u8,
+];
+/** (The sums are left at 0: the reader doesn't ask them, as a picture that is broken in itself is refused anyway.) */
+const part = (name: string, bytes: u8[]): u8[] => [
+  ...four(bytes.length as i64),
+  ...utf8Encode(name),
+  ...bytes,
+  0,
+  0,
+  0,
+  0,
+];
+
+/** A PNG of `width` x `height`: its depth and kind, its rows with their ways, other parts before them. */
+function png(
+  width: i64,
+  height: i64,
+  depth: u8,
+  kind: u8,
+  rows: u8[],
+  more: u8[] = [],
+  laced: u8 = 0,
+): u8[] {
+  const packed = deflate(rows);
+  return [
+    ...[0x89, 80, 78, 71, 13, 10, 26, 10] as u8[],
+    ...part("IHDR", [...four(width), ...four(height), depth, kind, 0, 0, laced]),
+    ...more,
+    // (In two parts, as large ones are.)
+    ...part("IDAT", packed.slice(0, 3)),
+    ...part("IDAT", packed.slice(3)),
+    ...part("IEND", []),
+  ];
+}
+
+const pixels = (bytes: u8[]): string => pictureOf(bytes).pixels.join();
+
+describe("a PNG", () => {
+  it("is read by each way its rows may be guessed", () => {
+    // Two pixels a row, each row by another way, and all of them the same row: 10 20 30 255, 40 50 60 128.
+    const plain: u8[] = [10, 20, 30, 255, 40, 50, 60, 128];
+    const rows: u8[] = [
+      ...[0 as u8, ...plain],
+      ...[1, 10, 20, 30, 255, 30, 30, 30, 129] as u8[],
+      ...[2, 0, 0, 0, 0, 0, 0, 0, 0] as u8[],
+      ...[3, 5, 10, 15, 128, 15, 15, 15, 193] as u8[],
+      ...[4, 0, 0, 0, 0, 0, 0, 0, 0] as u8[],
+    ];
+    expect(pixels(png(2, 5, 8, 6, rows))).toBe(new Array<string>(5).fill(plain.join()).join());
+  });
+
+  it("is read in colour, in grey, with how solid it is, and with two bytes a number", () => {
+    expect(pixels(png(1, 1, 8, 2, [0, 1, 2, 3]))).toBe("1,2,3,255");
+    expect(pixels(png(1, 1, 8, 0, [0, 9]))).toBe("9,9,9,255");
+    expect(pixels(png(1, 1, 8, 4, [0, 9, 77]))).toBe("9,9,9,77");
+    expect(pixels(png(1, 1, 16, 6, [0, 1, 99, 2, 99, 3, 99, 4, 99]))).toBe("1,2,3,4");
+    // (Grey of one and of two bits: 1 0 1, and 0 1 2 3.)
+    expect(pixels(png(3, 1, 1, 0, [0, 0b10100000]))).toBe(
+      "255,255,255,255,0,0,0,255,255,255,255,255",
+    );
+    expect(pixels(png(4, 1, 2, 0, [0, 0b00011011]))).toBe(
+      "0,0,0,255,85,85,85,255,170,170,170,255,255,255,255,255",
+    );
+  });
+
+  it("is read by its list of colours, some of them not solid", () => {
+    const list = [...part("PLTE", [1, 2, 3, 4, 5, 6, 7, 8, 9]), ...part("tRNS", [50, 60])];
+    expect(pixels(png(3, 1, 4, 3, [0, 0x01, 0x20], list))).toBe("1,2,3,50,4,5,6,60,7,8,9,255");
+    expect(() => pictureOf(png(1, 1, 8, 3, [0, 3], list))).toThrow("the picture is broken");
+  });
+
+  it("is none when it is something else, broken, laced, cut off or far too large", () => {
+    const said = (bytes: u8[]): string => {
+      try {
+        const _ = pictureOf(bytes);
+        return "";
+      } catch (e) {
+        return (e as Error).message;
+      }
+    };
+    expect(said(utf8Encode("GIF89a".padEnd(60, "x")))).toBe("app: the picture is no PNG");
+    expect(said([])).toBe("app: the picture is no PNG");
+    expect(said(png(1, 1, 8, 6, [0, 1, 2, 3, 4], [], 1))).toBe(
+      "app: the picture is an interlaced PNG: save it without that",
+    );
+    expect(said(png(1, 1, 8, 5, [0, 1]))).toBe("app: the picture is broken");
+    expect(said(png(1, 1, 3, 0, [0, 1]))).toBe("app: the picture is broken");
+    expect(said(png(1, 1, 8, 0, [5, 1]))).toBe("app: the picture is broken");
+    expect(said(png(1, 2, 8, 0, [0, 1]))).toBe("app: the picture ends before its last row");
+    expect(said(png(1, 1, 8, 2, [0, 1, 2, 3], part("tRNS", [0, 1, 0, 2, 0, 3])))).toBe(
+      "app: the picture has one colour that is clear: save it with how solid each pixel is",
+    );
+    expect(said(png(5000, 1, 8, 0, [0, 1]))).toBe(
+      "app: the picture has 5000 x 1 pixels: at most 4096 a side",
+    );
+    expect(said(png(0, 1, 8, 0, [0, 1]))).toContain("0 x 1 pixels");
+    expect(said(png(1, 1, 8, 0, [0, 1]).slice(0, 50))).toBe(
+      "app: the picture ends inside one of its tables",
+    );
+  });
+});
+
+describe("a picture made smaller", () => {
+  const of = (width: i64, height: i64, all: u8[]): Picture => ({ width, height, pixels: all });
+
+  it("has in each pixel the mean of those it covers, also of a part of one", () => {
+    const two = of(2, 2, [0, 0, 0, 255, 100, 0, 0, 255, 0, 200, 0, 255, 100, 0, 40, 255]);
+    expect(sized(two, 1).pixels.join()).toBe("50,50,10,255");
+    // Three into two: the middle one goes half to each side.
+    const three = of(3, 1, [0, 0, 0, 255, 90, 90, 90, 255, 240, 240, 240, 255]);
+    expect(sized(three, 2).pixels.slice(0, 8).join()).toBe("30,30,30,255,190,190,190,255");
+  });
+
+  it("takes no colour from what is clear", () => {
+    const edge = of(2, 1, [200, 100, 50, 255, 0, 0, 0, 0]);
+    expect(sized(edge, 1).pixels.join()).toBe("200,100,50,128");
+    expect(sized(of(1, 1, [9, 9, 9, 0]), 1).pixels.join()).toBe("0,0,0,0");
+  });
+
+  it("is written so that it is read as it was", () => {
+    const all: u8[] = [];
+    for (let i: i64 = 0; i < 20 * 20; i += 1) {
+      all.push(
+        (i * 7 % 256) as u8,
+        (i * 3 % 256) as u8,
+        (i / 20 * 11 % 256) as u8,
+        (255 - i % 200) as u8,
+      );
+    }
+    const bytes = pngOf(of(20, 20, all));
+    const back = pictureOf(bytes);
+    expect([back.width, back.height, back.pixels.join() === all.join()].join()).toBe("20,20,true");
+    // (The sum of its last part, which is the same in every PNG.)
+    expect(bytes.slice(-4).join()).toBe("174,66,96,130");
+  });
+});

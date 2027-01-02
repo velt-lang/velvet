@@ -2,6 +2,7 @@
 
 import type { UiElement } from "./element";
 import type { Common } from "./global";
+import type { FilterTags } from "./svg-filter";
 
 type Length = number | string;
 type Units = "userSpaceOnUse" | "objectBoundingBox";
@@ -33,6 +34,9 @@ export interface Drawn extends Common<UiElement> {
   "vector-effect"?: string;
   "clip-path"?: string;
   "clip-rule"?: "nonzero" | "evenodd";
+  "marker-start"?: string;
+  "marker-mid"?: string;
+  "marker-end"?: string;
 }
 
 /** A group, or another element of a picture without attributes of its own. */
@@ -186,8 +190,45 @@ export interface MaskTag<C> extends Drawn {
   children?: C;
 }
 
-/** Of SVG what pictures are drawn with. (`a`, `title` and `style` are HTML's too, and stand there.) */
-export interface SvgTags<C> {
+/** A picture that fills a shape again and again: `fill="url(#dots)"`. `href`: another pattern whose attributes and children it takes over. */
+export interface PatternTag<C> extends Drawn {
+  x?: Length;
+  y?: Length;
+  width?: Length;
+  height?: Length;
+  viewBox?: string;
+  preserveAspectRatio?: string;
+  patternUnits?: Units;
+  patternContentUnits?: Units;
+  patternTransform?: string;
+  href?: string;
+  children?: C;
+}
+
+/** What stands at a line's ends and corners: `marker-end="url(#arrow)"` on the line. */
+export interface MarkerTag<C> extends Drawn {
+  markerWidth?: Length;
+  markerHeight?: Length;
+  refX?: Length;
+  refY?: Length;
+  orient?: Length;
+  markerUnits?: "strokeWidth" | "userSpaceOnUse";
+  viewBox?: string;
+  preserveAspectRatio?: string;
+  children?: C;
+}
+
+/** HTML inside a picture: what it holds are HTML's tags again. */
+export interface ForeignObjectTag<C> extends Drawn {
+  x?: Length;
+  y?: Length;
+  width?: Length;
+  height?: Length;
+  children?: C;
+}
+
+/** Of SVG what pictures are drawn with, and a filter with its steps. (`a`, `title` and `style` are HTML's too, and stand there.) */
+export interface SvgTags<C> extends FilterTags<C> {
   svg: SvgTag<C>;
   g: DrawnGroup<C>;
   defs: DrawnGroup<C>;
@@ -208,4 +249,7 @@ export interface SvgTags<C> {
   stop: StopTag<C>;
   clipPath: ClipPathTag<C>;
   mask: MaskTag<C>;
+  pattern: PatternTag<C>;
+  marker: MarkerTag<C>;
+  foreignObject: ForeignObjectTag<C>;
 }

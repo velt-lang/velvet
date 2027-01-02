@@ -211,6 +211,7 @@ the systems' rules.
 | `launch.image`, `.background`, `.darkBackground` | First for the initial native frame. Use a centred mark and solid colours within the [Android splash](https://developer.android.com/develop/ui/views/launch/splash-screen) and [Apple launch](https://developer.apple.com/documentation/bundleresources/information-property-list/uilaunchscreen) rules. | Use the system launch screen and ordinary icon. If only a light colour is supplied, use it for both. Animation belongs to the running app. |
 | `icon`, `android.icons.{foreground,background,monochrome}`, `ios.icons.{dark,tinted}` | First. Keep the plain PNG. Android takes [separate layers](https://developer.android.com/guide/practices/ui_guidelines/icon_design_adaptive) and an optional mask. Apple takes [appearances](https://developer.apple.com/documentation/xcode/configuring-your-app-icon). Badge each applicable variant. | From one image make the ordinary sizes. Leave extra appearances to the system. Reject half an adaptive pair. Without any icon use the default for a try and require artwork for a store submission. |
 | `share.send` and `web.{id,shortName,scope,startUrl,display,themeColor,backgroundColor,icons}` | First with the corresponding share and web writers. Declare exported types and the installed page. | No declared share formats. An ordinary page without install metadata remains a page. |
+| `permissions.<name>` on a Mac | Written, by text alone: **no Mac has signed one yet**. The app's sentence goes into `Info.plist` under the Mac's own key (the place is [`NSLocationUsageDescription`](https://developer.apple.com/documentation/bundleresources/information-property-list/nslocationusagedescription) there, the calendar has a second name for a macOS before 14). Under the [hardened runtime](https://developer.apple.com/documentation/security/hardened-runtime), which Apple's notarization wants, the camera, the microphone, the place, the contacts, the calendar and the photos each need a right as well: the packer signs with those. | No sentence and no right, and no file of rights where there is none. A sentence in `mac.plist` is refused: it would come without its right. |
 | `rights.push`, `rights.groups`, `ios.entitlements`, `mac.entitlements` | Later with the owning feature. Check [push](https://developer.apple.com/documentation/usernotifications/registering-your-app-with-apns) and [shared groups](https://developer.apple.com/documentation/xcode/configuring-app-groups) against the signed app and profile. A declaration cannot grant a right. | No such rights. If requested without a matching account capability, stop before delivery. Ask for user consent separately. |
 | `parts.<name>.{kind,idSuffix,entry,rights}` | Later. A widget, share extension or watch app has a separate entry, identity, manifest and signing checks. Derive its id from the **resolved** parent id and its suffix. Reject duplicate ids. | One app. Share out without another target. Never inherit all the parent's permissions into a part. |
 | Signing credentials, account enrolment, server addresses, log levels and store uploads | Outside. Keep secrets out of the product and keep run-time choices independent of packaging. | No credentials invented for distribution and no upload. |
@@ -246,7 +247,7 @@ paths there. The other way round is no fault: under its own links the
 router takes every path and shows what is missing. Until the packer
 has the app's table, an app's own test calls the two.
 
-**Who uses the data?** Each `needs.velt` lists its own
+**Who uses the data?** Each `app.needs.velt` lists its own
 `privacy.accessed` by API category and [approved reason codes](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api)
 inside the relevant Apple part. Include any collection by that package.
 The app declares its own accesses, `collected` entries (type, purposes,
@@ -266,7 +267,7 @@ reasons with the origin "what Velvet itself needs". A Mac's holds none.
 **The network on Android.** Android asks nobody before an app opens a
 connection, but none opens unless the manifest says so. It is therefore
 a flag without a sentence. A library that talks to the network says
-`android: { network: true }` in its `needs.velt`. An app that does so
+`android: { network: true }` in its `app.needs.velt`. An app that does so
 itself says the same in its file's Android part. The copy that
 `velt dev` runs always has it. Hello says nothing and gets none.
 
@@ -328,7 +329,10 @@ what the program reads and leaves the program as it is.
 
 Suppose Field Notes uses a notebook package which can take pictures.
 That package brings in the camera. Here is the camera's whole proposed
-`needs.velt`, next to its own `package.velt`.
+`src/app.needs.velt`. It lies in `src/`, and not beside `package.velt`,
+because a published package takes along only `src/`, its licences and its
+C sources. One found beside `package.velt` stops the plan and is told
+where it belongs.
 
 ```ts
 export const needs = {
@@ -352,7 +356,7 @@ id        org.example.notes.staging      app.id + staging.idSuffix
 scheme    fieldnotes-preview             app.scheme + staging.schemeSuffix
 icon      assets/icon.png + TEST         app.icon + staging.iconBadge
 plist     UISupportsDocumentBrowser true app.ios.plist
-camera    optional                       notes -> notebook -> camera/needs.velt
+camera    optional                       notes -> notebook -> camera/src/app.needs.velt
           NSCameraUsageDescription       app.permissions.camera
           Take a picture to put on the open page.
 ```
@@ -360,7 +364,7 @@ camera    optional                       notes -> notebook -> camera/needs.velt
 Take the sentence out and packing stops before compiling or signing.
 
 ```text
-ios / staging   notes -> notebook -> camera/needs.velt:2
+ios / staging   notes -> notebook -> camera/src/app.needs.velt:2
 Missing app.config.velt permissions.camera.
 Say why Field Notes needs the camera, or set camera to false to leave it out.
 ```
@@ -381,8 +385,9 @@ prompt, use the app's sentence to explain the request beforehand.
    show the extra candidates and warn that the list is conservative. Visit
    each resolved package once. Keep all paths that led to a request.
    A missing declared file gives its path and package. A library with no
-   `needs.velt` asks for nothing. Until Velt hands over its list, the
-   plan reads `velt.lock.json` and each `needs.velt` itself, as data and
+   `app.needs.velt` asks for nothing; one from a registry without the file
+   is named once in the plan as asking for nothing. Until Velt hands over its list, the
+   plan reads `velt.lock.json` and each `app.needs.velt` itself, as data and
    only inside the project. A package that lies elsewhere or comes from
    a registry is named and stops the plan until its file is given by hand.
 2. Collect package requests by key before applying the app. Show even
@@ -481,7 +486,7 @@ a gap.
 | [Expo app config](https://docs.expo.dev/versions/latest/config/app/) · name, description, version, locales, platforms, orientation, scheme | Title, package metadata, translations, orientation and scheme | Choose the target at pack time | Limit a product explicitly to a set of systems |
 | Expo · slug, owner, current and original full names, repository URL, SDK, runtime version and policy, per-system versions | Package version and resolved dependencies | Hosted project identity, publication history and update compatibility | Per-store display versions |
 | Expo · icon, theme, primary and background colours, Android status bar | Icon and launch colours | Status bar style, translucency and visibility follow the page | System appearance preference before the first page |
-| Expo · development client, extra, plugins, cache provider, experiments and internal fields | Dependency requests in `needs.velt` | Development launch, run-time values, plug-in execution, caching, compiler, bundler, routes, module resolution, watch folders and internal history | — |
+| Expo · development client, extra, plugins, cache provider, experiments and internal fields | Dependency requests in `app.needs.velt` | Development launch, run-time values, plug-in execution, caching, compiler, bundler, routes, module resolution, watch folders and internal history | — |
 | Expo · updates, including policy, timeouts, embedded assets, endpoint, signatures, headers, patches, backup and retention | — | A separate update service would own the whole group | — |
 | Expo iOS · bundle id, build number, deployment target, scheme, background, icon variants, plist, entitlements, privacy and associated domains | `id`, `build`, minimum, scheme, launch, icons, native fields, privacy and links | Team, bitcode, paths to published outputs, provider files and map keys | Store URL and export compliance declaration |
 | Expo iOS · tablet support, tablet only, full screen, appearance, iCloud, Apple sign-in, broadcast push and contacts notes | Requests for rights and profiles, including push, come later | Account enrolment | Device families, scene restrictions and dedicated service declarations |
@@ -588,7 +593,7 @@ current pages when the writer is built.
   photo picker, which needs none. Leave `localNetwork` out where Android
   has no such permission.
 - Settle who asks for network access: every app, or the packages that
-  use it in their `needs.velt`.
+  use it in their `app.needs.velt`.
 - Refuse the `manifest.application` attributes our host relies on, and
   `debuggable` in a store copy, with the reason.
 - Translated titles go into resources, not into the manifest.

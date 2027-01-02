@@ -271,6 +271,11 @@ int32_t vui_app_variant_wrong(void);
 // desktop. So what is typed into and has no text of its own (VUI_FIELD_BARE) turns text input on only where that brings its keyboard:
 // elsewhere its keys come as they are, and no input method holds them back.
 int32_t vui_types_on_screen(void);
+// Which system the program was built for, a VUI_FOR_…, never 0: for looks that differ by it and for nothing else, as the program does the
+// same on every system. An iPad is IOS, and a page is WEB, whatever its browser runs on. It stays as long as the process lives. On any
+// thread, and before `vui_begin` too.
+enum { VUI_FOR_MAC = 1, VUI_FOR_WINDOWS = 2, VUI_FOR_LINUX = 3, VUI_FOR_IOS = 4, VUI_FOR_ANDROID = 5, VUI_FOR_WEB = 6 };
+int32_t vui_built_for(void);
 // Whether `name` can be a variant's: 1 to 64 of the letters a to z and A to Z, the digits, "-" and "_". The one rule, for who packs
 // and for who reads.
 int32_t vui_is_variant_name(const char *name);
@@ -401,12 +406,19 @@ void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, do
                                int64_t to);
 // What is typed there: a VUI_KIND_…, and VUI_FIELD_… as bits. Said before text input is turned on, and it stays until it is said anew.
 void vui_window_set_text_kind(vui_window *w, int32_t kind, int32_t flags);
+// Brings a keyboard on the screen back that the user sent away ("back", its own key): the user tapped what they type into, also where that
+// had the focus already, or went on to another field. No effect while text input is off, and where one doesn't type on the screen.
+void vui_window_ask_keyboard(vui_window *w);
 // What is covered now, as VUI_COVERED has it: top, right, bottom, left, the keyboard. For the first picture; then the events tell.
 void vui_window_covered(vui_window *w, double all[5]);
 // Whether the window would go back somewhere, as from a dialog or a second page; not at first. The system asks before the user has
 // decided, as it shows where "back" leads while the finger moves: so it is said as soon as it is so, not when VUI_BACK comes. While
-// it doesn't, "back" is the system's, and leaves the app. No effect on a desktop.
+// it doesn't, "back" is the system's, and leaves the app. A desktop's host does nothing with it.
 void vui_window_set_takes_back(vui_window *w, int32_t on);
+// Whether the system has a way back of its own, a finger's or a button: 1 on a phone, which tells it as VUI_BACK, and in a browser, whose
+// own "back" is told as a step of its history. 0: none, as on a desktop, and the program may find a finger that goes back itself. The
+// same as long as the program runs; on any thread.
+int32_t vui_leads_back(void);
 // What a screen reader hears of the window: what changed since the last call, in the format of native/common/heard.h.
 // Copied. The adapter keeps the tree and answers the system from it alone, also in the middle of a turn: it never calls the
 // program for it. The system may ask from other threads (UI Automation, D-Bus): whether the adapter has itself asked on
@@ -498,8 +510,11 @@ void vui_test_link_in(vui_window *w, const char *url);
 void vui_test_variant(const char *name);
 // Tests: as if one typed on the screen here (1), or by keys (0).
 void vui_test_types_on_screen(int32_t on);
+// Tests: as if it were built for that one, a VUI_FOR_…; 0: as it is.
+void vui_test_built_for(int32_t as);
 int32_t vui_test_takes_back(vui_window *w);
 int32_t vui_test_text_kind(vui_window *w);
+int32_t vui_test_asked_keyboard(vui_window *w); // 1: asked for since the last call
 // Tests: the shape the pointer would have over the content, by CSS's name.
 const char *vui_test_cursor(vui_window *w);
 // Whether the window takes a press at x, y in the content, as `vui_window_set_solid` was told.

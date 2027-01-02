@@ -1,7 +1,7 @@
 // lamplight: `show`, the game in a window.
 
-import { Notice } from "velvet/devtools";
 import {
+  adapterKind,
   DeviceLostError,
   Format,
   reopenGpu,
@@ -12,13 +12,26 @@ import {
 } from "velvet/gpu";
 import { Loop } from "velvet/3d/game";
 import { Thumbs } from "velvet/3d/game/thumbs";
-import { App, coveredOf, Window } from "velvet/platform";
+import { App, coveredOf, Event, Window } from "velvet/platform";
 import { Renderer } from "velvet/3d";
 import { Mixer } from "velvet/sound";
 import { Game } from "./game";
 import { followGarden, readGarden } from "./kinds";
 import { Garden } from "./yard";
-import { Tools } from "./tools";
+import { Quality } from "./quality";
+
+/** What whoever makes the game has over it, and may stop it with: tools.velt. */
+export interface Over {
+  /** It has the mouse. */
+  readonly shown: bool;
+  /** Before the game has it; true: it was for this alone. */
+  event(e: Event): bool;
+  /** At the end of a step. */
+  after(dt: f64): void;
+  /** Over the picture that is in `target`, made for `t` of the way through the last step. */
+  paint(target: Texture, scale: f64, t: f64, seconds: f64): void;
+  dispose(): void;
+}
 
 export type ShowOptions = {
   width?: f64;
@@ -30,8 +43,12 @@ export type ShowOptions = {
   offscreen?: bool;
   /** The garden's file is followed: whoever saves it sees it at once. */
   follow?: bool;
+  /**
+   * What stands over the game, if anything does. (Given from outside, so that a game which is handed out doesn't carry it: it is as large as the game.)
+   */
+  over?: (game: Game, loop: Loop) => Over;
   /** After each picture, with what it was drawn into. */
-  shown?: (win: Window, game: Game, tools: Tools, target: Texture) => void;
+  shown?: (win: Window, game: Game, target: Texture) => void;
 };
 
 /** Opens a window with the game in it, until it is closed. */
@@ -49,27 +66,34 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
   mixer.start({ silent: options.silent ?? false });
   const canvas = new Canvas(options.offscreen === true ? null : new Surface(win.surfaceHandle));
   const garden: Garden = options.follow === true ? await followGarden() : await readGarden();
-  const [renderer, game] = [new Renderer(), new Game(mixer, garden)];
-  const shown = options.shown ?? ((_, _g, _t, _p) => {});
-  const notice = new Notice();
+  // How much the card is asked for: by its kind and by fingers at first, then by whether its pictures come in time.
+  const quality = new Quality(
+    Math.round(win.width * win.scale) * Math.round(win.height * win.scale),
+    adapterKind(),
+    false,
+  );
+  const [renderer, game] = [new Renderer({ graphics: quality.graphics }), new Game(mixer, garden)];
+  /** Seconds between two pictures of the screen, as its frames say. */
+  let screens = 1.0 / 60.0;
+  const shown = options.shown ?? ((_, _g, _t) => {});
   // On a touch screen: where the fingers' controls stand, and their picture.
   game.input.fit(win.width, win.height, coveredOf(win));
   const thumbs = new Thumbs({ symbols: { jump: "up", pause: "pause" } });
   // Now, and not at the first touch, whose picture would wait for it.
   thumbs.prepare(options.offscreen === true ? Format.Bgra8 : windowFormat());
   // (They hold the loop, whose functions need them: so they come after it, and are let go of at the end.)
-  const kept: Tools[] = [];
+  const kept: Over[] = [];
   let speed = 1.0;
 
   const loop = new Loop({
     step: (dt, loop) => {
       game.step(dt);
-      // Only when the game wants another one: the tools may have made it slower.
+      // Only when the game wants another one: who stands over it may have made it slower.
       if (game.speed !== speed) {
         speed = game.speed;
         loop.speed = speed;
       }
-      kept[0].after(dt);
+      kept[0]?.after(dt);
     },
     draw: (t, seconds) => {
       const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
@@ -79,13 +103,15 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
         if (target !== null) {
           game.draw(t, seconds);
           renderer.render(game.play.stage.world, game.play.camera, target);
-          kept[0].paint(target, win.scale, t, seconds);
+          kept[0]?.paint(target, win.scale, t, seconds);
           thumbs.draw(target, win.scale, game.input.thumbs(), seconds);
-          if (options.follow === true) {
-            notice.draw(target, win.scale, game.play.level.word);
-          }
           canvas.show();
-          shown(win, game, kept[0], target);
+          renderer.shown(seconds, screens);
+          if (game.input.touch) {
+            quality.played();
+          }
+          const _ = quality.after(renderer.tooMuch);
+          shown(win, game, target);
         }
         return target !== null;
       } catch (e) {
@@ -99,25 +125,30 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     },
   });
 
-  const tools = new Tools(game, loop);
-  kept.push(tools);
+  const over = options.over?.(game, loop) ?? null;
+  if (over !== null) {
+    kept.push(over);
+  }
   try {
     await loop.run(win, (e) => {
+      if (e.kind === "frame" && e.interval > 0.0) {
+        screens = e.interval;
+      }
       const [before, paused] = [game.play, game.paused];
-      if (!tools.event(e)) {
+      if (!(over?.event(e) ?? false)) {
         game.feed(e);
       }
-      // (Not when only the loop stands: then it was the tools that stopped it.)
+      // (Not when only the loop stands: then it was who stands over the game.)
       if (game.paused !== paused || game.play !== before) {
         loop.paused = game.paused;
         loop.redraw();
       } else if (game.paused && !loop.paused) {
-        // The tools let it go on.
+        // They let it go on.
         game.paused = false;
       }
-      // The mouse belongs to the game while it is played, and to nobody while it is not, or while the tools need it, or
+      // The mouse belongs to the game while it is played, and to nobody while it is not, or while what is over it needs it, or
       // while fingers play.
-      const wanted = !game.paused && win.focused && !tools.shown && !game.input.touch;
+      const wanted = !game.paused && win.focused && !(over?.shown ?? false) && !game.input.touch;
       if (
         win.open && wanted !== win.pointerLocked && e.kind !== "frame" && e.kind !== "pointerLock"
       ) {
@@ -126,8 +157,7 @@ export async function show(app: App, options: ShowOptions = {}): Promise<void> {
     });
   } finally {
     // Also when something in the game threw.
-    tools.dispose();
-    notice.dispose();
+    over?.dispose();
     thumbs.dispose();
     kept.length = 0;
     mixer.close();

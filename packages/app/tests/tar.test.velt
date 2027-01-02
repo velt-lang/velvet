@@ -1,0 +1,179 @@
+// app: the archive's writer and its reader: what is written is what the system's own tar reads, in a fixed order, with nobody's name.
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Entry, heldIn, heldInGz, tarGzOf, tarOf, unfit, unlikeList } from "../src/tools/pack/tar";
+
+const file = (path: string, text: string, starts: bool = false): Entry => {
+  const entry: Entry = { path, starts, bytes: utf8Encode(text) };
+  return entry;
+};
+
+const LIST: Entry[] = [
+  file("Hello/share/hello.desktop", "[Desktop Entry]\n"),
+  file("Hello/bin/hello", "x".repeat(700), true),
+  file("Hello/install.sh", "#!/bin/sh\n", true),
+  file("Hello/share/assets/a/b.txt", ""),
+];
+
+const shown = (tar: u8[]): string => heldIn(tar)
+  .map((one) => `${one.path} ${one.rights.toString(8)} ${one.size} ${one.owner}`)
+  .join("\n");
+
+describe("an archive", () => {
+  it(
+    "holds each folder before what is in it and all in the order of the names, whatever order the list has",
+    () => {
+      const wanted =
+        "Hello 755 -1 0\nHello/bin 755 -1 0\nHello/bin/hello 755 700 0\nHello/install.sh 755 10 0\nHello/share 755 -1 0\n" +
+        "Hello/share/assets 755 -1 0\nHello/share/assets/a 755 -1 0\nHello/share/assets/a/b.txt 644 0 0\n" +
+        "Hello/share/hello.desktop 644 16 0";
+      expect(shown(tarOf(LIST, 0))).toBe(wanted);
+      expect(shown(tarOf([...LIST].reverse(), 0))).toBe(wanted);
+    },
+  );
+
+  it("is blocks of 512 bytes with two empty ones at its end, and the same bytes each time", () => {
+    const tar = tarOf(LIST, 1700000000);
+    // (Nine headers, two blocks for 700 bytes, one each for 16 and 10, none for an empty file, two at the end.)
+    expect(tar.length).toBe((9 + 2 + 1 + 1 + 2) * 512);
+    expect(tar.slice(tar.length - 1024).every((byte) => byte === 0)).toBe(true);
+    expect(tarOf([...LIST].reverse(), 1700000000).join() === tar.join()).toBe(true);
+    expect(tarOf(LIST, 1700000001).join() === tar.join()).toBe(false);
+  });
+
+  it("writes a header as ustar has it: the name, the sum, the kind, the time", () => {
+    const tar = tarOf([file("a/b", "hi")], 8);
+    const at = 512;
+    const field = (from: i64, count: i64): string => tar
+      .slice((at + from) as f64, (at + from + count) as f64)
+      .map((byte) => (byte === 0 ? "." : String.fromCharCode(byte as f64)))
+      .join("");
+    expect(field(0, 4)).toBe("a/b.");
+    expect(field(100, 8)).toBe("0000644.");
+    expect(field(124, 12)).toBe("00000000002.");
+    expect(field(136, 12)).toBe("00000000010.");
+    expect(field(156, 1)).toBe("0");
+    expect(field(257, 8)).toBe("ustar.00");
+    let sum: i64 = 0;
+    for (let i: i64 = 0; i < 512; i += 1) {
+      sum += i >= 148 && i < 156 ? 32 : (tar[at + i] as i64);
+    }
+    expect(field(148, 8)).toBe(`${sum.toString(8).padStart(6, "0")}. `);
+    // (A folder's name ends in /, and its kind is 5.)
+    expect(String.fromCharCode(tar[1] as f64, tar[156] as f64)).toBe("/5");
+  });
+
+  it(
+    "cuts a long name at a / into the header's two fields, and refuses one that no cut fits",
+    () => {
+      const deep = `${"d".repeat(60)}/${"e".repeat(60)}/${"f".repeat(60)}`;
+      expect(unfit(deep)).toBe("");
+      expect(heldIn(tarOf([file(deep, "x")], 0)).map((one) => one.path).at(-1)).toBe(deep);
+      const exact = "n".repeat(100);
+      expect(heldIn(tarOf([file(exact, "x")], 0))[0].path).toBe(exact);
+      const long = "n".repeat(101);
+      expect(unfit(long)).toBe(`${long} is too long for an archive`);
+      expect(() => tarOf([file(long, "x")], 0)).toThrow();
+    },
+  );
+
+  it(
+    "writes a folder whose last part fills the name's field without its /, and reads on after it",
+    () => {
+      const folder = `x/${"c".repeat(100)}`;
+      const list = [file(`${folder}/f`, "1"), file("y", "2")];
+      const tar = tarOf(list, 0);
+      expect(heldIn(tar).map((one) => `${one.path} ${one.size}`).join()).toBe(
+        `x -1,${folder} -1,${folder}/f 1,y 1`,
+      );
+      expect(unlikeList(heldIn(tar), list).length).toBe(0);
+      // (The second header: the part before the cut in its own field, a hundred letters in the name's, and the kind.)
+      expect(
+        String.fromCharCode(tar[512] as f64, tar[512 + 99] as f64, tar[512 + 156] as f64),
+      ).toBe("cc5");
+      expect([tar[512 + 345], tar[512 + 346]].join()).toBe("120,0");
+      // (One byte less, and the / has room.)
+      const shorter = tarOf([file(`x/${"c".repeat(99)}/f`, "1")], 0);
+      expect([shorter[512 + 98], shorter[512 + 99]].join()).toBe("99,47");
+    },
+  );
+
+  it("ends at a block that is empty in whole, not at an empty name", () => {
+    const tar = tarOf([file("a/b", "hi")], 0);
+    // (The folder's name moves into the other field: what is left of the name's is empty.)
+    tar[345] = 97;
+    tar[0] = 0;
+    tar[1] = 0;
+    expect(heldIn(tar).map((one) => one.path).join()).toBe("a,a/b");
+  });
+
+  it("refuses a time that its field can't hold, or one below zero", () => {
+    // (Eleven digits of octal: the largest is 8589934591.)
+    expect(heldIn(tarOf([file("a", "x")], 8589934591)).length).toBe(1);
+    expect(() => tarOf([file("a", "x")], 8589934592)).toThrow(
+      "a size or a time doesn't fit the archive's header",
+    );
+    expect(() => tarOf([file("a", "x")], -1)).toThrow(
+      "a size or a time doesn't fit the archive's header",
+    );
+  });
+
+  it("takes no path that leaves it, and no path twice", () => {
+    for (const path of ["", "/a", "a//b", "a/../b", "./a", "a/"]) {
+      expect(unfit(path)).toBe(`${path} is no path inside the archive`);
+    }
+    expect(unfit("a/b.c")).toBe("");
+    expect(() => tarOf([file("a", "x"), file("a", "y")], 0)).toThrow();
+    expect(() => tarOf([file("a", "x"), file("a/b", "y")], 0)).toThrow();
+  });
+
+  it("packed, reads back as it was written", () => {
+    const packed = tarGzOf(LIST, 0);
+    expect([packed[0], packed[1]].join()).toBe("31,139");
+    // (Its head holds no hour, and the same sign for the system wherever it is made: 255, "not known".)
+    expect(packed.slice(3, 10).join()).toBe("0,0,0,0,0,0,255");
+    expect(tarGzOf(LIST, 0).join() === packed.join()).toBe(true);
+    expect(heldInGz(packed).length).toBe(9);
+    expect(unlikeList(heldInGz(packed), LIST).length).toBe(0);
+  });
+});
+
+describe("an archive against its list", () => {
+  const held = heldIn(tarOf(LIST, 0));
+
+  it("says an entry that is missing, one too many, another size and other rights", () => {
+    expect(unlikeList(held, [...LIST, file("Hello/share/LICENCES.txt", "MIT")]).join()).toBe(
+      "Hello/share/LICENCES.txt is missing in the archive",
+    );
+    expect(unlikeList(held, LIST.slice(1)).join()).toBe(
+      "Hello/share/hello.desktop is in the archive and not in the list",
+    );
+    expect(unlikeList(held, LIST.slice(0, 3)).join("|")).toBe(
+      "Hello/share/assets is in the archive and not in the list|Hello/share/assets/a is in the archive and not in the list|" +
+        "Hello/share/assets/a/b.txt is in the archive and not in the list",
+    );
+    const other = [file("Hello/share/hello.desktop", "[Desktop Entry]"), ...LIST.slice(1)];
+    expect(unlikeList(held, other).join()).toBe(
+      "Hello/share/hello.desktop has 16 bytes in the archive and 15 in the list",
+    );
+    const rights = [LIST[0], file("Hello/bin/hello", "x".repeat(700)), ...LIST.slice(2)];
+    expect(unlikeList(held, rights).join()).toBe(
+      "Hello/bin/hello has other rights in the archive than in the list",
+    );
+  });
+
+  it("says an owner, and refuses an archive that is cut off or holds a link", () => {
+    const tar = tarOf(LIST, 0);
+    const owned = [...tar];
+    owned[512 + 108 + 6] = 49;
+    expect(unlikeList(heldIn(owned), LIST).join()).toBe("Hello/bin has an owner in the archive");
+    expect(() => heldIn(tar.slice(0, tar.length - 512))).toThrow();
+    // (Something in the second of the two blocks that end it.)
+    const ended = [...tar];
+    ended[tar.length - 1] = 1;
+    expect(() => heldIn(ended)).toThrow("the archive ends before its end");
+    const link = [...tar];
+    link[156] = 50;
+    expect(() => heldIn(link)).toThrow();
+  });
+});

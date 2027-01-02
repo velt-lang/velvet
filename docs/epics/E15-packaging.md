@@ -6,10 +6,13 @@ and Linux, and a test on each system fails when a file is left out. Nothing is u
 
 ## One command
 
-`scripts/package.sh <app>`, run on the system it is for, writes to `target/package/`. The steps are the same everywhere; what
-differs lies in `scripts/package/{mac,win,linux}.sh`. Velt builds and links, and has nothing for icons, folders or archives.
+`scripts/package.sh <app>`, run on the system it is for, writes to `target/package/`. The steps are the same everywhere. Linux is
+packed by `packages/app`'s own program ([The command that packs](E15-pack-command.md)), and `scripts/package/appimage.sh` makes the
+AppImage of its archive; what differs on the others lies in `scripts/package/{mac,win}.sh`. Velt builds and links, and has nothing
+for icons, folders or archives.
 
-1. Copy the files of the current commit to a fixed folder outside anybody's home, and build there: `velt build --release` by LLVM.
+1. Build by `velt build --release`, by LLVM. On Linux in the checkout as it stands, and the script says so when something isn't
+   committed; on the others in a fixed folder outside anybody's home, from a copy of the current commit.
 2. Lay out the folder: program (the graphics library is in it), the app's own files, icon, licences.
 3. Refuse it if the program names a folder of the machine, or needs a library or a glibc that isn't on the list below.
 4. Start it from another folder and wait for its first picture, then make the archive.
@@ -43,7 +46,7 @@ export const app: AppConfig = {
   `app.txt` before. `VELVET_VARIANT_PACKED` names another copy than the store's; it lands in `target/package/<variant>/`.
 - `icon`: a square PNG of 1024 pixels; the script makes each system's sizes.
 - `category`, `opens`: words of our own; one table in `packages/app` (`src/kinds.velt`) turns them into each system's names.
-- An app that still has an `app.txt` is packed from that as before. One with both files is refused.
+- An app that still has an `app.txt` is packed from that as before, but not on Linux. One with both files is refused.
 
 ## How it finds its files
 
@@ -52,6 +55,7 @@ export const app: AppConfig = {
 | Graphics library | In the program | Nothing |
 | Shaders | In the program | Nothing |
 | An app's files | In the folder `assets` beside its `package.velt`, always: `assets()` of `velvet/files` finds them beside the program where it is packed (`assets`, `../share/assets`, `../Resources/assets`), and else going up from the program to the folder with `package.velt`; never where it was started. `package.sh` takes them along by itself | Nothing. No line in `app.txt`, no function in `vui.h` |
+| An app's files on Android | Inside the .apk, under `assets/`, stored as they are; `assets()` gives them as parts of that one file (`packages/files/src/stored.velt`). They have no path of their own | Nothing |
 | The city's people (`apps/neon/src/files.velt`) | `assets/people`, fetched, not in Git | Nothing |
 | glTF files with pictures beside them | By the path given | By name, `loadGltf(name, { from: assets() })` |
 | Settings | The user's folder; `scripts/env.sh` turns them off here | Nothing |
@@ -76,7 +80,8 @@ refuses them; `hello` made see-through shows the same, Hearth made solid doesn't
 graphics card's driver gives X its pictures in another way, so there it should not matter; that is not tried.)
 
 - **Velt's own linker is a must for shipping:** the program then needs glibc 2.30 and the graphics library 2.28. Our pinned
-  toolchain is built without it (`--no-bundled-linker`), so packages take a second one beside it (below).
+  toolchain is built without it (`--no-bundled-linker`), so packages take a second one beside it (below), named by
+  `VELVET_PACKAGE_TOOLCHAIN`. A Velt without one says so, and nothing is packed.
 - **Asked for:** a Vulkan driver and `libvulkan1`; FreeType, HarfBuzz, fontconfig and one font; libxkbcommon; libwayland-client
   and -cursor, or libX11 with Xcursor, Xi, Xrandr and Xfixes. Every desktop has them, so we don't bring them along.
 - **Better with:** ICU (else word and line ends are guessed), libhyphen, D-Bus, PipeWire or ALSA, fonts for other scripts.
