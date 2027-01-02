@@ -11,7 +11,7 @@ Vulkan. An app of Velt's needs a coming Velt, which makes the library; until the
 | `packages/platform/native/android/system.c` | the system's part of `native/common`: the clock, the folder for settings, the user's wishes, links that go out, the clipboard |
 | `packages/gpu/native/android/vulkan.c` | `os.h` of the gpu package |
 | `scripts/android/graphics.sh` | the graphics library for arm64 and x86_64, from the crate in the gpu package |
-| `scripts/android/app.sh`, `tree.py` | one of our apps as an `.apk`, by a coming Velt: from a copy of the repository made ready for it |
+| `scripts/android/app.sh`, `tree.py` | one of our apps as an `.apk`, by a coming Velt: from a copy of the repository made ready for it, with `hosting.velt`, the turns of an app on a phone |
 | `scripts/android/library.sh` | our C and the app behind it as one library |
 | `scripts/android/classes.sh` | the host's Java as `classes.dex`; beside the Java, with the sums of what it is made of, it is in Git |
 | `scripts/android/pack.sh` | the `.apk`, by the SDK's own tools |

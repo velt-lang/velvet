@@ -1,7 +1,7 @@
 # scripts/android/tree.py <folder>: makes of a copy of this repository one that a coming Velt builds for Android as it is today (app.sh calls it). Our C
 # isn't Velt's to build there, as library.sh links it: so package.velt says that the system has it. The app's turns are a phone's, and the
 # numbers that Velt reads from C's headers elsewhere stand in the text. Nothing of it is for the repository itself.
-import glob, os, re, subprocess, sys
+import glob, os, re, shutil, subprocess, sys
 
 root = sys.argv[1] + "/packages/"
 # What this Velt does by itself already, of "numbers", "c" and "crate": then it isn't done here ($VELT_DOES, words with a space between).
@@ -33,6 +33,10 @@ def cut(text, key, opens, closes):
         text = text[: m.start()] + text[i + (text[i] == ",") :]
     return text
 
+
+# The turns of an app on a phone, which only a coming Velt reads.
+os.makedirs(root + "platform/src/phone", exist_ok=True)
+shutil.copyfile(os.path.join(os.path.dirname(os.path.abspath(__file__)), "hosting.velt"), root + "platform/src/phone/hosting.velt")
 
 for file in glob.glob(root + "*/package.velt"):
     text = open(file).read()
