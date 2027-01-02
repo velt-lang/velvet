@@ -51,11 +51,11 @@ that `browser` is never chosen: that warning goes with the pin.
 
 ## Setting up
 
-A clone of what the framework needs takes seconds. (`apps/shop` has to be among it: velt wants a member for every line of the workspace.)
+A clone of what the framework needs takes seconds.
 
 ```sh
 git clone --filter=blob:none --sparse --single-branch --branch <branch> https://github.com/velt-lang/velvet && cd velvet
-git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,web-router,router,rpc,session} apps/shop common scripts docs
+git sparse-checkout set packages/{reactive,core,web,web-ssr,web-html,web-router,router,rpc,session} apps/{shop,shop-core} common scripts docs
 git config core.hooksPath scripts/hooks
 velt install && git update-index --assume-unchanged velt.lock.json
 ```
