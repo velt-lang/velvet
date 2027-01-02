@@ -135,7 +135,7 @@ try {
     await tried("a size", async () => (await tab.send("Emulation.setDeviceMetricsOverride", { width: 640, height: 400, deviceScaleFactor: 1, mobile: false }), await tab.evaluate("[innerWidth, innerHeight]")), [640, 400]);
     await tried("  and its own again", async () => (await tab.send("Emulation.clearDeviceMetricsOverride"), await until("its own size", () => tab.evaluate("innerWidth !== 640"), 5000).catch(() => false)), true, ["webkit"]);
     told.length = 0;
-    await tab.evaluate("new Promise((go) => { const b = document.querySelector('#b'), to = document.body.appendChild(document.createElement('div')); let n = 0; const all = new ResizeObserver(() => { to.style.width = `${++n}px`; b.style.width = `${100 + n}px`; if (n > 3) { all.disconnect(); setTimeout(go, 50); } }); all.observe(b); all.observe(to); })");
+    await tab.evaluate("new Promise((go) => { const b = document.querySelector('#b'), to = document.body.appendChild(document.createElement('div')); let n = 0; const all = new ResizeObserver(() => { to.style.width = `${++n}px`; b.style.width = `${100 + n}px`; if (n > 3) { all.disconnect(); requestAnimationFrame(() => setTimeout(go)); } }); all.observe(b); all.observe(to); })");
     await got();
     same("a size that changes while it is told is nobody's error", told, []);
     await tried("a cookie is seen, and all are gone when they are cleared", async () => {

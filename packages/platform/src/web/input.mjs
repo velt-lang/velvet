@@ -67,6 +67,13 @@ function listen(page, say, mac, signal) {
     place(e);
     letGo(e.button, e);
   });
+  // (Once the pointer was held nothing catches it for the canvas any more: what goes down here may go up over anything in the page.)
+  addEventListener("mouseup", (e) => {
+    if (e.target === canvas || !pressed.has(e.button)) return;
+    const { left, top } = canvas.getBoundingClientRect();
+    at = { x: e.clientX - left, y: e.clientY - top };
+    letGo(e.button, e);
+  }, { signal, capture: true });
   on(canvas, "contextmenu", (e) => page.linkMenu || e.preventDefault()); // (velvet/native/router's way.mjs: that of a link is the browser's)
 
   // A finger has the lowest number that is free, until it is lifted.
@@ -229,6 +236,7 @@ function listen(page, say, mac, signal) {
     focused = has;
     page.has = has;
     if (!has) [page.hold, page.pads].forEach((one) => one?.end());
+    if (!has) for (const b of [...pressed.keys()]) letGo(b);
     if (!has) for (const code of [...down.keys()]) keyUp(code, 0);
     open(!has);
     say({ kind: FOCUS, a: has ? 1 : 0, b: has ? from : 0 });

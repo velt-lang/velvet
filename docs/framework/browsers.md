@@ -40,7 +40,7 @@ not tried, and neither is any browser on Android.
 | Text: its width, its lines, a font that comes late | works | works | works |
 | An app's files | works | works | works |
 | The router's page: links, back and forward | works | works | works |
-| Mouse, keys, focus, typing (`velvet/platform`'s 86 tests, with the lines below but for sound) | works | works; 26 left out | works; 33 left out |
+| Mouse, keys, focus, typing (`velvet/platform`'s 91 tests, with the lines below but for sound) | works | works; 31 left out | works; 33 left out |
 | Scrolling by a wheel's steps, a pinch, a phone's keys without a place | works | left out; the wheel by hand with a real mouse: works | left out; the wheel by hand with a real mouse: works |
 | Holding the pointer, and a button meanwhile | works | works; how far the mouse goes, by hand with a real mouse | works; how far the mouse goes and a button let go, by hand with a real mouse |
 | Pictures | works | open, see below | open, see below |

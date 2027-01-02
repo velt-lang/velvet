@@ -87,7 +87,13 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
       echo "FAIL $name: no test result"
       failed=$((failed + 1))
     else
-      left=$((left + $(sed -n 's/.*test result: .*; \([0-9][0-9]*\) left out.*/\1/p' <<<"$result" | grep . || echo 0)))
+      out=$(sed -n 's/.*test result: .*; \([0-9][0-9]*\) left out.*/\1/p' <<<"$result")
+      left=$((left + ${out:-0}))
+      # (Chromium can do all that our tests ask for: one that is left out there has looked wrongly.)
+      case ${BROWSER:-} in
+        firefox | webkit) ;;
+        *) [ -z "$out" ] || { echo "FAIL $name: left out in Chromium"; failed=$((failed + 1)); } ;;
+      esac
       passed=$((passed + $(sed -n 's/.*test result: \([0-9][0-9]*\) passed; .*/\1/p' <<<"$result")))
       failed=$((failed + $(sed -n 's/.*test result: [0-9][0-9]* passed; \([0-9][0-9]*\) failed.*/\1/p' <<<"$result")))
     fi
