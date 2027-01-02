@@ -1,7 +1,7 @@
 # An app in a window
 
-From an empty folder to an app that one starts by itself: a window, pages with a way back, a form, functions on a server, a test, and the app packed. Each
-step is an app by itself that runs. Every piece of code here is a file of `scripts/outside/window/<step>`; `scripts/outside-test.sh --window` installs
+From an empty folder to an app that one starts by itself: a window, pages with a way back, a form, functions on a server, a test, tabs, a look of its own, and
+the app packed. Each step is an app by itself that runs. Every piece of code here is a file of `scripts/outside/window/<step>`; `scripts/outside-test.sh --window` installs
 each step by version from a registry in a folder of its own, checks it and runs its tests, and fails when this page and those files differ.
 
 You need Velt (https://github.com/velt-lang/velt says how it is installed) and an empty folder. [The first hour](start.md) is the same for a page in a browser.
@@ -643,12 +643,328 @@ it("adds a book, and shows it", async () => {
 
 `velt test` runs it. An answer takes a moment, also here: so `hears` waits for the words, and not for a time.
 
-## 6. To hand on
+## 6. Tabs, and a list beside its book
+
+A wide window has room for the list and a book next to each other. A narrow one hasn't. The app says what belongs together, and the kit puts it where there
+is room.
+
+A second place first, and a page for it:
+
+**`scripts/outside/window/6/src/routes.velt`**
+```tsx
+import { route } from "velvet/router";
+
+export const home = route("/");
+export const book = route("/books/:id");
+export const newBook = route("/new");
+export const about = route("/about");
+```
+
+**`scripts/outside/window/6/src/about.velt`**
+```tsx
+import { component } from "velvet/native";
+import { Screen } from "velvet/kit/screens";
+
+export const AboutPage = component(
+  () => () => (
+    <Screen style={{ padding: 20.0 }}>
+      <text>Books that somebody here has read.</text>
+    </Screen>
+  ),
+);
+```
+
+In `src/pages.velt` the table says two new things. `tab` is a part of the app that one comes to by a press on its name. `list` is a page with the pages that
+are opened from it:
+
+**`scripts/outside/window/6/src/pages.velt`**
+```tsx
+export const all = pages([
+  layout(Frame, [
+    tab({ title: "Books" }, [
+      list(home, Home, { title: "Books" }, [
+        page(newBook, NewBookPage, { title: "A new book" }),
+        page(book, One, { title: "A book" }),
+      ]),
+    ]),
+    tab({ title: "About" }, [page(about, AboutPage, { title: "About" })]),
+  ]),
+]);
+```
+
+The table takes these from packages that are there already, so nothing is to install:
+
+**`scripts/outside/window/6/src/pages.velt`**
+```tsx
+import { CLEAR, component, fade, useData } from "velvet/native";
+import type { Color } from "velvet/native";
+import { Link } from "velvet/native/router";
+import { Button, useTheme } from "velvet/kit";
+import { Screen, ScreenActions, Screens } from "velvet/kit/screens";
+import { layout, page, pages, router } from "velvet/router";
+import type { LayoutProps, PageProps } from "velvet/router";
+import { besideOf, list, tab } from "velvet/router/tabs";
+import { AboutPage } from "./about";
+import { books } from "./books";
+import { NewBookPage } from "./new-book";
+import { about, book, home, newBook } from "./routes";
+import { Wrong } from "./wrong";
+```
+
+`Frame` is as it was: `Screens` shows the tabs, now that there are some.
+
+**`scripts/outside/window/6/src/pages.velt`**
+```tsx
+/** What stands around every page: a bar with its title, the way back, and the tabs. */
+const Frame = component<LayoutProps>(({ slots }) => () => <Screens>{slots.default?.()}</Screens>);
+```
+
+Beside an open book the list should show which one that is. `besideOf` knows it. In a narrow window, where the book lies over the list, it says `null`. `useTheme`
+gives the colours that hold now. This is `Home`:
+
+**`scripts/outside/window/6/src/pages.velt`**
+```tsx
+const Home = component(({ inject }) => {
+  const r = inject(router);
+  const all = useData("books", () => books.all());
+  const theme = useTheme();
+  /** What stands behind a book in the list: a little colour when it is the one beside it. */
+  const behind = (id: number): Color => {
+    const isOpen = besideOf(r)?.chosen?.href === book.to({ id: `${id}` }).href;
+    return isOpen ? fade(theme().primary, 0.14) : CLEAR;
+  };
+  return () => (
+    <Screen style={{ padding: 8.0 }}>
+      <ScreenActions>
+        <Button onPress={() => r.push(newBook.to())}>New</Button>
+      </ScreenActions>
+      {all.match({
+        pending: () => <text>Looking</text>,
+        error: (e) => <Wrong error={e} again={() => void all.refresh()} />,
+        ready: (found) => (
+          <>
+            {found.map((one) => (
+              <Link key={one.id} to={book.to({ id: `${one.id}` })}>
+                <view style={{ padding: 12.0, background: behind(one.id) }}>
+                  <text>{one.title}</text>
+                </view>
+              </Link>
+            ))}
+          </>
+        ),
+      })}
+    </Screen>
+  );
+});
+```
+
+And the window begins wider:
+
+**`scripts/outside/window/6/src/main.velt`**
+```tsx
+import { run } from "velvet/native";
+import { connectTo } from "velvet/rpc/connect";
+import { App } from "./app";
+
+async function main() {
+  connectTo({ url: process.env["BOOKS"] ?? "http://127.0.0.1:3000" });
+  await run({ title: "Books", width: 900.0, height: 640.0 }, () => <App />);
+}
+```
+
+Pull the window narrow while a book is open. The tabs go to the bottom and the book lies over the list, with a way back. Pull it wide, and both are
+there again. Nothing is made anew: what was written in a field still stands there.
+
+![Wide, and narrow](images/window-5.png)
+
+A test for a wide window. It goes at the end of `tests/books.test.velt`:
+
+**`scripts/outside/window/6/tests/books.test.velt`**
+```tsx
+it("has the list beside a book where there is room, and a tab for the rest", async () => {
+  await new TestAsker(bookAnswers).run(async () => {
+    const stage = new Stage(900.0, 640.0, 1.0, () => <App />);
+    await hears(stage, 'link "Kindred"');
+    stage.act("link", "Kindred", "press");
+    await hears(stage, "Written in 1979");
+    // (The list is still there.)
+    await hears(stage, 'link "Emma"');
+    stage.act("link", "About", "press");
+    await hears(stage, "Books that somebody here has read.");
+    stage.act("link", "Books", "press");
+    await hears(stage, "Written in 1979");
+    stage.dispose();
+  });
+});
+```
+
+## 7. A look of your own
+
+Nothing of the kit's look is fixed. There are three ways to another one, and each is small: other colours, other forms for all parts of a kind, and a part of
+your own in place of the kit's. Here are the first and the last.
+
+`DAY` and `NIGHT` are the kit's two themes with a few things changed. `GlassTabs` draws the tabs, as glass that floats over the page. It is given the tabs, and
+`go` leads to one. `MINE` says where it is used: in a narrow window.
+
+**`scripts/outside/window/7/src/look.velt`**
+```tsx
+import { component, DARK, fade, LIGHT, rgb, signal } from "velvet/native";
+import type { Theme } from "velvet/native";
+import { ADAPT, useTheme } from "velvet/kit";
+import type { Adapt } from "velvet/kit";
+import type { ScreenTabs } from "velvet/kit/screens";
+
+/** Whether somebody wants it dark. */
+export const dark = signal(false);
+
+const GREEN = rgb(0x1f7a5c);
+export const DAY: Theme = {
+  ...LIGHT,
+  primary: GREEN,
+  primaryText: rgb(0x14614a),
+  focus: GREEN,
+  radius: 14.0,
+};
+export const NIGHT: Theme = {
+  ...DARK,
+  primary: GREEN,
+  primaryText: rgb(0x7fd8b6),
+  focus: rgb(0x7fd8b6),
+  radius: 14.0,
+};
+
+/** The tabs as glass that floats over the page. */
+const GlassTabs = component<{ of: ScreenTabs }>(({ props }) => {
+  const theme = useTheme();
+  return () => {
+    const t = theme();
+    return (
+      <view
+        role="navigation"
+        label="Main"
+        style={{
+          direction: "row",
+          alignSelf: "center",
+          margin: 12.0,
+          padding: 4.0,
+          radius: 28.0,
+          background: fade(t.background, 0.75),
+          backdropBlur: 14.0,
+          borderWidth: 1.0,
+          borderColor: t.line,
+          pointerEvents: "auto",
+        }}
+      >
+        {props.of.tabs.map((one) => (
+          <view
+            key={one.title}
+            role="link"
+            label={one.title}
+            selected={one.open}
+            focusable
+            onPress={() => one.go()}
+            style={{
+              padding: 12.0,
+              radius: 24.0,
+              background: one.open ? fade(t.primary, 0.14) : undefined,
+            }}
+          >
+            <text style={{ color: one.open ? t.primaryText : t.text }}>{one.title}</text>
+          </view>
+        ))}
+      </view>
+    );
+  };
+});
+
+/** In a narrow window the tabs are ours. Everywhere else they are the kit's. */
+export const MINE: Adapt = {
+  ...ADAPT,
+  narrow: { screens: { float: true, tabs: (tabs) => <GlassTabs of={tabs} /> } },
+};
+```
+
+The app gives both to the `ThemeProvider`. No page and no button is told of it:
+
+**`scripts/outside/window/7/src/app.velt`**
+```tsx
+import { component } from "velvet/native";
+import { RouterProvider } from "velvet/native/router";
+import { ThemeProvider } from "velvet/kit";
+import { dark, DAY, MINE, NIGHT } from "./look";
+import { all } from "./pages";
+
+export const App = component(() => () => (
+  <ThemeProvider theme={dark.value ? NIGHT : DAY} adapt={MINE}>
+    <RouterProvider pages={all} />
+  </ThemeProvider>
+));
+```
+
+Whether it is dark is a signal, so a switch can have it as its `model`:
+
+**`scripts/outside/window/7/src/about.velt`**
+```tsx
+import { component } from "velvet/native";
+import { Switch } from "velvet/kit";
+import { Screen } from "velvet/kit/screens";
+import { dark } from "./look";
+
+export const AboutPage = component(() => () => (
+  <Screen style={{ padding: 20.0, gap: 14.0 }}>
+    <text>Books that somebody here has read.</text>
+    <Switch model={dark}>Dark</Switch>
+  </Screen>
+));
+```
+
+![Ours, by day and by night](images/window-6.png)
+
+Who uses glass has to see to it that words on it can be read over anything. The background here is three quarters full for that reason.
+
+`adapt` knows more than `narrow`: `ios`, `android`, `mac`, `windows`, `linux`, and `touch` for a finger. So the same app can have glass on a phone of one kind
+and the kit's tabs on another. All that can be changed is in [Screens](epics/E42-screens.md#3-a-design-of-your-own).
+
+The test opens a narrow window, goes to the other tab and makes it dark. These two are imported now:
+
+**`scripts/outside/window/7/tests/books.test.velt`**
+```tsx
+import { AppWindow, Stage } from "velvet/native";
+```
+
+**`scripts/outside/window/7/tests/books.test.velt`**
+```tsx
+import { App } from "../src/app";
+import { dark } from "../src/look";
+```
+
+And at the end:
+
+**`scripts/outside/window/7/tests/books.test.velt`**
+```tsx
+it("has its tabs in a narrow window too, and is dark for who wants it", async () => {
+  await new TestAsker(bookAnswers).run(async () => {
+    // (What is another in a narrow window asks the window, so the test says how wide that is.)
+    const narrow = new AppWindow(null, {
+      place: { width: 320.0, height: 640.0, maximized: false, at: null },
+    });
+    const stage = new Stage(320.0, 640.0, 1.0, () => <App />, narrow);
+    await hears(stage, 'link "Books" selected');
+    stage.act("link", "About", "press");
+    await hears(stage, 'link "About" selected');
+    stage.act("switch", "Dark", "press");
+    expect(dark.value).toBe(true);
+    stage.dispose();
+  });
+});
+```
+
+## 8. To hand on
 
 What the system knows about the app is in a file of its own, beside `package.velt`. The `id` is yours for ever: a domain of yours, turned round. `icon.png` is a
 square picture, 1,024 points wide. `velvet/app` stands under `devDependencies`, as only the packing needs it:
 
-**`scripts/outside/window/6/package.velt`**
+**`scripts/outside/window/8/package.velt`**
 ```ts
     "velt/net/http/server": "^0.1.0",
   },
@@ -657,7 +973,7 @@ square picture, 1,024 points wide. `velvet/app` stands under `devDependencies`, 
 
 `velt install`, and the file itself:
 
-**`scripts/outside/window/6/app.config.velt`**
+**`scripts/outside/window/8/app.config.velt`**
 ```tsx
 import type { AppConfig } from "velvet/app";
 
@@ -675,7 +991,7 @@ What is tried of that, and what isn't:
 
 | | |
 |---|---|
-| Linux, x86-64 | **The trial of this page does it:** the app of step 6, which knows nothing of this repository, is packed, unpacked in another folder, and shows its window there. (Where the trial finds no `xvfb-run`, it says that it didn't start it.) |
+| Linux, x86-64 | **The trial of this page does it:** the app of step 8, which knows nothing of this repository, is packed, unpacked in another folder, and shows its window there. (Where the trial finds no `xvfb-run`, it says that it didn't start it.) |
 | Windows, `velt pack windows`; a Mac, `velt pack mac` | Velvet's own apps are packed there, and start. No app from outside this repository has been yet, and nothing is signed. |
 | `velt pack` itself | The command comes with a coming Velt. Until then the packer in `velvet/app` is built and run from its file, as `scripts/outside/pack-window.sh` does it. It asks for a Velt that links for older systems, as a release does; `scripts/outside/link-kit.sh` makes one from source. |
 

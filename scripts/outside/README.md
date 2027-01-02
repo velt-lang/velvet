@@ -39,7 +39,7 @@ No path into the checkout is available to the app.
 
 `scripts/outside-test.sh --window` does the same for `docs/window.md`, an app in a window. `steps.pl` holds that the page shows every line in which a step
 differs from the one before. Each step of `window/` is installed by version, checked and tested. Step 4 is walked through with its server, and once more
-where that is started only after the window has said that it isn't there. Step 6 is packed for Linux, unpacked elsewhere and started on a screen in memory,
+where that is started only after the window has said that it isn't there. Step 8 is packed for Linux, unpacked elsewhere and started on a screen in memory,
 until its window is seen (`pack-window.sh`, `shown.sh`; where there is no `xvfb-run`, the trial says that it didn't start it).
 
 Packing asks for a Velt that links for older systems. A release does; the one of `scripts/framework-toolchain.sh` doesn't. So, once, from the checkout:

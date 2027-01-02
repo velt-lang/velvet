@@ -38,7 +38,11 @@ for my $n (sort { $a <=> $b } grep { /^\d+$/ } readdir $all) {
       my ($kind, $from, $to) = /^[\d,]+([acd])(\d+)(?:,(\d+))?$/ or next; $to //= $from;
       # (Lines that are gone: one beside them is shown.)
       if ($kind eq 'd') { push @faults, "step $n doesn't show what goes after line $from of $it" if !$seen[$from] && !$seen[$from + 1] }
-      else { for my $at ($from .. $to) { push @faults, "step $n doesn't show line $at of $it: $text->[$at - 1]" if !$seen[$at] && $text->[$at - 1] =~ /\S/ } }
+      else {
+        # (Where a part ends with the lines that stood before it, diff takes those for the new ones: the part is moved on by them.)
+        while ($to < @$text && !$seen[$from] && $text->[$from - 1] eq $text->[$to]) { $from++; $to++ }
+        for my $at ($from .. $to) { push @faults, "step $n doesn't show line $at of $it: $text->[$at - 1]" if !$seen[$at] && $text->[$at - 1] =~ /\S/ }
+      }
     }
   }
   $before = $n;
