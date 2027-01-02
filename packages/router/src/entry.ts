@@ -24,6 +24,8 @@ export type Said = {
   readonly comes?: "beside" | "over" | "at once";
   /** Of a layout that is a tab (`tab`). */
   readonly tab?: TabSaid;
+  /** Of a layout that is a list and its pages (`list`), the list the first in it: what is shown beside it while nothing is chosen. */
+  readonly list?: { readonly empty?: () => Child };
 };
 /** What an app says of a tab. */
 export type TabSaid = {

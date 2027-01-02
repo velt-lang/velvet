@@ -1,7 +1,7 @@
 // router (internal): `StackSeat`, a seat of a target that keeps the pages one came by, as a window and a phone do: a level that another is pushed onto
 // stays given, unseen, with all in it, and is shown again when one comes back. (In Velt alone: a page's script keeps none, and has nothing of this.)
 
-import { onCleanup, Signal } from "velvet/core";
+import { onCleanup, Signal, untrack } from "velvet/core";
 import type { Child } from "velvet/core";
 import type { Line } from "./entry";
 import type { Moves } from "./moves";
@@ -10,7 +10,8 @@ import { Router } from "./router";
 import type { Comes } from "./pages";
 import { Item, Seat } from "./seat";
 import type { Begins } from "./seat";
-import type { Level, Spot } from "./spot";
+import { Spot } from "./spot";
+import type { Level } from "./spot";
 import type { Chain } from "./tab-history";
 
 /** A level as a seat gives it: `key` tells it from all others of the router for as long as it lives, `entry` is the one of the history it was last seen at. */
@@ -21,6 +22,10 @@ export type Kept = {
   readonly entry: number;
   /** As the page said with which it came: how it comes and goes where pages move. */
   readonly comes: Comes;
+  /** It may stand beside the page over it. */
+  readonly isList: boolean;
+  /** What a list has beside it while nothing is chosen. */
+  readonly empty: () => Child;
 };
 
 /** What a target that keeps pages says to the router. */
@@ -29,6 +34,8 @@ export type Stack = {
   readonly keep: number;
   /** Which entry of the history one is at, and how the others lie to it. */
   readonly chain: Chain;
+  /** How wide a list is that stands beside its page; 0: there is no room for both, and the page comes over it. (Followed.) */
+  readonly beside: Signal<number>;
   /**
    * What a seat shows for its levels, the lowest first: one of them isn't `under`, and the others are to be neither seen nor touched. `seat` tells it from
    * the router's other seats.
@@ -109,9 +116,20 @@ export class KeptRouter extends Router {
     this.#entry = entry;
     this.#stack.going.shown = entry;
   }
-  /** Whether its level is the one that is seen, or in it. Followed. */
+  /** Whether its level is seen, or in one that is: also a list beside its page. Followed. */
   get seen(): boolean {
+    const around = this.#around;
+    return this.top || this.isBeside && (!(around instanceof KeptRouter) || around.seen);
+  }
+  /** Whether it is the one that is come to last, or in it. */
+  get top(): boolean {
     return this.held() === null;
+  }
+  /** It is that of a list, which may stand beside its page. */
+  isList: boolean = false;
+  /** A list, and there is the room for that now. Followed. */
+  get isBeside(): boolean {
+    return this.isList && this.#stack.beside.value > 0;
   }
   /** Whether something in its level isn't saved. */
   unsaved(): boolean {
@@ -119,8 +137,14 @@ export class KeptRouter extends Router {
   }
 
   override go(to: Place, replace: boolean, still: boolean): void {
-    this.#stack.going.begins(replace ? "replace" : "push", to.href);
-    super.go(to, replace, still);
+    const { going, chain } = this.#stack;
+    // (From a list beside its page: what is chosen takes that one's place, and back doesn't lead through each.)
+    const beside = this.isBeside && !this.top;
+    const isIn = beside && chain.above(this.entry) > 0 && this.entry >= 0;
+    chain.onto(isIn && !replace ? this.entry : null);
+    const instead = replace || beside && !isIn;
+    going.begins(instead ? "replace" : "push", to.href);
+    super.go(to, instead, still);
   }
   override back(): void {
     this.#stack.going.begins("step");
@@ -171,7 +195,7 @@ export class KeptRouter extends Router {
       return true;
     }
     // What is seen ends when its place is taken, and at a push where nothing is kept; what is under stays.
-    return this.seen && (going.way === "replace" || this.#stack.keep <= 0);
+    return this.top && (going.way === "replace" || this.#stack.keep <= 0);
   }
   /** Whether its level, or one around it, is begun and isn't shown yet. */
   get isAhead(): boolean {
@@ -207,6 +231,8 @@ export class KeptItem extends Item {
   entry: number;
   last: Spot;
   readonly comes: Comes;
+  /** Of a list: what is beside it while nothing is chosen. */
+  readonly empty: () => Child = () => null;
 
   constructor(moves: Moves, spot: Spot, depth: number, router: Router, stack: Stack) {
     super(moves, spot, depth, router);
@@ -216,6 +242,14 @@ export class KeptItem extends Item {
     this.last = spot;
     // (A tab is changed at once, however its pages come.)
     this.comes = isTab(this.level) ? "at once" : spot.found.page?.options?.comes ?? "beside";
+    const around = depth > 0 ? spot.levels[depth - 1].line : null;
+    const list = around?.options?.list;
+    if (
+      list !== undefined && around?.inside?.[0] === this.level.line && router instanceof KeptRouter
+    ) {
+      router.isList = true;
+      this.empty = list.empty ?? this.empty;
+    }
   }
   override follow(to: Spot): void {
     super.follow(to);
@@ -299,6 +333,7 @@ export class StackSeat extends Seat {
       this.#under.find(
         ({ item }) => item.entry === at && item.last.place.href === next.place.href,
       ) ??
+      this.#under.find(({ item }) => isList(item) && item.level.isSame(level)) ??
       // (There is one of each tab, and of what stands around the tabs, wherever one comes from.)
       (
         next.levels.slice(this.depth).some(isTab)
@@ -326,8 +361,15 @@ export class StackSeat extends Seat {
     const { chain } = this.#stack;
     const was = this.#now;
     // What is ahead, and what one comes back from, is given no more: so it ends. A tab stays, wherever one goes from it.
+    // A list stays as long as what is shown belongs to it.
+    const list = item instanceof KeptItem ? listOf(this.moves, item.last, this.depth) : null;
     const stays = (s: Stands): boolean =>
-      s.item !== item && (this.#isKeptTab(s) || chain.under(s.item.entry));
+      s.item !== item &&
+      (
+        this.#isKeptTab(s) ||
+        list !== null && s.item.level.isSame(list.levels[this.depth]) ||
+        chain.under(s.item.entry)
+      );
     let under = this.#under.filter(stays);
     if (was !== null && stays(was)) {
       const { router, last } = was.item;
@@ -357,15 +399,44 @@ export class StackSeat extends Seat {
     this.waits.value = null;
     this.item = item;
     item.router.shown();
-    const key = item instanceof KeptItem ? item.key : 0;
-    const comes: Comes = item instanceof KeptItem ? item.comes : "beside";
-    this.shows.value = this.#stack.levels(
-      [
-        ...this.#under.map((s) => kept(s, true)),
-        { key, child, under: false, entry: chain.at(), comes },
-      ],
-      this.#name,
-    );
+    this.#gives();
+  }
+
+  /** What is shown of its levels from now on. */
+  #gives(): void {
+    const now = this.#now;
+    if (now !== null) {
+      this.shows.value = this.#stack.levels(
+        [...this.#under.map((s) => kept(s, true)), kept(now, false)],
+        this.#name,
+      );
+    }
+  }
+
+  /** Also whether there is room for a list beside its page: where that one isn't there, as when a link led to the page, it is made then. */
+  override look(): void {
+    super.look();
+    if (this.#stack.beside.value > 0) {
+      untrack(() => this.#makesList());
+    }
+  }
+  #makesList(): void {
+    const now = this.#now;
+    const spot = now === null ? null : listOf(this.moves, now.item.last, this.depth);
+    if (
+      now === null || spot === null || isList(now.item) || this.#under.some((s) => isList(s.item))
+    ) {
+      return;
+    }
+    const router = new KeptRouter(this.moves, null, this.router, this.#stack);
+    router.hold(spot);
+    const item = new KeptItem(this.moves, spot, this.depth, router, this.#stack);
+    item.entry = this.#stack.chain.entryOf(spot.found.address);
+    router.seenAt(item.entry);
+    // (Who is asked before one leaves goes by what is shown, and that is the page.)
+    this.#stack.going.shown = now.item.entry;
+    this.#under = [{ item, child: this.moves.half.around(item) }, ...this.#under];
+    this.#gives();
   }
 
   #isKeptTab({ item }: Stands): boolean {
@@ -374,11 +445,12 @@ export class StackSeat extends Seat {
   /** The lowest beyond `keep` end, but for one in which something isn't saved: nobody could be asked. (Where none is kept, it was asked as it went.) */
   #most(all: Stands[]): Stands[] {
     const { keep } = this.#stack;
-    let more = all.filter((s) => !this.#isKeptTab(s)).length - keep;
+    const isKept = (s: Stands): boolean => this.#isKeptTab(s) || keep > 0 && isList(s.item);
+    let more = all.filter((s) => !isKept(s)).length - keep;
     return all.filter((s) => {
       const { router } = s.item;
       const asks = keep > 0 && router instanceof KeptRouter && router.unsaved();
-      if (more <= 0 || this.#isKeptTab(s) || asks) {
+      if (more <= 0 || isKept(s) || asks) {
         return true;
       }
       more -= 1;
@@ -396,7 +468,8 @@ export class StackSeat extends Seat {
 }
 
 function kept({ item, child }: Stands, under: boolean): Kept {
-  return { key: item.key, child, under, entry: item.entry, comes: item.comes };
+  const { key, entry, comes } = item;
+  return { key, child, under, entry, comes, isList: isList(item), empty: () => item.empty() };
 }
 
 /** That of a level: it goes under at `spot`, or is seen again. */
@@ -404,6 +477,20 @@ function holds(router: Router, spot: Spot | null): void {
   if (router instanceof KeptRouter) {
     router.hold(spot);
   }
+}
+
+/** In which the level at `depth` is the list that `spot` belongs to; null: it belongs to none. */
+function listOf(moves: Moves, spot: Spot, depth: number): Spot | null {
+  const line = depth > 0 ? spot.levels[depth - 1].line : null;
+  const route = line?.options?.list === undefined ? undefined : line?.inside?.[0].route;
+  const { table } = moves.all;
+  return route === undefined || route === null
+    ? null
+    : new Spot(table.reach(route.form.write(spot.found.params)), null, true);
+}
+
+function isList({ router }: Item): boolean {
+  return router instanceof KeptRouter && router.isList;
 }
 
 function isTab({ line }: Level): boolean {
