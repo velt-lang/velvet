@@ -42,18 +42,32 @@ function laidOn(picture: Picture, ground: u8[]): Picture {
   return { ...picture, pixels };
 }
 
-/** The icon as a phone wants it: a full square, as the system cuts its corners by itself and shows black where a picture is clear. */
-function fullIcon(icon: u8[], ground: string): u8[] {
-  const picture = pictureOf(icon);
-  const { width, height, pixels } = picture;
+/** The icon that `called` is the setting of. Throws, with that name, for a file that is no whole PNG. */
+function read(icon: u8[], called: string): Picture {
+  try {
+    return pictureOf(icon);
+  } catch (e) {
+    throw new Error(`app: ${called}: ${(e as Error).message.replace("app: ", "")}`);
+  }
+}
+
+/** `picture` in the size that an icon is handed in. `called`: as for `read`. */
+function rightSize(picture: Picture, called: string): Picture {
+  const { width, height } = picture;
   if (width !== height || width < SIDE) {
     throw new Error(
-      `app: the icon has ${width} x ${height} pixels: a square of at least ${SIDE} is wanted`,
+      `app: ${called}: it has ${width} x ${height} pixels: a square of at least ${SIDE} is wanted`,
     );
   }
-  const right = width === SIDE ? picture : sized(picture, SIDE);
-  if (pixels.every((byte, i) => i % 4 !== 3 || byte === 255)) {
-    return width === SIDE ? icon : pngOf(right);
+  return width === SIDE ? picture : sized(picture, SIDE);
+}
+
+/** The icon as a phone wants it: a full square, as the system cuts its corners by itself and shows black where a picture is clear. */
+function fullIcon(icon: u8[], ground: string): u8[] {
+  const picture = read(icon, "icon");
+  const right = rightSize(picture, "icon");
+  if (right.pixels.every((byte, i) => i % 4 !== 3 || byte === 255)) {
+    return picture.width === SIDE ? icon : pngOf(right);
   }
   const colours = coloursOf(ground);
   if (colours === null) {
@@ -64,8 +78,29 @@ function fullIcon(icon: u8[], ground: string): u8[] {
   return pngOf(laidOn(right, colours));
 }
 
-/** What the catalogue is made of. `background`, `dark`: the colours of the first frame, "" for none; `image`: its picture. */
-export type Shown = { icon: u8[]; background: string; dark: string; image: u8[] | null };
+/** `picture` in greys, each as light as the colour was (https://www.w3.org/TR/WCAG22/#dfn-relative-luminance, without its curve). */
+function inGreys(picture: Picture): Picture {
+  const pixels = [...picture.pixels];
+  for (let at: i64 = 0; at < (pixels.length as i64); at += 4) {
+    const [red, green, blue] = [pixels[at] as i64, pixels[at + 1] as i64, pixels[at + 2] as i64];
+    const grey = ((red * 2126 + green * 7152 + blue * 722 + 5000) / 10000) as u8;
+    [pixels[at], pixels[at + 1], pixels[at + 2]] = [grey, grey, grey];
+  }
+  return { ...picture, pixels };
+}
+
+/**
+ * What the catalogue is made of. `darkIcon`, `tintedIcon`: the icon's other appearances, null for none; `background`, `dark`: the colours of the
+ * first frame, "" for none; `image`: its picture.
+ */
+export type Shown = {
+  icon: u8[];
+  darkIcon: u8[] | null;
+  tintedIcon: u8[] | null;
+  background: string;
+  dark: string;
+  image: u8[] | null;
+};
 
 const json = (path: string, inside: string): Entry => ({
   path: `${CATALOGUE}/${path}Contents.json`,
@@ -84,20 +119,35 @@ function colour(text: string, dark: bool): string {
   return `{ ${when}"idiom": "universal", "color": { "color-space": "srgb", "components": { "red": "${red}", "green": "${green}", "blue": "${blue}", "alpha": "1.000" } } }`;
 }
 
+/**
+ * The icon and its other appearances, as https://developer.apple.com/documentation/xcode/configuring-your-app-icon wants them: what is clear in the
+ * dark one stays so, as the system puts its own dark ground there, and the tinted one is in greys, which the system colours.
+ */
+function icons(shown: Shown): Entry[] {
+  const folder = `${ICON}.appiconset/`;
+  const [names, pictures]: [string[], Entry[]] = [[], []];
+  const add = (name: string, when: string, bytes: u8[]): void => {
+    const appearance =
+      when === "" ? "" : `"appearances": [{ "appearance": "luminosity", "value": "${when}" }], `;
+    names.push(
+      `{ ${appearance}"filename": "${name}", "idiom": "universal", "platform": "ios", "size": "${SIDE}x${SIDE}" }`,
+    );
+    pictures.push({ path: `${CATALOGUE}/${folder}${name}`, starts: false, bytes });
+  };
+  add("icon.png", "", fullIcon(shown.icon, shown.background));
+  const other = (icon: u8[], called: string): Picture => rightSize(read(icon, called), called);
+  if (shown.darkIcon !== null) {
+    add("dark.png", "dark", pngOf(other(shown.darkIcon, "ios.icons.dark")));
+  }
+  if (shown.tintedIcon !== null) {
+    add("tinted.png", "tinted", pngOf(inGreys(other(shown.tintedIcon, "ios.icons.tinted"))));
+  }
+  return [json(folder, `"images": [${names.join(", ")}], `), ...pictures];
+}
+
 /** The catalogue as Apple's compiler takes it. Throws, with what is wrong, when there is no icon to be made of the picture, or a colour is none. */
 export function phoneCatalogue(shown: Shown): Entry[] {
-  const all: Entry[] = [
-    json("", ""),
-    json(
-      `${ICON}.appiconset/`,
-      `"images": [{ "filename": "icon.png", "idiom": "universal", "platform": "ios", "size": "${SIDE}x${SIDE}" }], `,
-    ),
-    {
-      path: `${CATALOGUE}/${ICON}.appiconset/icon.png`,
-      starts: false,
-      bytes: fullIcon(shown.icon, shown.background),
-    },
-  ];
+  const all: Entry[] = [json("", ""), ...icons(shown)];
   if (shown.background !== "") {
     const both = [colour(shown.background, false)];
     if (shown.dark !== "") {

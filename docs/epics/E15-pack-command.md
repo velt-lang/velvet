@@ -564,7 +564,8 @@ part, and says first what it will make in the account.
 4. The command that gets a profile.
 5. The store. Apple asks for
    [the kit of iOS 26](https://developer.apple.com/news/upcoming-requirements/)
-   or a later one there. And `ios.icons`, for the dark and tinted.
+   or a later one there.
+6. `ios.icons`, for the dark and tinted: written, not seen on a phone yet.
 
 The build for both systems needs a coming Velt.
 
