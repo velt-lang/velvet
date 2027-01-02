@@ -40,6 +40,7 @@ const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 /** (Coarse: what one points with first here is a finger, as on a tablet; with a mouse at it some browsers say it is fine.) */
 const [DARKER, STILLER, COARSE] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce", "pointer: coarse"];
 /** (A browser that doesn't know the first says no. Colours that the user chose for every page, as Windows' contrast themes, count as contrast.) */
+// (Colours of the user's own count as the wish for more contrast, though somebody may pick some with less: until the colours themselves are followed.)
 const [PLAINER, STRONGER] = ["prefers-reduced-transparency: reduce", "prefers-contrast: more) or (forced-colors: active"];
 /**
  * An element as wide as the text size that the person chose in the browser, or, on Android, in the system. Not the root's size: a page's own sheet
