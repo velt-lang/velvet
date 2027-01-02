@@ -44,11 +44,10 @@ A name in the table is what stands behind `velvet/`: `kit` is the package `velve
 
 | | Packages | What that means |
 |---|---|---|
-| **Users** | rows 1 to 6b, `devtools`, `tune` | Published, but for those of the last row. A change that breaks somebody's code is told of |
+| **Users** | rows 1 to 6b, `devtools`, `3d/level-view` | Published, but for those of the last row. A change that breaks somebody's code is told of |
 | **Users' tests** | `testkit`, `golden` | Published. Every package's and app's `tests`, `bench` and `tools` may use them, no `src` but theirs |
-| **Whoever builds an editor, or a plugin of ours** | `workbench`, `code/languages`, `3d/level-view` | `3d/level-view` is published, and young: may change with each version |
 | **Users' tests of memory** | `heapcount` | Published. What ships of it is the counter alone, which an app takes into its tests; its own tests count our packages |
-| **Not published today** | `packs`; the editor's `code` `code/json` `code/languages` `lsp` `textmate` `workbench` `tune` | `private: true`, whatever the rows above say of them, until the owner decides. What each would lack: [the day of publishing](epics/E15-publish-day.md#what-stays-private) |
+| **Not published in the first release** | `packs`, which only our own tests need; `code` `code/json` `code/languages` `lsp` `textmate` `workbench` `tune`, which are young and whose names still change | `private: true`, whatever the rows above say of them. What each would lack: [the day of publishing](epics/E15-publish-day.md#what-stays-private) |
 
 ## Rules
 
@@ -75,4 +74,4 @@ each line with what takes it away. The list only gets shorter.
   `3d`, `/view` alone `canvas3d`. A game's figures are written with `native`'s text, so a game with `/scene` has `native` anyway;
   `canvas3d` is what it fetches for nothing, 2,900 lines without code of a system. An app with only the overlay fetches the 3D packages too.
   A split at `/scene` would mend that and gives users a new name: to be done when what they fetch is measured and is too much.
-- **`tune` is for users:** `<Tune>` stands in their own app while they work on it. **`testkit` too:** it is how they test a page.
+- **`testkit` is for users:** it is how they test a page. `tune` will be: `<Tune>` stands in their own app while they work on it.

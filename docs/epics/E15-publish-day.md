@@ -10,7 +10,7 @@ the machine that runs it. **A published version is never replaced and never goes
 | The page's half of `velvet/web` is in the packages ([the plan](../framework/page-half-plan.md), with the next Velt). Today an installed `velvet/web` gives a server's HTML and no page that lives: `mount` and `hydrate` throw | `scripts/publish/open.txt` has no line |
 | A page made from the installed packages alone is opened in a browser by the rehearsal: it takes over what the server wrote, and a press counts | the rehearsal does it. Until then `DAY=1` is red, whatever else is right |
 | The name `velvet` is ours: who first publishes a package under it owns it and all below | the owner has said with which account |
-| The eight private packages: [what each lacks](#what-stays-private) | the owner has decided |
+| The eight private packages: [what each lacks](#what-stays-private) | decided on 2 January: none of them goes out with the first release |
 | README.md, `docs/start.md` and `docs/extending.md` say how Velvet is installed from the registry | the text lies ready on a branch: it goes out in step 9 |
 
 **What the public registry takes** (Velt, 2 January): no libraries. A package with C names an address in a release of its own (`native.prebuilt`), and `velt publish` fetches each library from there and
