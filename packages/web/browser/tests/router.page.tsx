@@ -1,7 +1,7 @@
 // web: pages by their address in a page: `RouterView` with real components, the next page begun unseen while the one before still stands.
 
 import { type Child, component, type Define } from "velvet/core";
-import { layout, type LayoutProps, MemoryHistory, page, type PageProps, pages, route, Router, router, RouterView, number } from "velvet/router";
+import { layout, type LayoutProps, MemoryHistory, type Move, page, type PageProps, pages, route, Router, router, RouterView, number } from "velvet/router";
 import { createRouter } from "../routing";
 import { html, Outside, press, same, settled, shown, test, unheard } from "./kit";
 
@@ -91,6 +91,76 @@ test("the next page is begun while the old one stands, and takes its place in th
   history.go(-1);
   await settled();
   same([last.place.href === was, last.pending, told()], [true, false, []]);
+});
+
+/** As `at`, with what an app does around each change. */
+const changing = (address: string, change: (show: () => void, move: Move) => void) => component((cx) => {
+  last = createRouter(cx as any, { pages: all, history: new MemoryHistory(address), change });
+  cx.provide(router, last);
+  return () => <main><RouterView /></main>;
+});
+
+test("an app may stand around a change: the old page stays until it says `show`, and then the new one is there in the same turn", async (root) => {
+  said = [];
+  outside = new Outside();
+  const moves: string[] = [];
+  let show = (): void => {};
+  const end = await shown(changing("/", (now, { to, from, way }) => { show = now; moves.push(`${way} ${from?.href} ${to.href}`); }), root);
+  same([root.querySelector("i")?.textContent, moves], ["home", []]);
+  last.push(book.to({ id: "1" }));
+  await settled();
+  // (Its data first: nobody is to look at a page that stands still.)
+  same(moves, []);
+  outside.asked[0].answer("One");
+  await settled();
+  same([moves, root.querySelector("i")?.textContent, last.place.href, last.pending], [["push / /books/1"], "home", "/", true]);
+  show();
+  await null;
+  same([root.querySelector("i"), root.querySelector("p")?.textContent, last.place.href, last.pending], [null, "One 1", "/books/1", false]);
+  show();
+  await settled();
+  // Another query is a change as well, and so is back.
+  last.push(book.to({ id: "1" }, { page: 2 }));
+  await settled();
+  same([moves.at(-1), root.querySelector("p")?.textContent], ["push /books/1 /books/1?page=2", "One 1"]);
+  show();
+  await null;
+  same(root.querySelector("p")?.textContent, "One 2");
+  await settled();
+  last.back();
+  await settled();
+  show();
+  await null;
+  same([moves.at(-1), root.querySelector("p")?.textContent, moves.length, unheard.splice(0)], ["back /books/1?page=2 /books/1", "One 1", 3, []]);
+  end();
+});
+
+test("a change that comes too late does nothing, and one that throws shows the page all the same", async (root) => {
+  said = [];
+  const shows: (() => void)[] = [];
+  let fails = false;
+  const end = await shown(changing("/", (show) => {
+    if (fails) throw new Error("no such movement");
+    shows.push(show);
+  }), root);
+  told();
+  last.push(on.to({ shelf: "a", id: "1" }));
+  await settled();
+  last.push(on.to({ shelf: "a", id: "2" }));
+  await settled();
+  // (The first one has ended without ever having been in its place.)
+  same([shows.length, told()], [2, ["shelf a", "on 1 setup", "on 1 out", "shelf a", "on 2 setup"]]);
+  shows[0]();
+  await settled();
+  same([root.querySelector("i")?.textContent, last.place.href], ["home", "/"]);
+  shows[1]();
+  await settled();
+  same([root.querySelector("section")?.textContent, last.place.href], ["a on 2", "/shelves/a/2"]);
+  fails = true;
+  last.push(home.to());
+  await settled();
+  same([root.querySelector("i")?.textContent, last.place.href, unheard.splice(0)], ["home", "/", ["no such movement"]]);
+  end();
 });
 
 test("a page that is given up before it was shown ends without ever having been in its place", async (root) => {
