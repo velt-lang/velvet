@@ -4,6 +4,8 @@
 # (scripts/web-app.sh apps/castle alone makes the page without the second one, which then says that it isn't there.)
 set -euo pipefail
 here=$(cd "$(dirname "$0")/../.." && pwd)
+# (Once for both: each would else take the compiler that it finds, and they are to be of the same one.)
+source "$here/scripts/env.sh"
 said=$(VELVET_WEB_SERVE=0 "$here/scripts/web-app.sh" "$here/apps/castle")
 echo "$said"
 out=${said##*$'\n'}

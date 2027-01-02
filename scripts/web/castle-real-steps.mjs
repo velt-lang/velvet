@@ -58,7 +58,9 @@ export default async function real(hand) {
 
   // A ball that is thrown before the castle is whole again, with a program that answers only when it is told to.
   await tab.send("Page.navigate", { url: "about:blank" });
-  await hand.open(`globalThis.orders = []; globalThis.Worker = class extends EventTarget {
+  await hand.open(`globalThis.given = 0; const { submit } = GPUQueue.prototype;
+    GPUQueue.prototype.submit = function (all) { given += all.length > 0 ? 1 : 0; submit.call(this, all); };
+    globalThis.orders = []; globalThis.Worker = class extends EventTarget {
     constructor() { super(); globalThis.tell = (data) => this.onmessage({ data: { moved: new Uint8Array(0), balls: [], ms: 1, rest: 0, awake: 0, ...data } }); setTimeout(() => this.onmessage({ data: { threads: 1 } })); }
     postMessage(order) { orders.push(order[0]); } };`);
   await until("the castle with no ball", async () => (await line()).startsWith("resting"), LIMIT * 4);
@@ -71,8 +73,9 @@ export default async function real(hand) {
   await hand.press(...aim);
   await until("the order for a ball", () => tab.evaluate("orders.includes(1)"), LIMIT);
   await tab.evaluate("tell({ again: 1, taken: 1 }); 0");
-  // (Some pictures later, and nobody touches anything.)
-  await new Promise((done) => setTimeout(done, 4000));
+  // (The castle is whole in some pictures, and nobody touches anything.)
+  const seen = await tab.evaluate("given");
+  await until("pictures of the castle that is whole", async () => (await tab.evaluate("given")) >= seen + 4, LIMIT);
   await tab.evaluate("tell({ again: 0, taken: 2, balls: [11.5, 41.5, 29.3, 0] }); 0");
   await until("the ball in the picture", async () => Math.abs((await middle()) - whole) > 8, LIMIT);
   await hand.keep("real-ball-late");

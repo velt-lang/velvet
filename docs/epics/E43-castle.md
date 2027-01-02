@@ -29,7 +29,7 @@ light gives way. Where nothing moves, no light is worked out.
 
 **The picture.** Auto takes the largest picture that is there in time, and goes by several late ones near each other, never by one. What is late goes by the
 screen: 60, 75 and 90 a second have a picture in each turn, 120 and 144 one in two, and each where the card has much room. A card that is taken away comes
-back with the castle as it was.
+back with the castle as it was; only a torch that was out, and whose stone stands upright or free again by then, burns once more.
 
 **Around it** (`src/around`). Land, marsh and tide water, grass that bends, flames with sparks and their streaks on the water, dust where stones break
 loose and land, dents where the ball strikes. Dust is puffs over the picture, and lights up in the torches.
