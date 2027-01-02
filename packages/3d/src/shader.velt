@@ -951,9 +951,9 @@ fn tent(image: texture_2d<f32>, uv: vec2f) -> vec3f {
 
 /** Light spread around: the finish's part of it, and what is there without. */
 const BLOOM_LAST = `
-@group(0) @binding(2) var near: texture_2d<f32>;
-@group(0) @binding(3) var wide: texture_2d<f32>;
-@group(0) @binding(4) var smoothly: sampler;
+@group(0) @binding(NEAR) var near: texture_2d<f32>;
+@group(0) @binding(WIDE) var wide: texture_2d<f32>;
+@group(0) @binding(SMOOTHLY) var smoothly: sampler;
 fn around(at: vec2f) -> vec3f {
   // The last step up, from a quarter of the size, is made here: an image of half the size for it costs more.
   let uv = at / vec2f(textureDimensions(taken));
@@ -963,10 +963,10 @@ fn around(at: vec2f) -> vec3f {
 }`;
 const NO_BLOOM = "fn around(at: vec2f) -> vec3f { return vec3f(0.0); }";
 
-/** The light over the threshold, at half the size. */
-const BLOOM_FIRST = `
+/** The light over the threshold, at half the size, of light that has one sample a pixel. */
+export const BLOOM_FIRST = `
 ${FINISH}
-@group(0) @binding(1) var taken: TEXTURE;
+@group(0) @binding(1) var taken: texture_2d<f32>;
 @group(0) @binding(2) var into: texture_storage_2d<rgba16float, write>;
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   let size = textureDimensions(into);
@@ -977,8 +977,7 @@ ${FINISH}
   var sum = vec3f(0.0);
   for (var k = 0u; k < 4u; k++) {
     let at = min(id.xy * 2u + vec2u(k & 1u, k >> 1u), last);
-    // Of each pixel another of its samples: as good here as all, in a quarter of the time.
-    let c = clamp(textureLoad(taken, at, i32(k) % SAMPLES).rgb, vec3f(0.0), vec3f(6e4));
+    let c = clamp(textureLoad(taken, at, 0).rgb, vec3f(0.0), vec3f(6e4));
     let peak = max(c.r, max(c.g, c.b));
     // One very bright spot would come and go with every pixel it moves: there is an end to it.
     sum += c * (max(min(peak, 64.0) - finish.bloom.z, 0.0) / max(peak, 1e-4));
@@ -1031,17 +1030,31 @@ ${TENT}
   textureStore(into, id.xy, vec4f(c, 1.0));
 }`;
 
-export function bloomFirst(samples: i32): string {
-  return ofSamples(BLOOM_FIRST, samples);
-}
-
 const MEAN_OF_ONE = `
 fn mean(at: vec2i, more: vec3f) -> vec4f {
   return curved(textureLoad(taken, at, 0), more);
 }`;
-/** Only at edges do the samples differ; the curve is the dear part, so elsewhere it is worked out once. */
+/**
+ * Where light becomes colours evenly, the mean of the samples' light is as good as that of their colours, and the card has made it already. Only beside what
+ * is very bright does an edge need the samples themselves, or it would be a stair. To read them all everywhere takes longer than all else here.
+ */
 const MEAN_OF_FOUR = `
+@group(0) @binding(2) var made: texture_2d<f32>;
+fn peak(at: vec2i) -> f32 {
+  // (Beyond the picture's side each card would give something else.)
+  let c = textureLoad(made, clamp(at, vec2i(0), vec2i(textureDimensions(made)) - 1), 0);
+  return max(c.r, max(c.g, c.b));
+}
 fn mean(at: vec2i, more: vec3f) -> vec4f {
+  let light = textureLoad(made, at, 0);
+  let own = max(light.r, max(light.g, light.b));
+  let sides = vec4f(peak(at - vec2i(1, 0)), peak(at + vec2i(1, 0)), peak(at - vec2i(0, 1)), peak(at + vec2i(0, 1)));
+  let most = max(own, max(max(sides.x, sides.y), max(sides.z, sides.w)));
+  let least = min(own, min(min(sides.x, sides.y), min(sides.z, sides.w)));
+  // 0.76: from there on the curves hold back.
+  if (most < 0.76 || most - least < 0.1 * most) {
+    return curved(light, more);
+  }
   let a = textureLoad(taken, at, 0);
   let b = textureLoad(taken, at, 1);
   let c = textureLoad(taken, at, 2);
@@ -1168,7 +1181,12 @@ function checkFirst(own: Shader): void {
 checkShadersWith(checkFirst);
 
 export function finishShader(samples: i32, bloom: bool): string {
-  const shader = FINISH_SHADER.replace("AROUND", bloom ? BLOOM_LAST : NO_BLOOM);
+  // The mean of the samples comes before what bloom has.
+  const at: i64 = samples > 1 ? 3 : 2;
+  const last = BLOOM_LAST.replace("NEAR", `${at}`)
+    .replace("WIDE", `${at + 1}`)
+    .replace("SMOOTHLY", `${at + 2}`);
+  const shader = FINISH_SHADER.replace("AROUND", bloom ? last : NO_BLOOM);
   return ofSamples(shader.replace("MEAN", samples > 1 ? MEAN_OF_FOUR : MEAN_OF_ONE), samples);
 }
 
