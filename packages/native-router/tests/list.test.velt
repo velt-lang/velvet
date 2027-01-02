@@ -5,7 +5,7 @@ import { component, defineProvide, elements, signal, Stage, usePageMoves } from 
 import { endApp, NativeOut } from "velvet/native/out";
 import { handle } from "velvet/native/turn";
 import { page, pages, Place, Router, route, router } from "velvet/router";
-import { besideOf, besides, list } from "velvet/router/tabs";
+import { besideOf, list, listWide } from "velvet/router/tabs";
 import type { TouchPhase } from "velvet/platform";
 import { RouterProvider, seen } from "../src/lib";
 import { SLIDE } from "./moved";
@@ -25,7 +25,15 @@ class App {
   readonly s: Stage;
   now: f64 = 10.0;
 
-  constructor(start: Place = books.to(), beside: number = 80) {
+  /** How often the list's guard was asked. */
+  guarded: i64 = 0;
+
+  constructor(
+    start: Place = books.to(),
+    beside: number = 80,
+    guard: (() => Place | null | Promise<Place | null>) | null = null,
+    keep: number = 10,
+  ) {
     const shows = (name: string) => component<{ params?: { id?: string } }>((
       { props, inject, onUnmounted },
     ) => {
@@ -55,11 +63,20 @@ class App {
         </view>
       );
     });
+    const asks =
+      guard === null
+        ? undefined
+        : () => {
+          this.guarded += 1;
+          return guard();
+        };
     const all = pages<NativeOut>([
-      list(books, shows("books"), { title: "Books", empty: () => <text>nothing yet</text> }, [
-        page(book, shows("book"), { title: "A book" }),
-        page(notes, shows("notes")),
-      ]),
+      list(
+        books,
+        shows("books"),
+        { title: "Books", empty: () => <text>nothing yet</text>, beforeEnter: asks },
+        [page(book, shows("book"), { title: "A book" }), page(notes, shows("notes"))],
+      ),
       page(sign, shows("sign")),
     ]);
     // (Pages come from the side here where one lies over the other, as on a phone.)
@@ -67,7 +84,7 @@ class App {
       const _ = defineProvide(usePageMoves, () => SLIDE);
       return () => (
         <view style={{ width: 300.0, height: 200.0 }}>
-          <RouterProvider pages={all} start={start} />
+          <RouterProvider pages={all} start={start} keep={keep} links={["shelf:"]} />
         </view>
       );
     });
@@ -83,7 +100,7 @@ class App {
     return this.routers.get(name)!;
   }
   wide(width: number): void {
-    besides(this.r, width);
+    listWide(this.r, width);
     this.frames();
   }
   frames(): void {
@@ -261,4 +278,101 @@ describe("a list with room for its page beside it", () => {
       a.end();
     },
   );
+
+  it(
+    "cuts nothing off for a link from elsewhere, once somebody said no to another row",
+    async () => {
+      const a = new App();
+      const _ = [await a.to("books", one("7")), await a.to("book7", notes.to({ id: "7" }))];
+      a.dirty = ["book7"];
+      expect(await a.to("books", one("8"))).toBe("0+80 /books/7/notes");
+      a.dirty = [];
+      const _l = handle({ kind: "link", url: "shelf:/sign" }, a.s);
+      await a.settled();
+      expect(a.r.moves.now.peek().place.href).toBe("/sign");
+      expect(await a.back()).toBe("0+80 /books/7/notes");
+      expect(await a.back()).toBe("0+80 /books/7");
+      a.end();
+    },
+  );
+
+  it(
+    "is where back leads from a page that one came to straight, and what lies over that one is known",
+    async () => {
+      const a = new App(one("7"));
+      expect(`${a.where} ${besideOf(a.r)?.deeper}`).toBe("0+80 /books/7 false");
+      const _ = await a.to("book7", notes.to({ id: "7" }));
+      expect(`${besideOf(a.r)?.deeper}`).toBe("true");
+      a.dirty = ["book7"];
+      expect(await a.to("books", one("8"))).toBe("0+80 /books/7/notes");
+      expect(a.asked.join()).toBe("book7");
+      a.dirty = [];
+      expect(await a.to("books", one("8"))).toBe("0+80 /books/8");
+      expect(a.gone.join()).toBe("book7,notes7");
+      expect(await a.back()).toBe("0+80 /");
+      expect(a.r.canGoBack).toBe(false);
+      a.end();
+    },
+  );
+
+  it("has a way back to what lay before it, past the page beside it, which is asked", async () => {
+    const a = new App(sign.to());
+    const _ = [await a.to("sign", books.to()), await a.to("books", one("7"))];
+    expect(`${besideOf(a.r)?.canLeaveList} ${besideOf(a.r)?.deeper}`).toBe("true false");
+    a.dirty = ["book7"];
+    besideOf(a.r)?.leaveList();
+    expect(await a.settled()).toBe("0+80 /books/7");
+    expect(a.asked.join()).toBe("book7");
+    a.dirty = [];
+    besideOf(a.r)?.leaveList();
+    expect(await a.settled()).toBe("none /sign");
+    a.end();
+  });
+
+  it("isn't made where its guard says no, and the page has all of the room then", async () => {
+    const a = new App(one("7"), 0, () => sign.to());
+    a.wide(80);
+    const _ = await a.settled();
+    a.wide(90);
+    expect(`${await a.settled()} ${a.box("book7")}`).toBe("none /books/7 0+300");
+    expect(`${a.made.join()} ${a.guarded}`).toBe("book7 1");
+    a.end();
+    const b = new App(one("7"), 0, async () => null);
+    b.wide(80);
+    const _b = await b.settled();
+    expect(`${await b.settled()} ${b.made.join()}`).toBe("0+80 /books/7 book7,books");
+    b.end();
+  });
+
+  it("has its focus again when the room is there for both, without another page", async () => {
+    const a = new App();
+    const _f = a.s.act("button", "books more", "focus");
+    a.frames();
+    const focused = (): string =>
+      a.s.heard().split("\n").find((l) => l.includes("focused")) ?? "none";
+    expect(focused()).toContain("books more");
+    const _ = await a.to("books", one("7"));
+    expect(focused()).toContain("books more");
+    a.wide(0);
+    expect(focused()).not.toContain("books more");
+    a.wide(80);
+    expect(focused()).toContain("books more");
+    // Who was in the page when the room got wider stays there.
+    a.wide(0);
+    const _p = a.s.act("button", "book7 more", "focus");
+    a.frames();
+    a.wide(80);
+    expect(focused()).toContain("book7 more");
+    a.end();
+  });
+
+  it("stays beside its page also where no page is kept under another", async () => {
+    const a = new App(books.to(), 80, null, 0);
+    a.press("books");
+    a.dirty = ["books"];
+    const _ = [await a.to("books", one("7")), await a.to("books", one("8"))];
+    expect(a.s.heard()).toContain("books 1");
+    expect(`${a.made.join()} ${a.gone.join()} ${a.asked.join()}`).toBe("books,book7,book8 book7 ");
+    a.end();
+  });
 });
