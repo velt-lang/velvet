@@ -5,6 +5,7 @@ import { Groups } from "./groups";
 import { Helpers } from "./helpers";
 import { Joints } from "./joints";
 import { Lane } from "./lane";
+import { Paint } from "./paint";
 import { pushes, Rows, Softs } from "./rows";
 import { DYNAMIC, NONE, Store } from "./store";
 
@@ -32,12 +33,18 @@ const PATCH: i64 = 2;
 /** And a joint: it is solved four times in each small step, and once more for a push at each of its axes. */
 const JOINT: i64 = 40;
 
+/** Trial threshold in awake dynamic bodies of the largest group. */
+const HEAP: i64 = 384;
+
 export class Lanes {
   readonly groups: Groups = new Groups();
   /** Those in use, by their numbers, and those that aren't. */
   readonly all: Lane[] = [];
   readonly #spare: Lane[] = [];
   #helpers: Helpers | null = null;
+  readonly #minimum: i64;
+  #saved: Paint | null = null;
+  paint: Paint | null = null;
   /** So many threads take part at most. */
   readonly #threads: i64;
   readonly #count: i64;
@@ -54,7 +61,8 @@ export class Lanes {
   readonly #order: i32[] = [];
 
   /** `each`: so many lanes for each of the `threads`. */
-  constructor(threads: i64, each: i64 = EACH) {
+  constructor(threads: i64, each: i64 = EACH, minimum: i64 = HEAP) {
+    this.#minimum = minimum;
     this.#threads = threads;
     this.#count = threads > 1 ? threads * each : 1;
   }
@@ -62,31 +70,70 @@ export class Lanes {
   /** Finds the groups and gives each a lane; false when that isn't worth it. `own`: the rows of all bodies. */
   split(s: Store, contacts: Contacts, joints: Joints, own: Rows): bool {
     // (A look at how many pairs and joints there are is all that a small world pays.)
+    this.paint = null;
     const most = (contacts.active.length as i64) * 6 + joints.count * JOINT;
-    if (most < LEAST) {
+    const may = joints.count === 0 && (own.light.length as i64) > this.#minimum &&
+      (contacts.active.length as i64) >= this.#minimum - 1;
+    if (!may && most < LEAST) {
       return false;
     }
-    if (this.#skips > 0) {
+    // Whether the order changes must never depend on helper availability or on
+    // the previous step. Even a single thread goes through this test.
+    const skip = this.#skips > 0;
+    if (skip) {
       this.#skips -= 1;
-      return false;
+      if (!may) {
+        return false;
+      }
+    } else {
+      this.#skips = SKIPS;
     }
-    this.#skips = SKIPS;
     if (!this.#gather(s, contacts, joints, own)) {
       return false;
     }
     let [all, largest]: [i64, i64] = [0, 0];
+    let root = NONE;
     for (let i: i64 = 1; i < (this.#cost.length as i64); i++) {
       if (own.light[i] > 0.0 && this.groups.top(i as i32) === (i as i32)) {
         all += this.#cost[i];
-        largest = this.#cost[i] > largest ? this.#cost[i] : largest;
+        if (this.#cost[i] > largest) {
+          largest = this.#cost[i];
+          root = i as i32;
+        }
       }
     }
     const others = all - largest;
-    if (others < LEAST || others * PART < all || this.#others().count === 0) {
+    if (may && largest > others && this.#heap(own, root)) {
+      return true;
+    }
+    if (skip || others < LEAST || others * PART < all || this.#others().count === 0) {
       return false;
     }
     this.#skips = 0;
     this.#share(s, own, joints, all / this.#count);
+    return true;
+  }
+
+  #heap(own: Rows, root: i32): bool {
+    let count: i64 = 0;
+    for (let i: i32 = 1; i < (own.light.length as i32); i++) {
+      if (this.groups.top(i) === root) {
+        count += 1;
+      }
+    }
+    if (count < this.#minimum) {
+      return false;
+    }
+    const bodies = own.light.length as i64;
+    let paint = this.#saved;
+    if (paint === null || paint.capacity < bodies) {
+      const room = bodies + bodies / 2;
+      paint = new Paint(room, this.#others().count + 1);
+      this.#saved = paint;
+    }
+    this.paint = paint;
+    paint.begin(own, root);
+    this.#skips = 0;
     return true;
   }
 
@@ -225,6 +272,11 @@ export class Lanes {
    * that calls, as its numbers were written here just now, and it is what all others would be waited for.
    */
   run(own: Rows, joints: Joints, h: f64, steps: i64): void {
+    const paint = this.paint;
+    if (paint !== null) {
+      paint.run(this.#others(), own, h, steps);
+      return;
+    }
     let largest: i64 = 0;
     for (const lane of this.all) {
       lane.h = h;

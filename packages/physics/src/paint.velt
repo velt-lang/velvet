@@ -1,0 +1,251 @@
+// physics (internal): split the large island by colour. Build a worker's rows
+// in solve order and remember the inverse so contacts are still reported in order.
+import { Colours, SERIAL } from "./colours";
+import { Contacts } from "./contacts";
+import { Helpers } from "./helpers";
+import { Lane } from "./lane";
+import { Rows, Softs } from "./rows";
+import { NONE, Store } from "./store";
+import { Board, Stripe } from "./stripe";
+import { Backoff } from "velt/sync";
+
+/** Below this many patches per lane finish the remaining colours on the lead. */
+const GRAIN: i64 = 32;
+
+export class Paint {
+  readonly all: Lane[] = [];
+  /** In original order: which lane has the patch, and which row of that lane. */
+  readonly lane: i32[] = [];
+  readonly row: i32[] = [];
+  readonly #patch: i32[] = [];
+  readonly #contact: i32[] = [];
+  readonly #colours: Colours = new Colours();
+  /** By body: who wrote it last and in which phase. */
+  readonly #writer: i32[] = [];
+  readonly #when: i32[] = [];
+  readonly #board: shared<Board>;
+  readonly #rests: Backoff = Backoff.create();
+  readonly capacity: i64;
+  root: i32 = NONE;
+  /** Includes the lead. A claimed lane is counted only after the lead took the unclaimed ones. */
+  workers: i64 = 1;
+  phases: i64 = 0;
+  #phase: i32 = 0;
+
+  constructor(bodies: i64, workers: i64) {
+    this.capacity = bodies;
+    this.#board = shared(new Board(bodies));
+    for (let i: i64 = 0; i < workers; i++) {
+      const lane = new Lane();
+      lane.id = i;
+      lane.stripe = new Stripe(this.#board);
+      this.all.push(lane);
+    }
+  }
+
+  begin(own: Rows, root: i32): void {
+    this.root = root;
+    const n = own.light.length as i64;
+    this.#colours.begin(n - 1);
+    this.#contact.length = 0;
+    this.#patch.length = 0;
+    this.lane.length = 0;
+    this.row.length = 0;
+    this.#phase = 0;
+    this.#writer.length = 0;
+    this.#when.length = 0;
+    for (let i: i64 = 0; i < n; i++) {
+      this.#writer.push(NONE);
+      this.#when.push(NONE);
+    }
+    for (const lane of this.all) {
+      lane.rows.clear();
+      lane.names.length = 0;
+      lane.fault = "";
+      lane.stripe!.begin(n);
+      this.#slot(lane, own, 0);
+    }
+  }
+
+  add(contacts: Contacts, k: i32, a: i32, b: i32, heap: bool): void {
+    for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
+      this.#contact.push(k);
+      this.#patch.push(p);
+      this.lane.push(0);
+      this.row.push(0);
+      if (heap) {
+        this.#colours.add(a, b);
+      } else {
+        this.#colours.apart();
+      }
+    }
+  }
+
+  #slot(lane: Lane, own: Rows, body: i32): i32 {
+    const local = lane.stripe!.local;
+    if (local[body] === NONE) {
+      local[body] = lane.names.length as i32;
+      lane.take(own, body);
+    }
+    return local[body];
+  }
+
+  /** No exchange at the floor or between consecutive visits on the same thread.
+   * Each handoff has a single publisher and a reader in a strictly later phase. */
+  #visit(lane: Lane, own: Rows, body: i32): i32 {
+    const slot = this.#slot(lane, own, body);
+    if (own.light[body] > 0.0) {
+      const last = this.#writer[body];
+      if (last !== NONE && last !== (lane.id as i32)) {
+        const before = this.all[last].stripe!;
+        before.parts[this.#when[body]].give.push(before.local[body]);
+        lane.stripe!.parts[this.#phase].take.push(slot);
+      }
+    }
+    this.#writer[body] = lane.id as i32;
+    this.#when[body] = this.#phase;
+    return slot;
+  }
+
+  #open(): void {
+    for (const lane of this.all) {
+      lane.stripe!.open(lane.rows.rows.length as i64);
+    }
+  }
+
+  prepare(s: Store, contacts: Contacts, own: Rows, softs: Softs, scale: f64): void {
+    const c = this.#colours;
+    c.finish();
+    const count = this.all.length as i64;
+    for (let colour: i32 = 0; colour <= SERIAL; colour++) {
+      const start = c.start[colour] as i64;
+      const tail = colour === SERIAL || (c.start[colour + 1] as i64) - start < count * GRAIN;
+      const end = tail ? c.order.length as i64 : c.start[colour + 1] as i64;
+      if (start === end) {
+        break;
+      }
+      this.#open();
+      for (let j = start; j < end; j++) {
+        const i = c.order[j];
+        const k = this.#contact[i];
+        const at = tail ? 0 : (j - start) * count / (end - start);
+        const lane = this.all[at];
+        const a = this.#visit(lane, own, s.slot[s.body[contacts.a[k]]] + 1);
+        const b = this.#visit(lane, own, s.slot[s.body[contacts.b[k]]] + 1);
+        this.lane[i] = at as i32;
+        this.row[i] = lane.rows.rows.length as i32;
+        lane.rows.touch(s, contacts, k, a, b, softs, scale, this.#patch[i]);
+      }
+      for (const lane of this.all) {
+        lane.stripe!.parts[this.#phase].to = lane.rows.rows.length as i64;
+      }
+      this.#phase += 1;
+      if (tail) {
+        break;
+      }
+    }
+    this.#close(own);
+  }
+
+  /** After each sweep every local copy needs the same speed, including for
+   * moving between sweeps and for reading back slip in the original order. */
+  #close(own: Rows): void {
+    this.#open();
+    for (const lane of this.all) {
+      const stripe = lane.stripe!;
+      const finish = stripe.parts[this.#phase];
+      for (let i: i32 = 1; i < (lane.names.length as i32); i++) {
+        const b = lane.names[i];
+        if (this.#writer[b] !== (lane.id as i32) && own.light[b] > 0.0) {
+          finish.take.push(i);
+          const last = this.all[this.#writer[b]].stripe!;
+          const when = this.#when[b];
+          if (when !== NONE) {
+            last.parts[when].give.push(last.local[b]);
+            this.#when[b] = NONE;
+          }
+        }
+      }
+    }
+    // Free flight still needs gravity and integration.
+    for (let i: i32 = 1; i < (own.light.length as i32); i++) {
+      if (this.#writer[i] === NONE) {
+        this.#slot(this.all[0], own, i);
+      }
+    }
+  }
+
+  run(helpers: Helpers, own: Rows, h: f64, steps: i64): void {
+    const all = this.all;
+    if (all.length === 1) {
+      this.phases = 0;
+      all[0].rows.run(h, steps);
+    } else {
+      this.#parallel(helpers, h, steps);
+    }
+    for (const lane of all) {
+      lane.giveBack(own, 1);
+    }
+  }
+
+  #parallel(helpers: Helpers, h: f64, steps: i64): void {
+    const [all, board] = [this.all, this.#board];
+    const count = all.length as i64;
+    board.failed.store(false);
+    board.done.store(0);
+    board.go.store(0);
+    for (const lane of all) {
+      lane.h = h;
+      lane.steps = steps;
+    }
+    const lead = all[0];
+    all[0] = all.pop()!;
+    helpers.start(all);
+    all.push(lead);
+    try {
+      const end = lead.stripe!.phases(steps);
+      this.phases = end;
+      for (let turn: i64 = 0; turn < end; turn++) {
+        lead.stripe!.phase(lead.rows, lead.names, h, steps, turn);
+        if (turn === 0) {
+          // A worker might be busy for the whole step. Take its stripe ourselves.
+          helpers.take(all);
+          this.workers = 1 + count - (all.length as i64);
+        }
+        for (let i: i64 = 1; i < (all.length as i64); i++) {
+          const lane = all[i];
+          lane.stripe!.phase(lane.rows, lane.names, h, steps, turn);
+        }
+        const needed = (turn + 1) * (count - (all.length as i64));
+        let spins = 0;
+        while (board.done.load("acquire") < needed && !board.failed.load()) {
+          spins += 1;
+          if (spins < 256) {
+            Atomic.spinHint();
+          } else {
+            this.#rests.snooze();
+          }
+        }
+        if (board.failed.load()) {
+          break;
+        }
+        board.go.store(turn + 1, "release");
+      }
+    } catch (e) {
+      board.failed.store(true);
+      lead.fault = e instanceof Error ? e.message : `${e}`;
+    }
+    helpers.finish(all);
+    for (let i: i64 = 0; i < count; i++) {
+      while (all[i].id !== i) {
+        const at = all[i].id;
+        [all[i], all[at]] = [all[at], all[i]];
+      }
+    }
+    for (const lane of all) {
+      if (lane.fault !== "") {
+        throw new Error(lane.fault);
+      }
+    }
+  }
+}

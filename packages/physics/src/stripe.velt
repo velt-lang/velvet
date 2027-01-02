@@ -1,0 +1,138 @@
+// physics (internal): one worker's part of a coloured heap. Its rows, even the two
+// for the floor, are private. Only the six numbers of a body that crosses between
+// workers need to travel. A colour has at most one writer of each such body.
+import { Rows } from "./rows";
+import { Vec3 } from "velvet/math";
+import { Backoff } from "velt/sync";
+
+/** One per world, grown between steps. 'done' counts completed worker phases.
+ * 'go' releases the next phase. Only the lead waits for the count, and only for
+ * workers which have actually taken a lane. A fault releases both sides. */
+export class Board {
+  readonly done: Atomic<i64> = new Atomic<i64>(0);
+  readonly go: Atomic<i64> = new Atomic<i64>(0);
+  readonly failed: Atomic<bool> = new Atomic<bool>(false);
+  readonly values: Atomic<f64>[];
+
+  constructor(bodies: i64) {
+    this.values = Array.from({ length: bodies * 6 }, () => new Atomic<f64>(0.0));
+  }
+}
+
+/** The barrier orders these accesses. No two lanes touch a word in the same
+ * phase unless they both read it. */
+function read(board: shared<Board>, k: i64): Vec3 {
+  return {
+    x: board.values[k].load("relaxed"),
+    y: board.values[k + 1].load("relaxed"),
+    z: board.values[k + 2].load("relaxed"),
+  };
+}
+
+function write(board: shared<Board>, k: i64, v: Vec3): void {
+  board.values[k].store(v.x, "relaxed");
+  board.values[k + 1].store(v.y, "relaxed");
+  board.values[k + 2].store(v.z, "relaxed");
+}
+
+class Part {
+  from: i64 = 0;
+  to: i64 = 0;
+  readonly take: i32[] = [];
+  readonly give: i32[] = [];
+}
+
+export class Stripe {
+  /** Body number in this lane, by body number in the step. */
+  readonly local: i32[] = [];
+  readonly parts: Part[] = [];
+  readonly board: shared<Board>;
+  /** One last phase takes the final velocities back to every copy. Thus all
+   * copies integrate the very same movement and damping in the next sweep. */
+  count: i64 = 0;
+  readonly #rests: Backoff = Backoff.create();
+
+  constructor(board: shared<Board>) {
+    this.board = board.clone();
+  }
+
+  begin(bodies: i64): void {
+    this.local.length = 0;
+    for (let i: i64 = 0; i < bodies; i++) {
+      this.local.push(-1);
+    }
+    this.count = 0;
+  }
+
+  open(first: i64): void {
+    if (this.count === (this.parts.length as i64)) {
+      this.parts.push(new Part());
+    }
+    const p = this.parts[this.count];
+    this.count += 1;
+    p.from = first;
+    p.to = first;
+    p.take.length = 0;
+    p.give.length = 0;
+  }
+
+  /** Each substep warms, solves with a spring, then without. One last sweep bounces. */
+  phases(steps: i64): i64 {
+    return this.count * (3 * steps + 1);
+  }
+
+  phase(rows: Rows, names: i32[], h: f64, steps: i64, turn: i64): void {
+    const [which, sweep] = [turn % this.count, turn / this.count];
+    const part = this.parts[which];
+    const [speed, board] = [rows.speed, this.board];
+    const bounce = sweep === 3 * steps;
+    if (which === 0 && !bounce) {
+      if (sweep % 3 === 0) {
+        rows.accelerate();
+      } else if (sweep % 3 === 2) {
+        rows.move(h);
+      }
+    }
+    for (const i of part.take) {
+      const k = (names[i] as i64) * 6;
+      speed[2 * i] = read(board, k);
+      speed[2 * i + 1] = read(board, k + 3);
+    }
+    if (part.from !== part.to) {
+      if (bounce) {
+        rows.bounce(part.from, part.to);
+      } else if (sweep % 3 === 0) {
+        rows.warm(part.from, part.to);
+      } else {
+        rows.solve(h, sweep % 3 === 1, null, part.from, part.to);
+      }
+    }
+    for (const i of part.give) {
+      const k = (names[i] as i64) * 6;
+      write(board, k, speed[2 * i]);
+      write(board, k + 3, speed[2 * i + 1]);
+    }
+  }
+
+  /** A helper keeps its rows for the step. It never waits for a task to start. */
+  help(rows: Rows, names: i32[], h: f64, steps: i64): void {
+    const board = this.board;
+    const end = this.phases(steps);
+    for (let turn: i64 = 0; turn < end; turn++) {
+      let spins = 0;
+      while (board.go.load("acquire") < turn) {
+        if (board.failed.load()) {
+          return;
+        }
+        spins += 1;
+        if (spins < 256) {
+          Atomic.spinHint();
+        } else {
+          this.#rests.snooze();
+        }
+      }
+      this.phase(rows, names, h, steps, turn);
+      board.done.add(1);
+    }
+  }
+}
