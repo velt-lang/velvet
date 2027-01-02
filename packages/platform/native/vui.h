@@ -127,7 +127,9 @@ enum {
   // field. The program sets its caret and tells its text again, as after a VUI_COMMIT.
   VUI_SELECT = 39,
   // --- Of every system again.
-  VUI_TEXT_SCALE = 40 // x: how many times larger than usual the user wants text now, as `vui_text_scale`
+  VUI_TEXT_SCALE = 40, // x: how many times larger than usual the user wants text now, as `vui_text_scale`
+  VUI_LESS_TRANSPARENCY = 41, // a: 1 the user wants less of it, 0 no longer, as `vui_less_transparency`
+  VUI_MORE_CONTRAST = 42 // a: the same, as `vui_more_contrast`
 };
 // NONE: the user chose nothing. CANNOT: the system has no such dialog, or it failed: the program may ask in a way of its own.
 enum { VUI_CHOSEN_PATHS = 1, VUI_CHOSEN_NONE = 2, VUI_CHOSEN_CANNOT = 3 };
@@ -246,6 +248,12 @@ int64_t vui_swaps(void);
 double vui_now(void);
 // 1 when the user has asked the OS for less motion. Each open window is told of a change (VUI_LESS_MOTION).
 int32_t vui_less_motion(void);
+// 1 when the user has asked the OS for less transparency: what is seen through is to be a plain surface. 0: they haven't, or the OS has
+// no such setting. Each open window is told of a change (VUI_LESS_TRANSPARENCY).
+int32_t vui_less_transparency(void);
+// 1 when the user wants stronger contrast than usual; 0 as above. Each open window is told of a change (VUI_MORE_CONTRAST). (Windows'
+// high contrast counts as it, and brings colours of the user's own, which nobody is told of.)
+int32_t vui_more_contrast(void);
 // 1 when the user wants dark colours, 0: light ones, or the OS doesn't say. Each open window is told of a change.
 int32_t vui_dark(void);
 // The colour the user has chosen for what is selected, 0xRRGGBB in sRGB; -1: none, or the OS doesn't say. As above.
@@ -543,6 +551,9 @@ void vui_test_quit(void);
 int32_t vui_test_windows(void);
 // Tests: as if the user had asked for less motion (1), or not (0), or as it really is (-1).
 void vui_test_less_motion(int32_t on);
+// Tests: the same for less transparency and for more contrast.
+void vui_test_less_transparency(int32_t on);
+void vui_test_more_contrast(int32_t on);
 // Tests: the same for dark colours; and a colour for `vui_accent` (-1: none, -2: as it really is).
 void vui_test_dark(int32_t on);
 void vui_test_accent(int32_t rgb);
