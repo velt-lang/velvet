@@ -35,7 +35,8 @@ const LISTENS = `if (globalThis.document && !globalThis.velvetSaid) {
       const own = console[type];
       console[type] = (...all) => { velvetSaid.push({ type: type === "warn" ? "warning" : type, args: all.map((one) => (typeof one === "object" && one !== null ? String(one) : one)) }); own.apply(console, all); };
     }
-    addEventListener("error", (e) => { if (e.message) velvetSaid.push({ threw: String(e.error ?? e.message) }); });
+    /* (That a size changed once more while it was told is a notice of the browser's, and nobody threw it. Chromium's protocol has none either.) */
+    addEventListener("error", (e) => { if (e.message && !e.message.startsWith("ResizeObserver loop")) velvetSaid.push({ threw: String(e.error ?? e.message) }); });
     addEventListener("unhandledrejection", (e) => velvetSaid.push({ threw: String(e.reason) }));
   }`;
 
@@ -213,6 +214,8 @@ export async function webkit(profile, limit, until, { scripts, keeps }) {
         .catch(async () => { throw new Cannot(`WebKitGTK's window gets to ${(await run("[innerWidth, innerHeight]")).value}, and not to ${[width, height]}`); });
     },
     cookies: () => call("GET", `${session}/cookie`),
+    /** (Those of the page that is open: there are no others in a browser that a test has begun.) */
+    noCookies: () => call("DELETE", `${session}/cookie`),
     picture: () => call("GET", `${session}/screenshot`),
     scripts(on) {
       if (on !== scripts) throw new Cannot("WebKit is told whether it runs scripts when it starts: withBrowser(…, { scripts: false })");

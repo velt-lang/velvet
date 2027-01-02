@@ -1,6 +1,5 @@
 // scripts/outside (tool): step 6 of docs/full-stack.md, the app on a server: a folder with the program and the files that go along, behind a server that has the
-// certificate. usage: node full-server.mjs <that folder> <its port on this machine> <folder with cert.pem and key.pem> <written|braked> <the step's deploy folder>
-// "written": the step's own files. "braked": with the shelf's brake, as the second part says it, so that whose address counts can be seen from outside.
+// certificate. usage: node full-server.mjs <that folder> <its port on this machine> <folder with cert.pem and key.pem> <the step's deploy folder>
 // The server before it is a few lines of Node that do what the page's Caddyfile asks for: HTTPS outside, the address of who asks in X-Forwarded-For, whatever
 // that one said of itself. The surroundings are those of the step's service and its settings, with this address and a key in them.
 
@@ -13,7 +12,7 @@ import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { until, withBrowser } from "../web/browser.mjs";
 
-const folder = resolve(process.argv[2]), port = Number(process.argv[3]), keys = resolve(process.argv[4]), way = process.argv[5], deploy = resolve(process.argv[6]);
+const folder = resolve(process.argv[2]), port = Number(process.argv[3]), keys = resolve(process.argv[4]), deploy = resolve(process.argv[5]);
 const LIMIT = 20000, PASSWORD = "correct-horse-battery", KEY = "k".repeat(64);
 const must = (ok, what) => { if (!ok) throw new Error(`full: step 6: on a server: ${what}`); };
 // (The certificate is the trial's own: nobody has signed it.)
@@ -93,7 +92,7 @@ async function whoseAddress() {
   must(last === 429, `ten wrong passwords from one place, and none had to wait: ${last}`);
   const other = await sends("/rpc/people/sign-in", { name: "ann", password: PASSWORD }, { [PLACE]: "198.51.100.8" });
   must(other.status === 303, `somebody elsewhere has to wait as well: ${other.status}`);
-  said.push("with step 7's brake: whose address counts is the one that the server before it saw");
+  said.push("who guesses at a password has to wait, and whose address counts is the one that the server before it saw");
 }
 
 async function inBrowser() {
@@ -121,21 +120,17 @@ const runs = async () => {
 };
 const stops = () => new Promise((done) => { server.once("exit", done); server.kill(); });
 try {
-  if (way === "braked") {
-    await runs();
-    await whoseAddress();
-  } else {
-    await halfSetUp(right);
-    const script = join(folder, "page.js");
-    renameSync(script, `${script}.away`);
-    await runs();
-    must(!(await fromOutside()).includes("page.js"), "without a script among its files the page asks for one");
-    await stops();
-    renameSync(`${script}.away`, script);
-    await runs();
-    must((await fromOutside()).includes('<script src="/page.js"') && (await fetch(`${at}/page.js`)).headers.get("content-type") === "text/javascript", "with a script among its files the page doesn't ask for it, or it isn't there");
-    await inBrowser();
-  }
+  await halfSetUp(right);
+  const script = join(folder, "page.js");
+  renameSync(script, `${script}.away`);
+  await runs();
+  must(!(await fromOutside()).includes("page.js"), "without a script among its files the page asks for one");
+  await stops();
+  renameSync(`${script}.away`, script);
+  await runs();
+  must((await fromOutside()).includes('<script src="/page.js"') && (await fetch(`${at}/page.js`)).headers.get("content-type") === "text/javascript", "with a script among its files the page doesn't ask for it, or it isn't there");
+  await inBrowser();
+  await whoseAddress();
 } finally {
   if (server !== null && server.exitCode === null) server.kill();
   before.close();

@@ -63,8 +63,9 @@ export function asChromium(driver, name, calm) {
       down.set(id, at);
     }
   };
-  const key = ({ type, key, modifiers = 0, autoRepeat = false }) => {
+  const key = ({ type, key, code, modifiers = 0, autoRepeat = false }) => {
     if (autoRepeat) throw new Cannot(`${name}'s driver holds no key until it repeats`);
+    if (code === "") throw new Cannot(`${name}'s driver gives every key its place`);
     const value = KEYS[key] ?? key, held = MODIFIERS.filter(([bit, one]) => (modifiers & bit) !== 0 && one !== value).map(([, one]) => one);
     const [before, after] = type === "keyUp" ? [[], held] : [held, []];
     const act = (type) => (value) => ({ type, value });
@@ -118,11 +119,16 @@ export function asChromium(driver, name, calm) {
     "Input.dispatchKeyEvent": key,
     "Input.insertText": ({ text }) => evaluate({ expression: `document.execCommand("insertText", false, ${JSON.stringify(text)})`, userGesture: true }),
     "Emulation.setDeviceMetricsOverride": ({ width, height, deviceScaleFactor }) => driver.size(width, height, deviceScaleFactor || 1),
+    "Emulation.clearDeviceMetricsOverride": () => {
+      if (!driver.ownSize) throw new Cannot(`${name}'s driver keeps the size that it gave`);
+      return driver.ownSize();
+    },
     "Emulation.setScriptExecutionDisabled": ({ value }) => driver.scripts(!value),
     "Emulation.setEmulatedMedia": ({ features }) => {
       if (JSON.stringify(features) !== JSON.stringify(calm)) throw new Cannot(`${name} can't be told what its user wants once it runs`);
     },
     "Network.getCookies": async () => ({ cookies: await driver.cookies() }),
+    "Network.clearBrowserCookies": () => driver.noCookies(),
   };
   const send = async (method, params = {}) => {
     if (ITSELF.includes(method)) return {};
@@ -132,6 +138,8 @@ export function asChromium(driver, name, calm) {
     } catch (error) {
       // (Whoever gives up here may have a button down, and the next test would press it in vain.)
       if (error instanceof Cannot) await driver.letGo().catch(() => {});
+      // (Nor does it know from then on where the mouse is: a press without a move would be in the page's corner.)
+      at = "";
       down.clear();
       throw error;
     }

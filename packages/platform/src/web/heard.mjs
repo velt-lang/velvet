@@ -102,6 +102,8 @@ heardHost.page = (page, program) => {
     // (In a list the one in question.)
     page.meant = node && !types ? (nodes.get(node.it.active) ?? node).e : null;
     if (page.meant) page.meant.tabIndex = -1;
+    // (WebKit scrolls to a slider that gets the focus before it was laid out, though it is told not to: it would be taken for a reader's wish.)
+    if (page.has && page.meant && page.meant !== document.activeElement) void page.meant.offsetWidth;
     if (page.has) page.typing.take();
     const { field } = page.typing ?? {};
     if (!field) return;
@@ -213,7 +215,8 @@ heardHost.page = (page, program) => {
   page.hears = (tell, signal) => {
     say = tell;
     const idle = globalThis.requestIdleCallback ?? ((f) => setTimeout(f, 200));
-    idle(() => signal.aborted || say({ kind: HEARD, a: 1, x: EVERY }));
+    // (After the next picture, with which the window's first size is told. Firefox has a moment to spare before it.)
+    requestAnimationFrame(() => idle(() => signal.aborted || say({ kind: HEARD, a: 1, x: EVERY })));
     signal.addEventListener("abort", clear);
   };
 };

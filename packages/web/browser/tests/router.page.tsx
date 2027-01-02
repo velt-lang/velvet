@@ -167,34 +167,38 @@ test("a change that comes too late does nothing, and one that throws shows the p
 test("a change is shown though its app forgets it, refuses it or throws after it, and never twice", async (root) => {
   let change: (show: () => void) => unknown = () => {};
   const wait = globalThis.setTimeout, late: (() => void)[] = [], gone: unknown[] = [], stop = globalThis.clearTimeout;
-  (globalThis as any).setTimeout = (run: () => void, ms: number) => (ms === 5000 ? late.push(run) : wait(run, ms));
-  (globalThis as any).clearTimeout = (id: number) => { if (id !== undefined) gone.push(id); stop(id); };
-  const seen: string[] = [];
-  const end = await shown(changing("/", (show) => change(show) as void), root);
-  last.afterEach(({ to }) => seen.push(to.href));
-  last.push(slow.to());
-  await settled();
-  same([root.querySelector("i")?.textContent, last.pending, late.length, gone], ["home", true, 1, []]);
-  late[0]();
-  await settled();
-  same([root.querySelector("p")?.textContent, last.pending, gone], ["waits", false, [1]]);
-  change = async () => { await null; throw new Error("refused"); };
-  last.push(home.to());
-  await settled();
-  same([root.querySelector("i")?.textContent, last.pending, unheard.splice(0)], ["home", false, ["refused"]]);
-  change = (show) => { show(); throw new Error("after it"); };
-  last.push(on.to({ shelf: "a", id: "1" }));
-  await settled();
-  same([root.querySelector("i")?.textContent, unheard.splice(0)], ["on 1", ["after it"]]);
-  same(seen, ["/late", "/", "/shelves/a/1"]);
-  // One that is given up, by another change or with the app, waits for nothing any more.
-  change = () => {};
-  last.push(home.to());
-  await settled();
-  const before = gone.length;
-  end();
-  same([gone.length > before, last.pending], [true, false]);
-  Object.assign(globalThis, { setTimeout: wait, clearTimeout: stop });
+  // (Numbers that no browser gives, so that every other timer stays the browser's: a page of another test may still have one.)
+  (globalThis as any).setTimeout = (run: () => void, ms: number) => (ms === 5000 ? -late.push(run) : wait(run, ms));
+  (globalThis as any).clearTimeout = (id: number) => { if (id < 0) gone.push(id); else stop(id); };
+  try {
+    const seen: string[] = [];
+    const end = await shown(changing("/", (show) => change(show) as void), root);
+    last.afterEach(({ to }) => seen.push(to.href));
+    last.push(slow.to());
+    await settled();
+    same([root.querySelector("i")?.textContent, last.pending, late.length, gone], ["home", true, 1, []]);
+    late[0]();
+    await settled();
+    same([root.querySelector("p")?.textContent, last.pending, gone], ["waits", false, [-1]]);
+    change = async () => { await null; throw new Error("refused"); };
+    last.push(home.to());
+    await settled();
+    same([root.querySelector("i")?.textContent, last.pending, unheard.splice(0)], ["home", false, ["refused"]]);
+    change = (show) => { show(); throw new Error("after it"); };
+    last.push(on.to({ shelf: "a", id: "1" }));
+    await settled();
+    same([root.querySelector("i")?.textContent, unheard.splice(0)], ["on 1", ["after it"]]);
+    same(seen, ["/late", "/", "/shelves/a/1"]);
+    // One that is given up, by another change or with the app, waits for nothing any more.
+    change = () => {};
+    last.push(home.to());
+    await settled();
+    const before = gone.length;
+    end();
+    same([gone.length > before, last.pending], [true, false]);
+  } finally {
+    Object.assign(globalThis, { setTimeout: wait, clearTimeout: stop });
+  }
 });
 
 test("a place that goes while a change is held gives it up: nothing is shown in what isn't there", async (root) => {

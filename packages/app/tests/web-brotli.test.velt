@@ -1,0 +1,100 @@
+// app: the page's files as brotli makes them: which get one, that what Node made is looked at, and what is done without Node.
+import { brotliCompress, brotliDecompress } from "velt/compress";
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Entry } from "../src/tools/pack/tar";
+import { byNode, smaller, Starts } from "../src/tools/pack/web-brotli";
+
+const LONG = utf8Encode("let it be small;\n".repeat(100));
+// (No two lines the same, or a quick look would find as much as a long one.)
+const LARGE = utf8Encode(
+  Array.from({ length: 6000 }, (_, i) => `line ${i * 7919 % 6007} of ${i}\n`).join(""),
+);
+const file = (path: string, bytes: u8[]): Entry => ({ path, starts: false, bytes });
+const same = (a: u8[], b: u8[]): bool => a.length === b.length && a.every((x, i) => x === b[i]);
+
+describe("a page's files with brotli", () => {
+  it("are its program and its scripts, and not what is short, a page, or the app's own", () => {
+    const made = smaller(
+      [
+        file("app-1/program.wasm", LONG),
+        file("app-1/hosts/a.mjs", LONG),
+        file("app-1/page.mjs", LONG.slice(0, 900)),
+        file("app-1/velt.txt", LONG),
+        // (An app may have such a pair itself: both stay as they are, and nothing takes the second one's place.)
+        file("app-1/assets/map.mjs", LONG),
+        file("app-1/assets/map.mjs.br", [1, 2, 3]),
+        file("app-1/package-assets/one/map.mjs", LONG),
+        file("beside.mjs", LONG),
+      ],
+      "app-1",
+      (all) => null,
+    );
+    expect(made.entries.map((one) => one.path).join()).toBe(
+      "app-1/program.wasm.br,app-1/hosts/a.mjs.br",
+    );
+    // (Nobody was asked for files of this size, so nobody was missed.)
+    expect(made.without.length).toBe(0);
+    for (const one of made.entries) {
+      expect(one.bytes.length < LONG.length / 10.0).toBe(true);
+      expect(same(brotliDecompress(one.bytes), LONG)).toBe(true);
+    }
+  });
+
+  it("have none where it would be no smaller", () => {
+    let seed: i64 = 7;
+    const noise = Array.from({ length: 2000 }, () => {
+      seed = (seed * 48271) % 2147483647;
+      return (seed % 256) as u8;
+    });
+    expect(smaller([file("a/program.wasm", noise)], "a", (all) => null).entries.length).toBe(0);
+  });
+
+  it("are Node's where they are large, unless they aren't the file any more", () => {
+    const own = brotliCompress(LARGE, "fastest");
+    const by = (answer: u8[] | null): [bool, string] => {
+      const made = smaller([file("a/program.wasm", LARGE)], "a", (all) => answer);
+      expect(same(brotliDecompress(made.entries[0].bytes), LARGE)).toBe(true);
+      return [same(made.entries[0].bytes, own), made.without.join()];
+    };
+    expect(by(own).join()).toBe("true,");
+    const other = [...LARGE];
+    other[50000] = 0;
+    for (const wrong of [
+      null,
+      [],
+      own.slice(0, -1),
+      brotliCompress(other),
+      brotliCompress(LARGE.slice(1)),
+      brotliCompress([...LARGE, 1]),
+    ] as (u8[] | null)[]) {
+      expect(by(wrong).join()).toBe("false,program.wasm.br");
+    }
+  });
+
+  it("ask Node for one file at a time, and take nothing of an earlier run", () => {
+    const held = new Map<string, u8[]>([["/w/small", [9]]]);
+    const ran: string[] = [];
+    let answer = "";
+    let full = "";
+    const machine: Starts = {
+      write: (path, bytes) => {
+        held.set(path, bytes);
+        return full;
+      },
+      run: (words) => {
+        ran.push(`${words[0]} ${words[1]} ${words.slice(3).join(" ")}`);
+        return answer;
+      },
+      bytes: (path) => held.get(path) ?? null,
+    };
+    expect(byNode(machine, "/w", LONG)!.length).toBe(0);
+    expect(ran.join()).toBe("node -e /w/large /w/small");
+    expect(same(held.get("/w/large")!, LONG)).toBe(true);
+    answer = "node: not found";
+    expect(byNode(machine, "/w", LONG)).toBe(null);
+    full = "the disk is full";
+    expect(byNode(machine, "/w", LONG)).toBe(null);
+    expect(ran.length).toBe(2);
+  });
+});

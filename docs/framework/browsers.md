@@ -30,6 +30,7 @@ not tried, and neither is any browser on Android.
 | The same by finger | works | works | left out |
 | Signing in by a cookie, lending and finding (`apps/shelf`), without scripts and with one | works | works | works, by https and by http |
 | The shop, without scripts (`apps/shop`) | works | works | works; the narrow screen left out |
+| Stillwater, a full site (`apps/cabins`): filters, a calendar, booking, trips, joining, without scripts and with one | works | works | works; the phone at 480 pixels and not at 390 |
 | A hostile text in every place of a server's page; a policy with a nonce | works | works | works |
 
 | A window in a page | Chromium | Firefox | WebKitGTK |
@@ -39,8 +40,9 @@ not tried, and neither is any browser on Android.
 | Text: its width, its lines, a font that comes late | works | works | works |
 | An app's files | works | works | works |
 | The router's page: links, back and forward | works | works | works |
-| Mouse, keys, focus, typing | works | the most of it works; some left out | the most of it works; some left out |
-| Holding the pointer | works | works; how far the mouse goes left out | works; how far the mouse goes left out |
+| Mouse, keys, focus, typing (`velvet/platform`'s 91 tests, with the lines below but for sound) | works | works; 31 left out | works; 33 left out |
+| Scrolling by a wheel's steps, a pinch, a phone's keys without a place | works | left out; the wheel by hand with a real mouse: works | left out; the wheel by hand with a real mouse: works |
+| Holding the pointer, and a button meanwhile | works | works; how far the mouse goes, by hand with a real mouse | works; how far the mouse goes and a button let go, by hand with a real mouse |
 | Pictures | works | open, see below | open, see below |
 | Composing by an input method, what a screen reader hears | works | left out | left out |
 | Sound: silent until the first press, then to the sample, the app's FLAC and MP3, a minute without drift or gap (13 tests) | works | works | works |
@@ -54,6 +56,8 @@ not tried, and neither is any browser on Android.
   falls out of the top layer, and its scrolling and frames begin anew.
 - **The address may change only so often**: WebKit throws at the 101st change in ten seconds. The router goes on without it.
 - **A damaged PNG** is refused in Chromium and WebKit, and shown as far as it goes in Firefox. In one with 16 bits a colour, Firefox's numbers are off by one of 255 here and there.
+- **A mouse that is held** says "no button is down" with each movement in WebKitGTK, whatever is down. `velvet/platform` goes by the release alone then; whoever listens to `pointermove` by themselves must not read `buttons` there.
+- **A slider that gets the focus** in the same turn in which it came into the page is scrolled to in WebKitGTK, `preventScroll` or not. Once its place was asked for (`offsetWidth`) it isn't.
 - **A large picture** is read beside the page in Chromium and Firefox. WebKit holds the page meanwhile: 6 million pixels took it a tenth of a second.
 - **Firefox on Linux has no WebGPU**, and neither has Firefox on a Mac with an Intel processor or on Android ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/GPU#browser_compatibility)). Chrome has it from 113 on Windows, Mac and
   ChromeOS, from 121 on Android and from 144 on Linux with newer Intel cards; Safari from 26.
@@ -65,7 +69,7 @@ not tried, and neither is any browser on Android.
 
 ## Trying it yourself
 
-`scripts/web/engines.sh firefox webkit` runs the first table but for the hostile texts (`ATTACK=1` adds them). `BROWSER=firefox` or `BROWSER=webkit` works for each test alone. `scripts/web/no-webgpu.mjs` and `scripts/web/gallery-short-steps.mjs` are
+`scripts/web/engines.sh firefox webkit` runs the first table but for the hostile texts (`ATTACK=1` adds them), and `velvet/platform`'s tests of the second. `BROWSER=firefox` or `BROWSER=webkit` works for each test alone. `scripts/web/no-webgpu.mjs` and `scripts/web/gallery-short-steps.mjs` are
 what was done without WebGPU and with the gallery; how to start them stands in each. It takes Mozilla's own
 [Firefox](https://www.mozilla.org/firefox/linux/) (`$FIREFOX` says where it is), and for WebKit Ubuntu's package `webkit2gtk-driver` and a screen (`xvfb-run -a`).
 Firefox starts sound only on a machine that has some, and without it the app goes on unheard: PulseAudio with `module-null-sink` is enough. The other two have a stand-in of their own.

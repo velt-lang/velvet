@@ -69,7 +69,8 @@ if [ -n "${RELEASE:-}" ]; then
 fi
 mkdir "$top/registry" "$top/said" "$top/alone" "$top/home" "$top/publisher"
 # The publisher's own, and another one for who installs. Of the user's only the C compiler is used, where it is there: it takes a minute to fetch.
-for zig in "${VELT_HOME:-$HOME/.velt}"/cache/zig/*/zig-*/zig; do [ ! -x "$zig" ] || export VELT_ZIG=$zig; done
+# (By its whole name on Windows: Git's shell finds `zig` there too, and Velt doesn't know the headers beside a compiler of that name as its own.)
+for zig in "${VELT_HOME:-$HOME/.velt}"/cache/zig/*/zig-*/zig; do [ ! -x "$zig.exe" ] || zig=$zig.exe; [ ! -x "$zig" ] || export VELT_ZIG=$zig; done
 export VELT_HOME=$top/publisher VELT_BUILD_CACHE=$top/cache
 
 # <log> <command of velt …>: run with a limit; its output is shown when it fails.
@@ -112,6 +113,8 @@ public=$(perl -0ne '/^  name: "(.*?)",/m && !/^  private: true,/m && print "$1\n
 count=$(wc -l <<< "$public" | tr -d ' ')
 
 # The address is the one that our own registry says, once it listens: what else answers on a port is none of ours.
+# (Its file is there first: what runs beside may make it only after it is looked into.)
+: > "$top/said/registry.txt"
 velt registry serve --dir "$top/registry" --port "$port" > "$top/said/registry.txt" 2>&1 &
 serving=$!
 at='' until=$((SECONDS + ${READY:-30}))

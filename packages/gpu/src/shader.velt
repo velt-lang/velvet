@@ -1,5 +1,7 @@
 // gpu (internal): WGSL put together from parts, and its errors put back to where they were written.
 
+import { marked, placeIn, reason } from "./report";
+
 /**
  * Names a piece of WGSL. A line `#include "name"` in a shader, or in another part, is replaced by it, once
  * in a shader however often it is asked for. Giving a name again replaces it for shaders made later.
@@ -61,11 +63,11 @@ export class Source {
   /** The compiler's report as an error at the place it means. */
   error(report: string): ShaderError {
     const why = reason(report);
-    const place = /┌─ [^:\n]*:(\d+):(\d+)/.exec(report);
+    const place = placeIn(report);
     if (place === null) {
       return new ShaderError(why, this.#origins[0].file, 0, 0, "");
     }
-    let [row, column] = [parseInt(place[1]) as i32, parseInt(place[2]) as i32];
+    let [row, column] = place;
     const mark = marked(report, this.text.split("\n"));
     if (mark !== null) {
       [row, column] = mark;
@@ -83,29 +85,52 @@ export class Source {
   }
 }
 
+/** A line that asks for a part: which, and how many blanks stand before it. */
+type Include = { part: string; at: i64 };
+
+const INCLUDE = "#include";
+
+/** `#include "part"`, with blanks anywhere between and perhaps `// a comment` behind; null: the line is no such one. */
+export function includeIn(line: string): Include | null {
+  const from = line.trimStart();
+  const named = from.startsWith(INCLUDE) ? from.slice(INCLUDE.length) : "";
+  const quoted = named.trimStart();
+  const end = quoted.indexOf("\"", 1) as i64;
+  if (quoted.length === named.length || !quoted.startsWith("\"") || end < 0) {
+    return null;
+  }
+  const rest = quoted.slice(end + 1).trimStart();
+  // (A sign that ends a line in JavaScript ends the comment too, and then something stands behind it.)
+  const isComment =
+    rest.startsWith("//") && !["\r", "\u2028", "\u2029"].some((e) => rest.includes(e));
+  return rest === "" || isComment
+    ? { part: quoted.slice(1, end), at: line.length - from.length }
+    : null;
+}
+
 /** Adds the lines of `wgsl`, and those of the parts they ask for. Gives how many were looked at closely. */
 function put(wgsl: string, name: string, lines: string[], origins: Origin[], had: string[]): i64 {
   let line: i32 = 0;
   let searched: i64 = 0;
   for (const text of wgsl.split("\n")) {
     line += 1;
-    // (The expression alone took some 5 ms for a shader of velvet/3d's, and an app's start asks for dozens.)
+    // (To read a line closely takes time, and an app's start asks for dozens of shaders.)
     const may = text.includes("#include");
     searched += may ? 1 : 0;
-    const include = may ? /^(\s*)#include\s+"([^"]*)"\s*(?:\/\/.*)?$/.exec(text) : null;
+    const include = may ? includeIn(text) : null;
     if (include === null) {
       lines.push(text);
       origins.push({ file: name, line });
       continue;
     }
-    const wanted = include[2];
+    const wanted = include.part;
     if (had.includes(wanted)) {
       continue;
     }
     had.push(wanted);
     const part = parts.get(wanted);
     if (part === undefined) {
-      const column = (include[1].length + 1) as i32;
+      const column = (include.at + 1) as i32;
       throw new ShaderError(
         `no shader part "${wanted}": shaderPart() gives one`,
         name,
@@ -117,65 +142,4 @@ function put(wgsl: string, name: string, lines: string[], origins: Origin[], had
     searched += put(part, wanted, lines, origins, had);
   }
   return searched;
-}
-
-/**
- * The line and column of the first part that naga marks inside a function, or null. Of what its validator
- * finds, the report's own place is only where the function begins:
- *
- *     ┌─ :1:1
- *   1 │ ╭ fn a() {
- *   2 │ │   let x = 1u + 2.5f;
- *     │ │           ^^^^^^^^^ naga::ir::Expression [2]
- *   3 │ │ }
- *     │ ╰─^ naga::ir::Function [0]
- */
-function marked(report: string, lines: string[]): [i32, i32] | null {
-  if (!report.includes("│ ╭")) {
-    return null;
-  }
-  let row: i32 = 0;
-  let start: i64 = -1; // where the shader's line begins in the report's
-  for (const line of report.split("\n")) {
-    const numbered = /^\s*(\d+) │/.exec(line);
-    if (numbered !== null) {
-      row = parseInt(numbered[1]) as i32;
-      if (row <= lines.length) {
-        start = line.lastIndexOf(lines[row - 1].replaceAll("\t", TAB)) as i64;
-      }
-      continue;
-    }
-    const mark = /^[\s│]*\^/.exec(line);
-    if (mark === null || start < 0) {
-      continue;
-    }
-    // Back to characters: naga writes a tab as four.
-    let left: i64 = mark[0].length - 1 - start;
-    let column: i32 = 1;
-    while (left > 0) {
-      left -= lines[row - 1].charAt((column as f64) - 1.0) === "\t" ? 4 : 1;
-      column += 1;
-    }
-    return [row, column];
-  }
-  return null;
-}
-
-const TAB = "    ";
-
-/**
- * What is wrong, out of naga's report: "Shader '' parsing error: what", the place ("┌─ wgsl:2:27", or
- * ":2:27" from its validator), the line with a mark and what is there, and perhaps lines of "= why", each closer.
- */
-function reason(report: string): string {
-  const what = /(?:parsing|validation) error: ([^\n]*)/.exec(report);
-  if (what === null) {
-    return report;
-  }
-  const why = [...report.matchAll(/\n\s*= ([^\n]+)/g)].map((m) => m[1]);
-  if (why.length > 0) {
-    return `${what[1]}: ${why.join(": ")}`;
-  }
-  const label = /\^+ ([^\n]+)/.exec(report);
-  return label === null ? what[1] : `${what[1]} (${label[1]})`;
 }
