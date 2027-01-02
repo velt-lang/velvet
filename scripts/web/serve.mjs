@@ -1,5 +1,5 @@
 // web: serve.mjs <folder> <port>: gives a folder's files to this machine alone, for looking at an app (scripts/web-app.sh) and for tests.
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,21 +18,23 @@ const WAYS = {
 /** The last that was made of each file, by its way: a build takes the place of the one before. */
 const made = new Map();
 
-/** The best way of those that the header `Accept-Encoding` names, or undefined. */
+/** The way that the header `Accept-Encoding` likes best of those here, or undefined. */
 function wayOf(accepts = "") {
-  const named = accepts.split(",").map((one) => one.trim().split(/\s*;\s*q=/)).filter(([, q]) => q === undefined || Number(q) > 0).map(([name]) => name);
-  return Object.keys(WAYS).find((way) => named.includes(way));
+  const likes = new Map(accepts.split(",").map((one) => one.trim().split(/\s*;\s*q=/)).map(([name, q = "1"]) => [name, Number(q)]));
+  return Object.keys(WAYS).filter((way) => likes.get(way) > 0).sort((a, b) => likes.get(b) - likes.get(a))[0];
 }
 
-/** `body`, which `file` has, made smaller that way. */
-function smaller(file, body, way) {
-  const { mtimeMs, size } = statSync(file);
-  const [key, stamp] = [`${way} ${file}`, `${mtimeMs} ${size}`];
-  const have = made.get(key);
-  if (have?.stamp === stamp) return have.body;
-  const now = { stamp, body: WAYS[way](body) };
-  made.set(key, now);
-  return now.body;
+/** `body`, which is what `file` has now, made smaller that way; undefined where that fails, and then it is tried again the next time. */
+async function smaller(file, body, way) {
+  const key = `${way} ${file}`;
+  let have = made.get(key);
+  if (!have?.of.equals(body)) made.set(key, (have = { of: body, body: WAYS[way](body) }));
+  try {
+    return await have.body;
+  } catch {
+    if (made.get(key) === have) made.delete(key);
+    return undefined;
+  }
 }
 
 /** `body`, or the piece of it that the header `Range` asks for; what such a server says of it. */
@@ -62,16 +64,18 @@ export function serve(folder, port, told = () => {}, odd = () => false, below = 
       if (relative(base, file).startsWith("..")) throw new Error("outside");
       const whole = readFileSync(file);
       if (odd(path, whole, request, response)) return;
-      // (A piece is of the file as it is.)
-      const way = request.headers.range === undefined && SHRINKS.has(extname(file)) ? wayOf(request.headers["accept-encoding"]) : undefined;
-      const { status, body, headers } = way === undefined
-        ? pieceOf(whole, request.headers.range)
-        : { status: 200, body: await smaller(file, whole, way), headers: { "content-encoding": way } };
+      // (A piece is of the file as it is, and only GET asks for one.)
+      const range = request.method === "GET" ? request.headers.range : undefined;
+      const way = range === undefined && SHRINKS.has(extname(file)) ? wayOf(request.headers["accept-encoding"]) : undefined;
+      const small = way === undefined ? undefined : await smaller(file, whole, way);
+      if (response.destroyed) return; // whoever asked has gone meanwhile
+      const { status, body, headers } = small === undefined ? pieceOf(whole, range) : { status: 200, body: small, headers: { "content-encoding": way } };
       if (SHRINKS.has(extname(file))) headers.vary = "accept-encoding";
       // Always the newest build.
       response.writeHead(status, { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-store", "content-length": body.length, ...headers });
       response.end(body);
     } catch {
+      if (response.headersSent) return void response.destroy();
       told(path);
       response.writeHead(404).end("not found");
     }
