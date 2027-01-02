@@ -65,7 +65,7 @@ rpc_behind() {
 }
 # The common apps in a window; those that call a server's function beside that server, where Velt's own web server is on this machine.
 native_apps() {
-  local run=("$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-})
+  local run=(perl "$root/scripts/limit.pl" 60 "$work/native.program" common/apps ${APPS:-})
   [ -n "${VELT_PACKAGES:-}" ] || { "${run[@]}"; return; }
   program listen server/listen.velt server && node common/run/beside.mjs "$work/listen.program" "${run[@]}"
 }
