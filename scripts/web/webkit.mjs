@@ -70,6 +70,7 @@ async function proxy(tell, folder) {
         response.flushHeaders();
       }
       answer.pipe(response);
+      answer.on("close", () => answer.complete || response.destroy()); // (a server that breaks off in the middle)
     });
     on.on("error", () => response.destroy());
     response.on("close", () => on.destroy());
