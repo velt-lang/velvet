@@ -1,0 +1,257 @@
+// valley golf: one release at a time. Neither pictures nor time spent aiming step the throw.
+import { Vec3 } from "velvet/math";
+import { Body, World } from "velvet/3d/physics";
+import { Basket } from "./basket";
+import { Field, Throw, Toss } from "./toss";
+
+export type Fairway = {
+  readonly title: string;
+  readonly hint: string;
+  readonly par: i64;
+  readonly tee: Vec3;
+  readonly pin: Vec3;
+};
+
+export type Course = Field & {
+  readonly holes: readonly Fairway[];
+  readonly practice: Vec3;
+  readonly stand: (at: Vec3) => Vec3 | null;
+  readonly lost: (at: Vec3) => bool;
+  /** What puts the solids into a world, in pieces that each take little of a step. */
+  readonly solids: readonly ((world: World) => void)[];
+};
+
+export class Green {
+  readonly world: World = new World({ threads: 1, substeps: 2 });
+  readonly pins: Basket[] = [];
+  readonly #course: Course;
+  #practice: Basket | null = null;
+  #built: i64 = 0;
+  #left: i64 = 8 * 60;
+
+  constructor(course: Course) {
+    this.#course = course;
+  }
+
+  /** There once all is built: in `Hole.green` always. */
+  get practice(): Basket {
+    return this.#practice!;
+  }
+
+  /** Builds what is still missing at once. That which is played on is looked at from its first picture on, also while its chains settle. */
+  build(): Green {
+    while (this.#practice === null) {
+      const _ = this.prepare(1);
+    }
+    return this;
+  }
+
+  /**
+   * The next `pieces` of the work: what is solid, a basket, or a step in which the chains settle. True when a disc may be thrown. Every
+   * throw starts on a green of its own, made in the same order however it was cut up, so a replay lands on the same spot.
+   */
+  prepare(pieces: i64): bool {
+    const { world, pins } = this;
+    const { solids, holes, practice } = this.#course;
+    const all = solids.length as i64;
+    for (let k: i64 = 0; k < pieces; k++) {
+      if (this.#built < all) {
+        solids[this.#built++](world);
+      } else if (pins.length < holes.length) {
+        pins.push(new Basket(world, holes[pins.length].pin));
+      } else if (this.#practice === null) {
+        this.#practice = new Basket(world, practice);
+      } else if (world.awake > 0 && this.#left > 0) {
+        this.#left--;
+        world.step(1.0 / 60.0);
+      } else {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+/** So many pieces a step while the player waits for the green. */
+const AT_ONCE: i64 = 4;
+
+export type Result = "playing" | "landed" | "in" | "penalty";
+
+export class Hole {
+  readonly course: Course;
+  // Only confirmed scores go here. The last putt may still be repeated.
+  readonly scores: i64[] = [];
+  green: Green;
+  /** The one for the next throw: made while this one is thrown. */
+  #next: Green;
+  lie: Vec3;
+  training: bool = false;
+  throws: i64 = 0;
+  penalties: i64 = 0;
+  last: Throw | null = null;
+  #toss: Toss | null = null;
+  ready: bool = false;
+  result: Result = "playing";
+  #from: Vec3;
+  #before: i64 = 0;
+  #queued: Throw | null = null;
+  #left: i64 = 0;
+  impulse: f64 = 0.0;
+
+  constructor(course: Course, training: bool = false) {
+    this.course = course;
+    this.training = training;
+    this.lie = course.holes[0].tee;
+    this.#from = this.lie;
+    this.green = new Green(course).build();
+    this.#next = new Green(course);
+  }
+
+  /** The disc that was thrown from this lie, also once it lies. */
+  get disc(): Body | null {
+    return this.#toss?.body ?? null;
+  }
+
+  get current(): Fairway {
+    return this.course.holes[this.scores.length];
+  }
+
+  /** Where the last throw began; the lie itself until there is one. */
+  get from(): Vec3 {
+    return this.#from;
+  }
+
+  get following(): Fairway | null {
+    const i = this.scores.length + 1;
+    return i < this.course.holes.length ? this.course.holes[i] : null;
+  }
+
+  get target(): Vec3 {
+    return this.training ? this.course.practice : this.current.pin;
+  }
+
+  get score(): i64 {
+    return this.throws + this.penalties;
+  }
+
+  get moving(): bool {
+    return this.#toss !== null && this.result === "playing";
+  }
+
+  get waiting(): bool {
+    return this.#queued !== null;
+  }
+
+  start(training: bool): void {
+    this.scores.length = 0;
+    this.#begin(training);
+  }
+
+  #begin(training: bool): void {
+    this.training = training;
+    this.throws = 0;
+    this.penalties = 0;
+    this.last = null;
+    this.#reset(this.current.tee);
+  }
+
+  #reset(at: Vec3): void {
+    this.lie = at;
+    // (Made during the throw, but for one that was over at once.)
+    this.green = this.#next.build();
+    this.#next = new Green(this.course);
+    this.ready = false;
+    this.#toss = null;
+    this.#queued = null;
+    this.result = "playing";
+  }
+
+  next(): void {
+    if (!this.training && this.result === "in" && this.following !== null) {
+      this.scores.push(this.score);
+      this.#begin(false);
+    } else if (this.training || this.result === "in") {
+      this.start(this.training);
+    } else if (this.result !== "playing") {
+      this.#reset(this.lie);
+    }
+  }
+
+  // A replay replaces the throw on the card, including a possible penalty.
+  repeat(): void {
+    const shot = this.last;
+    if (shot === null || this.moving || this.waiting) {
+      return;
+    }
+    this.penalties = this.#before;
+    this.throws--;
+    this.#reset(this.#from);
+    this.#queued = shot;
+  }
+
+  release(shot: Throw): void {
+    if (!this.ready || this.disc !== null || this.waiting) {
+      return;
+    }
+    this.#from = this.lie;
+    this.last = shot;
+    this.#toss = new Toss(this.green.world, this.course, shot);
+    this.#before = this.penalties;
+    this.#left = 16 * 60;
+    this.throws++;
+  }
+
+  step(): void {
+    this.impulse = 0.0;
+    if (!this.ready) {
+      this.ready = this.green.prepare(AT_ONCE);
+      const shot = this.#queued;
+      if (this.ready && shot !== null) {
+        this.#queued = null;
+        this.release(shot);
+      }
+      return;
+    }
+    const _ = this.#next.prepare(1);
+    const toss = this.#toss;
+    if (toss === null || !this.moving) {
+      return;
+    }
+    const body = toss.body;
+    this.#left--;
+    const { world, pins, practice } = this.green;
+    // Use the putt trial's clock at either basket, even when only one can score.
+    const start = world.position(body);
+    const velocity = world.velocity(body);
+    let near = practice.near(start, velocity);
+    for (const pin of pins) {
+      near = near || pin.near(start, velocity);
+    }
+    const steps: i64 = near ? 8 : 2;
+    const dt = 1.0 / (60.0 * (steps as f64));
+    for (let i: i64 = 0; i < steps; i++) {
+      toss.step(dt);
+      if (world.events.length > 0) {
+        this.impulse += practice.strike(body);
+        for (const pin of pins) {
+          this.impulse += pin.strike(body);
+        }
+      }
+    }
+    toss.lift();
+    const p = world.position(body);
+    if (this.course.lost(p) || p.y < this.course.floorAt(p.x, p.z) - 2.0) {
+      this.penalties++;
+      this.result = "penalty";
+    } else if (world.awake === 0 || this.#left === 0) {
+      // A chain can keep rocking. At the limit use the contacts of this last step.
+      const target = this.training ? practice : pins[this.scores.length];
+      this.result = target.supports(body, this.#left === 0) ? "in" : "landed";
+      // The land may be a whole house below the disc. Keep the last lie if
+      // there is no room, or if the clock ran out with the disc still aloft.
+      if (this.result === "landed" && !toss.flying) {
+        this.lie = this.course.stand(p) ?? this.#from;
+      }
+    }
+  }
+}

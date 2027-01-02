@@ -1,0 +1,99 @@
+// valley golf (internal): a putt from any side. Keep the spin and velocity at first contact.
+
+import { UP, ZERO } from "velvet/math";
+import { Body, Shape, World } from "velvet/3d/physics";
+import { Basket } from "./basket";
+import { PUTTER } from "./disc";
+import { fly, launch } from "./flight";
+import { radial } from "./target";
+
+/** On the test green only. The game already has ground. */
+export function green(): World {
+  const w = new World({ threads: 1, substeps: 2 });
+  w.add({ type: "fixed", shape: Shape.box(40.0, 0.2, 40.0), position: UP * -0.1 });
+  return w;
+}
+
+export function settle(w: World, seconds: i64): bool {
+  for (let i: i64 = 0; i < seconds * 60 && w.awake > 0; i++) {
+    w.step(1.0 / 60.0);
+  }
+  return w.awake === 0;
+}
+
+/** Even numbers face a strand, odd numbers a gap. Offset is sideways in metres. */
+export function putt(w: World, side: i64, speed: f64, offset: f64, turn: f64 = 0.0): Body {
+  const angle = (side as f64) * Math.PI / 12.0 + turn;
+  const away = radial(angle);
+  const position = away * 0.7 + UP * 1.12 + UP.cross(away) * offset;
+  return launch(w, PUTTER, {
+    position,
+    speed,
+    heading: -angle,
+    elevation: 0.0,
+    spin: -4.0 * speed,
+    nose: 0.0,
+    bank: 0.0,
+  });
+}
+
+/** Take a full game step. Stop applying flight loads on first contact. The solver takes over. */
+export function tick(w: World, disc: Body, flying: bool, basket: Basket | null): Impact {
+  let clear = flying;
+  let hit = 0.0;
+  // Catch rates belong to this clock. One solve per search, 480 Hz near the chains, 120 elsewhere.
+  const near = basket !== null && basket.near(w.position(disc), w.velocity(disc));
+  const steps: i64 = near ? 8 : 2;
+  const dt = 1.0 / (60.0 * (steps as f64));
+  for (let i: i64 = 0; i < steps; i++) {
+    if (clear) {
+      fly(w, disc, PUTTER, ZERO);
+    }
+    w.step(dt);
+    if (basket !== null) {
+      hit += basket.strike(disc);
+    }
+    for (const e of w.events) {
+      if (e.begin && (e.a === disc || e.b === disc)) {
+        clear = false;
+      }
+    }
+  }
+  return { flying: clear, impulse: hit };
+}
+
+export struct Impact {
+  readonly flying: bool;
+  readonly impulse: f64;
+}
+
+export struct Result {
+  readonly hit: f64;
+  readonly swing: f64;
+  readonly settled: bool;
+  readonly inTray: bool;
+}
+
+export function attempt(side: i64, speed: f64, offset: f64, turn: f64 = 0.0): Result {
+  const w = green();
+  const basket = new Basket(w, ZERO);
+  if (!settle(w, 8)) {
+    throw new Error("the empty chains never came to rest");
+  }
+  // Measure the swing where the two halves meet.
+  const links = basket.strands.map((strand) => strand.pins[1]);
+  const start = links.map((link) => w.jointFrames(link, 1.0).a.o);
+  const disc = putt(w, side, speed, offset, turn);
+  let flying = true;
+  let hit = 0.0;
+  let swing = 0.0;
+  for (let i: i64 = 0; i < 480 && w.awake > 0; i++) {
+    const impact = tick(w, disc, flying, basket);
+    flying = impact.flying;
+    hit += impact.impulse;
+    for (let j: i64 = 0; j < (links.length as i64); j++) {
+      swing = Math.max(swing, w.jointFrames(links[j], 1.0).a.o.distanceTo(start[j]));
+    }
+  }
+  return { hit, swing, settled: w.awake === 0, inTray: basket.supports(disc) };
+}

@@ -1,0 +1,216 @@
+// The course and the walker use the same solids. No window or sound device.
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { degrees, Quat, UP, vec3 } from "velvet/math";
+import { CameraPose } from "velvet/3d/game";
+import { Mixer } from "velvet/sound";
+import { AFTERNOON } from "../src/air";
+import { PUTTER } from "../src/golf/disc";
+import { launch } from "../src/golf/flight";
+import { readCourse } from "../src/golf/layout";
+import { Play, seenAt } from "../src/golf/play";
+import { Hole } from "../src/golf/hole";
+import { Pull } from "../src/golf/pull";
+import { shore } from "../src/golf/shore";
+import { standingOn } from "../src/houses/places";
+import { Land } from "../src/land";
+import { Pool } from "../src/pool";
+import { Scene } from "../src/scene";
+import { POOL } from "../src/shape";
+import { Walk } from "../src/walk";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+const LAND = new Land();
+const DT = 1.0 / 60.0;
+
+describe("a throw beside the pool", () => {
+  it("keeps a disc on the terrace and one on its roof above the same patch of ground", async () => {
+    const scene = new Scene(LAND, true);
+    const house = standingOn(LAND).find((s) => s.row.kind === "clubhouse")!;
+    const walk = new Walk(LAND, [], [], [house]);
+    const course = shore(scene, walk, await readCourse());
+    const at = house.place.at + vec3(1.0, 0.0, 4.5);
+    const down = UP * -1.0;
+    const boards = walk.solid.raycast(at + UP * 0.5, down, 2.0)!.point;
+    const roof = walk.solid.raycast(at + UP * 7.0, down, 7.0)!.point;
+    expect(roof.y - boards.y).toBeGreaterThan(1.9);
+    for (const support of [boards, roof]) {
+      const disc = support + UP * (PUTTER.thickness * 0.5);
+      const lie = course.stand(disc)!;
+      expect(lie.distanceTo(disc)).toBeLessThan(0.02);
+      expect(lie.y).toBeGreaterThan(LAND.at(at.x, at.z));
+    }
+    scene.dispose();
+  });
+
+  it("steps clear of a trunk before releasing straight towards the pin", async () => {
+    const scene = new Scene(LAND, true);
+    const at = vec3(8.0, LAND.at(8.0, 96.0), 96.0);
+    const tree = { at, kind: "birch", size: 1.0, turn: 0.0 };
+    const walk = new Walk(LAND, [], [tree]);
+    const course = shore(scene, walk, await readCourse());
+    const lie = course.stand(at + vec3(0.28, 0.01, 0.0))!;
+    expect(lie.x - at.x).toBeGreaterThan(0.44);
+    const hand = new Pull();
+    hand.face(lie, course.holes[0].pin);
+    hand.begin();
+    hand.pull(0.0, 0.5);
+    const shot = hand.letGo(lie)!;
+    const w = walk.solid;
+    const body = launch(w, shot.disc, shot.release);
+    for (let i: i64 = 0; i < 12; i++) {
+      w.step(DT * 0.5);
+      for (const e of w.events) {
+        expect(e.a === body || e.b === body).toBe(false);
+      }
+    }
+    expect(w.position(body).x - lie.x).toBeGreaterThan(0.6);
+    scene.dispose();
+  });
+
+  it("lets no disc through a trunk of the course", async () => {
+    // (From the same mat at the same spot: with a birch three metres on, and without.)
+    const reaches: f64[] = [];
+    for (const stands of [false, true]) {
+      const scene = new Scene(LAND, true);
+      const from = vec3(8.0, LAND.at(8.0, 96.0), 96.0);
+      const at = vec3(11.0, LAND.at(11.0, 96.0), 96.0);
+      const tree = { at, kind: "birch", size: 1.0, turn: 0.0 };
+      scene.wood.length = 0;
+      if (stands) {
+        scene.wood.push(tree);
+      }
+      const walk = new Walk(LAND, [], scene.wood);
+      const hole = new Hole(shore(scene, walk, await readCourse()));
+      for (let i: i64 = 0; i < 600 && !hole.ready; i++) {
+        hole.step();
+      }
+      const hand = new Pull();
+      hand.face(from, at);
+      hand.begin();
+      hand.pull(0.0, 0.5);
+      hole.release(hand.letGo(from)!);
+      let reach = 0.0;
+      for (let i: i64 = 0; i < 90; i++) {
+        hole.step();
+        reach =
+          hole.disc === null
+            ? reach
+            : Math.max(reach, hole.green.world.position(hole.disc!).x - from.x);
+      }
+      reaches.push(reach);
+      scene.dispose();
+    }
+    expect(reaches[0]).toBeGreaterThan(6.0);
+    expect(reaches[1]).toBeGreaterThan(2.0);
+    expect(reaches[1]).toBeLessThan(3.0);
+  });
+
+  it(
+    "floats the raft while aiming and splashes just once on losing a disc in the pool",
+    async () => {
+      const scene = new Scene(LAND, true);
+      const walk = new Walk(LAND, [], []);
+      const pool = new Pool(scene, walk);
+      const game = new Play(scene, walk, pool, new Mixer(), await readCourse());
+      const h = game.controls.hole;
+      const raft = walk.solid.bodyAt((walk.solid.count - 1) as i32);
+      walk.solid.setPosition(raft, vec3(POOL.x, -0.2, POOL.z));
+      walk.solid.wake(raft);
+      const along = walk.along;
+      for (let i: i64 = 0; i < 150; i++) {
+        game.step(DT);
+      }
+      expect(walk.along).toBe(along);
+      expect(Math.abs(pool.raft.at.y)).toBeLessThan(0.1);
+      let splashes: i64 = 0;
+      pool.onSplash = (_, hard) => {
+        expect(hard).toBeGreaterThan(0.1);
+        splashes++;
+      };
+      pool.splash(h.lie, 5.0);
+      expect(splashes).toBe(0);
+      h.release({
+        disc: PUTTER,
+        release: {
+          position: vec3(POOL.x, 0.15, POOL.z),
+          speed: 5.0,
+          heading: 0.0,
+          elevation: -0.4,
+          bank: 0.0,
+          nose: 0.0,
+          spin: -20.0,
+        },
+      });
+      for (let i: i64 = 0; i < 30; i++) {
+        game.step(DT);
+      }
+      expect(h.result).toBe("penalty");
+      expect(splashes).toBe(1);
+      game.dispose();
+      pool.dispose();
+      scene.dispose();
+    },
+  );
+
+  it(
+    "moves nothing in the picture while nobody moves the hand, and the line when they do",
+    async () => {
+      const scene = new Scene(LAND, true);
+      const walk = new Walk(LAND, [], []);
+      const game = new Play(scene, walk, new Pool(scene, walk), new Mixer(), await readCourse());
+      // (Also the very first picture, before any step.)
+      const _first = game.draw(1.0, DT);
+      for (let i: i64 = 0; i < 180 && !game.controls.hole.ready; i++) {
+        game.controls.step();
+      }
+      const _ = game.draw(1.0, DT);
+      scene.world.update();
+      const before = scene.world.version;
+      const _again = game.draw(1.0, DT);
+      scene.world.update();
+      expect(scene.world.version).toBe(before);
+      game.controls.event({ kind: "mouseDelta", dx: 9.0, dy: 0.0, rawX: 9.0, rawY: 0.0, mods: 0 });
+      const _moved = game.draw(1.0, DT);
+      scene.world.update();
+      expect(scene.world.version).toBeGreaterThan(before);
+      game.dispose();
+      scene.dispose();
+    },
+  );
+
+  it("has the afternoon's light for the game, and gives the walk its evening back", async () => {
+    const scene = new Scene(LAND, true);
+    const walk = new Walk(LAND, [], []);
+    const { world } = scene;
+    const [sky, fog, turned] = [world.sky, world.fog, world.rotation(scene.air.sun)];
+    const game = new Play(scene, walk, new Pool(scene, walk), new Mixer(), await readCourse());
+    expect(world.sky === AFTERNOON.sky).toBe(true);
+    expect(world.fog === AFTERNOON.fog).toBe(true);
+    const down = world.rotation(scene.air.sun).rotate(vec3(0.0, 0.0, -1.0));
+    expect(down.dot(AFTERNOON.toSun)).toBeLessThan(-0.999);
+    game.dispose();
+    expect(world.sky === sky).toBe(true);
+    expect(world.fog === fog).toBe(true);
+    const again = world.rotation(scene.air.sun).rotate(vec3(0.0, 0.0, -1.0));
+    expect(again.distanceTo(turned.rotate(vec3(0.0, 0.0, -1.0)))).toBeLessThan(1.0e-5);
+    scene.dispose();
+  });
+
+  it("marks a place where it is seen, and none behind the eye", () => {
+    // From (1, 2, 3) towards -x.
+    const rotation = Quat.fromAxisAngle(UP, Math.PI / 2.0);
+    const eye: CameraPose = { position: vec3(1.0, 2.0, 3.0), rotation };
+    const middle = seenAt(eye, vec3(-9.0, 2.0, 3.0), 800.0, 600.0)!;
+    expect(Math.hypot(middle.x - 400.0, middle.y - 300.0)).toBeLessThan(1.0e-6);
+    // Ten metres ahead the picture is 2 · 10 · tan(26°) high. To the right of -x is -z.
+    const aside = seenAt(eye, vec3(-9.0, 3.0, 1.0), 800.0, 600.0)!;
+    const metre = 600.0 / (20.0 * Math.tan(degrees(26.0)));
+    expect(Math.abs(aside.x - 400.0 - 2.0 * metre)).toBeLessThan(1.0e-6);
+    expect(Math.abs(aside.y - 300.0 + metre)).toBeLessThan(1.0e-6);
+    expect(seenAt(eye, vec3(9.0, 2.0, 3.0), 800.0, 600.0)).toBe(null);
+  });
+});

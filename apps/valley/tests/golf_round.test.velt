@@ -1,0 +1,198 @@
+import { setEnv } from "velt/process";
+import { beforeAll, describe, expect, it } from "velt/test";
+import { UP, vec3, Vec3, ZERO } from "velvet/math";
+import { Key } from "velvet/platform";
+import { Shape } from "velvet/3d/physics";
+import { Controls } from "../src/golf/controls";
+import { PUTTER } from "../src/golf/disc";
+import { Fairway, Hole } from "../src/golf/hole";
+import { readCourse, readLayout, sites } from "../src/golf/layout";
+import { after, called, sheet } from "../src/golf/score";
+import { firstHole } from "../src/houses/plate";
+import { standingOn } from "../src/houses/places";
+import { Land } from "../src/land";
+import { waterAt } from "../src/shape";
+
+beforeAll(() => {
+  setEnv("VELVET_GPU", "none");
+});
+
+const TEXT = `{"format":"velvet-level 1","level":"test","first":"a","bounds":[-20,-20,20,20],"practice":[0,8],"things":[
+{"id":"b","kind":"hole","at":[5,0,0],"pin":[5,9],"par":4,"title":"B","hint":"","next":""},
+{"id":"a","kind":"hole","at":[0,0,0],"pin":[0,6],"par":3,"title":"A","hint":"","next":"b"}
+]}`;
+
+function round(): Controls {
+  const holes: Fairway[] = [0.0, 4.0, 8.0].map(
+    (x, i) => ({
+      title: ["Shore", "Cabin", "Home"][i],
+      hint: "",
+      tee: vec3(x, 0.0, [62.0, 45.0, 90.0][i]),
+      pin: vec3(x, 0.0, 0.0),
+      par: i === 2 ? 4 as i64 : 3 as i64,
+    }),
+  );
+  return new Controls(
+    new Hole({
+      holes,
+      practice: vec3(5.0, 0.0, 62.0),
+      wind: ZERO,
+      floorAt: (_x, _z) => 0.0,
+      stand: (p) => p,
+      shelter: (_x, _z) => 0.0,
+      lost: (p) => p.x < -5.0,
+      solids: [
+        (w) => {
+          w.add({ type: "fixed", shape: Shape.box(40.0, 0.2, 200.0), position: UP * -0.1 });
+        },
+      ],
+    }),
+  );
+}
+
+function press(c: Controls, key: i32): void {
+  c.event({ kind: "key", key, pressed: true, repeat: false, mods: 0, scancode: 0 });
+}
+
+function finish(h: Hole): void {
+  for (let i: i64 = 0; i < 1100 && (h.moving || h.waiting); i++) {
+    h.step();
+  }
+  expect(h.moving || h.waiting).toBe(false);
+}
+
+// Place the disc just before the chains, so that a real catch decides the hole.
+function putt(h: Hole, at: Vec3): void {
+  for (let i: i64 = 0; i < 120 && !h.ready; i++) {
+    h.step();
+  }
+  h.release({
+    disc: PUTTER,
+    release: {
+      position: at + vec3(0.0, 1.12, 0.7),
+      speed: 5.0,
+      heading: 0.0,
+      elevation: 0.0,
+      nose: 0.0,
+      bank: 0.0,
+      spin: -20.0,
+    },
+  });
+  expect(h.moving).toBe(true);
+  finish(h);
+}
+
+describe("a round on the shore", () => {
+  it("follows names, detects a loop, and refuses unreachable or misplaced holes", () => {
+    expect(readLayout(TEXT).holes.map((h) => h.title).join("")).toBe("AB");
+    expect(() => readLayout(TEXT.replace('"next":""', '"next":"a"'))).toThrow("repeated hole");
+    expect(() => readLayout(TEXT.replace('"next":"b"', '"next":""'))).toThrow("visit every hole");
+    expect(() => readLayout(TEXT.replace("[5,9]", "[25,9]"))).toThrow("shore.level.json:2: b");
+    expect(() => readLayout(TEXT.replace('"par":3', '"par":0'))).toThrow("par 1 to 9");
+  });
+
+  it("puts three mats and four baskets on dry land and keeps the sign in agreement", async () => {
+    const land = new Land();
+    const layout = await readCourse();
+    const { rows, clear } = sites(layout);
+    const built = standingOn(land, rows);
+    const mats = built.filter((s) => s.row.kind === "mat");
+    expect(mats.length).toBe(3);
+    expect(clear.length).toBe(4);
+    for (const p of clear) {
+      expect(land.at(p.x, p.z)).toBeGreaterThan(Math.max(0.0, waterAt(p.x, p.z)));
+    }
+    for (const [i, mat] of mats.entries()) {
+      const { x, z, to } = mat.row;
+      const row = layout.holes[i];
+      expect(land.at(x, z)).toBeGreaterThan(Math.max(0.0, waterAt(x, z)));
+      expect(x).toBe(row.at[0]);
+      expect(z).toBe(row.at[2]);
+      expect(x + to[0]).toBe(row.pin[0]);
+      expect(z + to[1]).toBe(row.pin[1]);
+    }
+    expect(firstHole(built).pin.distanceTo(clear[1])).toBeLessThan(0.001);
+  });
+
+  it("shows no other basket before the one that a tee looks at", async () => {
+    const { holes, practice } = await readCourse();
+    const pins = [...holes.map((h) => h.pin), practice];
+    for (const [i, { at, pin }] of holes.entries()) {
+      const [dx, dz] = [pin[0] - at[0], pin[1] - at[2]];
+      for (const [k, other] of pins.entries()) {
+        const [x, z] = [other[0] - at[0], other[1] - at[2]];
+        if (k !== i && Math.hypot(x, z) < Math.hypot(dx, dz)) {
+          const aside = Math.abs(Math.atan2(x * dz - z * dx, x * dx + z * dz)) * 180.0 / Math.PI;
+          expect(aside).toBeGreaterThan(20.0);
+        }
+      }
+    }
+  });
+
+  it("keeps a player's disc and score through practice, then suggests by range", () => {
+    const c = round();
+    const h = c.hole;
+    expect(c.hand.choice).toBe(2);
+    press(c, Key.Digit1);
+    putt(h, vec3(-6.0, 0.0, 0.0));
+    expect(h.result).toBe("penalty");
+    press(c, Key.T);
+    expect(c.hole.training).toBe(true);
+    expect(c.hole.score).toBe(0);
+    expect(c.hand.choice).toBe(0);
+    press(c, Key.T);
+    expect(c.hole === h).toBe(true);
+    expect(c.hand.choice).toBe(0);
+    expect(h.score).toBe(2);
+    press(c, Key.Enter);
+    putt(h, h.target);
+    expect(h.result).toBe("in");
+    expect(after(h)).toContain("tee of Cabin");
+    press(c, Key.Enter);
+    expect(h.scores[0]).toBe(3);
+    expect(h.penalties).toBe(0);
+    expect(h.lie.x).toBe(4.0);
+    expect(c.hand.choice).toBe(1);
+    putt(h, h.course.holes[0].pin);
+    expect(h.result).toBe("landed");
+    expect(h.scores.length).toBe(1);
+  });
+
+  it("counts only what is played against par, and calls a score by its name", () => {
+    const c = round();
+    const h = c.hole;
+    expect(sheet(h).relative).toBe("E");
+    expect(sheet(h).par).toBe(10);
+    putt(h, h.target);
+    const { lines, total, relative } = sheet(h);
+    expect(lines.map((l) => `${l.score ?? "-"}`).join("")).toBe("1--");
+    expect(`${total} ${relative}`).toBe("1 −2");
+    expect([1, 2, 3, 4, 5, 6, 7].map((n) => called(n as i64, 4)).join(", ")).toBe(
+      "Hole in one, Eagle, Birdie, Par, Bogey, Double bogey, +3 on this hole",
+    );
+  });
+
+  it("counts a repeated putt once and leaves the final card up until Enter", () => {
+    const c = round();
+    const h = c.hole;
+    for (let i: i64 = 0; i < 3; i++) {
+      putt(h, h.target);
+      expect(h.result).toBe("in");
+      if (i < 2) {
+        press(c, Key.Enter);
+      }
+    }
+    press(c, Key.R);
+    finish(h);
+    expect(h.result).toBe("in");
+    expect(h.scores.length).toBe(2);
+    const card = sheet(h);
+    expect(card.lines.map((l) => `${l.score ?? "-"}/${l.par}`).join(" ")).toBe("1/3 1/3 1/4");
+    expect(`${card.total} of ${card.par}, ${card.relative}`).toBe("3 of 10, −7");
+    expect(after(h)).toBe("Play again");
+    press(c, Key.Enter);
+    expect(h.scores.length).toBe(0);
+    expect(h.score).toBe(0);
+    expect(h.current.title).toBe("Shore");
+  });
+});
