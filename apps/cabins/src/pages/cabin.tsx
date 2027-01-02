@@ -21,7 +21,8 @@ export const One = component<PageProps<typeof cabin>>(({ props, useData, inject 
   const found = useData(["cabin", slug], () => soon.one(slug));
   const taken = useData(["taken", slug], () => cabins.taken(slug));
   const written = (of: Cabin, full: readonly Span[]) => {
-    const { guests } = props.query;
+    // (A link may be for more than fit: one number, for what is shown and what is sent.)
+    const guests = Math.max(1, Math.min(Math.floor(props.query.guests), of.guests));
     const [from, to] = daysOf(props.query.from, props.query.to);
     return (
       <main class="cabin wide">

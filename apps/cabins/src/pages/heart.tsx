@@ -15,13 +15,15 @@ const Sign = component<{}>(
 export const Heart = component<{ cabin: string; name: string; words?: boolean }>((c) => {
   const { props } = c;
   const kept = c.useData("hearts", () => hearts.all());
-  // What was pressed here and the server hasn't said yet; null: what it says.
+  // What was pressed here, until the list that is asked for after it says the same; null: what the list says.
   const wanted = c.signal<boolean | null>(null);
   const wrong = c.signal(false);
   const on = (): boolean => wanted.value ?? (kept.value ?? []).includes(props.cabin);
   let asking = false;
   const press = async (): Promise<void> => {
-    wanted.value = !on();
+    // What the server has said yes to last, here or in the list: there it goes back to.
+    let sure = on();
+    wanted.value = !sure;
     wrong.value = false;
     if (asking) {
       return;
@@ -29,17 +31,26 @@ export const Heart = component<{ cabin: string; name: string; words?: boolean }>
     asking = true;
     try {
       // (Somebody may press again meanwhile: the last one counts.)
-      let sent = !on();
-      while (on() !== sent) {
-        sent = on();
-        await hearts.set({ cabin: props.cabin, on: sent });
+      while (on() !== sure) {
+        const next = on();
+        await hearts.set({ cabin: props.cabin, on: next });
+        sure = next;
       }
     } catch {
       wrong.value = true;
-      wanted.value = null;
+      wanted.value = sure;
     }
     asking = false;
   };
+  // (A list that was asked for before the last press knows nothing of it.)
+  c.watch(
+    () => kept.value,
+    () => {
+      if (!asking) {
+        wanted.value = null;
+      }
+    },
+  );
   return () => (
     <form
       class="hold"

@@ -76,7 +76,7 @@ export const Ask = component<Asked>(({ props, inject }) => {
                 name="guests"
                 min={1}
                 max={of.guests}
-                value={Math.min(guests, of.guests)}
+                value={guests}
                 onInput={(e) => {
                   const many = Number(e.currentTarget.value);
                   if (many >= 1 && many <= of.guests) {
