@@ -216,7 +216,8 @@ test("with a policy of Trusted Types on the page it says what is missing, in pla
     real = e;
   }
   frame.remove();
-  same(String(real).includes("TrustedHTML"), true);
+  // (Each browser has words of its own for it.)
+  same((real as Error | null)?.name, "TypeError");
   // The same refusal for this document's elements, for one render: a tag is made here before it stands in any document.
   const own = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML")!;
   Object.defineProperty(Element.prototype, "innerHTML", { ...own, set() { throw real; } });
@@ -224,7 +225,7 @@ test("with a policy of Trusted Types on the page it says what is missing, in pla
     const end = await shown(saying(() => <article html={trustedHtml("<b>x</b>")} />), root);
     Object.defineProperty(Element.prototype, "innerHTML", own);
     const said = root.textContent!;
-    same([said.startsWith("html: this page's policy of Trusted Types refuses a text as HTML, and no default policy of the page lets it through: make one, trustedTypes.createPolicy(\"default\", { createHTML: … })"), said.includes("TrustedHTML"), root.querySelector("b")], [true, true, null]);
+    same([said.startsWith("html: this page's policy of Trusted Types refuses a text as HTML, and no default policy of the page lets it through: make one, trustedTypes.createPolicy(\"default\", { createHTML: … })"), said.includes(String(real)), root.querySelector("b")], [true, true, null]);
     end();
   } finally {
     Object.defineProperty(Element.prototype, "innerHTML", own);

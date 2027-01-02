@@ -59,7 +59,8 @@ the same value is passed over. No node is compared. `transform.mjs` makes that o
   the page is put back where it stood (`block.ts`, `lost`): the block walks its own template to the place. Not found, and left as it is without an error: a
   text that an extension took out and put nothing for; a list whose rows are texts without a tag; the first text of a block that has no tag around it.
   `common/page/changed.sh` has a translator and what else changes a page.
-- A row that moves keeps its focus only with `moveBefore`. Browsers without it lose it: put it back.
+- A row that moves keeps its focus by itself only with `moveBefore`. Safari has none: there the page gives it back (`nodes.ts`, `put`), and who listens hears a `focus`
+  once more. Its scrolling and its frames begin anew there.
 - `<circle>` in a component of its own is SVG only because of where it goes.
 - What was typed or ticked before the script came counts (`early`). All of it is taken before any is shown: showing one radio button unticks another.
 - What goes ends before what comes begins, but its nodes stay until the new ones are in: they say where.

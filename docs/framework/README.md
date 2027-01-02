@@ -80,6 +80,7 @@ with a path in `apps/package.local.velt`: that holds under `apps/` alone, and ev
 | `APPS="rows late" MODES=fresh scripts/quick.sh web` | some apps, one way |
 | `scripts/framework.sh [--breaks] [--budgets]` | everything in one run |
 | `scripts/budgets.sh server workers` | what it costs, and what more workers bring, against `common/budgets.txt` |
+| `scripts/web/engines.sh firefox webkit` | the same pages in other engines; [browsers.md](browsers.md) says what works where |
 | [native-cost.md](native-cost.md) | what a window pays for the shared core, and what to count after a change of `core`, `reactive` or `native` |
 | `scripts/mutate.sh packages/core` | that the tests can fail |
 

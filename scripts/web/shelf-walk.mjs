@@ -31,7 +31,6 @@ async function walk(tab, at) {
   });
   await tab.send("Page.enable");
   await tab.send("Network.enable");
-  await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
   /** Does it, and waits for the page that follows. */
   const then = async (act) => { const before = loads; await act(); await until("the next page", () => loads > before, 20000); };
   const go = (path) => then(() => tab.send("Page.navigate", { url: `${at}${path}` }));
@@ -103,15 +102,16 @@ async function walk(tab, at) {
 }
 
 const port = await freePort();
-const at = `http://localhost:${port}`;
+// (WebKit keeps no cookie that is `Secure` from http, not even of this machine: there the browser asks by https, and its driver hands it on. webkit.mjs.)
+const at = `${process.env.BROWSER === "webkit" ? "https" : "http"}://localhost:${port}`;
 const server = spawn(program, [], {
   stdio: ["ignore", "inherit", "inherit"],
   env: { ...process.env, SHELF_PORT: String(port), SHELF_KNOWN: at, SHELF_PEOPLE: "ann:anns-secret ben:bens-secret", SHELF_FILES: files ?? process.env.SHELF_FILES ?? fileURLToPath(new URL("../../apps/shelf/public", import.meta.url)), VELT_THREADS: process.env.WORKERS ?? "4" },
 });
 let failed = null;
 try {
-  await until("the shelf to listen", () => fetch(`${at}/sign-in`).then((answer) => answer.ok), 60000);
-  await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, (tab) => (files ? scripted(tab, at, check) : walk(tab, at)));
+  await until("the shelf to listen", () => fetch(`http://localhost:${port}/sign-in`).then((answer) => answer.ok), 60000);
+  await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [], scripts: files !== undefined }, (tab) => (files ? scripted(tab, at, check) : walk(tab, at)));
 } catch (error) {
   failed = error;
 } finally {
