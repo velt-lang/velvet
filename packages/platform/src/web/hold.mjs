@@ -11,6 +11,7 @@ export default function holdHost(host, page) {
   page.told = { held: (on) => void (held = on) };
   const imports = {
     hold_pointer(on) {
+      if (on === 0) held = false; // (the page may hear of it later)
       page.tell("hold", on !== 0);
       return held ? 1 : 0;
     },
@@ -67,7 +68,6 @@ holdHost.page = (page, program) => {
   };
   const want = (on) => {
     wanted = on;
-    if (!on) tell(false);
     settle();
   };
 
