@@ -1,7 +1,7 @@
 # E42: screens: how one page follows another, and what stands around them (a plan)
 
 **Folder:** `packages/native-router` (how a window shows the router's levels), one file of `packages/native` (following a finger), later
-`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** decided on 1 January 2027, as it stands here; part 1 is built but for the kit's own values (`pages` in `Adapt`); of parts 2 to 4 **the behaviour, the bar, the tabs and a list beside its page are built** (pieces 1 to 3 in part 4: `velvet/router/tabs`, `velvet/headless/screens`, `velvet/kit/screens`, and the gallery's page "Screens"); slots in `adapt` are planned and not built. **Stands on:** the router in a window and its
+`packages/kit` (the bar, the tabs, a list beside its detail). **Status:** decided on 1 January 2027, as it stands here; part 1 is built, with the kit's own values (`pages` in `Adapt`); of parts 2 to 4 **the behaviour, the bar, the tabs, a list beside its page and a design by where an app runs are built** (pieces 1 to 4 in part 4: `velvet/router/tabs`, `velvet/headless/screens`, `velvet/kit/screens`, and the gallery's page "Screens"); a browser's page isn't. **Stands on:** the router in a window and its
 kept pages ([E38](E38-router.md)), and the looks that adapt to where an app runs ([E9](E9-adapt.md)).
 
 **The question:** a phone has screens that slide, a swipe that leads back, a bar with a title, tabs. Is that something the phone's target has, or
@@ -51,8 +51,9 @@ const MINE: Adapt = { ...ADAPT, ios: { ...ADAPT.ios, pages: SLIDE }, touch: { pa
 ```
 
 **How it gets from the kit to the router:** neither may import the other. So `velvet/native` has the type and a place for it: `PageMoves` (the
-value) and the injectable `pageMoves`, which is null where nobody gave one. The kit's provider provides what its `Adapt` comes to; the router's
-provider reads it where it stands, and takes its own where it is null. An app without the kit may provide one itself, by the same name.
+value) and the injectable `usePageMoves`, a function that gives null where nobody said anything. The kit's provider provides what its `Adapt` comes to; the router
+asks at each movement, as a finger or a narrower window may change it, and takes its own where it is null. An app without the kit may provide one itself, by the
+same name.
 
 | Where | `beside` | `over` |
 |---|---|---|
@@ -61,8 +62,8 @@ provider reads it where it stands, and takes its own where it is null. An app wi
 | a desk (no touch, wide) | none | a short fade |
 | a page of a browser | none by us: what a browser offers is named under "A page for a browser" | |
 
-The kit's `ADAPT` carries these, so an app with the kit has them by itself; an app without it has the router's own two (a slide under a finger,
-none on a desk). No component and no page asks which system it is: the kit's provider is the only reader of a system's name, as in E9. The names
+The kit's `ADAPT` carries what differs from the router's own two (a slide under a finger, none on a desk): today that is Android's alone, a short way and a
+fade, and not yet the page that shrinks while a finger leads back. No component and no page asks which system it is: the kit's provider is the only reader of a system's name, as in E9. The names
 of the systems stand in E9's step 3; until that is built, `touch` alone chooses, and a phone of either kind slides.
 
 **Less motion:** where the user asked the system for less, a page comes at once, and the swipe still follows the finger (that is the user's own
@@ -242,8 +243,9 @@ where an app runs through `adapt`, as every look does ([E9](E9-adapt.md)): `adap
 `transition` of the design's own, by `open`. (A spring for it was planned, `way`; it would have said nothing more.) An `icon` is a function that is told
 whether its tab is open, so it may be full there and a line elsewhere.
 
-**Slots may come through `adapt` too, with piece 4** (`ios: { screens: { tabs: … } }`). So an app can have glass where people are used to it and our design
-elsewhere, and no component asks which system it is.
+**All of them may come through `adapt` too** (`ios: { screens: { float: true, tabs: … } }`, a `ScreensDesign`). So an app can have glass where people are used to
+it and our design elsewhere, and no component asks which system it is. What a `Screens` says itself comes first; of several keys that hold the later one in
+E9's order, part by part. It may change while the app runs, as with `narrow`, and the pages stay as they are.
 
 **3. A `Screens` of your own** on `velvet/headless/screens`, when nothing of ours fits. The table of pages stays the same.
 
@@ -276,8 +278,8 @@ const GlassTabs = component<{ of: ScreenTabs }>(({ props }) => () => {
 });
 
 <Screens float slots={{ tabs: (t) => <GlassTabs of={t} /> }}>…</Screens>
-// With piece 4, for one system alone:
-<ThemeProvider adapt={{ ...ADAPT, ios: { screens: { float: true, tabs: (s) => <GlassTabs of={s} /> } } }}>…</ThemeProvider>
+// For one system alone:
+<ThemeProvider adapt={{ ...ADAPT, ios: { screens: { float: true, tabs: (t) => <GlassTabs of={t} /> } } }}>…</ThemeProvider>
 ```
 
 ### A page that goes on below what floats
@@ -331,7 +333,7 @@ while it runs. What can only be done in our design is a fault of the piece.
 3. **(Built.)** A list beside its page (`list` of `velvet/router/tabs`), each under its own bar, and the widths (`widths`, `listWidth`). A page's finger
    that leads back is for one that lies over another: beside each other nothing moves. To be done: for a reader and for Tab each column ought to be one
    piece, its bar and then its page; now both bars come first.
-4. The slots in `adapt`.
+4. **(Built.)** The slots in `adapt` (`screens`), and how pages move there (`pages`).
 5. **(The shelf's window is built on it:** tabs, its list beside a book, `apps/shelf-window`, and a walk through it at the three widths.**)** To be done: a
    phone, a tablet and a desk tried by hand. The shop's window.
 6. In a browser.
