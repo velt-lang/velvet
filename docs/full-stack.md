@@ -549,9 +549,10 @@ any text, so its length has a bound on the server:
 
 In the page the words are a part of the key, and the key is a function: when it gives another one, the page asks again. Nothing else has to be said, and
 no answer comes too late: one for older words is thrown away. The `signal` ends its question as well: the browser gives the request up, and the
-connection is free for the next. What the server has begun for it may run to its end all the same. Without `keepPrevious` a new key begins with nothing, which is
-right for another book's page and wrong here: the list would be empty for a moment at each letter. With it what was found stays, and `all.state` is
-`"refreshing"`, until the new answer is there.
+connection is free for the next. What the server has begun for it may run to its end all the same.
+
+Without `keepPrevious` a new key begins with nothing, which is right for another book's page and wrong here: the list would be empty for a moment at
+each letter. With it what was found stays, and `all.state` is `"refreshing"`, until the new answer is there.
 
 **`scripts/outside/full/5/src/pages.velt`**
 ```tsx
