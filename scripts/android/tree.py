@@ -45,6 +45,8 @@ for file in glob.glob(root + "*/package.velt"):
     text = open(file).read()
     if "native: {" not in text:
         continue
+    # (A release's ready-made libraries are for who installs the package, never for a phone; and Velt refuses them without `targets`.)
+    text = cut(text, "prebuilt:", "{", "}")
     name = file.split("/")[-2]
     if "c" in does and name in ANDROID:
         sources, links = ANDROID[name]
