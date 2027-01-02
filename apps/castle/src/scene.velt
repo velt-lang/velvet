@@ -1,0 +1,336 @@
+// castle: `Scene`, the wall, its torches, the balls and their light, for whoever has a picture to draw it into.
+
+import { Around } from "./around/lib";
+import { castle, COUNT, TORCHES } from "castle-layout";
+import type { Layout } from "castle-layout";
+import { Format, GpuArray, Texture } from "velvet/gpu";
+import { Vec3f, vec3f } from "velt/gpu";
+import { Brands } from "./brands";
+import { eye, wayThrough } from "./camera";
+import type { Eye } from "./camera";
+import { Fall } from "./falling";
+import type { Falling } from "./falling";
+import { Lighting } from "./lighting";
+import { entersStone } from "./mirror";
+import { Real } from "#real";
+import { Shown } from "./shown";
+import type { Seen } from "./shown";
+import { within } from "./sizes";
+import type { Size } from "./sizes";
+import { StoneTree } from "./stones";
+import { Torches, torchesOf } from "./torches";
+import { place } from "./tree";
+
+/** From where one looks at the place `to`: `around` it and `above` it, as angles, and from how far. */
+export type View = {
+  readonly around: f64;
+  readonly above: f64;
+  readonly far: f64;
+  readonly to: readonly f64[];
+};
+
+/** From high above, with all of it in the picture. */
+export const FIRST_VIEW: View = { around: 0.42, above: 0.92, far: 57.0, to: [-0.5, 3.0, 2.5] };
+
+/** The eye at `view`, for a picture `wide` times as wide as high: a narrow one shows the castle from further away. */
+export function eyeAt(view: View, wide: f64): Eye {
+  const far = view.far * Math.max(1.5 / wide, 1.0);
+  const [flat, up] = [Math.cos(view.above) * far, Math.sin(view.above) * far];
+  const to = vec3f(view.to[0] as f32, view.to[1] as f32, view.to[2] as f32);
+  const at = vec3f(
+    (Math.sin(view.around) * flat) as f32,
+    up as f32,
+    (Math.cos(view.around) * flat) as f32,
+  );
+  return eye(to + at, to, 0.72, wide);
+}
+
+/** So many pictures after the last change their light is as good as it gets, and nothing is worked out any more. */
+const SETTLED: i64 = 40;
+/** After the stones have come to rest the order is made once more from its beginning: twice as many parts as it has. */
+const PARTS: i64 = 30;
+
+function same(a: View, b: View): bool {
+  return (
+    a.around === b.around &&
+    a.above === b.above &&
+    a.far === b.far &&
+    a.to.every((n, i) => n === b.to[i])
+  );
+}
+
+/** So far from its middle (metres) one may look beside the castle. */
+const AWAY: f64 = 32.0;
+
+/** The place that one looks at, where it isn't too far away. */
+function beside(to: readonly f64[]): f64[] {
+  return to.map((n, i) => i === 1 ? n : Math.min(Math.max(n, -AWAY), AWAY));
+}
+
+/** What is seen at (`x`, `y`), from -1 to 1 to the right and up, at the height of what one looks at, as far as from the eye. */
+function levelAt(sees: Eye, high: f64, x: f64, y: f64): Vec3f {
+  const way = wayThrough(sees, x as f32, y as f32);
+  // (Towards the horizon that would be endlessly far.)
+  return way * ((high as f32 - sees.from.y) / Math.min(way.y, -0.12));
+}
+
+/** The view once what one saw at (`fromX`, `fromY`) is at (`x`, `y`). `wide`: the picture's width for its height. */
+export function shifted(view: View, wide: f64, fromX: f64, fromY: f64, x: f64, y: f64): View {
+  const sees = eyeAt(view, wide);
+  const by = levelAt(sees, view.to[1], fromX, fromY) - levelAt(sees, view.to[1], x, y);
+  const to = beside([view.to[0] + (by.x as f64), view.to[1], view.to[2] + (by.z as f64)]);
+  return { around: view.around, above: view.above, far: view.far, to };
+}
+
+export class Scene {
+  readonly #layout: Layout = castle();
+  readonly #start: f32[] = this.#layout.poses;
+  readonly #halves: f32[] = this.#layout.halves;
+  readonly #fall: Falling;
+  /** `Falling.built` when the torches were lit last. */
+  #built: i64 = 0;
+  readonly #tree: StoneTree = new StoneTree(this.#start, this.#halves);
+  readonly #held: Torches = new Torches(torchesOf(this.#layout.torches));
+  readonly #shown: Shown = new Shown();
+  readonly #around: Around;
+  #lighting: Lighting | null = null;
+  /** Where each stone is in the whole castle. */
+  readonly #rest: GpuArray<f32> = new GpuArray<f32>(this.#start);
+  readonly #brands: Brands = new Brands(this.#held.torches, this.#rest);
+  /** That of the last picture, a texture of `#lighting`. */
+  #light: Texture | null = null;
+  #width: i32 = 0;
+  #height: i32 = 0;
+  #lightWidth: i32 = 0;
+  #lightHeight: i32 = 0;
+  #view: View = FIRST_VIEW;
+  /** So many pictures nothing has moved, and so many parts of the order are still to be made. */
+  #still: i64 = 0;
+  #parts: i64 = 0;
+  #first: bool = true;
+  #sees: Eye | null = null;
+  #now: GpuArray<f32> = new GpuArray<f32>(this.#start);
+  #was: GpuArray<f32> = new GpuArray<f32>(this.#start);
+
+  /**
+   * `real`: the stones fall by themselves, and not by a formula. `before`: one whose card is gone: this one goes on with its stones, balls and dust.
+   * `falls`: another one that lets them fall, for tests.
+   */
+  constructor(real: bool = false, before: Scene | null = null, falls: Falling | null = null) {
+    if (before !== null) {
+      this.#fall = before.#fall;
+      this.#built = before.#built;
+      this.#around = new Around(TORCHES, this.#start, Format.Bgra8, before.#around);
+      this.#now.set(this.#fall.poses);
+      this.#tree.roll(this.#fall.balls);
+      this.#parts = PARTS;
+    } else {
+      this.#fall = falls ?? (real ? new Real(this.#layout) : new Fall(this.#start));
+      this.#around = new Around(TORCHES, this.#start);
+    }
+  }
+
+  /** What lets it fall. */
+  get what(): string {
+    return this.#fall.what;
+  }
+
+  /** So many times slower than in life the time goes that `draw` gets. */
+  slower(times: f64): void {
+    this.#fall.slower(times);
+  }
+
+  /** The view from `by` times as near to what is seen at (`x`, `y`) of the picture, as `drop` has them. `wide`: its width for its height. */
+  nearer(view: View, wide: f64, by: f64, x: f64, y: f64): View {
+    // (As it is now and not as it was drawn last: several moves may come between two pictures.)
+    const at = this.#placeAt(eyeAt(view, wide), x, y, 0.0);
+    const far = Math.max(5.0, Math.min(90.0, view.far / by));
+    const part = far / view.far;
+    return {
+      around: view.around,
+      above: view.above,
+      far,
+      to: beside(view.to.map((n, i) => at[i] + (n - at[i]) * part)),
+    };
+  }
+
+  /** A ball is dropped at what is seen at (`x`, `y`) of the picture, each from -1 to 1, to the right and up. `now`: seconds, as for `draw`. */
+  drop(x: f64, y: f64, now: f64): void {
+    // (Not at the stone's face: in the middle of it, or the ball would only graze the wall.)
+    const sees = this.#sees;
+    if (sees !== null) {
+      const at = this.#placeAt(sees, x, y, 0.5);
+      // (From the side one looks from, a little beside oneself.)
+      const side = this.#view.around + 0.5;
+      this.#fall.drop(at, [Math.sin(side), Math.cos(side)], now);
+    }
+  }
+
+  /** What the eye `sees` there, and from a stone's face so much further `into` it. */
+  #placeAt(sees: Eye, x: f64, y: f64, into: f64): f64[] {
+    const [from, way] = [sees.from.xyz, wayThrough(sees, x as f32, y as f32)];
+    const poses = this.#fall.poses;
+    // (Only the few are worked out that the ray comes near.)
+    const few: u32[] = [];
+    for (let i: i64 = 0; i < COUNT; i++) {
+      const to = vec3f(poses[i * 8], poses[i * 8 + 1], poses[i * 8 + 2]) - from;
+      const along = to.dot(way);
+      const h = vec3f(this.#halves[i * 3], this.#halves[i * 3 + 1], this.#halves[i * 3 + 2]);
+      if (to.dot(to) - along * along < h.dot(h)) {
+        few.push(i as u32);
+      }
+    }
+    const stones = new Array<f32>(few.length * 10).fill(0.0);
+    place(stones, poses, this.#halves, few);
+    let far: f32 = way.y < 0.0 ? -from.y / way.y : 200.0;
+    let hit = false;
+    for (let i: u32 = 0; i < (few.length as u32); i++) {
+      const at = entersStone(stones, i, from, way);
+      if (at < far) {
+        [far, hit] = [at, true];
+      }
+    }
+    const at = from + way * (Math.min(far, 200.0) + (hit ? into as f32 : 0.0));
+    return [at.x as f64, at.y as f64, at.z as f64];
+  }
+
+  /** The wall is built up again, and the balls are gone. */
+  again(): void {
+    this.#fall.again();
+  }
+
+  /** Whether the light of the next picture would be that of the last one: then `show` is enough. */
+  rests(width: i32, height: i32, view: View, size: Size): bool {
+    const [w, h] = within(width as f64, height as f64, size.light);
+    return (
+      this.#still >= SETTLED &&
+      !this.#fall.moves &&
+      same(view, this.#view) &&
+      w === this.#lightWidth &&
+      h === this.#lightHeight &&
+      width === this.#width &&
+      height === this.#height
+    );
+  }
+
+  /** Whether there are no sparks and no dust, for a card that has enough to do. */
+  get plain(): bool {
+    return this.#around.plain;
+  }
+
+  set plain(is: bool) {
+    this.#around.plain = is;
+  }
+
+  /** The size of the light in the last picture. */
+  get light(): [i32, i32] {
+    return [this.#lightWidth, this.#lightHeight];
+  }
+
+  /** `now`: seconds. `size`: how large the light may be, and its rays. */
+  draw(into: Texture, width: i32, height: i32, now: f64, view: View, size: Size): void {
+    const lighting = this.#lightingFor(width, height, size);
+    const moved = this.#fall.step(now);
+    const was = this.#now;
+    if (this.#built !== this.#fall.built) {
+      // (Not before: a torch whose stone lies there still would go out again, and stones that go home would raise dust.)
+      this.#built = this.#fall.built;
+      this.#held.again();
+      this.#around.again(this.#fall.poses);
+    }
+    if (moved) {
+      [this.#now, this.#was] = [this.#was, this.#now];
+      this.#now.set(this.#fall.poses);
+      this.#tree.roll(this.#fall.balls);
+      this.#held.follow(this.#now);
+      this.#around.step(this.#fall.poses, now);
+      this.#around.roll(this.#fall.balls, now);
+      this.#parts = PARTS;
+    }
+    this.#parts -= 1;
+    const anew = this.#parts >= 0 && this.#tree.reorder(this.#fall.poses);
+    if (moved || anew || this.#first) {
+      this.#tree.follow(this.#now);
+    }
+    if (this.#first) {
+      this.#held.follow(this.#now);
+    }
+    if (moved || this.#first) {
+      this.#held.bury(this.#tree);
+    }
+    this.#first = false;
+    this.#still = moved || !same(view, this.#view) ? 0 : this.#still + 1;
+    this.#view = view;
+    const sees = eyeAt(view, (width as f64) / (height as f64));
+    this.#sees = sees;
+    const light = lighting.light(this.#tree, this.#held.lamps, this.#now, was, sees, size.rays);
+    this.#light = light;
+    const around = this.#around;
+    around.look(this.#held.lamps, lighting.eye);
+    this.#tree.trace(around.found, around.rays);
+    this.#sow(lighting, light, sees);
+    const seen = this.#seen(lighting, light, now);
+    this.#shown.draw(into, seen, around);
+  }
+
+  /** What the picture of this light is made of, with what moves by itself as it is at `now`. */
+  #seen(lighting: Lighting, light: Texture, now: f64): Seen {
+    const { look, mirror, eye } = lighting;
+    const lamps = this.#held.lamps;
+    this.#around.before(look.where, lamps, eye, now);
+    const [poses, rest, halves] = [this.#now, this.#rest, this.#tree.halves];
+    return { light, look, mirror, lamps, eye, poses, rest, halves };
+  }
+
+  #sow({ look, eye }: Lighting, light: Texture, sees: Eye): void {
+    this.#around.sow(look.where, light, this.#held.lamps, eye, sees.from.y as f64);
+  }
+
+  /** The last picture once more, where it `rests`: no light and no colours are worked out, but the flames and the water go on. */
+  show(into: Texture, now: f64): void {
+    const [lighting, light] = [this.#lighting, this.#light];
+    const sees = this.#sees;
+    if (lighting !== null && light !== null && sees !== null) {
+      if (this.#around.isBare) {
+        this.#sow(lighting, light, sees);
+      }
+      this.#shown.again(into, this.#seen(lighting, light, now), this.#around);
+    }
+  }
+
+  /** That for these sizes: another one goes on from the light of the last. */
+  #lightingFor(width: i32, height: i32, size: Size): Lighting {
+    const [w, h] = within(width as f64, height as f64, size.light);
+    const last = this.#lighting;
+    if (
+      last !== null &&
+      width === this.#width &&
+      height === this.#height &&
+      w === this.#lightWidth &&
+      h === this.#lightHeight
+    ) {
+      return last;
+    }
+    const next = new Lighting(width, height, w, h);
+    next.around = this.#around;
+    next.brands = this.#brands;
+    if (last !== null) {
+      next.after(last);
+    }
+    this.#lighting = next;
+    [this.#width, this.#height, this.#lightWidth, this.#lightHeight] = [width, height, w, h];
+    this.#still = 0;
+    return next;
+  }
+
+  dispose(): void {
+    this.#lighting?.dispose();
+    this.#around.dispose();
+    this.#shown.dispose();
+    this.#tree.dispose();
+    this.#held.dispose();
+    for (const poses of [this.#rest, this.#now, this.#was]) {
+      poses.dispose();
+    }
+  }
+}
