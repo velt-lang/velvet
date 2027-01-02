@@ -8,7 +8,7 @@ mkdir -p "$work"/{bin,velt/links,scripts/web,apps/castle,apps/castle-fall/src} |
 cp "$here/scripts/env.sh" "$here/scripts/web-app.sh" "$work/scripts/"; cp "$here/scripts/web/castle-page.sh" "$work/scripts/web/"
 echo 'commit=abcd1234' > "$work/scripts/framework-toolchain.sh"; echo "$work" > "$work/velt/links/velvet-abcd"
 printf '  name: "castle",\n' > "$work/apps/castle/package.velt"; : > "$work/apps/package.local.velt"
-for name in worker host fall; do : > "$work/apps/castle-fall/src/$name.mjs"; done
+for name in begin host fall; do : > "$work/apps/castle-fall/src/$name.mjs"; done
 cat > "$work/bin/velt" << 'END'
 #!/usr/bin/env bash
 echo "${VELT_TOOLCHAIN:-none} $*" >> "$CALLS"

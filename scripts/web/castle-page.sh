@@ -15,6 +15,6 @@ mkdir -p "$built"
 # (velvet/wasm is for programs of one thread.)
 velt build src/beside.velt --release --target wasm32-unknown-unknown --threads -o "$built/program.wasm"
 mkdir -p "$out/fall"
-cp "$built/program.wasm" "$built/velt_web.mjs" "$built/velt_threads.mjs" "$app/src/worker.mjs" "$app/src/host.mjs" "$app/src/fall.mjs" "$out/fall/"
+cp "$built/program.wasm" "$built/velt_web.mjs" "$built/velt_threads.mjs" "$app/src/begin.mjs" "$app/src/host.mjs" "$app/src/fall.mjs" "$out/fall/"
 echo "castle-fall: $(wc -c < "$out/fall/program.wasm" | tr -d ' ') bytes, $(gzip -9 -c "$out/fall/program.wasm" | wc -c | tr -d ' ') with gzip"
 echo "$out"
