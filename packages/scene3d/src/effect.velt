@@ -13,9 +13,11 @@ import {
   Sampler,
   Texture,
   TextureUse,
+  windowFormat,
 } from "velvet/gpu";
 import { Glare, prepareBloom } from "./bloom";
 import { changed } from "./changes";
+import { LightGroups, LightInput } from "./light_input";
 import { Holds } from "./kept";
 import {
   Checked,
@@ -162,17 +164,20 @@ const NAME = "scene3d/effect";
 /** The effects of a picture of one size, and the textures between them. */
 export class Chain implements Holds {
   /** What the light is when they had it: one sample a pixel, if there are some on light. */
-  readonly light: Texture;
+  readonly #input: LightInput;
+  get light(): Texture {
+    return this.#input.now;
+  }
   /** The finish that reads that. */
   readonly finish: Pipeline;
-  readonly bindings: Bindings;
+  readonly bindings: LightGroups;
   /** What the finish draws into when effects come after it. */
   readonly picture: Texture | null = null;
   #glare: Glare | null = null;
   /** The same one for all, so that a picture takes no memory. */
   #pass: Pass | null = null;
   readonly #resolve: Pipeline | null = null;
-  readonly #resolveBindings: Bindings | null = null;
+  readonly #resolveBindings: LightGroups | null = null;
   readonly #first: Texture | null = null;
   readonly #steps: Step[] = [];
   readonly #lights: i64 = 0;
@@ -186,14 +191,15 @@ export class Chain implements Holds {
   readonly #options: PipelineOptions;
   readonly #last: PipelineOptions;
 
-  /** `light`: as it is drawn; `numbers`: the finish's; `options`: of what draws the picture. */
+  /** `input`: as it is drawn; `numbers`: the finish's; `options`: of what draws the picture. */
   constructor(
     effects: readonly Effect[],
-    light: Texture,
+    input: LightInput,
     samples: i32,
     numbers: Uniforms,
     options: PipelineOptions,
   ) {
+    const light = input.first;
     effects.forEach((e) => e.check());
     this.#effects = effects.slice();
     this.#numbers = numbers;
@@ -215,7 +221,7 @@ export class Chain implements Holds {
       this.#first = first;
       const resolve = Pipeline.render(resolveShader(samples, true), between("scene3d/resolve"));
       this.#resolve = resolve;
-      this.#resolveBindings = resolve.bind(0, [numbers.buffer, light]);
+      this.#resolveBindings = new LightGroups(input, (t) => resolve.bind(0, [numbers.buffer, t]));
       from = first;
       for (const e of on) {
         const into = from === first ? second : first;
@@ -224,11 +230,12 @@ export class Chain implements Holds {
       }
       this.#lights = steps.length as i64;
     }
-    this.light = from;
+    // Effects on light already end in one fixed texture, whichever picture they read.
+    this.#input = on.length > 0 ? new LightInput(from) : input;
     this.#samples = on.length > 0 ? 1 : samples;
     this.#last = after.length > 0 ? between("scene3d/finish") : options;
     this.finish = Pipeline.render(finishShader(this.#samples, false), this.#last);
-    this.bindings = this.finish.bind(0, [numbers.buffer, from]);
+    this.bindings = new LightGroups(this.#input, (t) => this.finish.bind(0, [numbers.buffer, t]));
     if (after.length > 0) {
       const first = make();
       const second = after.length > 1 ? make() : first;
@@ -244,7 +251,7 @@ export class Chain implements Holds {
   }
 
   #step(effect: Effect, from: Texture, into: Texture | null, last: bool): Step {
-    const format = last ? (this.#options.format ?? Format.Bgra8) : Format.Rgba16f;
+    const format = last ? (this.#options.format ?? windowFormat()) : Format.Rgba16f;
     const encodes = format === Format.Bgra8Srgb || format === Format.Rgba8Srgb;
     const wgsl = effect.text.replace("LAST", encodes ? BACK_TO_LIGHT : "");
     const pipeline = Pipeline.render(wgsl, { ...between(effect.name), format });
@@ -279,7 +286,7 @@ export class Chain implements Holds {
     if (have !== null) {
       return have;
     }
-    const made = new Glare(this.light, this.#numbers.buffer, this.#samples, this.#last);
+    const made = new Glare(this.#input, this.#numbers.buffer, this.#samples, this.#last);
     this.#glare = made;
     return made;
   }
@@ -305,7 +312,7 @@ export class Chain implements Holds {
   runLight(): void {
     const [resolve, bindings, first] = [this.#resolve, this.#resolveBindings, this.#first];
     if (resolve !== null && bindings !== null && first !== null) {
-      this.#draw({ name: "scene3d/resolve", color: first }, resolve, bindings);
+      this.#draw({ name: "scene3d/resolve", color: first }, resolve, bindings.one);
       this.#run(0, this.#lights, first);
     }
   }

@@ -1,0 +1,537 @@
+# Writing a package for Velvet
+
+A package adds components to Velvet without a change to Velvet. There are three kinds, and the only question that tells them apart is: **does it
+write a tag?** A tag belongs to one target (`<span>` to a page and a server, `<view>` to a window), so a file with a tag is for that target.
+
+| Kind | It imports | `jsx.importSource` | It stands |
+|---|---|---|---|
+| A. No tag of its own | `velvet/core` | `velvet/core` | in a window, a page and a server's HTML |
+| B. For one target | `velvet/web`, `velvet/web/page` or `velvet/native` | that target's | there alone; elsewhere it is an error while one types |
+| C. One thing, a half for each target | each half its target's | each half its own | the app names the half: `icons/web`, `icons/native` |
+
+Every piece of code here is a file of `scripts/outside`, which `scripts/outside-test.sh --packages` publishes to a folder, installs by version and
+runs; `scripts/outside/guide.pl` fails when this page and those files differ.
+
+## A. No tag: for every target
+
+The package names `velvet/core` and nothing else, and says that its JSX is the core's.
+
+**`scripts/outside/caption/package.velt`**
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "caption",
+  version: "1.0.0",
+  jsx: { importSource: "velvet/core" },
+  dependencies: {
+    "velvet/core": "^0.1.0",
+  },
+};
+```
+
+What it shows comes from whoever uses it: a function in a prop (or a slot, `Define.Slot`), which gives that target's own tags.
+
+**`scripts/outside/caption/src/lib.velt`**
+```tsx
+import { component, type Child } from "velvet/core";
+
+type Props = { title: string; mark: () => Child };
+
+export const Caption = component<Props>(({ props }) => () => (
+  <>{props.mark()} {props.title}</>
+));
+```
+
+A tag in such a file is refused when it is checked: the core has none.
+
+### Slots, a model, and another package underneath
+
+A package without tags may stand on another one without tags, and hand on what it is given. This one puts a line above the list of
+`velvet/headless`; it names both packages it imports from:
+
+**`scripts/outside/picker/package.velt`**
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "picker",
+  version: "1.0.0",
+  jsx: { importSource: "velvet/core" },
+  dependencies: {
+    "velvet/core": "^0.1.0",
+    "velvet/headless": "^0.1.0",
+  },
+};
+```
+
+What a component takes beside its props is declared with them: `Define.Slot<"row", ChoiceRow>` is a slot `row` that is given a value,
+`Define.Slot<"default">` what stands between the tags, and `Define.Model<string | null>` a value that the component shows and changes: in the
+setup `props.model.value`, on the tag `model={chosen}` (a signal) or `model={() => form.trip}`. Null is a choice of nothing; write it to clear one.
+
+**`scripts/outside/picker/src/lib.velt`**
+```tsx
+type Props = { title: string; names: string[]; clear: (press: () => void) => Child } & Define.Model<string | null> &
+  Define.Slot<"row", ChoiceRow> & Define.Slot<"frame", ChoiceFrame> & Define.Slot<"default">;
+
+export const Picker = component<Props>(({ props, slots }) => () => (
+  <>
+    {props.title}: {props.model.value ?? "nothing"}
+    <Choice
+      ids={props.names}
+      model={props.model}
+      slots={{
+        // A slot is handed on by a function written here, which calls it: the slot itself, `frame: slots.frame`, compiles in one program and
+        // not in another.
+        frame: (f) => slots.frame?.(f) ?? f.rows,
+        row: (r) => slots.row?.(r) ?? r.id,
+      }}
+    />
+    {props.clear(() => {
+      props.model.value = null;
+    })}
+    {slots.default?.()}
+  </>
+));
+```
+
+- A slot that isn't given is `undefined`: call it with `?.` and say what stands there instead.
+- **A function in a prop may be given values and functions**, as `clear` is given what a press is to do: it is called, in every program.
+  What needs care is only a function that is read out of one object and put into another, as a slot handed on is (next line).
+- **Hand a slot on by a function written in place**, as above. `slots={{ row: slots.row }}` compiled for a server and was refused for a
+  window: the same file, two programs.
+- **So try a package without tags on every target before you publish it**, a server's program and a window's at least: it is one source, and
+  each program compiles it anew. `scripts/outside/app/src/pick.velt` and `pick-window.velt` are the two for this one.
+
+The app gives the tags, each target its own:
+
+**`scripts/outside/app/src/pick.velt`**
+```tsx
+const Trips = component<{ chosen: Signal<string | null> }>(({ props }) => () => (
+  <Picker
+    title="Trip"
+    names={["kite", "boat"]}
+    model={props.chosen}
+    clear={(press) => <button onClick={press}>Clear</button>}
+    slots={{
+      frame: (f) => <ul role="listbox" aria-label="Trips">{f.rows}</ul>,
+      row: (r) => <li role="option" aria-selected={r.chosen}>{r.id}</li>,
+    }}
+  >
+    <p>by air or by water</p>
+  </Picker>
+));
+```
+
+## B. For one target
+
+The package names its target, and its files import `component` from there. Here the target is a page alone, since only a page has `root`:
+
+**`scripts/outside/root-label/package.velt`**
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "root-label",
+  version: "1.0.0",
+  jsx: { importSource: "velvet/web" },
+  dependencies: {
+    "velvet/web": "^0.1.0",
+  },
+};
+```
+
+**`scripts/outside/root-label/src/lib.velt`**
+```tsx
+import { component } from "velvet/web/page";
+
+export const RootLabel = component<{}>(({ root }) => () => <span>{root.tagName}</span>);
+```
+
+| The file is for | `component` from | What its setup has beside the core's |
+|---|---|---|
+| a page and a server, which is the usual one for HTML | `velvet/web` | HTML's tags |
+| a page alone | `velvet/web/page` | and `root` |
+| a server alone | `velvet/web/ssr` | and `request`, `response` |
+| a window | `velvet/native` | the window's tags, `window` |
+
+A component for a page alone in a file for both, or a window's on a server, doesn't compile. Say in your README what stands in its place
+elsewhere: with a package of kind A around it the app gives each target its own (`mark={() => <RootLabel />}` on a page, `mark={() => "Document"}`
+on a server).
+
+## C. One thing, a half for each target
+
+Three packages: what the halves share, and one for each target. The app installs the shared one and the half it needs; a web app never
+fetches the window's libraries.
+
+**`scripts/outside/icons/package.velt`**
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "icons",
+  version: "1.0.0",
+};
+```
+
+The shared package has the props and the data, and no JSX. Each shape is a module of its own, so that an app has only the shapes it names.
+
+**`scripts/outside/icons/src/lib.velt`**
+```ts
+// The occupied squares in a five by five grid, counted across from the top left.
+export type Shape = { cells: number[] };
+export type IconProps = { shape: Shape; size: number };
+```
+
+**`scripts/outside/icons/src/kite.velt`**
+```ts
+import type { Shape } from "./lib";
+
+export const kite: Shape = {
+  cells: [
+    2,
+    6, 7, 8,
+    10, 11, 12, 13, 14,
+    16, 17, 18,
+    22,
+  ],
+};
+```
+
+The page's and server's half is a package of kind B for `velvet/web`:
+
+**`scripts/outside/icons-web/package.velt`**
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "icons/web",
+  version: "1.0.0",
+  jsx: { importSource: "velvet/web" },
+  dependencies: {
+    "icons": "^1.0.0",
+    "velvet/web": "^0.1.0",
+  },
+};
+```
+
+**`scripts/outside/icons-web/src/lib.velt`**
+```tsx
+import { component } from "velvet/web";
+import type { IconProps } from "icons";
+
+function square(cell: number): string {
+  const x = (cell % 5) * 20;
+  const y = Math.floor(cell / 5) * 20;
+  return `position:absolute;left:${x}%;top:${y}%;width:20%;height:20%;background:currentColor`;
+}
+
+export const Icon = component<IconProps>(({ props }) => () => (
+  <span aria-hidden="true" style={`display:inline-block;position:relative;width:${props.size}px;height:${props.size}px`}>
+    {props.shape.cells.map((cell) => <span class="ink" style={square(cell)} />)}
+  </span>
+));
+```
+
+The window's half paints an element of its own. It allows the window's native libraries, which is why it is a package apart:
+
+**`scripts/outside/icons-native/package.velt`**
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "icons/native",
+  version: "1.0.0",
+  jsx: { importSource: "velvet/native" },
+  allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"],
+  dependencies: {
+    "icons": "^1.0.0",
+    "velvet/native": "^0.1.0",
+  },
+};
+```
+
+An element of one's own is a class that extends `CustomElement` of its props' type. It has `this.props`, typed, and is told by `given` when
+one of them is another value than before (as `Object.is` compares: a function or an object written in the render is a new one each time, so keep
+those where they last). What it paints goes into its box.
+
+**`scripts/outside/icons-native/src/lib.velt`**
+```ts
+type MarkProps = { shape: Shape };
+
+class MarkElement extends CustomElement<MarkProps> {
+  #image: Image | null = null;
+
+  constructor(seat: Seat<MarkProps>) {
+    super(seat);
+  }
+
+  override given(before: Tagged<MarkProps> | null): void {
+    if (this.props.shape !== before?.shape) {
+      this.#image?.dispose();
+      this.#image = coverage(this.props.shape);
+    }
+  }
+
+  override paint(on: Painting): void {
+    const image = this.#image;
+    if (image === null) return;
+    const tint = elements.color(this.place.id);
+    on.scene.image(image, on.x, on.y, on.width, on.height, { tint });
+  }
+
+  override end(): void {
+    this.#image?.dispose();
+  }
+}
+```
+
+`element` makes its tag, with a name that has the package's in it. The tag takes the element's own props and all that a `<view>` takes: a
+style, handlers, a label, children. A prop that is misspelt, or missing, doesn't compile; nor does a props' type with a name that a `<view>`
+has too, since that prop would be the view's. (`silent` is a view's: assistive technology isn't told of the mark; the caption beside it says
+what it is.)
+
+```tsx
+export const Mark = element<MarkProps>("icons-mark", (seat) => new MarkElement(seat));
+
+export const Icon = component<IconProps>(({ props }) => () => (
+  <Mark shape={props.shape} silent style={{ width: props.size, height: props.size }} />
+));
+```
+
+They come from a module of their own, so that an app without such an element has nothing of it:
+
+```ts
+import { CustomElement, element } from "velvet/native/custom-element";
+import type { Seat, Tagged } from "velvet/native/custom-element";
+```
+
+### A set of icons by their outlines
+
+The kite above is five by five squares, to keep the three kinds short. A real set of icons comes as SVG path data, and it is kind C once
+more, three packages: `outlines` without a target, `outlines/web` and `outlines/native`. The shared one has the type, the marks, and what
+reads path data, which is numbers alone.
+
+**`scripts/outside/outlines/src/lib.velt`**
+```ts
+export type Outline = { box: number; d: string };
+export type IconProps = { outline: Outline; size: number };
+```
+
+**`scripts/outside/outlines/src/set.velt`**
+```ts
+export const ring: Outline = {
+  box: 24,
+  d: "M12 2A10 10 0 1 1 12 22A10 10 0 1 1 12 2Zm0 5a5 5 0 1 0 0 10a5 5 0 1 0 0-10z",
+};
+```
+
+A page draws path data itself: its half is one picture, in the colour of the text around it.
+
+**`scripts/outside/outlines-web/src/lib.velt`**
+```tsx
+export const Icon = component<IconProps>(
+  ({ props }) => () => (
+    <svg
+      viewBox={`0 0 ${props.outline.box} ${props.outline.box}`}
+      width={props.size}
+      height={props.size}
+      fill="currentColor"
+      aria-hidden="true"
+    >
+      <path d={props.outline.d} />
+    </svg>
+  ),
+);
+```
+
+A window's scene has boxes, texts and pictures, and no filled path. So the window's half makes a picture: the shared package reads the
+path into closed lines (`M L H V C S Q T A Z`, in both cases) and says how much of each pixel they cover. Path data is a stranger's
+text, so the reader refuses what is broken with the place, takes no number beyond a million and none with an exponent, and cuts a
+curve into 256 pieces at most: no text makes it take memory without an end.
+
+**`scripts/outside/outlines/src/path.velt`**
+```ts
+export function lines(d: string, tolerance: number): number[][] {
+```
+
+**`scripts/outside/outlines/src/cover.velt`**
+```ts
+export function cover(shape: readonly number[][], box: number, px: i64): number[] {
+```
+
+The picture is white, with the outline's share in its alpha, and the scene tints it: a change of colour needs no new picture. It has as
+many pixels as the mark has on this screen (`on.scale` is pixels a point), so it is sharp at every scale. And it belongs to the package,
+not to one element: a hundred rows with the same mark hold one, and the last to go frees it.
+
+**`scripts/outside/outlines-native/src/lib.velt`**
+```ts
+  override paint(on: Painting): void {
+    // As many pixels as it has on this screen: sharp at every scale, and a new picture only when that number changes.
+    // (A mark larger than LARGEST pixels is a picture of that many, drawn larger: an icon is small, and a picture's memory goes by its square.)
+    const px = Math.min(LARGEST, Math.max(1.0, Math.round(on.width * on.scale))) as i64;
+    const key = `${px} ${this.props.outline.box} ${this.props.outline.d}`;
+    if (key !== this.#key) {
+      const image = take(key, this.props.outline, px);
+      this.#leave();
+      [this.#key, this.#image] = [key, image];
+    }
+    const image = this.#image;
+    if (image !== null) {
+      const tint = elements.color(this.place.id);
+      on.scene.image(image, on.x, on.y, on.width, on.height, { tint });
+    }
+  }
+```
+
+```ts
+function take(key: string, outline: Outline, px: i64): Image {
+  let have = held.get(key);
+  if (have === undefined) {
+    have = { image: draw(outline, px), users: 0 };
+    held.set(key, have);
+  }
+  have.users += 1;
+  return have.image;
+}
+```
+
+What it took of Velvet is public, all of it: `Image`, `Painting` with its `scale`, `Scene.image` with a `tint`, `elements.color`, and the
+typed element above.
+
+**How others do it.** A page's browser fills a path by the rule the file names, non-zero unless it says otherwise
+([`d`](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/d),
+[`fill-rule`](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/fill-rule)), and SVG's
+[notes for implementers](https://www.w3.org/TR/SVG2/implnote.html) say how an arc's middle is found from its two ends. **Taken:** both,
+as they are. Qt Quick's [`Image`](https://doc.qt.io/qt-6/qml-qtquick-image.html) draws a scalable file once at its `sourceSize` and warns
+that drawing it is slow beside showing a picture. **Taken:** a picture for each size in pixels, kept. Flutter's
+[`Icon`](https://api.flutter.dev/flutter/widgets/Icon-class.html) is a glyph of a font, drawn by what draws text. **Not taken:** a set
+would have to come as a font, and a mark of two colours could not be one.
+
+## What an app's author writes
+
+The packages by version, and the half for the target:
+
+**`scripts/outside/app/src/trip.velt`**
+```tsx
+import { component } from "velvet/web";
+import { Caption } from "caption";
+import { Icon } from "icons/web";
+import { kite } from "icons/kite";
+
+export const Trip = component<{}>(() => () => (
+  <main>
+    <Caption title="Fly & land" mark={() => <Icon shape={kite} size={20} />} />
+  </main>
+));
+```
+
+In a window the same `Caption` and the same `kite`, with the other half:
+
+**`scripts/outside/app/src/window.velt`**
+```tsx
+import { Caption } from "caption";
+import { Icon } from "icons/native";
+import { kite } from "icons/kite";
+```
+
+```tsx
+      <Caption title="Fly" mark={() => <Icon shape={kite} size={20} />} />
+```
+
+A file's JSX is its package's (`jsx.importSource`), unless its first line says another: an app with a page and a window in one package writes
+`/** @jsxImportSource velvet/native */` at the top of the window's files.
+
+## Trying it before there is an app
+
+A component is a function of its props and of where it writes, so a few lines show what it gives. For a page and a server, its HTML as a text:
+
+**`scripts/outside/app/src/pick.velt`**
+```ts
+  const out = new ServerOut(new Request("http://localhost/"), new AbortController().signal);
+  return await pageText((to) => Trips({ chosen: new Signal<string | null>(chosen, false) }, to), out);
+```
+
+For a window, a stage that is never shown: `frame()` lays it out, `dump()` is the tree of its elements and `heard()` what assistive technology
+is told; keys and presses go in by `keyDown` and `act`:
+
+**`scripts/outside/app/src/pick-window.velt`**
+```tsx
+    stage.frame();
+    const first = stage.dump();
+    if (!first.includes("text(Trip: nothing)")) throw new Error(`Nothing is chosen, and it shows: ${first}`);
+    after(() => stage.keyDown(Key.Down, false, 0));
+    const boat = after(() => stage.keyDown(Key.Enter, false, 0));
+```
+
+An element of the package's own paints, which no tree of elements shows. Its test is the package's own (`tests/`, run by `velt test` in
+its folder) and looks at the pixels of such a stage: a renderer draws the stage's scene into a texture, and the texture is read.
+
+**`scripts/outside/outlines-native/tests/mark.test.velt`**
+```ts
+  at(x: i64, y: i64): string {
+    flush();
+    this.stage.frame();
+    this.#renderer.render(this.stage.scene, this.#target, WHITE);
+    const bytes = this.#target.read();
+    const i = (24 * y + x) * 4;
+    return `${bytes[i]} ${bytes[i + 1]} ${bytes[i + 2]}`;
+  }
+```
+
+```tsx
+    const l = new Looked(() => (
+      <view style={{ width: 24, height: 24, color: rgb(0xff0000) }}>
+        <Icon outline={plus} size={24} />
+      </view>
+    ));
+    // The plus: its middle is ink, its corner paper.
+    try {
+      expect([l.at(12, 12), l.at(1, 1)]).toEqual(["255 0 0", "255 255 255"]);
+    } finally {
+      l.end();
+    }
+```
+
+Such a test needs a graphics card, and a machine for checks often has none. There it is left out and says so, each time: one that is
+left out without a word looks like one that passed. (Velvet's own trial has a card, counts the tests that were left out, and fails on
+one.)
+
+```ts
+function drawn(name: string, test: () => void): void {
+  it(name, () => {
+    if (!hasGpu()) {
+      console.log(`skipped (no GPU) ${name}`);
+      return;
+    }
+    test();
+  });
+}
+```
+
+What the tests alone need (`velvet/gpu`, `velvet/scene` and `velvet/reactive`) stands under `devDependencies`. The tests themselves
+stay with the author: what is published is the manifest and `src`.
+
+**`scripts/outside/outlines-native/package.velt`**
+```ts
+  devDependencies: {
+    "velvet/gpu": "^0.1.0",
+    "velvet/reactive": "^0.1.0",
+    "velvet/scene": "^0.1.0",
+  },
+```
+
+## Before you publish
+
+```sh
+velt install    # in the package's folder: what it names is fetched, by version
+velt check      # its types, its tests' too
+velt publish    # to the registry that $VELT_REGISTRY names; a folder will do for a trial
+```
+
+
+- Name each of Velvet's packages you import, by the lowest version you tested with (`^0.1.0`).
+- Check the refusals too: a file that must not compile, with the error you expect. `scripts/outside/app/wrong` has seven, each with the words
+  of its error in its first line.
+- A package for a window names `allowNative` as `velvet/native` does; one of kind A or for a page names none, and an app that takes it fetches no
+  native library.

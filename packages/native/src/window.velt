@@ -6,6 +6,9 @@ import {
   now,
   openLink,
   Rect,
+  setTakesBack,
+  setTextKind,
+  TextKind,
   swapped,
   swaps,
   TitleBar,
@@ -22,13 +25,19 @@ import { AppWindow } from "./app-window";
 import { Render } from "./component";
 import { elements } from "./element";
 import { Frameless } from "./frameless";
+import { hung } from "./hung";
 import { clocks } from "./later";
 import { meter, Part } from "./meter";
 import { motions } from "./motions";
+import { stageIn } from "./nested";
+import { endApp } from "./out";
 import { saved } from "./persist";
+import { keyboardSaid } from "./said-keyboard";
+import { bareKind } from "./typed-element";
 import { Stage } from "./stage";
-import { TextInput } from "./text-client";
+import { clientIn, TextClient, TextInput } from "./text-client";
 import { showAnew } from "./swap";
+import { textSizeTold } from "./text-resize";
 import { endTurn, handle, inTurns } from "./turn";
 
 export type RunOptions = {
@@ -82,6 +91,7 @@ export async function run(options: RunOptions, app: Render): Promise<void> {
   try {
     await shown();
   } finally {
+    endApp();
     // What `persist` has not written yet.
     await saved();
   }
@@ -101,10 +111,11 @@ async function shown(): Promise<void> {
     if (options.ghost === true) {
       host.ghostsForTest();
     }
+    const played = hung();
     const win = host.openWindow({
       title,
-      width,
-      height,
+      width: played?.width ?? width,
+      height: played?.height ?? height,
       minWidth,
       minHeight,
       x,
@@ -118,7 +129,7 @@ async function shown(): Promise<void> {
     try {
       const surface = new Surface(win.surfaceHandle);
       try {
-        await live(host, win, surface, options, show);
+        await live(host, win, surface, options, played?.around(show) ?? show);
       } finally {
         surface.dispose();
       }
@@ -144,6 +155,7 @@ async function live(
     // by then that the user wants less motion. No test would notice the other order: the platform forgets what a test
     // says the user wants when an app begins, and this is the first moment after that.
     motions.less(host.lessMotion);
+    textSizeTold(host.textScale);
     // Before the app's setups, too: new code that comes while they run is seen at the first turn.
     let known = swaps();
     const stage = new Stage(win.width, win.height, win.scale, app, ownOf(win));
@@ -168,6 +180,7 @@ async function live(
       const late = new Late();
       const outline = new Outline(win);
       const files = new Files(win);
+      const backs = new Backs(win);
       const [open, plain] = [behind(options.background, true), behind(options.background, false)];
       inTurns(true);
       const frameless = new Frameless(
@@ -190,6 +203,8 @@ async function live(
           frameless.turned();
         }
         files.set(stage);
+        backs.set(stage);
+        hung()?.turned(win, stage);
       });
       const ready = options.onReady?.(win, stage);
       // It is awaited once the window is closed. Its error counts now: one that nobody handles ends the program at once, before
@@ -270,7 +285,8 @@ function ownOf(win: Window): AppWindow {
       openLink: (url) => win.open && openLink(url),
       choose: async (options) => (win.open ? await win.choose(options) : { is: "none" }),
     },
-    { title, alwaysOnTop, transparent, place, titleButtons },
+    // (A window that plays a phone is one for fingers from its first picture on.)
+    { title, alwaysOnTop, transparent, place, titleButtons, fingers: hung() !== null },
   );
 }
 
@@ -455,12 +471,34 @@ class Files {
   }
 }
 
+/** Says whether "back" has somewhere to go, as soon as that is so: the system shows it while the finger is on its way. */
+class Backs {
+  readonly #win: Window;
+  #told: bool = false;
+
+  constructor(win: Window) {
+    this.#win = win;
+  }
+
+  set(stage: Stage): void {
+    const goes = stage.window.goesBack || stage.back(true);
+    if (goes !== this.#told && this.#win.open) {
+      this.#told = !this.#told;
+      setTakesBack(this.#win, this.#told);
+    }
+  }
+}
+
 /** Tells the input method where one types, and in what text. */
 class Typing {
   readonly #win: Window;
   /** Which field it knows, and what of it. */
   #field: i64 = 0;
   #told: TextInput | null = null;
+  /** What it knows of the kind of field: a password, several lines. At first neither. */
+  #secret: bool = false;
+  #lines: bool = false;
+  #keyboard: TextKind | null = null;
 
   constructor(win: Window) {
     this.#win = win;
@@ -475,12 +513,48 @@ class Typing {
       this.#win.setTextInput(null);
     }
     this.#field = field;
+    if (now !== null) {
+      this.#tellKind(stage);
+    }
     if (now !== null && !sameInput(now, this.#told)) {
       this.#told = now;
       const { x, y, width, height } = now.rect;
       this.#win.setTextInput({ x, y, width, height }, now.context);
     }
   }
+
+  /** A keyboard on the screen goes by it, and learns nothing of a password: before it hears of the field's text. */
+  #tellKind(stage: Stage): void {
+    const client = typedInto(stage);
+    const [secret, lines] = [client?.secret ?? false, client?.multiline ?? false];
+    const said = client === null ? bareInto(stage) : keyboardSaid(client);
+    const k = this.#keyboard;
+    const same =
+      said === k ||
+      (
+        said?.use === k?.use &&
+        said?.fresh === k?.fresh &&
+        said?.returns === k?.returns &&
+        said?.bare === k?.bare
+      );
+    if (secret !== this.#secret || lines !== this.#lines || !same) {
+      [this.#secret, this.#lines, this.#keyboard] = [secret, lines, said];
+      const { use, fresh, returns, bare } = said ?? {};
+      setTextKind(this.#win, { use, fresh, returns, bare, secret, lines });
+    }
+  }
+}
+
+/** What has the keys in `stage`, also in one that an element of it shows. */
+function typedInto(stage: Stage): TextClient | null {
+  const inner = stageIn(stage.focused);
+  return inner === null ? clientIn(stage.focused) : typedInto(inner);
+}
+
+/** The same of what is typed into and has no text of its own: what a keyboard on the screen is told of it. */
+function bareInto(stage: Stage): TextKind | null {
+  const inner = stageIn(stage.focused);
+  return inner === null ? bareKind(stage.focused) : bareInto(inner);
 }
 
 function sameInput(a: TextInput, b: TextInput | null): bool {
@@ -572,6 +646,9 @@ async function each(
       e.kind === "move" || e.kind === "resize" || e.kind === "maximized" || e.kind === "fullScreen"
     ) {
       late.moved = true;
+    }
+    if (hung()?.takes(e, win, stage) ?? false) {
+      continue;
     }
     const owed = e.kind === "frame" && frameless.came();
     if ((handle(e, stage, tabsOut ? tabOut : null) || owed) && win.open) {

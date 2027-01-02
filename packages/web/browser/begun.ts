@@ -1,0 +1,8 @@
+// `velvet/web/begun`: what a page imports where it starts, if something in it is begun before it is shown. (begins.ts is the core's half of it; a page that
+// begins nothing has neither in its script.)
+
+import { Cursor } from "./cursor";
+import { target } from "./part";
+import "./begins";
+
+target.beside = () => new Cursor(document.createDocumentFragment(), null, false);

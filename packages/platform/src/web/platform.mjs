@@ -20,6 +20,7 @@
 //     listen              what the user does on it (input.mjs)
 //     typing              what the user types by way of a field of the page (typing.mjs)
 //     hears               asks for what screen readers hear (heard.mjs)
+//     around, linkMenu    what the canvas stands in, and that the pointer is on a link that has the browser's own menu (velvet/native/router's way.mjs)
 //
 // The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
 // event (`turn`): so what it draws for a new size is on the screen with that size.

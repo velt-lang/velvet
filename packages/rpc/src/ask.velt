@@ -1,0 +1,108 @@
+// rpc (internal): `ask`, the way of a call to its function: right here, or over the network.
+
+import { refreshLoads } from "velvet/core";
+import { readTrusted, write } from "velvet/core/wire";
+import type { CookieKeeper } from "./connect";
+import { HERE } from "./here";
+import { jarAfter } from "./jar";
+import { anewIn, carry, read } from "./network";
+import type { Address } from "./network";
+
+/** What `connectTo` has said, and the cookies since. */
+class Server {
+  address: Address | null = null;
+  jar: string = "";
+  keeper: CookieKeeper | null = null;
+  /** This program is a server itself. It has many people's calls, and one jar would hand the session of one to the next: it has none. */
+  serves: bool = false;
+}
+
+/** One for a program. (Behind a lock, and read out of it first: calls may come from several threads.) */
+export const SERVER = shared(new Mutex<Server>(new Server()));
+
+/**
+ * - Inside of `ServerApp.within` or of a call that is being answered: the function runs here, through all that a call from outside goes through. When the app's
+ *   list doesn't have it, that is an error which names it. What comes back is a copy: the function's own things are nobody else's, and the caller has no field that
+ *   the type hasn't.
+ * - Elsewhere: over the network, to where `connectTo` said. When nothing was said, an error, and never a request to oneself. What the function's `invalidates`
+ *   named is asked for anew in all windows (`refreshLoads`), before the caller has the answer. Not in a program that is a server too: its calls come from the
+ *   threads of its requests, and a call in place refreshes nothing either, as a page is written once.
+ *
+ * (A page has a half of its own, in TypeScript: to where the page came from.)
+ */
+export async function ask<I, O>(name: string, input: I, signal: AbortSignal | null): Promise<O> {
+  const here = HERE.getStore();
+  const sent = write<I>(input);
+  if (here !== undefined) {
+    return readTrusted<O>(await here.call(name, sent, signal));
+  }
+  const [address, jar, serves] = SERVER.with(
+    (now): [Address | null, string, bool] => [now.address, now.serves ? "" : now.jar, now.serves],
+  );
+  if (address === null) {
+    throw new Error(
+      `"${name}" was called, and nothing says where its server is: connectTo({ url }) at the start of the program; or, on a server, app.within(…)`,
+    );
+  }
+  const back = await carry(address, name, sent, jar, signal, (url, init) => fetch(url, init));
+  if (back.given.length > 0) {
+    keep(address, back.given);
+  }
+  const answer = read(() => readTrusted<O>(back.text));
+  const anew = serves ? [] : anewIn(back.text);
+  if (anew.length > 0) {
+    refreshLoads(anew);
+  }
+  return answer;
+}
+
+/** Into the jar of now, if the program still asks the server that gave them. When another answer has put something into it meanwhile, once more. */
+function keep(from: Address, given: string[]): void {
+  if (SERVER.with((now): bool => now.serves)) {
+    return;
+  }
+  let [kept, left]: [bool, string[]] = [false, []];
+  while (!kept) {
+    const was = SERVER.with((now): string => now.jar);
+    const [jar, over] = jarAfter(was, given);
+    const others = SERVER.with((now): bool => {
+      if (now.address?.origin !== from.origin) {
+        return true;
+      }
+      if (now.jar === was) {
+        now.jar = jar;
+        kept = true;
+      }
+      return false;
+    });
+    if (others) {
+      return;
+    }
+    left = over;
+  }
+  if (left.length > 0) {
+    console.error(
+      `a cookie of ${from.origin} doesn't fit into what goes along with a call: ${left.join(", ")}`,
+    );
+  }
+  store();
+}
+
+/** What the jar has now goes to the keeper; and once more, when it has something else by then: of two answers at once the older one's mustn't be the last that is written. */
+function store(): void {
+  for (;;) {
+    const [jar, keeper] = SERVER.with(
+      (now): [string, CookieKeeper | null] => [now.jar, now.keeper],
+    );
+    try {
+      keeper?.write(jar === "" ? null : jar);
+    } catch (e) {
+      // (The function has run, and its answer is here: whoever called it gets it.)
+      console.error(`connectTo: the cookies couldn't be kept for the next start: ${e}`);
+      return;
+    }
+    if (SERVER.with((now): bool => now.jar === jar)) {
+      return;
+    }
+  }
+}

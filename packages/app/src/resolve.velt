@@ -1,0 +1,314 @@
+// app: resolves an app's settings once, for one system and one variant, into one plain result that every writer is given: the app's
+// fields, over them the system's part, over them each variant of the chain, then the suffixes, once; and the libraries' requests
+// with the app's answers. Each value knows where it came from. What stops a packing is said here, before anything is built.
+
+import { isHost, isScheme } from "./addresses";
+import { accessed, Accessed } from "./accessed";
+import { build } from "./build";
+import { Data, Fault, TEXT } from "./data";
+import { Feature, features } from "./features";
+import { appleCategory, mediaType } from "./kinds";
+import { lowest } from "./least";
+import { network } from "./network";
+import { privacyFaults } from "./privacy";
+import { answered, Asked, Library, OUT, REFUSED, UNANSWERED } from "./requests";
+import { Settings, SYSTEMS } from "./settings";
+import { translations } from "./translations";
+import { badNames, chainOf, DEV, heldToStore, STORE, variantsOf } from "./variants";
+
+/** What `resolve` gives. */
+export class Plan {
+  readonly system: string;
+  readonly variant: string;
+  readonly settings: Settings;
+  readonly asked: readonly Asked[];
+  /** Android's features that the libraries name; none on another system. */
+  readonly features: readonly Feature[];
+  /** Apple's API categories with the reasons of the app and the libraries; none on another system. */
+  readonly accessed: readonly Accessed[];
+  /** Every place that asks for the network on Android; none when nobody does, and on another system. */
+  readonly network: readonly string[];
+  /** What is wrong with the file, each with its place. */
+  readonly faults: readonly Fault[];
+  /** What stops every build that would ship this, in whole sentences. */
+  readonly stops: readonly string[];
+  /** What a person should know and nothing waits for. */
+  readonly notes: readonly string[];
+
+  constructor(
+    system: string,
+    variant: string,
+    settings: Settings,
+    asked: readonly Asked[],
+    features: readonly Feature[],
+    accessed: readonly Accessed[],
+    network: readonly string[],
+    faults: readonly Fault[],
+    stops: readonly string[],
+    notes: readonly string[],
+  ) {
+    this.system = system;
+    this.variant = variant;
+    this.settings = settings;
+    this.asked = asked;
+    this.features = features;
+    this.accessed = accessed;
+    this.network = network;
+    this.faults = faults;
+    this.stops = stops;
+    this.notes = notes;
+  }
+
+  /** Nothing is wrong and nothing stops: it may be packed. */
+  get whole(): bool {
+    return this.faults.length === 0 && this.stops.length === 0;
+  }
+}
+
+/** What the search for the libraries found beside them (project.velt). */
+export class Around {
+  /** Packages that weren't looked at: how each is reached, why not, and what to do. Each stops the packing. */
+  readonly unread: readonly string[];
+  readonly notes: readonly string[];
+
+  constructor(unread: readonly string[] = [], notes: readonly string[] = []) {
+    this.unread = unread;
+    this.notes = notes;
+  }
+}
+
+/** The app's fields, the system's part, and the same of each variant of the chain, the oldest first. */
+function laid(
+  app: Data,
+  system: string,
+  names: readonly string[],
+  records: readonly Data[],
+): Settings {
+  const settings = new Settings();
+  settings.common(app, "app");
+  settings.system(app, "app", system);
+  records.forEach((record, i) => {
+    settings.common(record, names[i]);
+    settings.system(record, names[i], system);
+  });
+  return settings;
+}
+
+/** Puts the suffix at `suffix` behind the text at `path`, once, whatever the chain has replaced on the way. */
+function suffixed(settings: Settings, path: readonly string[], suffix: string): void {
+  const [base, end] = [settings.at(path), settings.at([suffix])];
+  if (base !== null && end !== null && base.value.kind === TEXT) {
+    const value = new Data(TEXT, base.value.line, base.value.text + end.value.text);
+    settings.put(path, value, `${base.origin} + ${end.origin}`);
+  }
+}
+
+/** The id, the scheme and the title with their suffixes: also every translated title. */
+function suffixes(settings: Settings): void {
+  suffixed(settings, ["id"], "idSuffix");
+  suffixed(settings, ["scheme"], "schemeSuffix");
+  suffixed(settings, ["title"], "nameSuffix");
+  for (const entry of settings.under(["locales"])) {
+    if (entry.path.length === 3 && entry.path[2] === "title") {
+      suffixed(settings, entry.path, "nameSuffix");
+    }
+  }
+}
+
+/** The id and scheme that `variant` gives on `system`, for the look at copies that would share one. */
+function identity(app: Data, system: string, variant: string, file: string): string[] {
+  const chain = chainOf(app, variant, file);
+  const settings = laid(app, system, chain.names, chain.records);
+  suffixes(settings);
+  return [settings.text(["id"]) ?? "", settings.text(["scheme"]) ?? ""];
+}
+
+/** Two variants with one id or one scheme: each would open the other's links, or replace it where it is installed. */
+function shared(app: Data, system: string, file: string): string[] {
+  const notes: string[] = [];
+  // (The store's copy is there also when no variant is called so: the app as it stands.)
+  const declared = variantsOf(app);
+  const names = [...(declared.includes(STORE) ? [] : [STORE]), ...declared].filter(
+    (name) => chainOf(app, name, file).faults.length === 0,
+  );
+  const all = names.map((name) => identity(app, system, name, file));
+  for (let i: i64 = 0; i < names.length; i++) {
+    for (let j = i + 1; j < names.length; j++) {
+      ["id", "scheme"].forEach((what, k) => {
+        if (all[i][k] !== "" && all[i][k] === all[j][k]) {
+          notes.push(
+            `${names[i]} and ${names[j]} have one ${what}, ${all[i][k]}: they can't stand beside each other`,
+          );
+        }
+      });
+    }
+  }
+  return notes;
+}
+
+/** What a Mac is not told of yet, though the app's file says it: a line each, so that nobody takes it for written. */
+function untold(settings: Settings): string[] {
+  const notes: string[] = [];
+  if ((settings.at(["opens"])?.value.items.length ?? 0) > 0) {
+    notes.push(
+      "the files it opens are not told to macOS yet: a program there is told of such a file by an event, which the platform doesn't take",
+    );
+  }
+  if (settings.under(["locales"]).some((one) => one.path.length === 3 && one.path[2] === "title")) {
+    notes.push("the titles in other languages are not told to macOS yet");
+  }
+  return notes;
+}
+
+/** The scheme and the hosts of this copy that are none: they stand in each system's files as they are written. */
+function addressed(settings: Settings, file: string): Fault[] {
+  const faults: Fault[] = [];
+  const scheme = settings.at(["scheme"]);
+  if (scheme !== null && !isScheme(scheme.value.text)) {
+    faults.push(
+      new Fault(
+        file,
+        scheme.value.line,
+        "scheme",
+        `is "${scheme.value.text}": a scheme is a letter, then letters, digits, +, - and .`,
+      ),
+    );
+  } else if (scheme !== null && scheme.value.text !== scheme.value.text.toLowerCase()) {
+    // (Android takes small letters alone, and a window's router compares as written.)
+    const says = `is "${scheme.value.text}": a scheme has small letters alone`;
+    faults.push(new Fault(file, scheme.value.line, "scheme", says));
+  }
+  (settings.at(["links"])?.value.items ?? []).forEach((link, i) => {
+    const host = link.at("host");
+    if (host !== null && !isHost(host.text)) {
+      faults.push(
+        new Fault(
+          file,
+          host.line,
+          `links[${i}].host`,
+          `is "${host.text}": a host is names of letters, digits and - between points, as notes.example.org`,
+        ),
+      );
+    }
+  });
+  return faults;
+}
+
+/** What stops the packing for a permission, in the words a person can act on. */
+function stopFor(one: Asked, head: string, file: string, title: string): string {
+  const where = `${head}   ${one.places.join(", ")}`;
+  if (one.state === REFUSED) {
+    return `${where}\n${file} ${one.origin} is false, and ${one.name} is required there.\n` +
+      `Say why ${title} needs the ${one.name}, or take out the package that can't be without it.`;
+  }
+  // (False to what a library can't be without would only be refused next.)
+  const or =
+    one.required
+      ? "take out the package that can't be without it"
+      : `set ${one.name} to false to leave it out`;
+  return `${where}\nMissing ${file} permissions.${one.name}.\nSay why ${title} needs the ${one.name}, or ${or}.`;
+}
+
+/**
+ * The plan of `app`, the checked data of `file`, for `system` and `variant`, with the `libraries` it reaches. It is always given,
+ * also when something is wrong: `whole` says whether it may be packed. `around`: what the search for the libraries says.
+ */
+export function resolve(
+  app: Data,
+  file: string,
+  system: string,
+  variant: string,
+  libraries: readonly Library[],
+  around: Around = new Around(),
+): Plan {
+  if (!SYSTEMS.includes(system)) {
+    throw new Error(`app: no system is called ${system}: ${SYSTEMS.join(", ")}`);
+  }
+  const chain = chainOf(app, variant, file);
+  const faults = [...badNames(app, file), ...chain.faults];
+  const settings = laid(app, system, chain.names, chain.records);
+  suffixes(settings);
+  const asked = answered(libraries, settings);
+  faults.push(...translations(settings, asked, file), ...addressed(settings, file));
+  faults.push(...privacyFaults(settings, system, file));
+  const head = `${system} / ${variant}`;
+  const title = settings.text(["title"]) ?? "the app";
+  const stops = lowest(settings, system, libraries, file, head);
+  const held = heldToStore(app, variant);
+  stops.push(...build(settings, system, held, file, head));
+  const reasons = accessed(settings, system, libraries, file, head);
+  stops.push(...reasons.stops);
+  const notes = [...around.notes, ...shared(app, system, file)];
+  if (!held && variant !== DEV) {
+    notes.push(`not for a store: variants.${variant} says store: false`);
+  }
+  stops.push(...around.unread.map((one) => `${head}   ${one}`));
+  for (const one of asked) {
+    if (one.state === REFUSED || (one.state === UNANSWERED && one.byLibraries)) {
+      stops.push(stopFor(one, head, file, title));
+    } else if (one.state === UNANSWERED) {
+      // (The app names it by itself and says nothing: blanks are no sentence for its own either.)
+      stops.push(
+        `${head}\n${file} ${one.origin} is blank.\nSay why ${title} needs the ${one.name}, or take the line out.`,
+      );
+    } else if (one.state === OUT && one.byLibraries) {
+      notes.push(
+        `${one.name} is left out (${one.origin}): ${one.places.join(", ")} must do without it`,
+      );
+    }
+  }
+  for (const ending of settings.at(["opens"])?.value.items ?? []) {
+    if (mediaType(ending.text) === "") {
+      // (Its own kind needs a name and an owner that each system takes: `associations`, which is still to come.)
+      notes.push(
+        `files that end in .${ending.text} are the app's own kind: no system is told of them yet`,
+      );
+    }
+  }
+  if (system === "ios" && held) {
+    // (A missing word is not "none": a store is told what the app's file says, and it asks for both.)
+    const silent = ["collected", "tracking"].filter(
+      (name) => settings.at(["ios", "privacy", name]) === null,
+    );
+    if (silent.length > 0) {
+      stops.push(
+        `${head}\nMissing ${file} ${silent.map((name) => `ios.privacy.${name}`).join(" and ")}.\n` +
+          "A store asks what the app collects and whether it tracks: say collected: [] and tracking: false when it does " +
+          "neither. A copy that never goes to a store says store: false in its variant.",
+      );
+    }
+  }
+  if (system === "ios") {
+    // (The file has no field for devices yet.)
+    notes.push("it is for iPhone and iPad both: the app's file can't say otherwise yet");
+    if ((settings.at(["links"])?.value.items.length ?? 0) > 0) {
+      notes.push(
+        "a site's links need the right for associated domains, which a free Apple account can't sign: " +
+          "a copy that is signed with one opens them in the browser",
+      );
+    }
+  }
+  if (system === "mac") {
+    notes.push(...untold(settings));
+  }
+  const category = settings.text(["category"]);
+  if (system === "mac" && category !== null && appleCategory(category) === "") {
+    notes.push(
+      `the category ${category} has no word in the Mac's list: none is written there, and never the nearest`,
+    );
+  }
+  const named = system === "android" ? features(libraries, asked) : [];
+  const lines = system === "android" ? network(settings, variant, libraries) : [];
+  return new Plan(
+    system,
+    variant,
+    settings,
+    asked,
+    named,
+    reasons.categories,
+    lines,
+    faults,
+    stops,
+    notes,
+  );
+}

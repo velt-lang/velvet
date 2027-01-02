@@ -31,9 +31,12 @@ import { PointerButton, PointerType, UiEvent } from "./event";
 import { Focus } from "./focus";
 import { Layers } from "./layers";
 import { lengthOf } from "./length";
+import { presses } from "./presses";
+import { reached } from "./reach";
 import { HOVERED, PRESSED } from "./style";
 import { clientIn } from "./text-client";
-import { HOLD, LOOK, SLACK as FINGER_SLACK } from "./touch-limits";
+import { motions } from "./motions";
+import { HOLD, LONGEST, LOOK, SEEN, SLACK as FINGER_SLACK } from "./touch-limits";
 
 /** So far (points) the pointer may go with the button down before that is a drag. */
 const SLACK: f64 = 4.0;
@@ -63,6 +66,8 @@ class Down {
   spent: bool = false;
   /** The focus went there already, or the app stopped the event: then it stays where it is. */
   settled: bool = false;
+  /** What a finger pressed that came down beside it (reach.velt): it is on that until it is lifted. */
+  reach: Place | null = null;
 
   constructor(x: f64, y: f64, on: Place[], time: f64) {
     this.x = x;
@@ -143,13 +148,17 @@ export class Pointer {
   /** What it is over, from the inside out. */
   #over: Place[] = [];
   #down: Down | null = null;
+  /** `presses` knows of this one's press: longer than `#down`, until what was pressed has heard of it. */
+  #pressing: bool = false;
   /** What has the pointer alone until `#button` is up. */
   #captor: Place | null = null;
   #button: i32 = 0;
   #type: PointerType = "mouse";
-  /** Pressed so shortly that it is only seen now, and until when. */
+  /** Pressed so shortly that it is only seen now, and until when; and when at the latest, whatever moves there. */
   #flash: Place[] = [];
   #dark: f64 = Infinity;
+  #last: f64 = Infinity;
+  #moved: bool = false;
 
   constructor(root: i32, focus: Focus, layers: Layers, window: AppWindow) {
     this.window = window;
@@ -231,6 +240,16 @@ export class Pointer {
    * that is still on it, else it would grow back, be under the pointer, become smaller, and so on.
    */
   #under(x: f64, y: f64): Place[] {
+    const d = this.#down;
+    // A finger that hasn't strayed is on what it came down on, wherever a new layout put that since: its own press may have made one.
+    if (d !== null && d.press !== null && this.#type === "touch") {
+      return d.on;
+    }
+    // (What it reached from beside, while that is there: reach.velt.)
+    const near = d?.reach ?? null;
+    if (near !== null && elements.alive(near)) {
+      return aroundIn(near.id);
+    }
     const under = this.at(x, y);
     const p = this.#down?.press ?? null;
     return p !== null && elements.alive(p) && isBehind(under, p) && isIn(p.id, x, y)
@@ -286,6 +305,9 @@ export class Pointer {
         break;
       }
       look(p, PRESSED, false);
+      if (this.#type === "touch") {
+        look(p, HOVERED, false);
+      }
     }
     call(drag, DRAG_START, this.#event());
   }
@@ -362,11 +384,13 @@ export class Pointer {
 
   #pressed(button: i32, clicks: i32, time: f64): void {
     const main = button === PointerButton.Main;
+    this.window.pointed(false);
     const on = this.#hearers();
     if (main) {
       this.#letGo();
       const [x, y] = [this.#at?.x ?? 0.0, this.#at?.y ?? 0.0];
       this.#down = new Down(x, y, on, time);
+      this.#begins();
       for (const p of on) {
         look(p, PRESSED, true);
       }
@@ -434,12 +458,17 @@ export class Pointer {
     this.#hover([]);
     this.#unflash();
     this.#type = "touch";
+    this.window.pointed(true);
     this.#at = { x, y, mods };
-    const on = this.at(x, y);
+    const under = this.at(x, y);
+    const near = reached(under, x, y);
+    const on = near === null ? under : aroundIn(near.id);
     const d = new Down(x, y, on, time);
+    d.reach = near;
     d.long = holds(on) ? time + HOLD : Infinity;
     d.lit = may ? time + LOOK : Infinity;
     this.#down = d;
+    this.#begins();
     if (!may) {
       this.#light(on, true);
     }
@@ -461,8 +490,14 @@ export class Pointer {
     }
   }
 
+  /**
+   * What is under a finger looks pressed, or no longer. A style's `pressed` is what it looks like with the pointer on it and down
+   * (`styleIn`), and a finger is never "on" anything before it is down: so it counts as both while it presses, and looks as a
+   * mouse's press does. Without that nothing ever looked pressed under a finger.
+   */
   #light(on: Place[], lit: bool): void {
     for (const p of on) {
+      look(p, HOVERED, lit);
       look(p, PRESSED, lit);
     }
   }
@@ -507,10 +542,13 @@ export class Pointer {
     const d = this.#down;
     if (d !== null && !cancelled && !d.spent && !d.dragging) {
       this.#focuses(d);
-      if (d.lit !== Infinity) {
-        // It never looked pressed: so it does for a moment now.
-        [this.#flash, this.#dark] = [d.on, time + LOOK];
-      }
+      // A tap: its pressed look had no time to be seen, or never began. It is seen now, for a moment at least (`tick`).
+      [this.#flash, this.#dark, this.#last, this.#moved] = [
+        d.on,
+        time + SEEN,
+        time + LONGEST,
+        false,
+      ];
     }
     if (d !== null) {
       this.#released(PointerButton.Main, clicks, cancelled);
@@ -523,6 +561,24 @@ export class Pointer {
   #rests(): void {
     this.#at = null;
     this.#type = "mouse";
+  }
+
+  #begins(): void {
+    if (!this.#pressing) {
+      this.#pressing = true;
+      presses.begin();
+    }
+  }
+
+  /**
+   * The press is over, and whoever it was for has heard of it. Also when its release may never be told: the stage ends under it, its window isn't the one
+   * with the keyboard any more, or a key goes down.
+   */
+  end(): void {
+    if (this.#pressing) {
+      this.#pressing = false;
+      presses.end();
+    }
   }
 
   #released(button: i32, clicks: i32, cancelled: bool): void {
@@ -559,12 +615,20 @@ export class Pointer {
     if (at !== null && (at.x < 0.0 || at.y < 0.0 || at.x >= w || at.y >= h)) {
       this.left();
     }
+    if (main) {
+      this.end();
+    }
   }
 
   /** The main button isn't down any more. */
   #letGo(): void {
+    // (Under a finger it counted as on it too, `#light`: so that goes with it, however the press ends.)
+    const finger = this.#type === "touch";
     for (const p of this.#down?.on ?? []) {
       look(p, PRESSED, false);
+      if (finger) {
+        look(p, HOVERED, false);
+      }
     }
     this.#down = null;
   }
@@ -607,7 +671,14 @@ export class Pointer {
 
   tick(time: f64): void {
     if (time >= this.#dark) {
-      this.#unflash();
+      // (Still on its way to that look: then it stays until it is there, and a whole moment after that.)
+      const moves =
+        time < this.#last && this.#flash.some((p) => elements.alive(p) && motions.has(p.id));
+      if (moves || this.#moved) {
+        [this.#dark, this.#moved] = [time + SEEN, moves];
+      } else {
+        this.#unflash();
+      }
     }
     const d = this.#down;
     if (d === null) {

@@ -1,0 +1,126 @@
+// app (internal): which copy of an app is meant, and the chain of variants that makes it: from the oldest parent to the chosen one.
+
+import { Data, Fault, RECORD } from "./data";
+import { SYSTEMS } from "./settings";
+import { isVariantName } from "./variant";
+
+/** What is packed when no variant is named, and what runs. Neither needs to be declared: then it is the app as it stands. */
+export const STORE = "store";
+export const DEV = "dev";
+
+/** What a variant can't be called: a plan's `ios.title` would mean two things. */
+const TAKEN: readonly string[] = ["app", ...SYSTEMS];
+
+/** The chain for a variant, or why there is none. */
+export class Chain {
+  /** The variants' names, the oldest parent first; empty for the app as it stands. */
+  readonly names: string[];
+  readonly records: Data[];
+  readonly faults: Fault[];
+
+  constructor(names: string[], records: Data[], faults: Fault[]) {
+    this.names = names;
+    this.records = records;
+    this.faults = faults;
+  }
+}
+
+/** The names an app's file declares, in its order. */
+export function variantsOf(app: Data): string[] {
+  const all = app.at("variants");
+  return all === null ? [] : [...all.names];
+}
+
+/**
+ * Whether the copy `variant` is held to what a store asks. Every copy is but `dev` and a variant that says `store: false` itself:
+ * a parent's word doesn't count, so that no copy is let off by what another one said.
+ */
+export function heldToStore(app: Data, variant: string): bool {
+  if (variant === DEV) {
+    return false;
+  }
+  const said = app.at("variants")?.at(variant)?.at("store") ?? null;
+  return said === null || said.flag;
+}
+
+/** Names that are taken, each a fault. */
+export function badNames(app: Data, file: string): Fault[] {
+  const all = app.at("variants");
+  if (all === null) {
+    return [];
+  }
+  const faults: Fault[] = [];
+  all.names.forEach((name, i) => {
+    if (TAKEN.includes(name)) {
+      faults.push(
+        new Fault(
+          file,
+          all.values[i].line,
+          `variants.${name}`,
+          `a variant can't be called ${TAKEN.join(", ")}`,
+        ),
+      );
+    } else if (name === STORE && all.values[i].at("store")?.flag === false) {
+      const says = "is false: the copy called store is the one for a store";
+      faults.push(new Fault(file, all.values[i].line, "variants.store.store", says));
+    } else if (!isVariantName(name)) {
+      // (The packer writes it into a file's name and a small file, and the program reads it back.)
+      const says = "a variant's name has letters, digits, - and _, at most 64";
+      faults.push(new Fault(file, all.values[i].line, `variants.${name}`, says));
+    }
+  });
+  return faults;
+}
+
+/**
+ * The chain that ends with `variant`. An undeclared `store` or `dev` is the app as it stands; any other unknown name lists the
+ * choices. A parent that isn't there and a ring are refused with the chain of names that led to them.
+ */
+export function chainOf(app: Data, variant: string, file: string): Chain {
+  const all = app.at("variants");
+  const declared = variantsOf(app);
+  if (all === null || !declared.includes(variant)) {
+    if (variant === STORE || variant === DEV) {
+      return new Chain([], [], []);
+    }
+    const choices = [...new Set<string>([...declared, STORE, DEV])].join(", ");
+    return new Chain(
+      [],
+      [],
+      [
+        new Fault(
+          file,
+          app.line,
+          "variants",
+          `no variant is called "${variant}". There are: ${choices}`,
+        ),
+      ],
+    );
+  }
+  const names: string[] = [];
+  const records: Data[] = [];
+  let name = variant;
+  while (true) {
+    const record = all.at(name)!;
+    names.unshift(name);
+    records.unshift(record);
+    if (names.length > declared.length) {
+      // (A ring is refused below before it closes: this only says so if that is ever lost.)
+      throw new Error(`app: the chain of ${variant} is longer than the variants there are`);
+    }
+    const parent = record.at("extends");
+    if (parent === null || record.kind !== RECORD) {
+      return new Chain(names, records, []);
+    }
+    const led = [...names].reverse().join(" -> ");
+    if (names.includes(parent.text)) {
+      const says = `extends itself in a ring: ${led} -> ${parent.text}`;
+      return new Chain([], [], [new Fault(file, parent.line, `variants.${name}.extends`, says)]);
+    }
+    if (!declared.includes(parent.text)) {
+      const says = `no variant is called "${parent.text}" (${led} -> ${parent.text})`;
+      return new Chain([], [], [new Fault(file, parent.line, `variants.${name}.extends`, says)]);
+    }
+    name = parent.text;
+  }
+}

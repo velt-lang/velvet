@@ -1,0 +1,284 @@
+// core (internal): `Begun` where shown components stay: made in a place without a parent, which the target puts where it is shown.
+
+import {
+  injectable,
+  onCleanup,
+  onError,
+  Owner,
+  owner,
+  provide,
+  provided,
+  reporter,
+  Signal,
+  signal,
+  untrack,
+  View,
+} from "velvet/reactive";
+import { viewsWait } from "velvet/reactive/flush";
+import { Begun } from "../begun";
+import type { Child } from "../element";
+import type { Out } from "../out";
+import { Definition } from "./component";
+import { host } from "./host";
+import { Mounts, MOUNTS } from "./mount";
+import { nodes } from "./node";
+
+const NONE: i32 = -1;
+
+/** How many that are begun wait to look whether they are ready. */
+class Looking {
+  #now: i64 = 0;
+
+  get now(): i64 {
+    return this.#now;
+  }
+  add(n: i64): void {
+    this.#now += n;
+  }
+}
+
+const looking = new Looking();
+
+/** Whom one who loads has to tell. */
+type Tell = (done: Promise<void> | null) => void;
+
+/**
+ * In something that is begun: how one who loads finds whom to tell. (Not the thing itself: what is provided is kept as an `any`, and a class there
+ * has code made for all it has; this has one method.)
+ */
+class Within {
+  readonly #of: BegunApart;
+
+  constructor(of: BegunApart) {
+    this.#of = of;
+  }
+  /** (Asked in a setup, so never once the thing is over: nothing is set up in what has ended.) */
+  tell(): Tell {
+    return this.#of.waits();
+  }
+}
+
+const BEGUN = injectable<Within>("something that is begun");
+
+/**
+ * For one who loads, in its setup: who it has to tell. Null: nothing is begun here, so nobody waits. Call it with each question, also later, from a
+ * handler: what is begun isn't ready before the newest has its answer. With null nobody wants one any more, as the component has gone or has another
+ * key: it may never come.
+ */
+export function unseen(): Tell | null {
+  const of = provided(BEGUN);
+  return of === null ? null : of.value.tell();
+}
+
+/** One who loads: the newest question counts. */
+class Waits {
+  turn: i64 = 0;
+}
+
+/** What `Out.begins` gives: it makes things as if in the setup that it was called in. */
+export function begins(): (child: Child) => Begun {
+  const by = owner();
+  const mounts = provided(MOUNTS)?.value ?? null;
+  const report = reporter();
+  return (child) => {
+    if (nodes.rendering) {
+      throw new Error(
+        "begins: something is begun in a setup, a handler or an effect, not in a render",
+      );
+    }
+    return untrack(() => new BegunApart(child, by, mounts, report));
+  };
+}
+
+let count: i64 = 0;
+
+export class BegunApart extends Begun {
+  /** As the key of the place where it is shown: wherever that moves among others, it is the same one. */
+  readonly name: string;
+  /** Its place, until it has ended. */
+  #root: i32 = NONE;
+  #shown: View | null = null;
+  #ended: bool = false;
+  #failed: Error | null = null;
+  readonly #ready: Signal<bool> = signal<bool>(false);
+  /** Its `onMounted`, until it is shown. */
+  readonly #mounts: Mounts = new Mounts();
+  /** Where they go then. */
+  readonly #later: Mounts | null;
+  readonly #loads: Waits[] = [];
+  /** Its own `end` ends it, and not that of what it is shown in. */
+  #taken: bool = false;
+  /** For what goes wrong at its end before it is shown. */
+  readonly #report: (error: Error) => void;
+  /** Looks whether it is ready, when all in it has rendered. */
+  #looks: View | null = null;
+  #looking: bool = false;
+
+  constructor(child: Child, by: Owner, later: Mounts | null, report: (error: Error) => void) {
+    super();
+    this.#report = report;
+    count += 1;
+    this.name = `begun ${count}`;
+    this.#later = later;
+    if (!by.active) {
+      this.#ended = true;
+      this.#ready.value = true;
+      return;
+    }
+    const made = new Definition(
+      { name: "begun" },
+      () => {
+        provide(MOUNTS, this.#mounts);
+        provide(BEGUN, new Within(this));
+        onError((e) => this.#fails(e));
+        onCleanup(() => this.#over());
+        const looks = new View(() => this.#look());
+        this.#looks = looks;
+        return () => child;
+      },
+      () => {},
+    );
+    by.run(() => {
+      this.#root = host().begin(made);
+    });
+    this.#looks?.start();
+  }
+
+  override get ready(): bool {
+    return this.#ready.value;
+  }
+
+  /** Its place, or -1: it has ended, or failed before it was shown. */
+  get root(): i32 {
+    return this.#root;
+  }
+
+  /** It is shown from now on, in `view`. False: there is nothing to show. */
+  show(view: View): bool {
+    const failed = this.#failed;
+    if (failed !== null) {
+      throw failed;
+    }
+    if (this.#shown !== null && !this.#ended) {
+      console.warn(
+        "begins: what is begun can be shown in one place only; it shows nothing in the second",
+      );
+      return false;
+    }
+    if (this.#ended) {
+      return false;
+    }
+    this.#shown = view;
+    if (this.#later !== null) {
+      this.#mounts.goTo(this.#later);
+    }
+    return true;
+  }
+
+  override end(): void {
+    if (this.#ended) {
+      return;
+    }
+    this.#taken = true;
+    const failed = host().finish(this.#root);
+    if (failed === null) {
+      return;
+    }
+    if (this.#shown === null || !this.#shown.fail(failed)) {
+      this.#report(failed);
+    }
+  }
+
+  /** Never by the target it was begun in, which has its elements and puts them where it stands. */
+  write(out: Out): void {
+    throw new Error("begins: what is begun is shown by the target that it was begun in");
+  }
+
+  /** (`unseen`.) */
+  waits(): Tell {
+    const one = new Waits();
+    return (done) => {
+      one.turn += 1;
+      const { turn } = one;
+      if (done === null) {
+        this.#through(one);
+        return;
+      }
+      if (!this.#loads.includes(one)) {
+        this.#loads.push(one);
+      }
+      void done.then(() => {
+        if (one.turn === turn) {
+          this.#through(one);
+        }
+      });
+    };
+  }
+
+  #through(one: Waits): void {
+    const at = this.#loads.indexOf(one);
+    if (at >= 0) {
+      const _ = this.#loads.splice(at, 1);
+      this.#lookAgain();
+    }
+  }
+
+  #lookAgain(): void {
+    if (!this.#looking && this.#looks !== null) {
+      this.#looking = true;
+      looking.add(1);
+      this.#looks?.invalidate();
+    }
+  }
+  #looked(): void {
+    if (this.#looking) {
+      this.#looking = false;
+      looking.add(-1);
+    }
+  }
+
+  #look(): void {
+    this.#looked();
+    if (this.#ended || this.#ready.peek()) {
+      return;
+    }
+    if (this.#failed !== null) {
+      this.end();
+      this.#ready.value = true;
+      return;
+    }
+    if (this.#loads.length > 0) {
+      return;
+    }
+    if (viewsWait(looking.now)) {
+      // They may show others, which load too. (Not so those that only look, as this does: two would wait for each other.)
+      this.#lookAgain();
+      return;
+    }
+    this.#ready.value = true;
+  }
+
+  #fails(error: Error): void {
+    const shown = this.#shown;
+    if (shown !== null) {
+      const _ = shown.fail(error);
+      return;
+    }
+    // (Not ended here: that may be in the middle of showing it.)
+    this.#failed = this.#failed ?? error;
+    this.#lookAgain();
+  }
+
+  /** All in it has ended, whoever ended it. */
+  #over(): void {
+    const at = this.#root;
+    this.#ended = true;
+    this.#looked();
+    this.#looks = null;
+    this.#root = NONE;
+    if (this.#shown === null || this.#taken) {
+      // Else it goes with what it is in.
+      host().free(at);
+    }
+  }
+}

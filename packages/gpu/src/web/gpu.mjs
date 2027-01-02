@@ -14,10 +14,14 @@ const BYTES = [0, 4, 4, 1, 8, 4, 4, 4, 2, 4, 4, 8, 16, 0];
 const COMPARES = ["always", "less", "less-equal", "greater", "greater-equal", "equal", "not-equal", "never"];
 const STENCILS = ["keep", "zero", "replace", "invert", "increment-clamp", "decrement-clamp", "increment-wrap", "decrement-wrap"];
 const CULLS = ["none", "back", "front"];
+/** Flat, layers, a cube. */
+const SHAPES = 3;
 const mix = (srcFactor, dstFactor) => ({ operation: "add", srcFactor, dstFactor });
 const OVER = mix("one", "one-minus-src-alpha");
+const LARGER = { operation: "max", srcFactor: "one", dstFactor: "one" };
 const BLENDS = [undefined, { color: OVER, alpha: OVER }, { color: mix("one", "one"), alpha: mix("one", "one") },
-  { color: mix("dst", "one-minus-src-alpha"), alpha: OVER }];
+  { color: mix("dst", "one-minus-src-alpha"), alpha: OVER },
+  { color: OVER, alpha: LARGER }, { color: mix("one", "one"), alpha: LARGER }];
 /** What the program may have copied through the lent piece at once. */
 const MOST = 256 << 20;
 const PAGE = 65536;
@@ -306,6 +310,14 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
 
   const numbers = (list) => list.split(",").map(Number);
   const rows = (list) => (list === "" ? [] : list.split(";").map(numbers));
+  /** Whether `v` is none of the first `count` of its kind (the names of types.velt), which `gpu_error` then says: native/wgpu.c's `unknown`. */
+  const unknown = (v, count, kind) => {
+    if (Number.isInteger(v) && v >= 0 && v < count) return false;
+    error = `${v} is no ${kind}`;
+    return true;
+  };
+  const noShape = (shape) => unknown(shape, SHAPES, "Shape");
+  const unknownFace = ([compare, ...steps]) => unknown(compare, COMPARES.length, "Compare") || steps.some((s) => unknown(s, STENCILS.length, "StencilOp"));
   const face = ([compare, fail, depthFail, passes]) => ({
     compare: COMPARES[compare], failOp: STENCILS[fail], depthFailOp: STENCILS[depthFail], passOp: STENCILS[passes],
   });
@@ -432,6 +444,11 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       if (usage & 2) u |= GPUTextureUsage.RENDER_ATTACHMENT;
       if (usage & 4) u |= GPUTextureUsage.STORAGE_BINDING;
       if (usage & 8) u |= GPUTextureUsage.COPY_SRC;
+      if (unknown(format, FORMATS.length, "Format") || noShape(shape)) return 0;
+      if (format === 0) {
+        error = "0 is no Format a texture can have";
+        return 0;
+      }
       const texture = device.createTexture({
         size: { width, height, depthOrArrayLayers: layers }, format: FORMATS[format], usage: u, sampleCount, mipLevelCount, label: named(),
       });
@@ -441,6 +458,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     },
     gpu_texture_view(id, shape, mip, mips, layer, layers) {
       const t = get(id);
+      if (noShape(shape)) return 0;
       const [width, height] = [Math.max(t.width >> mip, 1), Math.max(t.height >> mip, 1)];
       return keep({ ...wrap(t, shape, t.mip + mip, mips, t.layer + layer, layers), width, height, kind: undefined });
     },
@@ -476,6 +494,11 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       const d = numbers(desc);
       const [format, blend, depthFormat, depthCompare, depthWrite, cull, strip, count] = d;
       const all = targets !== "" ? rows(targets) : format ? [[format, blend, 1]] : [];
+      // (No pipeline is asked of the card for a number that means nothing: a table would give `undefined`, which is "none" to it.)
+      const wrong = all.some(([f, b]) => unknown(f, FORMATS.length, "Format") || unknown(b, BLENDS.length, "Blend")) ||
+        unknown(depthFormat, FORMATS.length, "Format") || unknown(depthCompare, COMPARES.length, "Compare") ||
+        unknown(cull, CULLS.length, "Cull") || unknownFace(d.slice(8, 12)) || unknownFace(d.slice(12, 16));
+      if (wrong) return keep({ refused: true, made: null, error });
       return job(code, false, (module) => ({
         vertex: { module, entryPoint: vertex },
         fragment: all.length > 0 || fragment !== "" ? {
@@ -494,12 +517,13 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     job_compute: (code, entryPoint) => job(code, true, (module) => ({ compute: { module, entryPoint } })),
     gpu_job_run(id) {
       const j = get(id);
+      if (j.refused) return 2;
       j.made = j.compute ? device.createComputePipeline(j.desc) : device.createRenderPipeline(j.desc);
       return 0;
     },
     async job_made(id) {
       const j = get(id);
-      if (j.lost || lost) return 3;
+      if (j.lost || lost || j.refused) return j.refused ? 2 : 3;
       try {
         j.made = await (j.compute ? device.createComputePipelineAsync(j.desc) : device.createRenderPipelineAsync(j.desc));
         return 0;

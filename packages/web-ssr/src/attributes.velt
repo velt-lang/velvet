@@ -1,0 +1,205 @@
+// web/ssr: attributes as HTML, and what `model` means on each kind of input.
+
+import { utf8ByteAt, utf8Length } from "velt/encoding";
+import { escapeHtml } from "velt/text";
+import { kindOf, LINES, PLAIN, standsAt } from "./plain";
+
+export function escaped(s: string): string {
+  const kind = kindOf(s);
+  return kind === PLAIN ? s : kind === LINES ? withLines(s) : escapeHtml(s);
+}
+
+/** A text with line ends, as HTML. A parser makes a line feed of each `\r` that it finds as it is. */
+export function withLines(s: string): string {
+  return escapeHtml(s).replaceAll("\r", "&#13;");
+}
+
+/**
+ * Whether `html` ends with the tag that begins a `<pre>` or a `<textarea>`: the parser drops a line feed that comes next. It looks at that last tag alone, byte by byte: to ask for
+ * the place of a `<` as a number of signs would count the whole page, and how often this is asked is for those to say who write the texts.
+ */
+export function dropsLine(html: string): boolean {
+  let i = utf8Length(html) as i64 - 1;
+  if (i < 4 || utf8ByteAt(html, i as usize) !== 62) {
+    return false;
+  }
+  // (No `<` stands in an attribute: it is escaped there.)
+  while (i > 0 && utf8ByteAt(html, i as usize) !== 60) {
+    i -= 1;
+  }
+  const from = i as usize;
+  // (A ">" or a space comes next: "<preview>" is another one.)
+  return ["<pre>", "<pre ", "<textarea>", "<textarea "].some((tag) => standsAt(tag, html, from));
+}
+
+/** A name that can stand in a tag: one from a spread may be anything. */
+export function isName(name: string): boolean {
+  for (let i: i64 = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    // White space and signs before it, `"`, `'`, `/`, `<`, `=`, `>`.
+    if (c <= 32 || c === 34 || c === 39 || c === 47 || (c >= 60 && c <= 62)) {
+      return false;
+    }
+  }
+  return name.length > 0;
+}
+
+/**
+ * The name to write for one that came out of a spread, where it may be anything: "" for one that can't stand in a tag, or whose text a browser
+ * would run. (HTML takes capitals for small letters: `HREF` is an address too.)
+ */
+export function safeName(name: string): string {
+  const small = name.toLowerCase();
+  return !isName(name) || small.startsWith("on") || small === "srcdoc"
+    ? ""
+    : leads(small) ? small : name;
+}
+
+/**
+ * Whether an attribute of this name is read by its text, `aria-…`: a truth is "true" or "false" there. The bare name, as `hidden` has it, is an empty text, which
+ * ARIA takes for false or for nothing said; and `false` left out isn't "false" either: `aria-pressed="false"` is a button that can be pressed and isn't.
+ */
+export function spoken(name: string): boolean {
+  return name.length > 5 && name.slice(0, 5).toLowerCase() === "aria-";
+}
+
+/** Whether an attribute of this name is an address that a browser follows. */
+export function leads(name: string): boolean {
+  return name === "href" ||
+    name === "src" ||
+    name === "action" ||
+    name === "formaction" ||
+    name === "data" ||
+    name === "xlink:href";
+}
+
+/** Whether an address would run a script instead of leading somewhere, after what a browser takes away itself. "data": only in a picture not. */
+export function runs(address: string): "yes" | "no" | "data" {
+  let from: i64 = 0;
+  while (from < address.length && address.charCodeAt(from) <= 32) {
+    from += 1;
+  }
+  const first = from < address.length ? address.charCodeAt(from) : 0;
+  // `d`, `j`, `v`, small or large: nearly every address begins with something else.
+  if (
+    first !== 100 && first !== 68 && first !== 106 && first !== 74 && first !== 118 && first !== 86
+  ) {
+    return "no";
+  }
+  let seen = "";
+  for (let i = from; i < address.length && seen.length < 11; i++) {
+    const c = address.charAt(i);
+    if (c !== "\t" && c !== "\n" && c !== "\r") {
+      seen += c;
+    }
+  }
+  seen = seen.toLowerCase();
+  return seen === "javascript:" || seen.startsWith("vbscript:")
+    ? "yes"
+    : seen.startsWith("data:") ? "data" : "no";
+}
+
+/** The value, still escaped, of an attribute in a tag that was written here: `<input type="radio" value="x"`. Null: it isn't there. */
+function attributeIn(tag: string, name: string): string | null {
+  const from = tag.indexOf(` ${name}="`);
+  if (from < 0) {
+    return null;
+  }
+  const start = from + name.length + 3;
+  return tag.slice(start, tag.indexOf("\"", start));
+}
+
+/** Whether a tag that was written here has a truth of this name, as ` multiple` is one. (A value stands between quotes, and has none of its own.) */
+function named(tag: string, name: string): boolean {
+  const outside = tag.split("\"");
+  for (let i: i64 = 0; i < outside.length; i += 2) {
+    const at = outside[i].indexOf(` ${name}`);
+    const next = at < 0 ? "" : outside[i].charAt(at + name.length + 1);
+    if (next === " " || next === ">") {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** `tag`, an `<input …` or `<textarea …` without its `>`, and that with what `model` says now. */
+export function withModel(tag: string, now: any): string {
+  if (tag.startsWith("<textarea")) {
+    const text = `${now}`;
+    // The parser drops a line break that comes first.
+    return `${tag}>${text.startsWith("\n") ? "\n" : ""}${escaped(text)}`;
+  }
+  const type = attributeIn(tag, "type");
+  if (type !== "radio" && type !== "checkbox") {
+    return `${tag} value="${escaped(now === null ? "" : `${now}`)}">`;
+  }
+  const own = attributeIn(tag, "value") ?? "";
+  const on =
+    Array.isArray(now)
+      ? textsOf(now).includes(own)
+      : type === "radio" ? escaped(`${now}`) === own : now === true;
+  return `${tag}${on ? " checked" : ""}>`;
+}
+
+/** What a browser takes for the value of an option without one, still escaped: its text without tags and comments, HTML's white space
+ * (not a no-break space) taken away at both ends and one space for each run of it inside. */
+function textOf(html: string): string {
+  const parts = html.split("<");
+  let text = parts[0];
+  for (let i: i64 = 1; i < parts.length; i++) {
+    text += parts[i].slice(parts[i].indexOf(">") + 1);
+  }
+  return text
+    .replaceAll("&#13;", " ")
+    .replaceAll("\n", " ")
+    .replaceAll("\t", " ")
+    .replaceAll("\f", " ")
+    .split(" ")
+    .filter((word) => word !== "")
+    .join(" ");
+}
+
+/** A finished `<select …>…</select>` with the options chosen that `model` says. */
+export function withChosen(select: string, now: any): string {
+  return chosenIn(select, now, severalIn(select));
+}
+
+/** Whether what is written of a `<select …` says that it is of several: the tag says so, as for a browser, and not the model. */
+export function severalIn(select: string): bool {
+  const end = select.indexOf("<option");
+  return named(end < 0 ? select : select.slice(0, end), "multiple");
+}
+
+/**
+ * `html` with the options in it chosen that a select's model says: a whole select, or options that came for one later. `several`: a list beside no
+ * `multiple` is one value, its first, and a text beside `multiple` is one chosen value.
+ */
+export function chosenIn(html: string, now: unknown, several: bool): string {
+  const parts = html.split("<option");
+  const all: string[] = Array.isArray(now) ? textsOf(now) : [escaped(`${now}`)];
+  const chosen = several ? all : all.slice(0, 1);
+  let out = parts[0];
+  // A select of one value has one chosen option, the first of that value: so a page's script chooses too, and a browser would show the last of them. (Of
+  // several, every option of a chosen value is one.)
+  let found = false;
+  for (let i: i64 = 1; i < parts.length; i++) {
+    const end = parts[i].indexOf(">");
+    const tag = parts[i].slice(0, end);
+    const value =
+      attributeIn(tag, "value") ?? textOf(parts[i].slice(end + 1, parts[i].indexOf("</option>")));
+    const is = chosen.includes(value) && (several || !found);
+    found = found || is;
+    out += `<option${tag}${is ? " selected" : ""}${parts[i].slice(end)}`;
+  }
+  return out;
+}
+
+/** What is in a list, as a tag has it. (Without a method of an `any`: a program with one such call takes in the methods of all that is ever in one.) */
+function textsOf(list: any): string[] {
+  const all: string[] = [];
+  const n = Number(list.length);
+  for (let i = 0; i < n; i++) {
+    all.push(escaped(`${list[i]}`));
+  }
+  return all;
+}

@@ -1,5 +1,5 @@
 // What the user set for all programs, from the desktop's portal (org.freedesktop.portal.Settings) over D-Bus: whether
-// they want less motion, dark colours, and which colour is theirs. For less motion GNOME and KDE each have a name of
+// they want less motion, dark colours, which colour is theirs, and how large text. For less motion GNOME and KDE each have a name of
 // their own, beside the common one that is newer. And the bus that it asks on, for choose.c.
 #include <dlfcn.h>
 #include <pthread.h>
@@ -48,14 +48,16 @@ static const struct { const char *space, *key; } wishes[] = {{"org.freedesktop.a
                                                              {"org.gnome.desktop.interface", "enable-animations"},
                                                              {"org.kde.kdeglobals.KDE", "AnimationDurationFactor"},
                                                              {"org.freedesktop.appearance", "color-scheme"},
-                                                             {"org.freedesktop.appearance", "accent-color"}};
-enum { COMMON, GNOME, KDE, DARK, ACCENT, WISHES };
+                                                             {"org.freedesktop.appearance", "accent-color"},
+                                                             {"org.gnome.desktop.interface", "text-scaling-factor"}};
+enum { COMMON, GNOME, KDE, DARK, ACCENT, TEXT_SCALE, WISHES };
 static DBusConnection *bus;
 static int looked;
 static uint32_t asked[WISHES]; // the number of the question; 0: it is answered
 static int less[3] = {-1, -1, -1}; // by COMMON, GNOME and KDE; -1: this desktop doesn't say
 static int dark;
 static int32_t accent = -1;
+static double text_scale = 1; // GNOME's name; other desktops' portals answer it too, or say nothing
 
 // Red, green and blue from 0 to 1. Anything else means that the user chose none.
 static int32_t color_of(DBusMessageIter *three) {
@@ -97,6 +99,8 @@ static void learn(int wish, DBusMessageIter *at) {
     dark = number == 1; // 2: light, 0: as the program likes
   } else if (wish == ACCENT && type == 'r') {
     accent = color_of(&in);
+  } else if (wish == TEXT_SCALE && type == 'd') {
+    x_dbus_message_iter_get_basic(&in, &text_scale);
   }
 }
 static void take(DBusMessage *m) {
@@ -235,6 +239,10 @@ int32_t vui_os_dark(void) {
 int32_t vui_os_accent(void) {
   if (!looked) ask();
   return accent;
+}
+double vui_os_text_scale(void) {
+  if (!looked) ask();
+  return text_scale;
 }
 int vui_portal_fd(void) {
   int fd = -1;

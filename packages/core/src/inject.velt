@@ -1,0 +1,194 @@
+import { root, untrack } from "velvet/reactive/frame";
+import type { Owner } from "velvet/reactive/frame";
+import { Questions } from "./question";
+import { computedOf, effectOf, signalOf, watchOf } from "./given";
+import type { ComputedFn, EffectFn, InjectFn, SignalFn, WatchFn } from "./given";
+import { Whose } from "./whose";
+
+/**
+ * What a store is made with, taken apart or whole: `({ signal }) => new Likes(signal(0))`. Nothing of a component, a window or a
+ * request is in it; `inject` finds other stores, never what a component provides, or a store would depend on who asked first.
+ */
+export struct StoreContext {
+  readonly last: Last;
+
+  get signal(): SignalFn {
+    return signalOf(this.last);
+  }
+  get computed(): ComputedFn {
+    return computedOf(this.last);
+  }
+  get effect(): EffectFn {
+    return effectOf(this.last);
+  }
+  get watch(): WatchFn {
+    return watchOf(this.last);
+  }
+  get inject(): InjectFn {
+    const { last } = this;
+    return <V>(what: Injectable<V>): V => last.inject(what);
+  }
+}
+
+/** The next one's number. (No variable of the module, which would put all requests under one lock: this one counts by itself, whoever defines one and where.) */
+const NEXT = new Atomic<i64>(1);
+
+/** A text on its way to the page's script. */
+export type Carried = { key: string; text: string };
+
+/** Names something that components find through those around them. */
+export class Injectable<T> {
+  /** (For a target.) Its own number: who looks for one compares numbers, and so keeps nothing of an object that all requests read. */
+  readonly id: i64;
+  /** For messages. */
+  readonly name: string;
+  /** The value when no component around provides one: made at the first `inject`, once for each `Last`. */
+  readonly make: ((context: StoreContext) => T) | null;
+
+  constructor(name: string, make: ((context: StoreContext) => T) | null) {
+    this.name = name;
+    this.make = make;
+    this.id = NEXT.add(1);
+  }
+}
+
+/**
+ * `const likes = defineInjectable("likes", ({ signal }) => new Likes(signal(0)))`, at the top of a module; in a setup
+ * `inject(likes)`. A store so made is the request's on a server, the whole app's elsewhere, and outlives who asked first.
+ * Without `make` a component around must provide it, else `inject` throws and names it.
+ */
+export function defineInjectable<T>(
+  name: string,
+  make?: (context: StoreContext) => T,
+): Injectable<T> {
+  return new Injectable<T>(name, make ?? null);
+}
+
+/** One provided value, under its `Injectable`'s number; `outer` are those provided further out. */
+export class Offer {
+  readonly id: i64;
+  readonly value: any;
+  readonly outer: Offer | null;
+
+  constructor(id: i64, value: any, outer: Offer | null) {
+    this.id = id;
+    this.value = value;
+    this.outer = outer;
+  }
+
+  static find(from: Offer | null, id: i64): Offer | null {
+    for (let o = from; o !== null; o = o.outer) {
+      if (o.id === id) {
+        return o;
+      }
+    }
+    return null;
+  }
+}
+
+/**
+ * What outlives the component that asked first: the values of last resort, and the questions under way by key. A server makes one for
+ * each request; elsewhere there is one for the app, and all its windows have it. What is made for a store belongs to it
+ * and ends with it, after all components.
+ */
+export class Last extends Whose {
+  /** What is asked now, by key: who wants the same waits for it too. */
+  readonly loads: Questions = new Questions();
+  /** On a server: somebody has asked whose request this is, so its answer is for that one alone, and for no cache on the way. */
+  personal: boolean = false;
+  /** The head of the answer has gone out, and a cache may keep the answer for everybody. */
+  sent: boolean = false;
+  private readonly objects: ((it: any) => any) | null;
+  private readonly own: Owner | null;
+  private made: Offer | null = null;
+  /** The stores that are being made now, by name: one of them asked for again would never end. */
+  private readonly making: string[] = [];
+  /** What goes to the page's script with the page and hasn't been written yet. (Null until something is carried: most pages carry nothing, and pay nothing.) */
+  private carried: Carried[] | null = null;
+  /** All that was ever carried here, by key; null until then as well. */
+  private keys: string[] | null = null;
+
+  /** `follows`: as the target's `Out` has it. */
+  constructor(follows: ((it: any) => any) | null) {
+    super();
+    this.objects = follows;
+    this.own = follows === null ? null : root();
+  }
+  get follows(): ((it: any) => any) | null {
+    return this.objects;
+  }
+
+  /** For whoever finds out who is asking, before they say it. Throws when it is too late: then nothing of that one may get into the answer. */
+  asked(): void {
+    if (this.sent) {
+      throw new Error(
+        "a part that comes late asked who it is for, and the page had gone out for everybody: say `private` in its Cache-Control and nothing else to any cache, or ask before",
+      );
+    }
+    this.personal = true;
+  }
+
+  inject<T>(what: Injectable<T>): T {
+    const found = Offer.find(this.made, what.id);
+    if (found !== null) {
+      return found.value as T;
+    }
+    const { make, name } = what;
+    if (make === null) {
+      throw new Error(`inject: nothing around this component provides "${name}"`);
+    }
+    if (this.making.includes(name)) {
+      throw new Error(`inject: stores that need each other: ${[...this.making, name].join(" → ")}`);
+    }
+    const values: T[] = [];
+    const run = (): void => {
+      values.push(make({ last: this }));
+    };
+    this.making.push(name);
+    try {
+      if (this.own === null) {
+        run();
+      } else {
+        this.own.within(() => untrack(run));
+      }
+    } finally {
+      this.making.pop();
+    }
+    this.made = new Offer(what.id, values[0], this.made);
+    return values[0];
+  }
+  /**
+   * A text for the page's script, from code that has no `out`: on a server the page's writer hands it on, and the script finds it as the text
+   * `__ui.carried[key]` when it starts. It is written as a text, whatever is in it: who carries JSON reads it with `JSON.parse` there. A key stands for one thing
+   * in a page: twice is an error, also when the first has gone out already. It goes to everybody who gets the page: nothing of a password, and of one reader
+   * only after `asked()`. What is carried after the page's last part was written goes nowhere, and so does all of it for a page that isn't one in the end: a
+   * text alone (`pageText`), a redirect, a failure.
+   */
+  carry(key: string, text: string): void {
+    const keys = this.keys ?? [];
+    if (keys.includes(key)) {
+      throw new Error(`carry: "${key}" is carried twice for one page`);
+    }
+    keys.push(key);
+    this.keys = keys;
+    const carried = this.carried ?? [];
+    carried.push({ key, text });
+    this.carried = carried;
+  }
+  /** (A target's writer.) What was carried since it last asked; null: nothing. */
+  taken(): Carried[] | null {
+    const all = this.carried;
+    this.carried = null;
+    return all;
+  }
+  /** What `inject` finds from here on, in place of what it would make: for a test. */
+  give<T>(what: Injectable<T>, value: T): void {
+    this.made = new Offer(what.id, value, this.made);
+  }
+  end(): void {
+    this.own?.end();
+    // A store may keep the `signal` it was made with, which names this: without this they would hold each other for ever.
+    this.made = null;
+    this.loads.end();
+  }
+}

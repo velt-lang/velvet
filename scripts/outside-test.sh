@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# scripts/outside-test.sh --packages [new folder]: the separate trial with a local directory registry.
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
 # folder outside this one, in two parts:
 # - the app that README.md begins with, made as its part "Your own app" says it: its files and its commands are taken from there, word by
@@ -13,11 +14,22 @@
 # (It tests the packages as they lie here. It takes a velt whose package manager follows a path into another workspace.)
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
+mode=checkout
+if [ "${1:-}" = --packages ]; then mode=packages; shift; fi
+if [ "${1:-}" = --start ]; then mode=start; shift; fi
 if [ $# = 0 ]; then top=$(mktemp -d); trap 'rm -rf "$top"' EXIT; else mkdir "$1"; top=$(cd "$1" && pwd); fi
 case "$(uname -s)" in
   MINGW*|MSYS*) root=$(cygpath -m "$root") top=$(cygpath -m "$top") ;;
 esac
 case "$top/" in "$root"/*) echo "outside-test: $top lies in the checkout" >&2; exit 2 ;; esac
+if [ "$mode" = start ]; then
+  bash "$root/scripts/outside/start.sh" "$root" "$top"
+  exit 0
+fi
+if [ "$mode" = packages ]; then
+  bash "$root/scripts/outside/packages.sh" "$root" "$top"
+  exit 0
+fi
 # (The compiler is the one that README.md's first block names, whatever was chosen before.)
 looks=$(source "$root/scripts/env.sh"; echo "VELVET_PICTURES=${VELVET_PICTURES:-}"; echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-}")
 for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p') FONTCONFIG_FILE; do unset "$name"; done
@@ -87,7 +99,7 @@ while read -r line; do
 done <<< "$(readme 4)"
 [ -n "${ran:-}" ] || old "the app isn't started"
 # (What draws without a window is a package more, which only this test takes.)
-sed -i.bak 's/^  dependencies: { /&"velvet/testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", /' package.velt
+sed -i.bak 's#^  dependencies: { #&"velvet/testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", #' package.velt
 step "a picture" velt run src/drawn.velt
 
 cd "$root"

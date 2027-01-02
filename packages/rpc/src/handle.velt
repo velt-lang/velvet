@@ -1,0 +1,306 @@
+// rpc: `handle`, with which a server answers a line: who may call it, and what it does.
+
+import type { DataKey, Injectable, Last } from "velvet/core";
+import type { InjectFn } from "velvet/core/target";
+import { read, WireError, write, writeShaped } from "velvet/core/wire";
+import type { Access, Asker } from "velvet/session";
+import { Issues } from "velvet/use";
+import { InputError, ServerFnError } from "./errors";
+import { fieldNames, fieldsOf, fieldsText } from "./fields";
+import type { Issue } from "./errors";
+import type { CallOptions, Route, ServerFn, ServerForm } from "./line";
+import { travels } from "./travels";
+
+/** What goes before the answer. (While a page is written it leads nowhere: the page has an answer of its own.) */
+export interface AnswerHead {
+  /** From 200 to 299; an error is thrown, `ServerFnError`. With 204 nothing may be given, and with `invalidates` beside it is 200, as the keys need a body. */
+  status: number;
+  /** For `session.write(response.headers, …)`. */
+  readonly headers: Headers;
+}
+
+/** What a function is given: taken apart, `({ input, who, inject }) => …`. The names are those of a component on a server. */
+export struct FnContext<I, W> {
+  readonly input: I;
+  /** Whom `authorize` found: a user, or null where strangers may ask too and one does. */
+  readonly who: W;
+  /** The request it came with; while a page is written, the page's. */
+  readonly request: Request;
+  readonly response: AnswerHead;
+  /** Aborted when nobody waits for the answer any more. */
+  readonly gone: AbortSignal;
+  readonly last: Last;
+  /**
+   * The caller's address, as a middleware has it: by `AnswerOptions.from` and `proxies`. "" when it isn't known, and for a call from a page that is being
+   * written: nothing of it goes to a page. For what counts by where a call comes from and needs to have read what was sent.
+   */
+  readonly from: string;
+
+  /** The stores of this request, those that the page's components find too. */
+  get inject(): InjectFn {
+    const { last } = this;
+    return <V>(what: Injectable<V>): V => last.inject(what);
+  }
+}
+
+/** Where `check` puts what it finds: the same as a form's rules have, so one function can be both. */
+export { Issues } from "velvet/use";
+
+export type FnOptions<I, O, W> = {
+  /** Who may call it: `everyone`, `users.signedIn`, `users.signedIn.only(…)`. Asked first; without it nothing compiles. */
+  authorize: Access<W>;
+  /** What the type can't say: `(book, issues) => { if (book.title === "") { issues.wrong("title", "A book has a title."); } }` */
+  check?: (input: I, issues: Issues<I>) => void;
+  /** Whether this one may do it to that thing: `({ input, who }) => who.id === input.owner`. No: 403. */
+  allows?: (context: FnContext<I, W>) => boolean | Promise<boolean>;
+  handler: (context: FnContext<I, W>) => Promise<O>;
+  /**
+   * What is another now: keys of `useData`, or their beginnings. `["book"]` is all keys that begin so, and a text alone is the list of it: `"books"` is
+   * `["books"]`, in a `useData` too. The caller asks for those again that it shows.
+   */
+  invalidates?: (input: I, result: O) => DataKey[];
+  /** The most that may be sent, in KB; 100 if nothing is said. */
+  largest?: number;
+};
+
+export type FormOptions<I, O, W> = {
+  authorize: Access<W>;
+  check?: (input: I, issues: Issues<I>) => void;
+  allows?: (context: FnContext<I, W>) => boolean | Promise<boolean>;
+  handler: (context: FnContext<I, W>) => Promise<O>;
+  invalidates?: (input: I, result: O) => DataKey[];
+  largest?: number;
+  /** Where a browser without the script goes when it went well: a path of this app, "/books/3". The page that the form is on, if
+   * nothing is said. What leads out of the app is refused, however it is written: the text may come from what was sent. */
+  next?: (result: O) => string;
+  /** Fields that a page written anew after a mistake has in it again. None if nothing is said: a password is never sent back. */
+  refill?: string[];
+};
+
+/** What was sent isn't of the type: the caller's mistake, or the caller is of another version. (This package only.) */
+export class NotOfType extends InputError {}
+
+/** What a function gave, written. (This package only.) */
+export type Ran = {
+  text: string;
+  anew: DataKey[];
+  /** Where a browser that sent a form by itself goes now; null: nothing says so. Asked only then. */
+  leads: () => string | null;
+};
+
+/** What only a form's answer has, for a browser that sends it by itself. (This package only.) */
+export type FormWay<O> = {
+  /** What a browser sent, as the JSON that a call would have sent. */
+  fields: (body: string) => string;
+  to: (result: O) => string | null;
+  refill: readonly string[];
+};
+
+/** A line with its answer, for `createServerApp`. */
+export abstract class Handled {
+  readonly route: Route;
+  /** In bytes. */
+  readonly largest: number;
+
+  /** The fields that a page written anew after a mistake has again; none for a line that is no form. */
+  readonly refill: readonly string[];
+
+  constructor(route: Route, largest: number, refill: readonly string[]) {
+    this.route = route;
+    this.largest = largest;
+    this.refill = refill;
+  }
+  /** What a browser sent as a form, as the JSON that a call would have sent: only the answer knows the type. (This package only.) */
+  abstract fields(body: string): string;
+  /**
+   * Who asks, whether what was sent is of the type, `check`, `allows`, the handler, in this order. `sent` is asked for what was sent, once it is known that this one may
+   * call at all. It reads what was sent itself, as only it knows the type. (This package only.)
+   */
+  abstract run(
+    asker: Asker,
+    response: AnswerHead,
+    sent: () => Promise<string>,
+    shaped: boolean,
+    from: string,
+  ): Promise<Ran>;
+}
+
+/** The same with its types, so that `handlers` sees when it stands in another line's place. */
+export abstract class HandledOf<I, O> extends Handled {
+  abstract get takes(): I | null;
+  abstract get gives(): O | null;
+}
+
+/** In KB, when a function doesn't say. */
+const LARGEST = 100;
+
+function refusal(status: number): ServerFnError {
+  return new ServerFnError(
+    status,
+    status === 401 ? "Nobody is signed in." : "This isn't allowed for whoever is signed in.",
+  );
+}
+
+class Answers<I, O, W> extends HandledOf<I, O> {
+  private readonly options: FnOptions<I, O, W>;
+  private readonly form: FormWay<O> | null;
+
+  constructor(route: Route, options: FnOptions<I, O, W>, form: FormWay<O> | null) {
+    const { largest = LARGEST } = options;
+    // (`NaN` would be a limit that nothing is over.)
+    if (!Number.isFinite(largest) || largest <= 0) {
+      throw new Error(`"${route.name}" can't take ${largest} KB at most: say a number above 0`);
+    }
+    super(route, largest * 1024, form?.refill ?? []);
+    this.options = options;
+    this.form = form;
+  }
+  fields(body: string): string {
+    const { form } = this;
+    if (form === null) {
+      throw new ServerFnError(415, "What is sent here is JSON.");
+    }
+    return form.fields(body);
+  }
+  async run(
+    asker: Asker,
+    response: AnswerHead,
+    sent: () => Promise<string>,
+    shaped: boolean,
+    from: string,
+  ): Promise<Ran> {
+    const { options } = this;
+    const found = await options.authorize.ask(asker);
+    if (!found.ok) {
+      throw refusal(found.status);
+    }
+    const input = this.input(await sent());
+    const issues = new Issues<I>();
+    options.check?.(input, issues);
+    if (issues.all.length > 0) {
+      throw new InputError(issues.all);
+    }
+    const { request, last, gone } = asker;
+    const context: FnContext<I, W> = { input, who: found.who, request, response, gone, last, from };
+    if (options.allows !== undefined && !(await options.allows(context))) {
+      throw refusal(403);
+    }
+    const result = await options.handler(context);
+    return {
+      text: shaped ? writeShaped<O>(result) : write<O>(result),
+      anew: options.invalidates?.(input, result) ?? [],
+      leads: () => this.form?.to(result) ?? null,
+    };
+  }
+  private input(text: string): I {
+    try {
+      // (A thousand things for each KB: a short text can be one of very many.)
+      return read<I>(text, Math.ceil(this.largest / 1.024) as i64);
+    } catch (e) {
+      if (e instanceof WireError) {
+        throw new NotOfType([{ field: e.field, says: e.says }]);
+      }
+      throw e;
+    }
+  }
+  // (Only for the types.)
+  get takes(): I | null {
+    return null;
+  }
+  get gives(): O | null {
+    return null;
+  }
+}
+
+/** An answer to a line of its type. */
+export type AnswerTo<L> = L extends ((input: infer I, options?: CallOptions) => Promise<infer O>) ? HandledOf<I, O> : never;
+
+/**
+ * The answers to a file of lines. It stands in a file that only the server's main program leads to, never one of a page:
+ *
+ *     export const bookHandlers = handlers(books, {
+ *       all: handle(books.all, { authorize: everyone, handler: async ({ inject }) => await inject(shelf).all() }),
+ *       add: handleForm(books.add, {
+ *         authorize: users.signedIn,
+ *         handler: async ({ input, who, inject }) => await inject(shelf).add(input, who.id),
+ *         invalidates: () => [["books"]],
+ *       }),
+ *     });
+ *
+ * A line without an answer, an answer without a line, and one to a line of another type don't compile. One to another line of the same type
+ * is refused when the server starts.
+ */
+export function handlers<L>(lines: L, answers: { [K in keyof L]: AnswerTo<L[K]> }): Handled[] {
+  const all = answers as Record<string, Handled>;
+  const asked = lines as Record<string, { route: Route }>;
+  return Object.keys(all).map((name) => {
+    const answer = all[name] as Handled;
+    const line = asked[name].route as Route;
+    if (answer.route.name !== line.name) {
+      throw new Error(
+        `handlers: \`${name}\` is the line "${line.name}", and its answer is one to "${answer.route.name}"`,
+      );
+    }
+    return answer;
+  });
+}
+
+/**
+ * Answers a line. What it takes and gives comes from the line; the type of `who` from `authorize`.
+ *
+ * Everybody on the network can call it, with whatever they like. In this order: who asks (`authorize`), whether what they sent is
+ * of the type and nothing more, `check`, `allows`, `handler`. The same happens when a page that is being written calls it; and there, too, the
+ * caller gets a thing of its own with the fields of the type, never the one that the server goes on with.
+ */
+export function handle<I, O, W>(
+  line: ServerFn<I, O>,
+  options: FnOptions<I, O, W>,
+): HandledOf<I, O> {
+  travels<I>();
+  travels<O>();
+  return new Answers<I, O, W>(line.route, options, null);
+}
+
+/**
+ * The same for a form's line. (A word of its own, so that the compiler shows the place of a mistake in the options and not the whole of them.)
+ *
+ * A browser can send it by itself. Two things to know then: a tick that is sent is true whatever its text, also `0` and the empty one, as HTML means it (only the
+ * text `false` is false, and one that isn't sent); and a page of the app that says `Referrer-Policy: no-referrer` has its own forms refused with 403, as a browser
+ * then sends `Origin: null` with them, which is what another site's form looks like.
+ */
+export function handleForm<I, O, W>(
+  line: ServerForm<I, O>,
+  options: FormOptions<I, O, W>,
+): HandledOf<I, O> {
+  travels<I>();
+  travels<O>();
+  const { authorize, check, allows, handler, invalidates, largest, next, refill = [] } = options;
+  // (When the server starts, and not when somebody has made a mistake: a name that no field has would be refilled never.)
+  const names = fieldNames<I>();
+  for (const name of refill) {
+    if (!names.includes(name)) {
+      throw new Error(
+        `handleForm: "${line.route.name}" refills \`${name}\`, and its fields are ${names.join(", ")}`,
+      );
+    }
+  }
+  return new Answers<I, O, W>(
+    line.route,
+    // (Each function is written here, in its object: one that is read out of another object can't be a property whose name some method of the program has,
+    // velt #8408. Velt's own server has a method `check`: without this no program builds that listens with it and answers a form.)
+    {
+      authorize,
+      check: (input: I, issues: Issues<I>): void => check?.(input, issues),
+      allows: (context: FnContext<I, W>): boolean | Promise<boolean> =>
+        allows === undefined ? true : allows(context),
+      handler: (context: FnContext<I, W>): Promise<O> => handler(context),
+      invalidates: (input: I, result: O): DataKey[] => invalidates?.(input, result) ?? [],
+      largest,
+    },
+    {
+      fields: (body) => fieldsText<I>(fieldsOf(body)),
+      to: (result: O): string | null => (next === undefined ? null : next(result)),
+      refill,
+    },
+  );
+}
