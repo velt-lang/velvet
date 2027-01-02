@@ -1,18 +1,11 @@
 // cabins: the filters, one function for the page and for the server: what is free comes from the server, and which of those somebody wants is asked nobody.
 
+import type { PageProps } from "velvet/router";
 import type { Card } from "./lines";
-import type { Sort } from "./routes";
+import type { all } from "./routes";
 
-export interface Wanted {
-  place: string;
-  guests: number;
-  most: number;
-  beds: number;
-  lake: boolean;
-  sauna: boolean;
-  dogs: boolean;
-  sort: Sort;
-}
+/** What stands in the address of the list. */
+export type Wanted = PageProps<typeof all>["query"];
 
 export const PLACES: readonly string[] = [
   "Lake Orren",
