@@ -1,4 +1,4 @@
-// castle-fall: what its program has of the worker that it runs in (worker.mjs): orders from the page, and the way back for where the stones are.
+// castle-fall: what its program has of the page (begin.mjs, by a port): orders from the page, and the way back for where the stones are.
 
 /** Bytes of a stone: which it is, its place and its turn. */
 const ROW = 8 * 4;

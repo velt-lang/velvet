@@ -46,8 +46,8 @@ There the steps are done between the pictures, one for each at most: where a gre
 
 ## Tests
 
-`velt test` in each of the three; castle-fall's take some minutes, as they let all the stones fall, and `node --test tests/fall.test.mjs` there holds the way
-between the page and its program. `scripts/web/castle-walk.sh`, in the repository's root, makes the page and walks through it in Chromium: a ball and a look
+`velt test` in each of the three; castle-fall's take some minutes, as they let all the stones fall, and `node --test tests/*.test.mjs` there and in
+`apps/castle` holds the way between the page and its program. `scripts/web/castle-walk.sh`, in the repository's root, makes the page and walks through it in Chromium: a ball and a look
 around, the fall, fingers, a graphics card that goes, and that nothing is made later on.
 `velt run tools/pictures.velt <folder>` makes pictures without a window, `bench/light.velt` says what each pass costs the card, and castle-fall's
 `bench/whole.velt` what a step costs.
