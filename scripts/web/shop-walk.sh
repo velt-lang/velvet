@@ -7,5 +7,6 @@ source scripts/env.sh
 root=$PWD; mkdir -p target/common
 shop=$(cd "${1:-apps/shop}" && pwd) || exit 1
 (cd "$shop" && "$root/scripts/limit.pl" "${LIMIT:-400}" velt build -o "$root/target/common/shop.program") || exit 1
-# (It reads its files from the folder that it is started in.)
+# (It reads its files from the folder that it is started in, whatever this shell has set for another shop.)
+unset SHOP_FILES
 cd "$shop" && "$root/scripts/limit.pl" 120 node "$root/scripts/web/shop-walk.mjs" "$root/target/common/shop.program"
