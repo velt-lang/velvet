@@ -61,7 +61,7 @@ version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
 
 # Prepare independent publishers in dependency order. Only the current host
 # needs a native library. Test-only dependencies stay in the checkout.
-for name in reactive core headless web-html web-ssr web a11y layout threads wasm gpu app platform text scene native; do
+for name in reactive core router headless web-html web-ssr web a11y layout threads wasm gpu app platform text scene native; do
   dest="$top/publish/$name"
   copy_inputs "$root/packages/$name" "$dest" package.velt src native LICENSE LICENCE NOTICE
   (

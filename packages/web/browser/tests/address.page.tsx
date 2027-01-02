@@ -2,7 +2,7 @@
 
 import { component } from "velvet/core";
 import { start } from "../lib";
-import { page as page_ } from "../sent";
+import { page as page_ } from "velvet/core/page/sent";
 import { layout, type LayoutProps, page, type PageProps, pages, route, Router, router, RouterView, text } from "velvet/router";
 import { Link, RouterProvider } from "velvet/web/router";
 import { html, press, same, settled, shown, test, unheard } from "./kit";
