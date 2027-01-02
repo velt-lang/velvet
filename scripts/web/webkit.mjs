@@ -60,7 +60,7 @@ async function proxy(tell, folder) {
     const { "accept-encoding": _, ...headers } = request.headers; // (what is written before a script is no gzip)
     const on = ask(request.url, { method: request.method, headers }, (answer) => {
       const mimeType = (answer.headers["content-type"] ?? "").split(";")[0];
-      const type = request.headers["sec-fetch-dest"] === "document" || mimeType === "text/html" ? "Document" : mimeType === "text/css" ? "Stylesheet" : request.headers["sec-fetch-dest"] === "script" || mimeType.endsWith("javascript") ? "Script" : "Other";
+      const type = request.headers["sec-fetch-dest"] === "document" || (mimeType === "text/html" && /text\/html/.test(request.headers.accept)) ? "Document" : mimeType === "text/css" ? "Stylesheet" : request.headers["sec-fetch-dest"] === "script" || mimeType.endsWith("javascript") ? "Script" : "Other";
       tell("answered", { type, response: { status: answer.statusCode, mimeType, url: seen } });
       if (type === "Script" && answer.statusCode === 200) {
         delete answer.headers["content-length"];
@@ -122,8 +122,8 @@ export async function webkit(profile, limit, until, { scripts }) {
   }
   const child = spawn("WebKitWebDriver", [`--port=${port}`], { stdio: "ignore", env });
   child.on("error", (error) => { failed = error; });
-  const call = async (method, path, body) => {
-    const answer = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(limit) }).then((r) => r.json());
+  const call = async (method, path, body, most = limit) => {
+    const answer = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(most) }).then((r) => r.json());
     if (answer.value?.error) throw new Error(`web-test: WebKit: ${path.split("/").slice(3).join("/")}: ${answer.value.message || answer.value.error}`);
     return answer.value;
   };
@@ -148,13 +148,13 @@ export async function webkit(profile, limit, until, { scripts }) {
     return answer;
   };
   /** Which page is there, and whether all of it came. */
-  const state = async () => {
-    const answer = await call("POST", `${session}/execute/sync`, { args: [], script: `${LISTENS} return { at: [performance.timeOrigin, document.readyState], said: velvetSaid.splice(0) };` });
+  const state = async (most) => {
+    const answer = await call("POST", `${session}/execute/sync`, { args: [], script: `${LISTENS} return { at: [performance.timeOrigin, document.readyState], said: velvetSaid.splice(0) };` }, most);
     hear(answer);
     return answer.at;
   };
-  /** The same while it may be changing: null then. */
-  const look = () => state().catch(() => null);
+  /** The same while it may be changing: null then. (Asked in the moment in which one page goes and the next comes, its driver never answers: so it is asked again soon.) */
+  const look = () => state(1000).catch(() => null);
   let [told, looking] = [null, false];
   const watch = async () => {
     looking = true;

@@ -10,7 +10,7 @@ import { endStarted, webkit } from "./webkit.mjs";
 
 const path = process.env.BROWSER, folder = mkdtempSync(join(tmpdir(), "velvet-engines-"));
 writeFileSync(join(folder, "index.html"), `<!doctype html><title>no script ran</title><body style="margin:0"><button id="b" style="width:100px;height:40px">b</button><input id="i"><script src="page.js"></script>`);
-writeFileSync(join(folder, "never.png"), "");
+for (const name of ["never.png", "favicon.ico"]) writeFileSync(join(folder, name), "");
 writeFileSync(join(folder, "page.js"), `document.title = "ran"; window.got = [];
   for (const type of ["click", "touchstart", "touchend", "keydown", "input", "wheel", "focus", "blur"]) addEventListener(type, (e) => got.push(type + (e.key ? " " + e.key : "") + (e.target.id ? " " + e.target.id : "")), true);
   console.log("said", 1); setTimeout(() => { throw new Error("thrown"); });`);
@@ -33,6 +33,8 @@ async function tried(what, run, wanted) {
 /** Two pages that never get ready: one whose server doesn't end it, and one that has all come and waits for a picture. */
 const odd = (at, body, request, response) => {
   if (at === "/never.png") return true;
+  // (As an app answers that has a page of its own for what isn't there: it is no document all the same.)
+  if (at === "/favicon.ico") return response.writeHead(404, { "content-type": "text/html" }).end("<!doctype html>nothing"), true;
   if (!["/unended", "/unready"].includes(new URL(request.url, "http://a").search.replace("?", "/"))) return false;
   const unended = request.url.endsWith("unended");
   response.writeHead(200, { "content-type": "text/html" }).write(`<!doctype html><title>${unended ? "unended" : "unready"}</title><body><!--${" ".repeat(5000)}-->some${unended ? "" : '<img src="/never.png">'}`);
@@ -133,6 +135,16 @@ try {
   await use(false, async (tab) => {
     await open(tab);
     same("without scripts the page's own don't run, and it can be asked all the same", await tab.evaluate("document.title"), "no script ran");
+    // (Without scripts WebKit's driver sometimes never answers what it is asked while one address goes and another comes: it was met after 1 to 33 pages.)
+    const documents = [];
+    tab.on("Network.responseReceived", ({ type, response }) => type === "Document" && documents.push(response.status));
+    await tab.send("Network.enable");
+    let pages = 0;
+    for (; pages < 90; pages++) {
+      await tab.send("Page.navigate", { url: `${tab.origin}/index.html?${pages % 3}` });
+      await until("the page", () => tab.evaluate(`location.search === "?${pages % 3}" && document.readyState === "complete"`), 10000);
+    }
+    same("ninety pages one after the other, each told of once", documents, Array(pages).fill(200));
   });
 } finally {
   rmSync(folder, { recursive: true, force: true });
