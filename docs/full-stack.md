@@ -539,25 +539,38 @@ any text, so its length has a bound on the server:
 
 **`scripts/outside/full/5/src/answers.velt`**
 ```tsx
-    check: (words, issues) => {
-      if (words.length > 100) {
-        issues.whole("A hundred letters at most.");
+    handler: async ({ input, inject }) => {
+      if (input.length > 100) {
+        throw new ServerFnError(400, "A hundred letters at most.");
       }
+      return inject(store).found(input);
     },
-    handler: async ({ input, inject }) => inject(store).found(input),
 ```
 
 In the page the words are a part of the key, and the key is a function: when it gives another one, the page asks again. Nothing else has to be said, and
-no answer comes too late: one for older words is thrown away, and its question is ended. Without `keepPrevious` a new key begins with nothing, which is
+no answer comes too late: one for older words is thrown away. The `signal` ends its question as well: the browser gives the request up, and the
+connection is free for the next. What the server has begun for it may run to its end all the same. Without `keepPrevious` a new key begins with nothing, which is
 right for another book's page and wrong here: the list would be empty for a moment at each letter. With it what was found stays, and `all.state` is
 `"refreshing"`, until the new answer is there.
 
 **`scripts/outside/full/5/src/pages.velt`**
 ```tsx
   // Other words are another question. What was found stays until its answer is there, so the list doesn't blink at each letter.
-  const all = c.useData(() => ["books", props.query.q], () => books.all(props.query.q), {
-    keepPrevious: true,
-  });
+  const all = c.useData(
+    () => ["books", props.query.q],
+    ({ signal }) => books.all(props.query.q, { signal }),
+    { keepPrevious: true },
+  );
+```
+
+What stays is also there after an error, and it is no answer to the new words. So the page asks `all.error` before it says how many were found:
+
+**`scripts/outside/full/5/src/pages.velt`**
+```tsx
+  // After an error `value` may still be what was found for the words before: it is no answer to these.
+  const found = () => (all.error === null ? all.value ?? [] : []);
+  const says = () =>
+    all.error?.message ?? (all.value === undefined ? "Looking" : `${found().length} found`);
 ```
 
 The form is an ordinary one. Without a script the browser sends it by itself, with `GET`, which puts the field's name and text into the address:
@@ -574,8 +587,10 @@ the page that comes back is the one of `/?q=…`. The button is for who has no s
         </noscript>
       </form>
       <p id="count" role="status">
-        {all.value?.length ?? 0} found
+        {says()}
       </p>
+      <ul id="books">
+        {found().map((one) => (
 ```
 
 With the script each letter goes into the address at once. The field has a signal of its own for that, and two watches: the address follows the field,
@@ -614,11 +629,11 @@ The test asks the function as a stranger does, and with more than it takes:
     expect(await titles("PER")).toBe("Persuasion");
     expect(await titles("prej pride")).toBe("Pride and Prejudice");
     expect(await titles("pride per")).toBe("");
-    await expect(titles("a".repeat(101))).rejects.toThrow("Something in it isn't right");
+    await expect(titles("a".repeat(101))).rejects.toThrow("A hundred letters at most.");
   });
 ```
 
-Nobody waits here for somebody to stop typing. Each letter is a question, and the one before it is ended. Where a question is dear, a search over a
+Nobody waits here for somebody to stop typing. Each letter is a question, and the one before it is given up. Where a question is dear, a search over a
 large database say, wait a moment before the address changes.
 
 More: what a load does with another key, an error and an answer that comes late, in [`packages/core/src/data.velt`](../packages/core/src/data.velt).
