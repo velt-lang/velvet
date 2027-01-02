@@ -39,6 +39,12 @@ Change it before pulling. The suggestion never changes a repeat.
 | Continue, take the next tee or play another round | Enter | Bottom face button |
 | Replace the last throw with the same release | R | Left face button |
 
+By finger: put one on the disc, pull it back and let go. Slide back onto the disc
+and nothing is thrown. A finger beside the disc turns the aim and lifts it, a second
+one tilts the disc, and a tap on the disc takes the next one. Once it lies, a tap
+anywhere goes on. In the walk a tap on the words in the corner starts the game.
+Practice, a repeat, the settings and the way back to the walk still take a key.
+
 Pull further to throw faster. Pull to one side to change the line. The dots
 show the initial direction only. The wind and spin decide where the disc goes.
 Only the chosen basket counts. Crossing the course boundary or hitting the pool
