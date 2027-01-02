@@ -1,5 +1,5 @@
-// web: the move of docs/framework/page-half-plan.md, step 2, as one command for any head: the page's signals go to packages/reactive/src/page, the page's
-// core to packages/core/src/page (the lists are sides.mjs's). It changes no line but imports: one that crosses a border becomes
+// web: the move of docs/framework/page-half-plan.md, step 2, as one command for any head: the page's signals go to packages/reactive/browser, the page's
+// core to packages/core/browser (the lists are sides.mjs's). It changes no line but imports: one that crosses a border becomes
 // `velvet/reactive/page/<file>` or `velvet/core/page/<file>`; the lines of common/breaks.txt and scripts/any-places.txt get the new paths, and so does who else names a file by its path. All else (the
 // joiner, the checks, tsc) reads a file where it is already. Works everything out first and stops before it has changed anything if something is not as
 // expected. usage: node move.mjs, in a clean checkout; then scripts/quick.sh web router web-router rpc.
@@ -11,7 +11,7 @@ import { CORE, REACTIVE } from "./sides.mjs";
 const here = fileURLToPath(new URL("./", import.meta.url)).replace(/[\\/]$/, ""), root = fileURLToPath(new URL("../../../", import.meta.url));
 const WEB = "packages/web/browser";
 const home = (name) => (REACTIVE.includes(name) ? "reactive" : CORE.includes(name) ? "core" : "web");
-const folderOf = (side) => (side === "web" ? WEB : `packages/${side}/src/page`);
+const folderOf = (side) => (side === "web" ? WEB : `packages/${side}/browser`);
 const stop = (why) => { console.log(`move: ${why}; nothing is changed`); process.exit(1); };
 
 for (const name of [...REACTIVE, ...CORE]) if (!existsSync(`${here}/${name}.ts`)) stop(`${WEB}/${name}.ts is not there (moved already?)`);
@@ -60,7 +60,7 @@ const PATH = new RegExp(`\\bweb/browser/(${[...REACTIVE, ...CORE].join("|")})\\.
 const done = new Set([...writes.map(([path]) => path), `${here}/move.mjs`]);
 let others = 0;
 for (const file of execFileSync("git", ["-C", root, "grep", "-lE", "web/browser/[a-z-]+\\.ts", "--", ".", ":!*tsconfig.json"], { encoding: "utf8" }).split("\n").filter((f) => f !== "")) {
-  const path = `${root}${file}`, was = readFileSync(path, "utf8"), now = was.replace(PATH, (all, name) => `${home(name)}/src/page/${name}.ts`);
+  const path = `${root}${file}`, was = readFileSync(path, "utf8"), now = was.replace(PATH, (all, name) => `${home(name)}/browser/${name}.ts`);
   if (done.has(path) || was === now) continue;
   others++;
   writes.push([path, now]);

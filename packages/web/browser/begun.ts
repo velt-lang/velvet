@@ -2,7 +2,7 @@
 // begins nothing has neither in its script.)
 
 import { Cursor } from "./cursor";
-import { target } from "./part";
-import "./begins";
+import { target } from "velvet/core/page/part";
+import "velvet/core/page/begins";
 
 target.beside = () => new Cursor(document.createDocumentFragment(), null, false);

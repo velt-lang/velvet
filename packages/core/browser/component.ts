@@ -1,11 +1,11 @@
 // A component in the page: its setup once, its render function whenever something it read has changed.
 
 import { Context } from "./cx";
-import { owned, Owner, owner } from "./owner";
+import { owned, Owner, owner } from "velvet/reactive/page/owner";
 import { Child, Part, target, type N, type Place } from "./part";
 import { bound, fieldsOf, missed, Props, propsClass, type PropsClass } from "./props";
-import { guarded } from "./scopes";
-import { build, Effect, tell, unread } from "./signal";
+import { guarded } from "velvet/reactive/page/scopes";
+import { build, Effect, tell, unread } from "velvet/reactive/page/signal";
 
 declare const __DEV__: boolean;
 

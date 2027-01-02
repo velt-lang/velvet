@@ -38,7 +38,23 @@ From the repository root, the one-thread baseline in a headless browser uses the
 LIMIT=600 scripts/web-test.sh apps/castle/bench/browser.velt
 ```
 
+## The whole castle
+
+All 10,000 stones of [castle-layout](../castle-layout), and one steel ball once they sleep: at a `wall`, at the tall tower's `foot`, from the
+sky onto the middle of that tower (`slant`) or down on the short one (`roof`). `stand` throws none. It says by part how many stones fell, and
+how far the furthest is from its place.
+
+```sh
+velt run --release --backend cranelift bench/whole.velt foot 8 1
+velt run --release --backend cranelift bench/whole.velt slant 6 1 target/slant.bin
+```
+
+Beside a recording lies `slant.bin.ball.txt`: a line for each frame with the middle of the ball, which is 3 m across in `slant` and 2.5 m else.
+
+It asks for eight small steps: with the four that are usual its towers of 30 and 42 courses tremble and never sleep.
+
 ## Recording
+
 
 From this folder, with an existing output directory, for example
 
@@ -51,7 +67,7 @@ All words in the file are little endian, without padding.
 
 | Order | Words |
 |---|---|
-| Header | Four u32 values giving version (1), stone count, frame count (133) and ticks/s (60), then three f32 values for the full width, height and depth in metres. |
+| Header | Four u32 values giving version (1), stone count, frame count (133) and ticks/s (60), then three f32 values for the full width, height and depth in metres. Zero for the whole castle, whose stones differ: `castle-layout` has their sizes. |
 | Each frame | u32 tick starting at zero just before the shot. Then one record per stone. |
 | Each stone | u32 number starting at zero in order, then seven f32 values giving centre x y z and rotation x y z w from stone to world. Y points up. |
 

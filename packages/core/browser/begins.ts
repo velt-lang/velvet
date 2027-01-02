@@ -2,10 +2,10 @@
 
 import { DEV } from "./dev";
 import { begun } from "./cx";
-import { told } from "./scopes";
-import { owned, Owner, taking } from "./owner";
+import { told } from "velvet/reactive/page/scopes";
+import { owned, Owner, taking } from "velvet/reactive/page/owner";
 import { Part, Self, target, type N, type Place } from "./part";
-import { build, readerNow, Effect, Signal, unread } from "./signal";
+import { build, readerNow, Effect, Signal, unread } from "velvet/reactive/page/signal";
 
 export class Begun extends Self {
   /** (For apps alone: what is shown.) */

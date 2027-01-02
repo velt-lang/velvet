@@ -1,6 +1,6 @@
 // web: which package each file of the page's half belongs to (docs/framework/page-half-plan.md), and that none takes anything from a package above it: the
 // page's signals nothing but each other, the core's files nothing of what makes or finds elements, neither a name of the DOM. Holds before the move (all in
-// this folder) and after it (packages/reactive/src/page, packages/core/src/page): a file is read where it is.
+// this folder) and after it (packages/reactive/browser, packages/core/browser): a file is read where it is.
 // usage: node sides.mjs [this folder]; prints what crosses, and exits 1 if anything does, or if a file of the lists is nowhere.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -17,7 +17,7 @@ const side = (name) => (REACTIVE.includes(name) ? 0 : CORE.includes(name) ? 1 : 
 const names = ["velvet/reactive", "velvet/core", "velvet/web"];
 /** Where a file of the lists is: in its package once it has moved, else here. */
 export const placeOf = (name, all = packages, here = folder) => {
-  const moved = `${all}/${["reactive", "core"][side(name)]}/src/page/${name}.ts`;
+  const moved = `${all}/${["reactive", "core"][side(name)]}/browser/${name}.ts`;
   return existsSync(moved) ? moved : `${here}/${name}.ts`;
 };
 /** Whose file an import names: one beside it, or another package's page folder by its name; 3: something else, which no file below web may take. */
