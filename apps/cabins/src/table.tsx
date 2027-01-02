@@ -56,9 +56,10 @@ function titled(slug: string): string {
 }
 
 /** `browser`: what the page's script can do that a server can't. */
-export const App = component<{ browser?: Acts }>(({ props, provide }) => {
+export const App = component<{ browser?: Acts }>(({ props, provide, inject }) => {
   if (props.browser !== undefined) {
     provide(acts, props.browser);
   }
-  return () => <RouterProvider pages={ALL} />;
+  const { changes } = props.browser ?? inject(acts);
+  return () => <RouterProvider pages={ALL} change={(show, move) => changes(show, move)} />;
 });

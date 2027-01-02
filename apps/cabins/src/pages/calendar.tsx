@@ -114,7 +114,9 @@ export const Calendar = component<{
             month.value = monthAfter(month.value, 1);
           }}
         >
-          {monthName(monthAfter(month.value, props.months), false)}
+          {/* (A phone shows one month of them: the stylesheet has the word that is right.) */}
+          <span class="wide-only">{monthName(monthAfter(month.value, props.months), false)}</span>
+          <span class="phone-only">{monthName(monthAfter(month.value, 1), false)}</span>
         </button>
       </div>
     </div>

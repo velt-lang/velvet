@@ -19,6 +19,8 @@ export const All = component<PageProps<typeof all>>(({ props, useData, computed 
       const [from, to] = days();
       return cabins.free({ from, to });
     },
+    // (Other days are another question: what was found stays until its answer is there.)
+    { keeps: true },
   );
   const found = computed(() => narrowed(free.value ?? [], props.query));
   const count = (): string => {
@@ -42,7 +44,7 @@ export const All = component<PageProps<typeof all>>(({ props, useData, computed 
         {found.value.length === 0 && free.state === "ready" ? (
           <div class="none">
             <h2>No cabin has all of that</h2>
-            <p>Other days help most. After that, the sauna.</p>
+            <p>Other words or other days help most. After that, the sauna.</p>
             <Link class="more" to={all.to()}>
               Begin again with all 24
             </Link>
