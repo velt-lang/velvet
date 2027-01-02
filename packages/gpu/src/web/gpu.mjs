@@ -28,6 +28,8 @@ const PAGE = 65536;
 let testNoAdapter = false;
 /** So many pictures the card may have that it isn't done with, as on a desktop (surface.velt). With more of them a drag or a press is seen later. */
 const FLIGHTS = 2;
+/** What the page says where the program has ended without a card. */
+const GONE = "This app draws with the graphics card, which went away and didn't come back. Start the browser again, and load the page anew.";
 /** A browser that says only after so long (ms) that an idle card is done. */
 const LATE = 30;
 
@@ -64,6 +66,7 @@ export async function openDevice(patience = 10000, least = false) {
 export default function gpu(host) {
   const made = gpuHost(host.device, host.memory, { tells: host.tells, copied: host.copied, canvas: host.canvas, drawn: () => host.drawn?.(), free: () => host.free?.() });
   host.full = () => made.full;
+  host.fault = () => (made.lost ? GONE : undefined);
   let number = 0;
   host.surface = () => (number ||= made.surface());
   return made.imports;
@@ -75,8 +78,11 @@ gpu.ready = async (host) => {
     host.device = await openDevice();
     host.tells = await tellsSoon(host.device.queue);
   } catch (error) {
-    error.plain = "This app draws with WebGPU, which this browser doesn't give it. Try a new version of Chrome, Edge, Firefox or Safari, "
-      + "at an address that begins with https.";
+    error.plain = navigator.gpu
+      ? "This app draws with the graphics card, which this browser doesn't give it. Look whether graphics or hardware acceleration is switched off "
+        + "in the browser's settings, or try another browser."
+      : "This app draws with WebGPU, which this browser doesn't give it. Try a new version of Chrome, Edge, Firefox or Safari, "
+        + "at an address that begins with https.";
     throw error;
   }
 };
@@ -783,6 +789,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     surface,
     /** The card has as many pictures as it may: the next one waits for `free`. (A lost one has none, and the program has to hear of it.) */
     get full() { return !lost && flying.full; },
+    get lost() { return lost; },
     /** How many things the program has, and how many errors there were. */
     get things() { return things.size; },
     /** Bytes of the card's memory in its textures and its buffers. (Not the pictures of the canvas itself.) */

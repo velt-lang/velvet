@@ -62,6 +62,25 @@ export default async function hello(hand) {
   await hand.open("const get = globalThis.fetch; globalThis.fetch = (what, ...more) => get(`${what}`.replace('program', 'nothing'), ...more);");
   const broken = await hand.says();
   hand.check(`and when it can't start: ${broken}`, broken.startsWith("This app couldn't start."));
+  await hand.open("GPU.prototype.requestAdapter = async () => null; let all = 0; performance.now = () => (all += 20000);");
+  const off = await hand.says();
+  hand.check(`where the card is switched off it says that: ${off}`, off.includes("graphics or hardware acceleration is switched off"));
+
+  // A card that goes while the app runs. (`later`: so many ms more on the page's clock, as nobody waits a minute here.)
+  await hand.open(`globalThis.devices = []; globalThis.none = false; globalThis.later = 0; const now = performance.now.bind(performance); performance.now = () => now() + later;
+    const ask = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (...all) { const one = await ask.apply(this, all); devices.push(one); return one; };
+    const find = GPU.prototype.requestAdapter; GPU.prototype.requestAdapter = async function (...all) { return none ? null : find.apply(this, all); };`);
+  await hand.started();
+  const zero = await hand.seen(...count);
+  await hand.tab.evaluate("devices[0].destroy(); 0");
+  await until("another card", () => hand.tab.evaluate("devices.length === 2"), 30000);
+  await hand.press(ADD, ROW);
+  await hand.other(zero, ...count);
+  hand.check("the app goes on with another card after its own went away", true);
+  await hand.tab.evaluate("none = true; devices[1].destroy(); 0");
+  await until("the end", () => hand.tab.evaluate("later += 61000; document.querySelector('#app').hidden"), 30000);
+  const gone = await hand.says();
+  hand.check(`and where none comes for a minute the page says so: ${gone}`, gone.includes("went away and didn't come back"));
 }
 
 /** The middle of the buttons "Add one" and "Take one", in points. */
