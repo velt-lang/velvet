@@ -68,10 +68,17 @@ export async function firefox(profile, limit, until, { scripts }) {
     pending.get(message.id)?.(message);
     pending.delete(message.id);
   };
-  await ask("session.new", { capabilities: {} });
-  await ask("session.subscribe", { events: Object.keys(events) });
-  // (The one it began with never gets the focus, and no `focus` or `blur` is told in it.)
-  ({ context } = await ask("browsingContext.create", { type: "window" }));
+  const begin = async () => {
+    await ask("session.new", { capabilities: {} });
+    await ask("session.subscribe", { events: Object.keys(events) });
+    // (The one it began with never gets the focus, and no `focus` or `blur` is told in it.)
+    ({ context } = await ask("browsingContext.create", { type: "window" }));
+  };
+  try { await begin(); } catch (error) {
+    socket.close();
+    child.kill();
+    throw error;
+  }
   return Object.assign(driver, {
     async evaluate(expression) {
       const { type, result, exceptionDetails } = await ask("script.evaluate", { expression, target: { context }, awaitPromise: true, userActivation: true });
@@ -97,5 +104,6 @@ export async function firefox(profile, limit, until, { scripts }) {
       if (on !== scripts) throw new Cannot("Firefox is told whether it runs scripts when it starts: withBrowser(…, { scripts: false })");
     },
     close: () => ask("browser.close").catch(() => {}),
+    free: () => socket.close(),
   });
 }

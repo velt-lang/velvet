@@ -2,7 +2,7 @@
 // the engine's own protocol has for it. So a test is one test for all of them. What an engine can't do throws, and names the call.
 //
 // `driver` is the engine (firefox.mjs, webkit.mjs): `evaluate(code)` gives { value } or { error }, `navigate(url)`, `actions(list)` as WebDriver has them and `letGo()` of all that they hold, `size(width, height)`,
-// `cookies()`, `picture()`, `scripts(on)`, `close()`; and it calls `tell(event, what)` for "load", "said", "threw", "asked" and "answered".
+// `cookies()`, `picture()`, `scripts(on)`, `close()`, and `free()` for what it has besides the browser; and it calls `tell(event, what)` for "load", "said", "threw", "asked" and "answered".
 
 /** What can't be tried in an engine, by what its driver has: whoever runs tests says that it was left out, and doesn't count it as well. */
 export class Cannot extends Error {

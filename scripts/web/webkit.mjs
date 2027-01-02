@@ -5,7 +5,7 @@
 // The listening stands before each script that comes as a file, and is there from the first look on: what a script in the page's own text says before that is missed.
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, request as ask } from "node:http";
 import { createServer as createSecure } from "node:https";
 import { join } from "node:path";
@@ -51,6 +51,7 @@ function paper(folder) {
  * keeps no `Secure` cookie of http://localhost, as the other two do.
  */
 async function proxy(tell, folder) {
+  const coming = new Set(); // pages that a server hasn't ended yet
   const pass = (request, response) => {
     const safe = request.socket.encrypted === true;
     if (safe) request.url = `http://${request.headers.host}${request.url}`;
@@ -69,6 +70,10 @@ async function proxy(tell, folder) {
         response.writeHead(answer.statusCode, answer.rawHeaders);
         response.flushHeaders();
       }
+      if (type === "Document") {
+        coming.add(answer);
+        for (const over of ["end", "close"]) answer.on(over, () => coming.delete(answer));
+      }
       answer.pipe(response);
       answer.on("close", () => answer.complete || response.destroy()); // (a server that breaks off in the middle)
     });
@@ -85,7 +90,7 @@ async function proxy(tell, folder) {
     inside.emit("connection", socket);
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
-  return server;
+  return Object.assign(server, { coming });
 }
 
 export async function webkit(profile, limit, until, { scripts }) {
@@ -107,12 +112,20 @@ export async function webkit(profile, limit, until, { scripts }) {
     if (answer.value?.error) throw new Error(`web-test: WebKit: ${path.split("/").slice(3).join("/")}: ${answer.value.message || answer.value.error}`);
     return answer.value;
   };
-  const end = () => { between.close(); between.closeAllConnections(); };
+  // (The driver starts the browser, and leaves it when it dies itself. So the browser writes its number down.)
+  const started = join(profile, "browser.pid"), starts = join(profile, "browser.sh");
+  writeFileSync(starts, `#!/bin/sh\necho $$ > "${started}"\nexec "${binary}" "$@"\n`, { mode: 0o755 });
+  const end = () => {
+    between.close();
+    between.closeAllConnections();
+    const pid = existsSync(started) ? Number(readFileSync(started, "utf8")) : 0;
+    if (Number.isInteger(pid) && pid > 1) try { process.kill(pid, "SIGKILL"); } catch { /* it has ended with its driver, as it should */ }
+  };
   let session, over = false;
   try {
     await until("WebKit's driver", async () => { if (failed) throw failed; return (await call("GET", "/status")).ready; }, 30000);
     const args = ["--automation", `--proxy=http://127.0.0.1:${between.address().port}`, ...(scripts ? [] : ["--enable-javascript=FALSE"])];
-    session = `/session/${(await call("POST", "/session", { capabilities: { alwaysMatch: { acceptInsecureCerts: true, pageLoadStrategy: "none", timeouts: { script: limit }, "webkitgtk:browserOptions": { binary, args } } } })).sessionId}`;
+    session = `/session/${(await call("POST", "/session", { capabilities: { alwaysMatch: { acceptInsecureCerts: true, pageLoadStrategy: "none", timeouts: { script: limit }, "webkitgtk:browserOptions": { binary: starts, args } } } })).sessionId}`;
   } catch (error) { child.kill(); end(); throw failed ?? error; }
 
   const hear = (answer) => { for (const one of answer?.said ?? []) "threw" in one ? driver.tell("threw", one.threw) : driver.tell("said", one); };
@@ -123,12 +136,14 @@ export async function webkit(profile, limit, until, { scripts }) {
     hear(answer);
     return answer;
   };
-  /** Which page is there, and whether all of it came; null while it changes. */
-  const look = async () => {
-    const answer = await call("POST", `${session}/execute/sync`, { args: [], script: `${LISTENS} return { at: [performance.timeOrigin, document.readyState], said: velvetSaid.splice(0) };` }).catch(() => null);
+  /** Which page is there, and whether all of it came. */
+  const state = async () => {
+    const answer = await call("POST", `${session}/execute/sync`, { args: [], script: `${LISTENS} return { at: [performance.timeOrigin, document.readyState], said: velvetSaid.splice(0) };` });
     hear(answer);
-    return answer?.at ?? null;
+    return answer.at;
   };
+  /** The same while it may be changing: null then. */
+  const look = () => state().catch(() => null);
   let [told, looking] = [null, false];
   const watch = async () => {
     looking = true;
@@ -160,7 +175,12 @@ export async function webkit(profile, limit, until, { scripts }) {
       // (Its driver would make a mouse's click of it, and a test of fingers would say nothing.)
       if (actions.some((one) => one.parameters?.pointerType === "touch")) throw new Cannot("WebKitGTK's driver has no fingers");
       // (It holds every press back until the page has ended, which one that a server still writes doesn't.)
-      await until("the page's end", async () => (await look())?.[1] === "complete", 3000).catch(() => { throw new Cannot("WebKitGTK's driver presses nothing while a page still comes"); });
+      if (!(await until("the page's end", async () => (await look())?.[1] === "complete", 3000).catch(() => false))) {
+        // (A driver that is gone is an error here, and so is a page that doesn't get ready though all of it came: only what is known is left out.)
+        const [, now] = await state();
+        if (now !== "complete" && between.coming.size > 0) throw new Cannot("WebKitGTK's driver presses nothing while a page still comes");
+        if (now !== "complete") throw new Error(`web-test: WebKit: the page has all come and is "${now}" after 3 seconds`);
+      }
       return call("POST", `${session}/actions`, { actions });
     },
     /** (The window has a bar besides the page.) */
@@ -180,6 +200,10 @@ export async function webkit(profile, limit, until, { scripts }) {
       over = true;
       await call("DELETE", session).catch(() => {});
       child.kill();
+    },
+    /** What is ours and not the browser's, however that ended. */
+    free() {
+      over = true;
       end();
     },
   });

@@ -75,6 +75,26 @@ test("who types in a row goes on typing when the rows are sorted, also where the
       }
     }
     end();
+    // What takes the focus by itself when it comes, or when it is moved, keeps it: nobody lost it then.
+    customElements.define("takes-focus", class extends HTMLElement {
+      connectedCallback(): void {
+        this.querySelector("input")!.focus();
+      }
+    });
+    const more = new Signal(["old"]);
+    // @ts-expect-error: a tag that only this page knows
+    const over = await shown(component(() => () => <ul>{more.value.map((k) => <li key={k}>{k === "old" ? <input id="old" /> : <takes-focus><input id={k} /><input id={`${k}2`} /></takes-focus>}</li>)}</ul>), root);
+    root.querySelector<HTMLInputElement>("#old")!.focus();
+    more.value = ["old", "new"];
+    await settled();
+    same(document.activeElement?.id, "new");
+    root.querySelector<HTMLInputElement>("#new2")!.focus();
+    for (const next of [["new", "old"], ["old", "new"]]) {
+      more.value = next;
+      await settled();
+    }
+    same(document.activeElement?.id, "new");
+    over();
   } finally {
     if (own) Object.defineProperty(Element.prototype, "moveBefore", own);
   }

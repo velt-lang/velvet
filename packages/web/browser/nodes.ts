@@ -13,7 +13,7 @@ export interface Shape {
 export const shape = (tag: string, fixed: Record<string, string> = {}, children: (Shape | string)[] = []): Shape => ({ tag, fixed, children, kept: {} });
 
 function built({ tag, fixed, children }: Shape, svg: boolean): Node {
-  svg = tag === "svg" || svg;
+  svg ||= tag === "svg";
   const el = tag === "" ? document.createDocumentFragment() : svg ? document.createElementNS(SVG, tag) : document.createElement(tag);
   for (const name in fixed) (el as Element).setAttribute(name, fixed[name]);
   for (const c of children) el.append(typeof c === "string" ? c : built(c, svg && tag !== "foreignObject"));
@@ -23,7 +23,7 @@ function built({ tag, fixed, children }: Shape, svg: boolean): Node {
 /** New nodes for a place in `parent`: whether that is in an `<svg>` matters. */
 export function make(shape: Shape, parent: Element): Node {
   const svg = parent.namespaceURI === SVG && parent.localName !== "foreignObject";
-  return (shape.kept[`${svg}`] ??= built(shape, svg)).cloneNode(true);
+  return (shape.kept[svg + ""] ??= built(shape, svg)).cloneNode(true);
 }
 
 /**
@@ -33,5 +33,6 @@ export function make(shape: Shape, parent: Element): Node {
 export function put(parent: any, node: Node, before: Node | null): void {
   const had = document.activeElement as HTMLElement;
   ((node.parentNode === parent && parent.moveBefore) || parent.insertBefore).call(parent, node, before);
-  if (had !== document.activeElement) had.focus({ preventScroll: true });
+  // (It was in what moved, for nothing new has it; and it is lost, and not taken by something that wants it.)
+  if (node.contains(had) && document.activeElement === document.body) had.focus({ preventScroll: true });
 }

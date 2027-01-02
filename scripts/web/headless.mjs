@@ -251,7 +251,8 @@ async function walk(work, step) {
         await until("the page", () => tab.evaluate(`location.search === "?${Object.keys(STEPS).indexOf(name)}" && document.getElementById("own") !== null`), LIMIT);
         await steps(hands(tab, broken ? BROKEN : LIMIT));
       } catch (e) {
-        if (e instanceof Cannot) {
+        // (What the page threw before it is a fault all the same.)
+        if (e instanceof Cannot && errors.length === 0) {
           console.log(`left out ${name}: ${e.message}`);
           continue;
         }
