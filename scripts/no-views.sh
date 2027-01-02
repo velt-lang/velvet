@@ -2,6 +2,7 @@
 # scripts/no-views.sh: velvet/gpu and velvet/3d don't bring it about that an array may be a view of another. One cast of an `any` to
 # an `f32[]` anywhere in a program, and each access to any `f32[]` looks whether that is one: World.update of 10,000 objects took twice as
 # long (velt #7696; packages/gpu/src/held.velt has the way round). It shows in no test, but in the names of the built program.
+# And that an app which uses no regular expression has none.
 # (The apps with a <canvas3d> have such views still, by a rule of Velt's about `Proxy`: docs/velt-gaps.md.)
 set -uo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
@@ -30,4 +31,7 @@ if [ -n "$found" ]; then echo "a game (apps/valley/src/main.velt):"; echo "$foun
 found=$(views hello apps/hello src/main.velt) || exit 1
 found=$(grep -E '_T3(f32|u32)$' <<< "$found")
 if [ -n "$found" ]; then echo "a program with components (apps/hello):"; echo "$found"; bad=1; fi
+# And as hello is built here: one regular expression in what every app has, and Velt's whole engine for them is in each of them. (packages/native/src/sign-kind.velt)
+if cat "$work"/hello/*.o "$work"/hello/*.obj 2> /dev/null | grep -qa 'P5regexP'; then echo "apps/hello has a regular expression in it, out of a package that every app has"; bad=1; fi
+if ! cat "$work"/hello/*.o "$work"/hello/*.obj 2> /dev/null | grep -qa 'P6native'; then echo "hello's own names can't be read: what is said of its expressions tells nothing"; bad=1; fi
 exit $bad
