@@ -28,6 +28,32 @@ test("the five states, with the value and the error of each", async (root) => {
   same(said, ["idle - -", "pending - -", "ready A -", "refreshing A -", "errored A no", "pending A no", "ready B -", "idle - -"]);
 });
 
+test("with `keeps` what was found stays when the key is another one, until the newest answer is there", async (root) => {
+  const outside = new Outside(), said: string[] = [];
+  let key!: Signal<string | null>;
+  await shown(component(({ signal, useData }) => {
+    key = signal<string | null>("a");
+    const data = useData(() => key.value, outside.ask, { keeps: true });
+    return () => {
+      said.push(states(data));
+      return <p>{data.match({ pending: (): Child => "waits", error: (e): Child => e.message, ready: (v): Child => v })}</p>;
+    };
+  }), root);
+  const step = async (run: () => void) => { run(); await settled(); return html(root); };
+  same(await step(() => outside.asked[0].answer("A")), "<p>A</p>");
+  const p = root.querySelector("p");
+  same([await step(() => { key.value = "b"; }), said.at(-1)], ["<p>A</p>", "refreshing A -"]);
+  same([await step(() => { key.value = "c"; }), outside.asked.map((a) => a.signal.aborted)], ["<p>A</p>", [false, true, false]]);
+  same(await step(() => outside.asked[1].answer("B")), "<p>A</p>");
+  same([await step(() => outside.asked[2].answer("C")), said.at(-1), root.querySelector("p") === p], ["<p>C</p>", "ready C -", true]);
+  await step(() => { key.value = "d"; });
+  same(await step(() => outside.asked[3].refuse("no")), "<p>no</p>");
+  // After an error there is nothing to keep, nor without a key.
+  same(await step(() => { key.value = "e"; }), "<p>waits</p>");
+  await step(() => outside.asked[4].answer("E"));
+  same([await step(() => { key.value = null; }), said.at(-1)], ["<p>waits</p>", "idle - -"]);
+});
+
 test("a refresh shows nothing new until the answer is there", async (root) => {
   const outside = new Outside();
   let data!: AsyncState<string>, renders = 0;

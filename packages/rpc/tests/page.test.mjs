@@ -263,6 +263,24 @@ test("a form goes where its function leads when that is another page of this sit
   globalThis.location = HERE;
 });
 
+test("a form with `onNext` hands on where its function leads, and the page stays; what is no path of this site is handed to nobody", async () => {
+  const went = [], heard = [];
+  globalThis.location = { pathname: "/order", search: "", replace: (to) => went.push(to) };
+  const ordering = useForm(context, serverForm("shop/order"), { first: { name: "ann" }, onNext: (path) => heard.push([path, ordering.pending]) });
+  answers(200, '{"v":7,"n":"/thanks/7"}');
+  await ordering.send();
+  assert.deepEqual([went, heard, ordering.result, ordering.pending], [[], [["/thanks/7", true]], 7, false]);
+  for (const out of ["//evil.example", "https://evil.example/", "javascript:alert(1)", ["/"], "/order"]) {
+    answers(200, JSON.stringify({ v: 8, n: out }));
+    await ordering.send();
+    assert.deepEqual([went, heard.length, ordering.result], [[], 1, 8], JSON.stringify(out));
+  }
+  answers(409, '{"e":{"kind":"","says":"No.","code":"","issues":[]},"n":"/thanks/7"}');
+  await ordering.send();
+  assert.deepEqual([went, heard.length, ordering.error.message], [[], 1, "No."]);
+  globalThis.location = HERE;
+});
+
 test("a form goes nowhere that is no path of this site, whatever the answer says", async () => {
   const went = [];
   globalThis.location = { pathname: "/sign-in", search: "", replace: (to) => went.push(to) };

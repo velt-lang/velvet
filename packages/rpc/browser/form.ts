@@ -10,7 +10,9 @@ type Values = Record<string, unknown>;
 interface Start {
   first?: Values;
   rules?: Parameters<typeof form>[1]["rules"];
+  onNext?: Go;
 }
+type Go = (path: string) => void;
 /** What the server found wrong with this form when a browser had sent it by itself: it wrote the page with it, and carried it here for the script. */
 interface Fault {
   issues: Issue[];
@@ -21,11 +23,11 @@ interface Fault {
 
 /** Taken, so that a form that is made anew later begins as new. Null: nothing was wrong, or it can't be read. */
 function carried(name: string): Fault | null {
-  const all = (globalThis as { __ui?: { carried?: Record<string, string> } }).__ui?.carried;
-  const key = `velvet/rpc form ${name}`;
-  const text = all?.[key];
-  if (all) delete all[key];
-  return read(text ?? "") as Fault | null;
+  const all = (globalThis as { __ui?: { carried?: Record<string, string> } }).__ui?.carried ?? {};
+  const key = `velvet/rpc form ${name}`, text = all[key];
+  delete all[key];
+  // (None reads as nothing.)
+  return read(text) as Fault | null;
 }
 
 /** What a text of JSON says; null: it is none. (A number is written there just as the server's reader takes one out of a form.) */
@@ -63,9 +65,10 @@ const here = () => location.pathname + location.search;
 /**
  * Where the form's function leads, as the server said it with the answer. Another page of this site: a whole new document in place of this one, as after a form
  * that the browser sent by itself: nothing of who was here before stays, and going back doesn't send again. The page it stands on stays. Anything else is nowhere.
+ * `go`: the form's `onNext`, which goes there in its own way.
  */
-const led = (n: unknown) => {
-  if (typeof n === "string" && OWN.test(n) && n !== here()) location.replace(n);
+const led = (go?: Go) => (n: unknown) => {
+  if (typeof n === "string" && OWN.test(n) && n !== here()) go ? go(n) : location.replace(n);
 };
 
 /**
@@ -82,10 +85,11 @@ export const useForm = (c: Context, to: Line, start: Start = {}) => {
   const fault = carried(to.route.name);
   // (Without first values a form has no fields, and nothing to fill in again.)
   const again = refilled(start.first ?? {}, fault?.fields ?? []);
-  return form(c, { ...start, first: start.first && again.values, send: (input: unknown) => to(input, { led }) }, {
+  return form(c, { ...start, first: start.first && again.values, send: (input: unknown) => to(input, { led: led(start.onNext) }) }, {
     action: actionOf(to.action),
     issuesOf: (e) => (e instanceof InputError ? e.issues : null),
     ...fault,
-    texts: again.texts,
+    // (Its `texts`; of `values` nothing is asked here.)
+    ...again,
   });
 };

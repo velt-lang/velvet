@@ -1,7 +1,7 @@
 // What a component's setup is given in a page. Each name is a getter, so that a component costs only what it takes out.
 
 import type { Begun } from "./begins";
-import type { AsyncState, Keyed, Load, Loads } from "./data";
+import type { AsyncState, DataOptions, Keyed, Load, Loads } from "./data";
 import { target, type N } from "./part";
 import { owned, Owner } from "velvet/reactive/page/owner";
 import { expose } from "./ref";
@@ -97,8 +97,8 @@ export class Context {
   get errorScope(): (options: ErrorScope) => void {
     return errorScope(this);
   }
-  get useData(): <T>(key: Keyed, load: Load<T>, options?: { late?: boolean }) => AsyncState<T> {
-    return (key, load, options) => (this.loads ??= loading.of(this)).add(key, load, options?.late);
+  get useData(): <T>(key: Keyed, load: Load<T>, options?: DataOptions) => AsyncState<T> {
+    return (key, load, options) => (this.loads ??= loading.of(this)).add(key, load, options);
   }
   get expose(): (api: any) => void {
     return expose(this);
