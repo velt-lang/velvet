@@ -54,10 +54,11 @@ function refilled(first: Values, fields: Fault["fields"]) {
 }
 
 /**
- * An address of this site as a browser reads it: a path from the root whose second sign doesn't begin another host, without the tabs and line ends that a browser
- * takes away first. The server has asked `ownPath`, which also thinks of whoever stands between; here nobody does, and it would be a fifth of what a form costs.
+ * A path of this site, as `ownPath` says it: no second sign that begins another host, no "." and ".." that a browser takes away, no sign that it reads otherwise, also
+ * written as "%2e". The server has asked `ownPath` itself, which looks through an address that was encoded more than once as well; here nobody decodes it, and that
+ * would be a fifth of what a form costs.
  */
-const OWN = /^\/(?![\\/]|%2f|%5c)\S*$/i;
+const OWN = /^(?!\/(\/|%2f)|[^?#]*(%(5c|[01])|(\/|%2f)(\.|%2e){1,2}(\/|%2f|[?#]|$)))\/[^\\\s]*$/i;
 
 /** The page that the form stands on. */
 const here = () => location.pathname + location.search;
@@ -65,10 +66,11 @@ const here = () => location.pathname + location.search;
 /**
  * Where the form's function leads, as the server said it with the answer. Another page of this site: a whole new document in place of this one, as after a form
  * that the browser sent by itself: nothing of who was here before stays, and going back doesn't send again. The page it stands on stays. Anything else is nowhere.
- * `go`: the form's `onNext`, which goes there in its own way.
+ * `go`: the form's `onNext`, which goes there in its own way, also to this very page; not when the form is gone with its component. (A new document comes for such a
+ * one too: after signing out nothing that this page holds may stay.) Of a form that was begun again meanwhile no answer counts.
  */
-const led = (go?: Go) => (n: unknown) => {
-  if (typeof n === "string" && OWN.test(n) && n !== here()) go ? go(n) : location.replace(n);
+const led = (n: unknown, counts: () => boolean, c: Context, go?: Go) => {
+  if (typeof n === "string" && OWN.test(n) && counts()) go ? c.own.active && go(n) : n !== here() && location.replace(n);
 };
 
 /**
@@ -85,7 +87,7 @@ export const useForm = (c: Context, to: Line, start: Start = {}) => {
   const fault = carried(to.route.name);
   // (Without first values a form has no fields, and nothing to fill in again.)
   const again = refilled(start.first ?? {}, fault?.fields ?? []);
-  return form(c, { ...start, first: start.first && again.values, send: (input: unknown) => to(input, { led: led(start.onNext) }) }, {
+  return form(c, { ...start, first: start.first && again.values, send: (input: unknown, counts: () => boolean) => to(input, { led: (n) => led(n, counts, c, start.onNext) }) }, {
     action: actionOf(to.action),
     issuesOf: (e) => (e instanceof InputError ? e.issues : null),
     ...fault,

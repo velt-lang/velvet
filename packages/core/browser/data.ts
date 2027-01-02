@@ -10,7 +10,7 @@ export type DataKey = string | (string | number | boolean | null)[] | null;
 export type Keyed = DataKey | (() => DataKey);
 export interface DataOptions {
   late?: boolean;
-  keeps?: boolean;
+  keepPrevious?: boolean;
 }
 export type Load<T> = (context: { signal: AbortSignal }) => Promise<T>;
 interface Arms<T, R> {
@@ -79,7 +79,10 @@ export class AsyncState<T> {
       this.key = key;
       // (`keeps`: what was found stays until the next answer, and is asked for anew. Without a key nothing does, nor what was there before an error.)
       if (!key || !this.keeps || this.now.peek().is !== "ready") this.put(key ? "pending" : "idle");
-      if (key && !this.took()) awaited(key) ? wait(this) : this.ask();
+      if (!key || this.took()) return;
+      // (What is kept is asked for anew meanwhile, whoever asks: the server, or the page.)
+      this.asks.value = true;
+      awaited(key) ? wait(this) : this.ask();
     });
   }
 
@@ -166,7 +169,7 @@ export class Loads {
 
   add<T>(key: Keyed, load: Load<T>, options?: DataOptions): AsyncState<T> {
     const { cx } = this, { own } = cx, unseen = own.within;
-    const data = new AsyncState<T>(key, load, (own.app.asked ??= new Map()), () => unseen?.look(), options?.keeps);
+    const data = new AsyncState<T>(key, load, (own.app.asked ??= new Map()), () => unseen?.look(), options?.keepPrevious);
     options?.late || unseen?.load(() => data.there);
     if (data.state !== "idle") this.all.push(data);
     live.add(data);
