@@ -704,6 +704,10 @@ Mac (M4), 1920 x 1200 and its full size, and a real browser; median and dearest 
 500 squares, 16,000 of them houses with values of their own. All is there after 0.3 s, 0.13 with a curtain. The dearest `around` of 1,500 pictures is 1.3 ms at 50 m/s and 1.5 at
 100; half of them cost 0.01. Nothing within 90 % was ever missing, and there and back it has as many squares as before.
 
+**What the city taught** (`apps/endless`, step b): what stands there by the ten thousand belongs into `many`, where it is rows of numbers. 12,000 houses as things with values of their own
+were some objects each that refer to others, and once a minute a picture took 15 ms, in which Velt looked through all of them. As one whole number for each house, its `seed`, that is gone,
+and all is there after 0.09 s in place of 0.16. Things with values of their own are for what the player changes: doors, chests, people.
+
 ### Steps
 
 | | What | Tests, each with its break |
