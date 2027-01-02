@@ -1,70 +1,48 @@
-// castle-light: when the graphics card is gone there is another one, the castle goes on as it was there, with what had fallen and its dents.
+// castle-light: on the graphics card, or in a browser, a ray finds what it finds on the processor. Here the functions are called as ordinary ones, on
+// ordinary arrays, for what is right. (In a browser: VELVET_WEB_GPU=1 WEB_PACKAGE_TEST_ROOT=$PWD/apps WEB_TEST_FILES=card.test.velt
+// scripts/web-package-test.sh castle-light)
 
+import { GpuArray, hasGpu } from "velvet/gpu";
 import { expect, it } from "velt/test";
-import {
-  Format,
-  gpuLost,
-  hasGpu,
-  loseGpuForTest,
-  Texture,
-  TextureUse,
-  waitForGpu,
-} from "velvet/gpu";
-import { Card } from "../src/card";
-import { Scene } from "../src/scene";
-import type { View } from "../src/scene";
+import { BLOCKED, meetsStone, orderOf, place, StoneTree } from "../src/lib";
+import { vec3f } from "velt/gpu";
+import { halvesFor, wall } from "../src/wall";
+import { raysAt } from "./rays";
 
-const [WIDTH, HEIGHT]: i32[] = [320, 200];
-/** Into the court, from above. */
-const VIEW: View = { around: 0.5, above: 0.9, far: 26.0, to: [7.0, 0.0, 0.0] };
+const COUNT: i64 = 10000;
+const RAYS: i64 = 1000;
 
-async function pictureOf(scene: Scene, now: f64, count: i64): Promise<u8[]> {
-  const into = Texture.create(WIDTH, HEIGHT, Format.Bgra8, TextureUse.Target | TextureUse.Read);
-  const size = { picture: 70000.0, light: 20000.0, rays: 2 as u32 };
-  for (let k: i64 = 0; k < count; k++) {
-    scene.draw(into, WIDTH, HEIGHT, now, VIEW, size);
-    waitForGpu();
-  }
-  const all = await into.readAsync();
-  into.dispose();
-  return all;
-}
-
-/** How far apart two pictures are in the mean. */
-function apart(a: u8[], b: u8[]): f64 {
-  return a.reduce((sum, n, i) => sum + Math.abs((n as f64) - (b[i] as f64)), 0.0) /
-    (a.length as f64);
-}
-
-it("goes on with another card as it was with the one before", async () => {
+it("a ray finds the same but for what only just touches", async () => {
   if (!hasGpu()) {
     console.log("skipped (no GPU)");
     return;
   }
-  const card = new Card();
-  expect(card.look(0.0)).toBe("there");
-  const scene = new Scene();
-  const whole = await pictureOf(scene, 1.0, 30);
-  scene.drop(0.0, 0.0, 1.0);
-  for (let k: i64 = 0; k < 200; k++) {
-    const _ = await pictureOf(scene, 1.0 + (k as f64) * 0.05, 1);
+  const start = wall(COUNT, 0.0);
+  const [order, halves] = [orderOf(start), halvesFor(COUNT)];
+  const tree = new StoneTree(start, halves);
+  const found = new GpuArray<u32>(RAYS);
+  for (const fallen of [0.0, 0.15, 1.0]) {
+    const poses = wall(COUNT, fallen);
+    const rays = raysAt(poses, RAYS, 5);
+    tree.follow(new GpuArray<f32>(poses));
+    tree.trace(found, new GpuArray<f32>(rays));
+    const got = await found.read();
+    const stones = new Array<f32>(COUNT * 10).fill(0.0);
+    place(stones, poses, halves, order);
+    let [other, met] = [0, 0];
+    for (let r: i64 = 0; r < RAYS; r++) {
+      const k = r * 6;
+      const from = vec3f(rays[k], rays[k + 1], rays[k + 2]);
+      const to = vec3f(rays[k + 3], rays[k + 4], rays[k + 5]);
+      let is = false;
+      for (let i: u32 = 0; i < (COUNT as u32) && !is; i++) {
+        is = meetsStone(stones, i, (from + to) * 0.5, (to - from) * 0.5);
+      }
+      met += is ? 1 : 0;
+      other += is === got[r] >= BLOCKED ? 0 : 1;
+    }
+    console.log(`fallen ${fallen}: ${met} of ${RAYS} meet a stone, ${other} otherwise on the card`);
+    expect(met > 100 && met < 900 && other <= 1).toBe(true);
   }
-  const before = await pictureOf(scene, 12.0, 40);
-  const again = await pictureOf(scene, 12.0, 40);
-  loseGpuForTest();
-  expect(gpuLost()).toBe(true);
-  // (Another one is there at once here; a browser takes a while.)
-  expect(card.look(13.0)).toBe("new");
-  expect(card.look(14.0)).toBe("there");
-  const next = new Scene(false, scene);
-  scene.dispose();
-  const after = await pictureOf(next, 12.0, 40);
-  // (Two pictures of the same are a little apart as well: torches, and noise.)
-  const [unrest, same, other] = [apart(before, again), apart(before, after), apart(whole, after)];
-  console.log(
-    `unrest ${unrest.toFixed(2)}, as before ${same.toFixed(2)}, as the whole castle ${other.toFixed(2)}`,
-  );
-  expect(other > unrest * 2.0).toBe(true);
-  expect(same < (unrest + other) / 2.0).toBe(true);
-  next.dispose();
+  tree.dispose();
 });
