@@ -6,11 +6,15 @@ const ROW = 8 * 4;
 const [BALL, AGAIN] = [1, 2];
 /** A browser's timer comes no sooner than this (ms) where one follows the other: a shorter wait is a turn of the worker's own, without one. */
 const TIMER = 5;
+/** The page says so with each picture, while something moves: a browser may let a timer come many ms late, and no step is to wait for that. */
+const PICTURE = 0;
+/** A wait that is over but for this (ms) ends with the picture. */
+const NEAR = 4;
 
 export default function fall(host) {
   const { port } = host;
   const orders = [];
-  let [numbers, wake, balls, taken] = [[], null, [], 0];
+  let [numbers, wake, balls, taken, until] = [[], null, [], 0, Infinity];
   const turns = new MessageChannel();
   const over = () => {
     const done = wake;
@@ -21,6 +25,7 @@ export default function fall(host) {
   let turn = 0;
   turns.port1.onmessage = ({ data }) => void (data === turn && over());
   port.onmessage = ({ data }) => {
+    if (data[0] === PICTURE) return void (wake !== null && performance.now() >= until - NEAR && over());
     orders.push(data);
     over();
   };
@@ -36,6 +41,7 @@ export default function fall(host) {
       if (orders.length > 0) return void done(take());
       wake = done;
       turn += 1;
+      until = ms < 0 ? Infinity : performance.now() + ms;
       if (ms < 0) return;
       if (ms < TIMER) return void turns.port2.postMessage(turn);
       setTimeout(() => wake === done && over(), ms - 1);

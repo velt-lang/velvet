@@ -39,6 +39,27 @@ for (const ms of [1, 8]) {
   });
 }
 
+it("a picture ends a wait whose timer is late, but not one that has long to go, nor one for an order", async () => {
+  const { program, order } = made();
+  // (A timer that never comes.)
+  const timers = globalThis.setTimeout;
+  globalThis.setTimeout = () => 0;
+  const near = program.fall_order(6);
+  const from = performance.now();
+  while (performance.now() - from < 3) {}
+  order(0);
+  const far = near.then(() => program.fall_order(900));
+  globalThis.setTimeout = timers;
+  assert.equal(await near, 0);
+  order(0);
+  assert.equal(await ended(far), "waits");
+  order(3, 5);
+  assert.equal(await far, 3);
+  const last = program.fall_order(-1);
+  order(0);
+  assert.equal(await ended(last), "waits");
+});
+
 it("a step says how many balls and new castles were ordered before it, and no other order counts", async () => {
   const { port, program, order } = made();
   for (const what of [[1, 0, 0, 0, 0, 1], [3, 5], [2], [4, 1], [1, 0, 0, 0, 0, 1]]) order(...what);

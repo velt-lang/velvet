@@ -41,6 +41,8 @@ export default function real(host) {
   let now = { moved: new Uint8Array(0), balls: [], awake: 0, at: 0, taken: 0 };
   /** The orders that are answered (fall.mjs). */
   const [BALL, AGAIN, LOOKS] = [1, 2, 4];
+  /** Each picture, while something moves, is said as well: it wakes the program where its own timer is late. */
+  const PICTURE = 0;
   // (A step says only what it moved, so none may be left out: where nobody looks none is done.)
   const looks = () => post([LOOKS, document.hidden ? 1 : 0]);
   return {
@@ -66,7 +68,10 @@ export default function real(host) {
     real_waits: () => (broken !== null || now.taken < sent || steps.length > 0 ? 1 : 0),
     real_take() {
       if (broken !== null) throw broken;
-      if (steps.length === 0) return 0;
+      if (steps.length === 0) {
+        post([PICTURE]);
+        return 0;
+      }
       now = steps.shift();
       if (now.again) return 2;
       [ms, rest] = [now.ms, now.rest];
