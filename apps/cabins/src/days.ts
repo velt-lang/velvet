@@ -23,9 +23,12 @@ const two = (n: number): string => (n < 10 ? `0${n}` : `${n}`);
 
 /** Days since 1970; NaN for a text that is no day. */
 export function countOf(day: Day): number {
-  const parts = day.split("-").map((part) => Number(part));
-  // (It may be a text that anybody sent: "tomorrow" has one part and not three.)
-  const count = parts.length === 3 ? Date.UTC(parts[0], parts[1] - 1, parts[2]) / LONG : NaN;
+  const parts = day.split("-");
+  if (parts.length !== 3) {
+    return NaN;
+  }
+  const [year, month, date] = parts.map((part) => Number(part));
+  const count = Date.UTC(year, month - 1, date) / LONG;
   return dayOf(count) === day ? count : NaN;
 }
 
@@ -52,6 +55,14 @@ export function later(day: Day, by: number): Day {
 /** How many; 0 when one of them is missing or they are the wrong way round. */
 export function nightsOf(from: Day, to: Day): number {
   return isDay(from) && isDay(to) && from < to ? countOf(to) - countOf(from) : 0;
+}
+
+/**
+ * Two days out of an address, where anything may stand: the second is "" when it isn't after the first, and both are when the first is no day. (What only
+ * says a day, `said` and the like, takes none that hasn't been looked at.)
+ */
+export function daysOf(from: string, to: string): [Day, Day] {
+  return isDay(from) ? [from, isDay(to) && from < to ? to : ""] : ["", ""];
 }
 
 /** 0 for Monday. */

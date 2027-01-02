@@ -156,19 +156,13 @@ export const joinRules: Rules<Joining> = (who, issues) => {
   }
 };
 
-/** What the type can't say and needs nothing but what was typed. Whether the nights are free, and the cabin big enough, the server knows alone. */
+/** Who comes. Whether the stay suits the cabin is another question (fits.ts). */
 export const bookingRules: Rules<Booking> = (booking, issues) => {
-  if (booking.from === "" || booking.to === "" || booking.to <= booking.from) {
-    issues.wrong("from", "Choose the day you come and the day you leave.");
-  }
   if (booking.name.trim() === "") {
     issues.wrong("name", "Who shall we expect?");
   }
   if (!isAddress(booking.email)) {
     issues.wrong("email", "An address that we can write to.");
-  }
-  if (!Number.isInteger(booking.guests) || booking.guests < 1) {
-    issues.wrong("guests", "One guest at least.");
   }
   if (booking.note.length > 1000) {
     issues.wrong("note", "A thousand letters at most.");

@@ -16,4 +16,12 @@ export const browser: Acts = {
     const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
     document.getElementById(id)?.scrollIntoView({ behavior: still ? "auto" : "smooth", block: "start" });
   },
+  slideTo(id, n) {
+    const row = document.getElementById(id);
+    row?.scrollTo({ left: n * row.clientWidth, behavior: "instant" });
+  },
+  slideOf(id) {
+    const row = document.getElementById(id);
+    return row === null ? 0 : Math.round(row.scrollLeft / Math.max(1, row.clientWidth));
+  },
 };

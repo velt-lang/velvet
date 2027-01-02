@@ -21,11 +21,12 @@ export const Frame = component<LayoutProps>(({ slots, inject, useData }) => {
         <Link to={all.to()} within>
           Cabins
         </Link>
-        {(me.value ?? "") === "" ? (
-          <Link to={signIn.to()}>Sign in</Link>
-        ) : (
-          <Link to={trips.to()} within>
-            My trips
+        <Link to={trips.to()} within>
+          My trips
+        </Link>
+        {(me.value ?? "") === "" && (
+          <Link class="far" to={signIn.to()}>
+            Sign in
           </Link>
         )}
         <button class="look" type="button" aria-label="Light or dark" onClick={() => turnLook()}>
