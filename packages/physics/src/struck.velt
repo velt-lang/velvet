@@ -1,0 +1,110 @@
+// physics (internal): `Struck`, gives what is hit its real weight back. What is pressed from two sides counts as heavier, so that piles
+// stand (solver.velt). Nothing that flies in may meet that weight: it would stop dead at a wall, and its momentum would be gone.
+
+import { Contacts, TOUCHING, TRIGGER } from "./contacts";
+import { fraction } from "./pressed";
+import { DYNAMIC, NONE, Store } from "./store";
+
+/** What comes together faster than this is a hit: metres a second. What settles in a pile is slower. */
+const HARD: f64 = 1.0;
+
+/** So many bodies deep a hit goes within a step: from one to what it touches, and on. */
+const DEPTH: i64 = 2;
+
+export class Struck {
+  /** For each body the last hit that reached it, by `#count`. */
+  #mark: i64[] = [];
+  #count: i64 = 0;
+  /** Whom it reaches, in the order it gets to them. */
+  #all: i32[] = [];
+
+  /** Before the pushes of a step are worked out: looks for hits among the contacts, and lightens what they reach. */
+  run(s: Store, contacts: Contacts, dt: f64): void {
+    const all = this.#all;
+    all.length = 0;
+    this.#count += 1;
+    while (this.#mark.length < s.kind.length) {
+      this.#mark.push(0);
+    }
+    // (By their places: what is reached wakes, and its contacts come in at the end.)
+    for (let i: i64 = 0; i < (contacts.active.length as i64); i++) {
+      const k = contacts.active[i];
+      // (What lies on it already presses it, however it rolls: then its greater weight is right.)
+      if ((contacts.state[k] & (TOUCHING | TRIGGER)) === 0 && comesHard(s, contacts, k, dt)) {
+        this.#reach(s, contacts, s.body[contacts.a[k]]);
+        this.#reach(s, contacts, s.body[contacts.b[k]]);
+      }
+    }
+    if (all.length === 0) {
+      return;
+    }
+    let from: i64 = 0;
+    for (let deep: i64 = 0; deep < DEPTH; deep++) {
+      const to = all.length as i64;
+      while (from < to) {
+        const b = all[from];
+        from += 1;
+        for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+          const k = e >> 1;
+          // (Also what is only near: what is hit may cross that gap within the step.)
+          if ((contacts.state[k] & TRIGGER) === 0 && contacts.patch[k] !== NONE) {
+            this.#reach(s, contacts, s.body[(e & 1) === 0 ? contacts.b[k] : contacts.a[k]]);
+          }
+        }
+      }
+    }
+    for (const b of all) {
+      this.#ease(s, contacts, b);
+    }
+    for (const b of all) {
+      s.unload(b);
+    }
+  }
+
+  #reach(s: Store, contacts: Contacts, b: i32): void {
+    if (s.kind[b] === DYNAMIC && this.#mark[b] !== this.#count) {
+      this.#mark[b] = this.#count;
+      this.#all.push(b);
+      // (Asleep it would stand like a fixed body in this step. Where it touches is as it was when it fell asleep.)
+      contacts.wake(s, b);
+    }
+  }
+
+  /** What held up the greater weight is too much for the real one: each pair's pushes are made smaller, once. */
+  #ease(s: Store, contacts: Contacts, b: i32): void {
+    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+      const k = e >> 1;
+      const o = s.body[(e & 1) === 0 ? contacts.b[k] : contacts.a[k]];
+      const reached = this.#mark[o] === this.#count;
+      if (reached && o < b || contacts.patch[k] === NONE) {
+        continue;
+      }
+      const other = s.slot[o] === NONE ? 0.0 : s.light[o];
+      const was =
+        s.light[b] * fraction(s.pressed[b], s.light[b]) + other * fraction(s.pressed[o], other);
+      const is = s.light[b] + (reached ? other : other * fraction(s.pressed[o], other));
+      contacts.ease(k, was / is);
+    }
+  }
+}
+
+/** Whether contact `k` comes together as a hit within the next `dt` seconds. */
+function comesHard(s: Store, contacts: Contacts, k: i32, dt: f64): bool {
+  const [x, y] = [s.body[contacts.a[k]], s.body[contacts.b[k]]];
+  if (s.kind[x] !== DYNAMIC || s.kind[y] !== DYNAMIC) {
+    return false;
+  }
+  const [vx, vy, wx, wy] = [s.velocity[x], s.velocity[y], s.spin[x], s.spin[y]];
+  const [cx, cy] = [s.place[x], s.place[y]];
+  for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
+    for (let q = p * 4; q < p * 4 + contacts.points[p]; q++) {
+      const at = contacts.place[q];
+      const apart = vy + wy.cross(at - cy) - vx - wx.cross(at - cx);
+      const speed = -apart.dot(contacts.normal[p]);
+      if (speed > HARD && contacts.gap[q] < speed * dt) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
