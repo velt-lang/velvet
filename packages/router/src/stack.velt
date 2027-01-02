@@ -49,6 +49,23 @@ export type Stack = {
   readonly going: Going;
 };
 
+/** A list that asks the guards for a place, from where it is. */
+export class Asked {
+  readonly #item: KeptItem;
+  readonly #from: Spot;
+  readonly #chain: Chain;
+
+  constructor(item: KeptItem, chain: Chain) {
+    [this.#item, this.#from, this.#chain] = [item, item.last, chain];
+  }
+  /** It is somewhere else by now, or gone. */
+  get isOver(): boolean {
+    const { last, entry } = this.#item;
+    const { under, aside } = this.#chain;
+    return last !== this.#from || entry >= 0 && !under(entry) && aside(entry) !== true;
+  }
+}
+
 /**
  * How the change goes that is asked about now: its levels' routers note it when one of them is told to go somewhere, and read it when `beforeLeave` is
  * asked. (`Moves` doesn't say it to who asks, and a word there is one that a page's script pays for.)
@@ -63,6 +80,42 @@ export class Going {
   readonly was: Map<Line, string> = new Map<Line, string>();
   #to: number = 0;
   #named: number = 0;
+  /** One goes to a tab first, and on from there to a page that what lies there is asked about. */
+  isHalfway: boolean = false;
+  #asked: Asked | null = null;
+  #waits: (() => void)[] = [];
+  /** A list waits for the guards of what it is to look for. */
+  readonly isAsking: Signal<boolean> = new Signal<boolean>(false, true);
+
+  /** That list asks from now on, and who asked before is overtaken; null: nobody asks any more. */
+  asks(asked: Asked | null): void {
+    this.#asked = asked;
+    this.isAsking.value = asked !== null;
+    const waits = this.#waits;
+    this.#waits = [];
+    for (const done of waits) {
+      done();
+    }
+  }
+  /** What is shown has changed: an answer is for the place that asked, and for nobody once that is another one. */
+  looks(): void {
+    if (this.#asked?.isOver ?? false) {
+      this.asks(null);
+    }
+  }
+  /** Its answer is there. False: nobody waits for it any more. */
+  answers(asked: Asked): boolean {
+    const counts = this.#asked === asked;
+    if (counts) {
+      this.asks(null);
+    }
+    return counts;
+  }
+  answered(): Promise<void> {
+    return new Promise<void>((done) => {
+      this.#waits.push(done);
+    });
+  }
 
   /** A number that no seat and no level of the router has. */
   names(): number {
@@ -210,8 +263,10 @@ export class KeptRouter extends Router {
       return;
     }
     going.begins(chain, "push", last);
+    going.isHalfway = true;
     moves.go(last, "push");
     void moves.settled().then(() => {
+      going.isHalfway = false;
       // (Unless somebody went elsewhere meanwhile.)
       if (moves.history.address === last) {
         going.begins(chain, "push", address, onto);
@@ -219,35 +274,51 @@ export class KeptRouter extends Router {
       }
     });
   }
-  /** How often the list was told to look for something else: the last one counts. */
-  #renamed: number = 0;
   /** The list beside its page is at `own` from now on, if the guards let it. Where one sends elsewhere, that takes the page's place. */
   #renames({ item, spot }: Named, still: boolean): void {
-    this.#renamed += 1;
-    const turn = this.#renamed;
     const { moves } = this;
+    const { going, chain } = this.#stack;
+    // (What it was asked before is overtaken.)
+    going.asks(null);
     if (moves.guards(spot, item.last, "replace").length === 0) {
       item.renamed(spot);
       return;
     }
+    const asked = new Asked(item, chain);
+    going.asks(asked);
     void letIn(moves, spot, item.last, "replace").then(
       (answer) => {
-        if (turn !== this.#renamed || this.#gone() !== null) {
-          return;
-        }
-        if (answer instanceof Place) {
-          this.go(answer, false, still);
-        } else if (answer === null && this.top) {
-          // (Its page is over by now: it is all that is seen.)
-          super.go(spot.place, true, still);
-        } else if (answer === null) {
-          item.renamed(spot);
+        if (going.answers(asked)) {
+          if (answer instanceof Place) {
+            this.go(answer, false, still);
+          } else if (answer === null) {
+            item.renamed(spot);
+          }
         }
       },
       (e) => {
-        moves.fault.value = e instanceof Error ? e : new Error(`${e}`);
+        if (going.answers(asked)) {
+          moves.fault.value = e instanceof Error ? e : new Error(`${e}`);
+        }
       },
     );
+  }
+  /** (Also while a list asks for itself.) */
+  override get pending(): boolean {
+    return super.pending || this.#stack.going.isAsking.value;
+  }
+  override async settled(): Promise<void> {
+    const { going } = this.#stack;
+    for (;;) {
+      // (Each may lead to a change that is waited for as well.)
+      const isHalfway = going.isHalfway;
+      await this.moves.settled();
+      if (going.isAsking.peek()) {
+        await going.answered();
+      } else if (!isHalfway) {
+        return;
+      }
+    }
   }
   override back(): void {
     this.#stack.going.begins(this.#stack.chain, "step");
@@ -542,6 +613,7 @@ export class StackSeat extends Seat {
   /** What is shown of its levels from now on. */
   #gives(): void {
     const now = this.#now;
+    this.#stack.going.looks();
     if (now !== null) {
       this.shows.value = this.#stack.levels(
         [...this.#under.map((s) => kept(s, true)), kept(now, false)],
@@ -648,6 +720,9 @@ export class StackSeat extends Seat {
   }
 
   override end(): void {
+    if (this.depth === 0) {
+      this.#stack.going.asks(null);
+    }
     this.#under = [];
     this.#now = null;
     this.#again.sets(null, null);
