@@ -1,0 +1,124 @@
+// cabins (its server alone): the answers about people: joining, signing in and out, and who is asking. What a browser kept and booked before goes along.
+
+import { InputError, ServerFnError } from "velvet/rpc";
+import { handle, handleForm, handlers } from "velvet/rpc/server";
+import type { Handled } from "velvet/rpc/server";
+import { everyone } from "velvet/session";
+import { joinRules, people } from "../lines";
+import type { Brake } from "./brake";
+import { hashPassword, verifyPassword } from "./passwords";
+import { store } from "./store";
+import type { Store } from "./store";
+import { ownerOfPerson, personOf, session, visitor } from "./visitor";
+
+/** The longest address, name and password that are looked at: each round of a password's key hashes all of it. */
+const LONGEST_TEXT = 200;
+
+/** One sentence, whether nobody has the address or the password is wrong: a stranger learns nothing of who is here. */
+const NOT_RIGHT = "The address or the password isn't right.";
+
+/** An address as it is compared: "Ann@Example.org " is the same as "ann@example.org". */
+function plain(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+/** Signs somebody in: a new session whatever the browser came with, which ends, and its hearts and trips are this person's from now on. */
+function begins(kept: Store, person: number, request: Request, headers: Headers): void {
+  const old = session.read(request);
+  if (old !== null) {
+    kept.end(old.id);
+  }
+  const before = visitor.read(request);
+  if (before !== null) {
+    kept.moves(before.id, ownerOfPerson(person));
+    visitor.end(headers);
+  }
+  session.write(headers, { id: kept.begin(person) });
+}
+
+/** `rounds`: for a new password; fewer only in a test. */
+export function peopleAnswers(brake: Brake, rounds?: i64): Handled[] {
+  return handlers(people, {
+    me: handle(people.me, {
+      authorize: everyone,
+      handler: async ({ request, inject }) => personOf(request, inject(store))?.name ?? "",
+    }),
+    signIn: handleForm(people.signIn, {
+      authorize: everyone,
+      check: ({ email, password }, issues) => {
+        if (email.trim() === "" || email.length > LONGEST_TEXT) {
+          issues.wrong("email", "Your address, please.");
+        }
+        if (password === "" || password.length > LONGEST_TEXT) {
+          issues.wrong("password", "Your password, please.");
+        }
+      },
+      handler: async ({ input, request, response, from, inject }) => {
+        const kept = inject(store);
+        const email = plain(input.email);
+        brake.enter(from, email);
+        let right = false;
+        try {
+          // (An unknown address takes as long as a wrong password: the same work is done against a text that fits none.)
+          const text = kept.passwordOf(email);
+          right = (await verifyPassword(input.password, text ?? kept.nobody)) && text !== null;
+        } finally {
+          brake.leave(from, email, right);
+        }
+        const person = right ? kept.person(email) : null;
+        if (person === null) {
+          throw new ServerFnError(403, NOT_RIGHT);
+        }
+        begins(kept, person.id, request, response.headers);
+      },
+      next: () => "/trips",
+      refill: ["email"],
+    }),
+    join: handleForm(people.join, {
+      authorize: everyone,
+      check: (input, issues) => {
+        joinRules(input, issues);
+        if (
+          input.email.length > LONGEST_TEXT ||
+          input.name.length > LONGEST_TEXT ||
+          input.password.length > LONGEST_TEXT
+        ) {
+          issues.whole("Two hundred letters at most, in each.");
+        }
+      },
+      handler: async ({ input, request, response, from, inject }) => {
+        const kept = inject(store);
+        const email = plain(input.email);
+        // (Counted and never taken back: nobody joins ten times in an hour.)
+        brake.enter(from, email);
+        let password = "";
+        try {
+          password = await hashPassword(input.password, rounds);
+        } finally {
+          brake.leave(from, email, false);
+        }
+        const person = kept.join(email, input.name.trim(), password);
+        if (person === null) {
+          // (It says that somebody has the address. A site that can send letters says it there, and here only "look at your letters".)
+          throw new InputError([
+            { field: "email", says: "Somebody has joined with this address. Sign in instead?" },
+          ]);
+        }
+        begins(kept, person.id, request, response.headers);
+      },
+      next: () => "/trips",
+      refill: ["email", "name"],
+    }),
+    signOut: handleForm(people.signOut, {
+      authorize: everyone,
+      handler: async ({ request, response, inject }) => {
+        const it = session.read(request);
+        if (it !== null) {
+          inject(store).end(it.id);
+        }
+        session.end(response.headers);
+      },
+      next: () => "/",
+    }),
+  });
+}
