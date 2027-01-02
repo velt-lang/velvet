@@ -56,6 +56,9 @@ test("with `keepPrevious` what was found stays when the key is another one, unti
   await step(() => data.refresh());
   await step(() => outside.asked[5].refuse("gone"));
   same(said.at(-1), "errored E gone");
+  // (Found again: after an error nothing would be kept in any case.)
+  await step(() => data.refresh());
+  await step(() => outside.asked[6].answer("E"));
   same([await step(() => { key.value = null; }), said.at(-1)], ["<p>waits</p>", "idle - -"]);
 });
 
