@@ -56,7 +56,7 @@ final class Host {
       frameAsked = true;
       Choreographer.getInstance().postFrameCallback(frame);
     }
-    activity.view.keyboard(wants(Native.WANTS_KEYBOARD), wants(Native.WANTS_TEXT));
+    activity.view.keyboard(wants(Native.WANTS_KEYBOARD), wants(Native.WANTS_KEYBOARD_ANEW), wants(Native.WANTS_TEXT));
     if (wants(Native.WANTS_HEARD)) activity.view.heard.changed();
     activity.back.wanted(wants(Native.WANTS_BACK));
   }

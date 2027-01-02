@@ -287,7 +287,8 @@ const GlassTabs = component<{ of: ScreenTabs }>(({ props }) => () => {
 With `float` the pages take all of the room, and bar and tabs lie over them. Each page is told how much of it is covered, as it is told of a phone's
 camera and of the keyboard today. A page writes its content in a `<Screen>`, which scrolls, keeps free of what lies over it and says how far it is
 scrolled, the same whether anything floats or not. One whose content is something else, a `List` say, asks `useScreen(c)` in its setup: `inside`
-are the paddings, `scrolls` is for its `onScroll`.
+are the paddings, `scrolls` is for its `onScroll`, and `ref={box}` on what scrolls lets a reader and Tab find the page's bar in there; left out, they find it where it
+stands.
 
 How high the bar and the tabs are is measured, not said, so a design may change it at any time. One that is small while one scrolls down covers as much
 as when it is large: else the page would move with it, which is a scroll up, and it would be large again.
@@ -331,8 +332,8 @@ while it runs. What can only be done in our design is a fault of the piece.
 2. **(Built.)** Tabs: a list of pages for each in the router, the slots `tabs` and `tab`, and where they stand by the room there is. Left for later: a
    reader hears the open tab as selected, as no system's word for "the current page" is in the platform's header yet.
 3. **(Built.)** A list beside its page (`list` of `velvet/router/tabs`), each under its own bar, and the widths (`widths`, `listWidth`). A page's finger
-   that leads back is for one that lies over another: beside each other nothing moves. To be done: for a reader and for Tab each column ought to be one
-   piece, its bar and then its page; now both bars come first.
+   that leads back is for one that lies over another: beside each other nothing moves. For a reader and for Tab each column is one piece, its bar and then its page, also where the bar floats and stands
+   behind all of them in the tree (`readIn` of `velvet/native`).
 4. **(Built.)** The slots in `adapt` (`screens`), and how pages move there (`pages`).
 5. **(The shelf's window is built on it:** tabs, its list beside a book, `apps/shelf-window`, and a walk through it at the three widths.**)** To be done: a
    phone, a tablet and a desk tried by hand. The shop's window.

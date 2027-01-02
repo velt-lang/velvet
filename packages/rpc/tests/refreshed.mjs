@@ -4,4 +4,4 @@ export function refreshLoads(keys) {
   globalThis.refreshed.push(keys);
 }
 
-export { ownPath } from "../../web/browser/own-path.ts";
+export { ownPath } from "../../core/browser/own-path.ts";

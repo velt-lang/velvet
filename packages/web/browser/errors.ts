@@ -1,13 +1,13 @@
 // `errorScope` of a context, and its place: what is in it, or the fallback; and what the server wrote for either.
 
-import { owned, Owner, owner } from "./owner";
-import { Child, Part, type N } from "./part";
+import { owned, Owner, owner } from "velvet/reactive/page/owner";
+import { Child, Part, type N } from "velvet/core/page/part";
 import { removeNodes } from "./text";
 import { part, patched } from "./place-part";
 import { Cursor } from "./cursor";
 import { put } from "./nodes";
-import type { ErrorScope } from "./scope";
-import { build } from "./signal";
+import type { ErrorScope } from "velvet/core/page/scope";
+import { build } from "velvet/reactive/page/signal";
 
 export class ErrorPart extends Part {
   private own: Owner;

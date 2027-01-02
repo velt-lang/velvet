@@ -1,0 +1,258 @@
+// levels (tests): a world without an end that is made up of a seed, and a game that writes down what of it stands there.
+
+import { vec3 } from "velvet/math";
+import { Kind, kind, many } from "../src/kind";
+import { part, mixed } from "../src/chance";
+import { Ask, MadeCell, MadeThings, squareSeed } from "../src/made-cell";
+import { MadeWorld, madeWorld, openMade } from "../src/made";
+import { Placed } from "../src/placed";
+import { Thing, Things } from "../src/things";
+import { Budget, Supply, WorldLevel } from "../src/world";
+
+export const SLICE: Budget = { make: 0.0, release: 0.0 };
+export const ALL: Budget = { make: Infinity, release: Infinity };
+
+/** How wide the squares of each layer are, and how far it is seen. */
+export const SOIL = { side: 16.0, far: 48.0 };
+export const PLANTS = { side: 16.0, far: 40.0 };
+export const HOUSES = { side: 64.0, far: 160.0 };
+
+/** What stands there. */
+export class Game {
+  /** By names: what each is, and where. */
+  readonly there: Map<string, string> = new Map();
+  readonly faults: string[] = [];
+  /** The squares that have soil, `3,-4`. */
+  readonly soil: Set<string> = new Set();
+  /** Heights along the edges of each square with soil. */
+  readonly edges: Map<string, readonly f64[]> = new Map();
+  come(name: string, text: string): void {
+    if (this.there.has(name)) {
+      this.faults.push(`${name} is there twice`);
+    }
+    this.there.set(name, text);
+  }
+
+  go(name: string): void {
+    if (!this.there.delete(name)) {
+      this.faults.push(`${name} goes, and isn't there`);
+    }
+  }
+
+  /** Whether there is soil under something that needs it. */
+  stands(name: string, x: f64, z: f64): void {
+    if (!this.soil.has(squareOf(x, z))) {
+      this.faults.push(`${name} has no soil`);
+    }
+  }
+
+  get text(): string {
+    return [...this.there].map(([id, t]) => `${id} ${t}`).toSorted().join("\n");
+  }
+}
+
+export function squareOf(x: f64, z: f64): string {
+  return `${Math.floor(x / SOIL.side) as i64},${Math.floor(z / SOIL.side) as i64}`;
+}
+
+class Soil extends Placed {
+  readonly #game: Game;
+  readonly #id: string;
+  readonly #square: string;
+
+  constructor(game: Game, t: Thing<{ edge: f64[] }>) {
+    super();
+    [this.#game, this.#id, this.#square] = [game, t.id, squareOf(t.at.x, t.at.z)];
+    game.come(t.id, this.#square);
+    const _ = game.soil.add(this.#square);
+    game.edges.set(this.#square, t.values.edge);
+  }
+
+  override release(): bool {
+    this.#game.go(this.#id);
+    const _ = this.#game.edges.delete(this.#square);
+    return this.#game.soil.delete(this.#square);
+  }
+}
+
+export type Chest = { open: bool };
+
+export class Box extends Placed {
+  readonly #game: Game;
+  readonly thing: Thing<Chest>;
+
+  constructor(game: Game, t: Thing<Chest>) {
+    super();
+    [this.#game, this.thing] = [game, t];
+    game.come(t.id, `chest ${t.at.x} ${t.at.z} ${t.values.open}`);
+    game.stands(t.id, t.at.x, t.at.z);
+  }
+
+  override release(): bool {
+    this.#game.go(this.thing.id);
+    return true;
+  }
+}
+
+/** Trees, and houses that nobody has to wait for. */
+class Many extends Placed {
+  readonly #game: Game;
+  readonly #names: string[] = [];
+
+  constructor(game: Game, all: Things<{ seed: i64 }>, soil: bool) {
+    super();
+    this.#game = game;
+    for (let i: i64 = 0; i < all.count; i++) {
+      this.#names.push("");
+    }
+    const _ = this.#put(all, this.#names.map((_, i) => i as i64), soil);
+  }
+
+  #put(all: Things<{ seed: i64 }>, numbers: readonly i64[], soil: bool): bool {
+    numbers.forEach((n, i) => {
+      const name = all.link(i as i64) ?? "";
+      const { x, y, z } = all.at(i as i64);
+      this.#game.come(
+        name,
+        `${all.values.seed[i]} ${x} ${y} ${z} ${all.scales[i]} ${all.rotations[i].y}`,
+      );
+      if (soil) {
+        this.#game.stands(name, x, z);
+      }
+      while (this.#names.length <= n) {
+        this.#names.push("");
+      }
+      this.#names[n] = name;
+    });
+    return true;
+  }
+
+  swap(gone: readonly i64[], come: Things<{ seed: i64 }>, numbers: readonly i64[]): bool {
+    gone.forEach((n) => {
+      this.#game.go(this.#names[n]);
+      this.#names[n] = "";
+    });
+    return this.#put(come, numbers, true);
+  }
+
+  override release(): bool {
+    this.#names.filter((n) => n !== "").forEach((n) => this.#game.go(n));
+    return true;
+  }
+}
+
+export const KINDS: readonly Kind<Game>[] = [
+  kind("soil", { edge: [] as f64[] }, { make: (game: Game, t) => new Soil(game, t) }),
+  kind("chest", { open: false } as Chest, { make: (game: Game, t) => new Box(game, t) }),
+  many(
+    "tree",
+    { seed: 1 as i64 },
+    {
+      make: (game: Game, all) => new Many(game, all, true),
+      swap: (all: Many, gone, come, numbers) => all.swap(gone, come, numbers),
+    },
+  ),
+  many("house", { seed: 1 as i64 }, { make: (game: Game, all) => new Many(game, all, false) }),
+];
+
+/** How high the land is at a corner of the net over it, 4 m apart. */
+function heightOf(seed: i64, i: i64, k: i64): f64 {
+  return part(squareSeed(seed, i, k, 9), 0) * 3.0;
+}
+
+export async function soil(ask: Ask): Promise<MadeThings> {
+  const cell = new MadeCell(ask);
+  const edge: f64[] = [];
+  for (let n: i64 = 0; n <= 4; n++) {
+    edge.push(
+      heightOf(ask.seed, ask.i * 4, ask.k * 4 + n),
+      heightOf(ask.seed, ask.i * 4 + 4, ask.k * 4 + n),
+    );
+  }
+  const at = vec3(ask.x + 8.0, 0.0, ask.z + 8.0);
+  cell.thing("soil", "soil", at, JSON.stringify({ edge }));
+  return cell.done();
+}
+
+export async function plants(ask: Ask): Promise<MadeThings> {
+  const cell = new MadeCell(ask);
+  const seed = squareSeed(ask.seed, ask.i, ask.k);
+  const count = (part(seed, 0) * 12.0) as i64;
+  for (let n: i64 = 0; n < count; n++) {
+    const own = mixed(seed ^ ((n + 1) as u64));
+    const turn = part(own, 2) * 6.0;
+    const [x, z] = [ask.x + part(own, 0) * ask.side, ask.z + part(own, 1) * ask.side];
+    cell.many("tree", vec3(x, Math.sin(x * 0.1) + Math.sqrt(part(own, 3)), z), n, {
+      turn,
+      scale: 1.0 + part(own, 4),
+    });
+  }
+  if (part(seed, 1) < 0.5) {
+    cell.thing("front", "chest", vec3(ask.x + 2.0, 1.0, ask.z + 3.0));
+  }
+  return cell.done();
+}
+
+export async function houses(ask: Ask): Promise<MadeThings> {
+  const cell = new MadeCell(ask);
+  const seed = squareSeed(ask.seed, ask.i, ask.k, 1);
+  cell.many("house", vec3(ask.x + part(seed, 0) * ask.side, 0.0, ask.z + 32.0), ask.version);
+  return cell.done();
+}
+
+export const LAND: MadeWorld = madeWorld("land", {
+  version: 1,
+  layers: [
+    { name: "soil", ...SOIL, land: true, aside: (ask, worker) => spawn(soil(ask), { worker }) },
+    {
+      name: "plants",
+      ...PLANTS,
+      reach: 1.0,
+      aside: (ask, worker) => spawn(plants(ask), { worker }),
+    },
+    { name: "houses", ...HOUSES, aside: (ask, worker) => spawn(houses(ask), { worker }) },
+  ],
+});
+
+export function openLand(
+  game: Game,
+  seed: i64 = 7,
+  more: Supply = {},
+  world: MadeWorld = LAND,
+): WorldLevel<Game> {
+  return openMade<Game>(world, {
+    ...more,
+    seed,
+    game,
+    kinds: KINDS,
+    ground: (_x, _z, _near) => 0.0,
+  });
+}
+
+/** Lets others have their turn, and what another thread has done come in. */
+export function turn(): Promise<void> {
+  return new Promise((done) => {
+    setTimeout(async () => done(), 0);
+  });
+}
+
+/** Goes on, with what is made up coming in between, until nothing is to be done; false: it never ends. */
+export async function settle(
+  level: WorldLevel<Game>,
+  x: f64,
+  z: f64,
+  budget: Budget = ALL,
+  far: f64 = Infinity,
+): Promise<bool> {
+  const start = performance.now();
+  while (performance.now() - start < 20000.0) {
+    level.around({ x, z }, far, budget);
+    if (!level.busy) {
+      return true;
+    }
+    if (level.reading > 0) {
+      await turn();
+    }
+  }
+  return false;
+}

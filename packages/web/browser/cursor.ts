@@ -1,8 +1,8 @@
 // Where something goes in the page, and while a page is taken over the server's node that is there.
 
 import { make, put, shape } from "./nodes";
-import type { N } from "./part";
-import { page } from "./sent";
+import type { N } from "velvet/core/page/part";
+import { page } from "velvet/core/page/sent";
 
 /** Whether it was said that a page isn't what the app makes: one line is enough, as one thing that is wrong brings others. */
 export const said = { once: false };

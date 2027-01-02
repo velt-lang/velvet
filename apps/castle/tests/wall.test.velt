@@ -1,0 +1,159 @@
+// castle: a wall joined only by its contacts, a shot and a recording for the light trial.
+import { expect, it } from "velt/test";
+import { Quat, vec3 } from "velvet/3d/physics";
+import { BAY, centre, DT, SIZE, Wall } from "../src/wall";
+import { Fall } from "../bench/fall";
+import { Drift, groups } from "../bench/observe";
+import { compare } from "../bench/same";
+import { AFTER, BEFORE, Times, Trial } from "../bench/trial";
+
+it("puts the top of the tenth tower at five metres and leaves room between bays", () => {
+  const end = centre(9999, 10, false);
+  expect(end.y + SIZE.y * 0.5).toBe(5.0);
+  expect(end.x > 40.0 && end.x < 45.0).toBe(true);
+  for (let bay: i64 = 1; bay < 10; bay++) {
+    for (let row: i64 = 0; row < 10; row++) {
+      const first = bay * BAY + row * 80;
+      const left = centre(first - BAY + 19, 10, false);
+      const right = centre(first, 10, false);
+      expect(right.x - left.x).toBe(0.5);
+      expect(right.x - left.x > SIZE.x).toBe(true);
+    }
+  }
+});
+
+it("bridges both ways and across the join, whereas a floor cannot join stacks", () => {
+  const wall = new Wall(2, 1);
+  expect(wall.world.awake).toBe(2000);
+  wall.world.step(DT);
+  const joined = groups(wall);
+  expect(joined.largest).toBe(2000);
+  expect(joined.depth < 0.00001).toBe(true);
+  const towers = new Wall(1, 1, true);
+  towers.world.step(DT);
+  expect(groups(towers).largest).toBe(20);
+});
+
+it("sees drift even when a stone returns before the end", () => {
+  const wall = new Wall(1, 1);
+  const d = new Drift(wall);
+  d.see(wall);
+  expect(d.changed).toBe(false);
+  const top = wall.stones[999];
+  const p = wall.world.position(top);
+  wall.world.setPlace(top, p + vec3(0.0, 0.125, 0.0), Quat.fromAxisAngle(vec3(0.0, 1.0, 0.0), 0.1));
+  d.see(wall);
+  expect(d.changed).toBe(true);
+  wall.world.setPlace(top, p, Quat.none);
+  d.see(wall);
+  expect(d.distance).toBe(0.125);
+  expect(d.degrees > 5.72 && d.degrees < 5.74).toBe(true);
+});
+
+it(
+  "separates first contact from the following two seconds and drops stones only after the shot",
+  () => {
+    const t = new Trial("shot", 1, 1, false);
+    for (let i: i64 = 0; i < BEFORE; i++) {
+      expect(t.advance()).toBe(false);
+    }
+    expect(t.wall.fallen()).toBe(0);
+    expect(t.wall.world.count).toBe(1001);
+    // Only what is around the hit falls: three metres aside no stone moves, not even for a while.
+    const aside = t.wall.stones.filter((_, i) => Math.abs(t.wall.start[i].x) > 3.0);
+    const stood = aside.map((b) => t.wall.world.position(b));
+    let far = 0.0;
+    for (let i: i64 = 1; i <= AFTER; i++) {
+      expect(t.advance()).toBe(i === AFTER);
+      for (const [k, b] of aside.entries()) {
+        far = Math.max(far, t.wall.world.position(b).distanceTo(stood[k]));
+      }
+    }
+    expect(aside.length > 300).toBe(true);
+    expect(far).toBeLessThan(0.02);
+    expect(t.wall.world.count).toBe(1002);
+    expect(t.flight.ms.length > 0).toBe(true);
+    expect(t.hit.ms.length).toBe(1);
+    expect(t.collapse.ms.length).toBe(120);
+    // A hole, and not one stone that rolled off with the ball.
+    expect(t.wall.fallen() >= 5).toBe(true);
+  },
+);
+
+it("reports the slow tail separately from the first and median steps", () => {
+  const t = new Times();
+  for (let i: i64 = 20; i > 0; i--) {
+    t.add(i as f64, i, i === 3 ? 2 : 0);
+  }
+  expect(t.line("step")).toBe(
+    "step steps=20 first=20.000 best=1.000 median=10.000 p95=19.000 worst=20.000 ms peak_awake=20 split_steps=1",
+  );
+});
+
+it(
+  "is the same to the last bit on four threads as on one, through the hit, where the work is really shared",
+  () => {
+    // Stacks: one wall is one heap, which no one shares. (`advance` compares both after each step, and throws where they differ.)
+    const t = new Trial("replay", 2, 4, true);
+    for (let i: i64 = 1; i <= BEFORE + AFTER; i++) {
+      expect(t.advance()).toBe(i === BEFORE + AFTER);
+    }
+    expect(t.hit.split).toBe(1);
+    expect(t.collapse.split).toBe(120);
+    expect(t.wall.fallen() > 0).toBe(true);
+  },
+);
+
+it("checks event order and even a spin too small to see", () => {
+  const a = new Wall(1, 1, true);
+  const b = new Wall(1, 4, true);
+  a.world.step(DT);
+  b.world.step(DT);
+  compare(a.world, b.world, 1);
+  const events = b.world.events;
+  expect(events.length > 1).toBe(true);
+  [events[0], events[1]] = [events[1], events[0]];
+  expect(() => compare(a.world, b.world, 1)).toThrow("event 0");
+  [events[0], events[1]] = [events[1], events[0]];
+  const first = b.stones[0];
+  b.world.setAngularVelocity(first, b.world.angularVelocity(first) + vec3(0.0, 1.0e-12, 0.0));
+  expect(() => compare(a.world, b.world, 1)).toThrow("body");
+});
+
+function word(bytes: u8[], at: i64): i64 {
+  let n: i64 = 0;
+  for (let i: i64 = 3; i >= 0; i--) {
+    n = n * 256 + (bytes[at + i] as i64);
+  }
+  return n;
+}
+
+it("records stone numbers, centres and xyzw turns with a tick before each frame", () => {
+  const wall = new Wall(1, 1);
+  const film = new Fall(wall.world, wall.stones, SIZE, 2);
+  film.frame(0);
+  expect(() => film.bytes()).toThrow("incomplete");
+  expect(() => film.frame(0)).toThrow("wrong tick");
+  const turn = Quat.fromAxisAngle(vec3(1.0, 0.0, 0.0), 0.75);
+  wall.world.setPlace(wall.stones[999], vec3(-2.0, 5.0, 3.0), turn);
+  film.frame(1);
+  const bytes = film.bytes();
+  const stride: i64 = 4 + 1000 * 32;
+  expect(bytes.length as i64).toBe(28 + 2 * stride);
+  expect(word(bytes, 0)).toBe(1);
+  expect(word(bytes, 4)).toBe(1000);
+  expect(word(bytes, 8)).toBe(2);
+  expect(word(bytes, 12)).toBe(60);
+  expect(word(bytes, 16)).toBe((0.48 as f32).toBits() as i64);
+  expect(word(bytes, 20)).toBe((0.25 as f32).toBits() as i64);
+  expect(word(bytes, 24)).toBe((0.355 as f32).toBits() as i64);
+  expect(word(bytes, 28)).toBe(0);
+  expect(word(bytes, 28 + stride)).toBe(1);
+  const last = 28 + 2 * stride - 32;
+  expect(word(bytes, last)).toBe(999);
+  expect(word(bytes, last + 4)).toBe((-2.0 as f32).toBits() as i64);
+  expect(word(bytes, last + 8)).toBe((5.0 as f32).toBits() as i64);
+  expect(word(bytes, last + 12)).toBe((3.0 as f32).toBits() as i64);
+  expect(word(bytes, last + 16)).toBe((turn.x as f32).toBits() as i64);
+  expect(word(bytes, last + 28)).toBe((turn.w as f32).toBits() as i64);
+});
