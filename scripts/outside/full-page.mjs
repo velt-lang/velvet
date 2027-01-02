@@ -103,6 +103,35 @@ async function ownThings(plain, said) {
   said.push("a book says whose it is; somebody else can't take it away by hand, its owner can");
 }
 
+/** From step 5 on the list is searched by the page's own form, in a browser whose scripts are off: typed, its button pressed, and what comes back. */
+async function searching(tab, said) {
+  await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
+  const documents = [];
+  await tab.send("Page.enable");
+  await tab.send("Network.enable");
+  tab.on("Network.responseReceived", ({ type, response }) => { if (type === "Document") documents.push(response.status); });
+  let loads = 0;
+  tab.on("Page.loadEventFired", () => { loads += 1; });
+  const next = async (act) => { const was = loads; await act(); await until("the next page", () => loads > was, LIMIT); };
+  await next(() => tab.send("Page.navigate", { url: `${at}/` }));
+  /** The page after a search: its status, its address, the field, what is said, and the titles. */
+  const find = async (words) => {
+    must(await tab.evaluate('document.querySelector("#find button")?.offsetWidth > 0'), "the search has no button to press without a script");
+    await tab.evaluate('document.querySelector("#q").focus(); document.querySelector("#q").select()');
+    await tab.send("Input.insertText", { text: words });
+    await next(() => tab.evaluate('document.querySelector("#find button").click()'));
+    const [asked, field, says, titles, bold] = await tab.evaluate('[new URLSearchParams(location.search).get("q"), document.querySelector("#q")?.value, document.querySelector("#count")?.textContent, [...document.querySelectorAll("#books a")].map((a) => a.textContent).join(), document.querySelectorAll("b").length]');
+    must(documents.at(-1) === 200 && asked === words && field === words && bold === 0, `a search for ${words}: ${documents.at(-1)}, the address has "${asked}", the field "${field}"`);
+    return `${says}: ${titles}`;
+  };
+  for (const [words, answer] of [["em MA", "1 found: Emma"], ["dune", "0 found: "], ['"><b>x', "0 found: "], ["x".repeat(101), "A hundred letters at most.: "]]) {
+    const got = await find(words);
+    must(got === answer, `a search for ${words} without a script: ${got}`);
+  }
+  said.push("a search by the form itself, scripts off: found, nothing found, markup, too long");
+}
+
+const BROWSER = { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] };
 const PASSWORD = "correct-horse-battery", BENS = "bens-own-words";
 const said = [];
 const server = spawn(program, [], { cwd: app, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, BOOKS_PEOPLE: `ann:${PASSWORD} ben:${BENS}` } });
@@ -116,9 +145,10 @@ try {
   const plain = new Plain();
   if (step >= 3) await signingIn(plain, said);
   await formByItself(plain, said);
+  if (step >= 5) await withBrowser(app, BROWSER, (tab) => searching(tab, said));
   if (step >= 4) await ownThings(plain, said);
   if (step >= 3) await signingOut(plain, said);
-  await withBrowser(app, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
+  await withBrowser(app, BROWSER, async (tab) => {
     const errors = [];
     let loads = 0;
     await tab.send("Runtime.enable");
@@ -162,6 +192,48 @@ try {
     await wait("the list asked anew after the form, in place", '[...document.querySelectorAll("#books a")].some((a) => a.textContent === "Persuasion")');
     must(loads === before, "the script sent the form, and still the page was loaded anew");
     said.push("with the script: what is wrong is said while typing, and the form is sent in place");
+    if (step >= 5) {
+      for (const [title, year] of [["Emma", "1815"], ["Persepolis", "2000"]]) {
+        await fill("#title", title);
+        await fill("#year", year);
+        await tab.evaluate('document.querySelector("#send").click()');
+        await wait(`${title} in the list`, `[...document.querySelectorAll("#books a")].some((a) => a.textContent === "${title}")`);
+      }
+      const titles = '[...document.querySelectorAll("#books a")].map((a) => a.textContent).join()';
+      await tab.evaluate('window.row = [...document.querySelectorAll("#books li")].find((row) => row.textContent.startsWith("Persepolis")); window.least = 9; new MutationObserver(() => { window.least = Math.min(window.least, document.querySelectorAll("#books li").length); }).observe(document.querySelector("#books"), { childList: true }); document.querySelector("#q").focus()');
+      // Letter by letter, and no answer before all are typed: each question waits here. Two books have "pers", and "perse" is one of them alone.
+      const held = new Map(), ended = new Set();
+      await tab.send("Network.enable");
+      tab.on("Network.loadingFailed", ({ requestId, canceled }) => { if (canceled) ended.add(requestId); });
+      tab.on("Fetch.requestPaused", ({ requestId, networkId, request }) => held.set(JSON.parse(request.postData).v, { requestId, networkId }));
+      await tab.send("Fetch.enable", { patterns: [{ urlPattern: "*/rpc/books/all*" }] });
+      for (const text of "perse") await tab.send("Input.insertText", { text });
+      await until("the question for the last letter", () => held.has("perse"), LIMIT);
+      must(held.has("pers"), `the letters before asked nothing: ${[...held.keys()]}`);
+      must(await tab.evaluate(`${titles} === "Persuasion,Emma,Persepolis" && document.querySelector("#count").textContent === "3 found"`), "what was found before didn't stay until the answer");
+      // (Ended by the page: nobody waits for it any more.)
+      await until("the questions before to be ended", () => [...held].every(([words, { networkId }]) => words === "perse" || ended.has(networkId)), LIMIT);
+      const answered = async () => {
+        await wait("the list of what was typed", `${titles} === "Persepolis" && document.querySelector("#count").textContent === "1 found"`);
+        must(await tab.evaluate('document.querySelector("#q").value === "perse" && location.search === "?q=perse" && document.activeElement.id === "q"'), "the letters aren't in the field and the address");
+      };
+      await tab.send("Fetch.continueRequest", { requestId: held.get("perse").requestId });
+      await answered();
+      // The older ones may go now; the browser says of each that it is over. Another question and its answer after them, and the page is as it was.
+      for (const [words, { requestId }] of held) if (words !== "perse") await tab.send("Fetch.continueRequest", { requestId }).catch(() => {});
+      await tab.send("Fetch.disable");
+      await tab.evaluate('fetch("/books.css").then((answer) => answer.text())');
+      await answered();
+      must(await tab.evaluate('window.row === document.querySelector("#books li") && window.least === 1'), "the list was empty in between, or its rows were made anew");
+      await fill("#q", "x".repeat(101));
+      await wait("too many letters said, and no old count", 'document.querySelector("#count").textContent === "A hundred letters at most." && document.querySelector("#books li") === null');
+      await fill("#q", "emma");
+      await wait("an answer again when there are fewer", `${titles} === "Emma" && document.querySelector("#count").textContent === "1 found"`);
+      await tab.evaluate('document.querySelector("#home").click()');
+      await wait("all books again, and nothing in the field", `${titles} === "Persuasion,Emma,Persepolis" && document.querySelector("#q").value === ""`);
+      must(loads === before, "the search loaded a document");
+      said.push("with the script: the list follows each letter and never blinks, older questions are ended, and too many letters are said");
+    }
     if (errors.length > 0) throw new Error(`full: step ${step}: the page threw: ${errors.join("; ")}`);
   });
 } finally {

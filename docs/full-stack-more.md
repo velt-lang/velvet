@@ -1,11 +1,11 @@
 # A whole app, the second part
 
-From [the first part](full-stack.md)'s app of step 4 to what stands before others may reach it. Nothing here is a new program: the code is the
+From [the first part](full-stack.md)'s app of step 5 to what stands before others may reach it. Nothing here is a new program: the code is the
 shelf's, [`apps/shelf`](../apps/shelf).
 
-## 5. Before others may reach it
+## 6. Before others may reach it
 
-*After this step you know what the app of step 4 already withstands, and what it still needs before a stranger gets its address.*
+*After this step you know what the app of step 5 already withstands, and what it still needs before a stranger gets its address.*
 
 What it has, because the pieces have it:
 
@@ -33,7 +33,7 @@ What it lacks, and where the shelf shows it:
 
 The whole list, with what none of it solves: [the shelf's README](../apps/shelf/README.md), "Before others may reach it".
 
-## 6. The page's script
+## 7. The page's script
 
 *After this step you know what the script adds to a page that works without it, and what must never be in it.*
 
@@ -48,11 +48,11 @@ in every browser.
 A browser keeps a script. The shelf names its script with a sum of its content (`/shelf.js?v=…`), so an old one never runs over a newer server's
 page: `SCRIPT` and `VERSION` in [`main.velt`](../apps/shelf/src/server/main.velt).
 
-## 7. The whole: the shelf
+## 8. The whole: the shelf
 
 *After this step you can read an app of this kind that is written to the end.*
 
-[`apps/shelf`](../apps/shelf) is this app grown up: books are lent and taken back, a list is filtered by the address (`/?q=`), and all of step 5
+[`apps/shelf`](../apps/shelf) is this app grown up: books are lent and taken back, a list is filtered by the address (`/?q=`), and all of step 6
 is there. Its README says in which order it was written, which is the order of this page. Read it with its tests beside it: they send by hand what
 no form of ours would, as a stranger, as somebody else, and a hundred at the same moment.
 
