@@ -35,7 +35,8 @@ const LISTENS = `if (globalThis.document && !globalThis.velvetSaid) {
       const own = console[type];
       console[type] = (...all) => { velvetSaid.push({ type: type === "warn" ? "warning" : type, args: all.map((one) => (typeof one === "object" && one !== null ? String(one) : one)) }); own.apply(console, all); };
     }
-    addEventListener("error", (e) => { if (e.message) velvetSaid.push({ threw: String(e.error ?? e.message) }); });
+    /* (That a size changed once more while it was told is a notice of the browser's, and nobody threw it. Chromium's protocol has none either.) */
+    addEventListener("error", (e) => { if (e.message && !e.message.startsWith("ResizeObserver loop")) velvetSaid.push({ threw: String(e.error ?? e.message) }); });
     addEventListener("unhandledrejection", (e) => velvetSaid.push({ threw: String(e.reason) }));
   }`;
 

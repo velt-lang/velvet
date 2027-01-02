@@ -91,7 +91,8 @@ function listen(page, say, mac, signal) {
   on(canvas, "pointermove", (e) => {
     if (e.pointerType === "touch") return touch(e, MOVED);
     place(e);
-    if (e.buttons === 0) for (const b of [...pressed.keys()]) letGo(b, e); // a release that went elsewhere
+    // A release that went elsewhere. (None does while the pointer is held, and WebKitGTK says "no button" of each of its movements then.)
+    if (e.buttons === 0 && !document.pointerLockElement) for (const b of [...pressed.keys()]) letGo(b, e);
     if (e.button >= 0) return; // no movement: another button went down or up, which `mousedown` tells
     if (page.hold?.moved(e, modsOf(e))) return;
     say({ kind: MOVE, c: modsOf(e), ...at, z: when(e) });

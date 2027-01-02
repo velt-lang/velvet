@@ -102,6 +102,8 @@ heardHost.page = (page, program) => {
     // (In a list the one in question.)
     page.meant = node && !types ? (nodes.get(node.it.active) ?? node).e : null;
     if (page.meant) page.meant.tabIndex = -1;
+    // (WebKit scrolls to a slider that gets the focus before it was laid out, though it is told not to: it would be taken for a reader's wish.)
+    if (page.has && page.meant && page.meant !== document.activeElement) void page.meant.offsetWidth;
     if (page.has) page.typing.take();
     const { field } = page.typing ?? {};
     if (!field) return;

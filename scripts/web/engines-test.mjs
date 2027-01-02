@@ -118,6 +118,12 @@ try {
     const got = () => tab.evaluate("got.splice(0)"), mouse = (type, more) => tab.send("Input.dispatchMouseEvent", { type, x: 20, y: 20, button: "left", clickCount: 1, ...more });
     await got();
     await tried("a press, and the focus with it", async () => (await mouse("mousePressed"), await mouse("mouseReleased"), (await got()).filter((one) => one !== "focus" && one !== "blur")), ["focus b", "click b"]);
+    // (What a robot can't do lets go of all that it holds, and then it doesn't know any more where its mouse was.)
+    const gives = (method, params) => tab.send(method, params).then(() => "done", (error) => { if (!(error instanceof Cannot)) throw error; return "left out"; });
+    const other = ["firefox", "webkit"].includes(path) ? "left out" : "done";
+    same("a key that has no place is left out where every key gets one", await gives("Input.dispatchKeyEvent", { type: "keyDown", key: "b", code: "", windowsVirtualKeyCode: 229 }), other);
+    await got();
+    await tried("  and a press after it is where the last one was", async () => (await tab.evaluate("addEventListener('click', (e) => { window.where = [e.clientX, e.clientY]; }, { once: true }), 0"), await mouse("mousePressed"), await mouse("mouseReleased"), await got(), await tab.evaluate("where")), [20, 20]);
     await tried("a text at once", async () => (await tab.evaluate("document.querySelector('#i').focus()"), await tab.send("Input.insertText", { text: "añ" }), [(await got()).includes("input i"), await tab.evaluate("document.querySelector('#i').value")]), [true, "añ"]);
     await tried("a key", async () => (await tab.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 }), await tab.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 }), await got()), ["keydown ArrowLeft i"]);
     await tried("a wheel", async () => (await mouse("mouseWheel", { button: "none", deltaX: 0, deltaY: 50 }), await until("the wheel", async () => (await tab.evaluate("got.length")) > 0, 3000).catch(() => {}), await got()), ["wheel b"]);
@@ -127,6 +133,11 @@ try {
       return (await got()).filter((one) => one.startsWith("touch"));
     }, ["touchstart b", "touchend b"], ["webkit"]);
     await tried("a size", async () => (await tab.send("Emulation.setDeviceMetricsOverride", { width: 640, height: 400, deviceScaleFactor: 1, mobile: false }), await tab.evaluate("[innerWidth, innerHeight]")), [640, 400]);
+    await tried("  and its own again", async () => (await tab.send("Emulation.clearDeviceMetricsOverride"), await until("its own size", () => tab.evaluate("innerWidth !== 640"), 5000).catch(() => false)), true, ["webkit"]);
+    told.length = 0;
+    await tab.evaluate("new Promise((go) => { const b = document.querySelector('#b'), to = document.body.appendChild(document.createElement('div')); let n = 0; const all = new ResizeObserver(() => { to.style.width = `${++n}px`; b.style.width = `${100 + n}px`; if (n > 3) { all.disconnect(); setTimeout(go, 50); } }); all.observe(b); all.observe(to); })");
+    await got();
+    same("a size that changes while it is told is nobody's error", told, []);
     await tried("a script before the page's own, until it is taken away", async () => {
       const { identifier } = await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: "window.before = 'something'" }), seen = [];
       for (const over of [false, true]) {

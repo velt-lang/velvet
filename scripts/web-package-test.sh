@@ -87,6 +87,7 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
       echo "FAIL $name: no test result"
       failed=$((failed + 1))
     else
+      left=$((left + $(sed -n 's/.*test result: .*; \([0-9][0-9]*\) left out.*/\1/p' <<<"$result" | grep . || echo 0)))
       passed=$((passed + $(sed -n 's/.*test result: \([0-9][0-9]*\) passed; .*/\1/p' <<<"$result")))
       failed=$((failed + $(sed -n 's/.*test result: [0-9][0-9]* passed; \([0-9][0-9]*\) failed.*/\1/p' <<<"$result")))
     fi
