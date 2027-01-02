@@ -35,7 +35,10 @@ async function handsOf(tab, at) {
     count: (selector) => tab.evaluate(`document.querySelectorAll(${text(selector)}).length`),
     path: () => tab.evaluate("location.pathname + location.search"),
     click: (selector) => tab.evaluate(`document.querySelector(${text(selector)}).click()`),
+    /** For a check: whether it comes to be so. */
     is: (what, script) => until(what, () => tab.evaluate(script), 10000).then(() => true, () => false),
+    /** For what the next step stands on: if it never comes to be so, the walk ends here. */
+    must: (what, script) => until(what, () => tab.evaluate(script), 10000),
   };
 }
 
@@ -85,7 +88,7 @@ async function plain(tab, at) {
 
 async function scripted(tab, at) {
   const hands = await handsOf(tab, at);
-  const { documents, go, shown, count, path, click, is } = hands;
+  const { documents, go, shown, count, path, click, is, must } = hands;
   const faults = [];
   await tab.send("Runtime.enable");
   tab.on("Runtime.exceptionThrown", ({ exceptionDetails }) => faults.push(exceptionDetails.exception?.description ?? exceptionDetails.text));
@@ -120,7 +123,7 @@ async function scripted(tab, at) {
   const same = await tab.evaluate(others);
   const first = () => tab.evaluate("document.querySelector('.heart').getAttribute('aria-pressed')");
   await click(".card .heart");
-  await is("the answer that is held", "window.go !== undefined");
+  await must("the answer that is held", "window.go !== undefined");
   check("a heart answers at once, while the server hasn't yet", (await first()) === "true" && (await tab.evaluate("window.asked")) === 0);
   check("  and no other one changes", (await count(".heart")) === some && (await tab.evaluate(others)) === same);
   await tab.evaluate("(window.holds = false, window.go())");
@@ -133,8 +136,10 @@ async function scripted(tab, at) {
   const before = await tab.evaluate("scrollY");
   await tab.evaluate("document.querySelectorAll('.card h3 a')[3].click()");
   check("to a cabin: its name in the title, read from the top, the focus in it", (await is("the cabin", "document.querySelector('.cabin h1') !== null")) && (await tab.evaluate("scrollY")) === 0 && (await tab.evaluate("document.activeElement.closest('main') !== null && document.title.endsWith('at Stillwater')")));
+  const month = await shown(".month h3");
   await tab.evaluate("document.querySelectorAll('.turn button')[1].click()");
-  await is("another month", "document.querySelectorAll('.day:not(:disabled)').length > 10");
+  check("the calendar goes on by a month", month !== "" && (await is("another month", `document.querySelector(".month h3").textContent !== ${text(month)}`)), month);
+  await must("days that are free", "document.querySelectorAll('.day:not(:disabled)').length > 10");
   const day = (at) => tab.evaluate(`(() => { const all = [...document.querySelectorAll('.day:not(:disabled)')], from = all.findIndex((one) => one.classList.contains('from')); all[Math.min(all.length - 1, from + ${at})].click(); })()`);
   await day(5);
   check("one day chosen: the calendar asks for the other", await is("the question", "document.querySelector('.turn .quiet').textContent.includes('And the day you leave')"));
@@ -167,7 +172,7 @@ async function scripted(tab, at) {
   await click(".ask .press");
   check("  and books for as many", (await is("booking", "document.querySelector('.steps input[name=guests]') !== null")) && (await tab.evaluate("document.querySelector('.steps input[name=guests]').value")) === "2", await path());
   await go("/cabins");
-  check("light or dark, as chosen, is written by the server into the next page", (await tab.evaluate("document.documentElement.dataset.look")) === look && look !== undefined);
+  check("light or dark, as chosen, is written by the server into the next page", (await tab.evaluate("document.documentElement.dataset.look")) === look && ["light", "dark"].includes(look), String(look));
   // (For who joins later: it goes along.)
   await click(".card .heart");
   check("a heart is kept, and the server has said so", (await is("the list after it", answered("/hearts/all"))) && (await tab.evaluate("document.querySelector('.card .heart').getAttribute('aria-pressed')")) === "true");
