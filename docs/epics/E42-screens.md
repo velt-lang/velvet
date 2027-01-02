@@ -204,6 +204,8 @@ where they were scrolled. On a desk the bar stays, a little lower. A page that c
   as pages do here. Nothing chosen yet: the place beside is empty, or shows what the list gives for it (`empty`). What is opened from the page itself lies
   over it, with a way back in its bar; choosing another row ends that too, and asks first about what isn't saved. Each of the two has a bar of its own.
   What one looks for in the list may change while a page is open beside it: a `replace` from the list to itself changes the list alone.
+  A link from another tab, or from outside, to one of its pages is as choosing its row: right over the list, in any room, and what lay there is over. Is something
+  in that not saved, its tab comes to the front before it asks, and who stays is there. A tab without a list keeps what lies in it.
   The list knows which row is the chosen one: `besideOf(r)?.chosen` of `velvet/router/tabs`, null where the page lies over it.
 - **Keys and readers:** the tabs are links, one of them the current page; a page's title is its heading.
 
