@@ -57,7 +57,8 @@ sub types {
   }
   \%all;
 }
-our ($native, $kit) = (types('native')); $kit = { %$native, %{ types('kit') } };
+# (And what a window's types take from the packages under it.)
+our ($native, $kit) = ({ %{ types('platform') }, %{ types('scene') }, %{ types('native') } }); $kit = { %$native, %{ types('kit') } };
 # What the kit's files call something of velvet/native: `Dialog as CoreDialog`.
 our %also; for my $file (glob "$root/packages/kit/src/*.velt") { my $t = text($file); while ($t =~ /^import \{(.*?)\} from "velvet\/native";/msg) { my $names = $1; $also{$2} = $1 while $names =~ /(\w+) as (\w+)/g } }
 # The fields of a type made of others: `A & B<T> & { … }`.

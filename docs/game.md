@@ -342,14 +342,14 @@ const NEAR: f64 = 0.8;
 export class Coins extends Part {
   readonly #world: World;
   readonly #figure: Figure;
-  readonly #heard: () => void;
+  readonly #heard: (taken: i64) => void;
   #lying: Object3D[] = [];
   #time: f64 = 0.0;
   /** How many were picked up. */
   taken: i64 = 0;
 
-  /** `heard`: a coin was picked up. */
-  constructor(world: World, figure: Figure, heard: () => void) {
+  /** `heard`: a coin was picked up, and how many that makes. */
+  constructor(world: World, figure: Figure, heard: (taken: i64) => void) {
     super();
     [this.#world, this.#figure, this.#heard] = [world, figure, heard];
     const geometry = Geometry.cylinder(0.25, 0.05);
@@ -369,7 +369,7 @@ export class Coins extends Part {
       }
       this.#world.setPlace(coin, vec3(-1.4 + (this.taken as f64) * 0.7, 0.25, 4.0), turned(0.0));
       this.taken += 1;
-      this.#heard();
+      this.#heard(this.taken);
     }
     this.#lying = left;
   }
@@ -388,7 +388,7 @@ function turned(angle: f64): Quat {
 }
 ```
 
-It goes into the game, and is told whom to call:
+It goes into the game, and is told whom to tell:
 
 **`scripts/outside/game/3/src/play.velt`**
 ```ts
@@ -396,8 +396,8 @@ import { Coins } from "./coins";
 ```
 
 ```ts
-/** Makes the game. `picture` shows the place, and says whether it could; `coin` is called for each one that is picked up. */
-export function play(picture: (place: Place) => bool, coin: () => void): Game {
+/** Makes the game. `picture` shows the place, and says whether it could; `coin` is called for each one that is picked up, with how many there are then. */
+export function play(picture: (place: Place) => bool, coin: (taken: i64) => void): Game {
 ```
 
 ```ts
@@ -407,7 +407,7 @@ export function play(picture: (place: Place) => bool, coin: () => void): Game {
 }
 ```
 
-The sound needs no file: `tone` makes one. `Sound.load` reads a file, and a `Mixer` plays as many at once as there are. In `main.velt`:
+The sound needs no file: `tone` makes one. `Sound.load` reads a file, and a `Mixer` plays as many at once as there are. How many coins there are stands in the window's title. In `main.velt`:
 
 **`scripts/outside/game/3/src/main.velt`**
 ```ts
@@ -424,8 +424,9 @@ import { Mixer, tone } from "velvet/sound";
     );
     const game = play(
       (place) => screen.draw(place.world, place.camera),
-      () => {
+      (taken) => {
         mixer.play(ring);
+        window.setTitle(`Coins: ${taken}`);
       },
     );
     try {
@@ -538,6 +539,7 @@ const LEVELS: readonly string[] = ["low", "medium", "high", "highest"];
         if (settings.sound) {
           mixer.play(ring);
         }
+        window.setTitle(`Coins: ${taken}`);
 ```
 
 ```ts
@@ -567,11 +569,11 @@ function key(which: i32, pressed: bool): Event {
 }
 
 it("picks up the coin that lies ahead, and no other", () => {
-  let rang = 0;
+  let rang: i64 = 0;
   const game = play(
     (_) => true,
-    () => {
-      rang += 1;
+    (taken) => {
+      rang = taken;
     },
   );
   const _ = game.event(key(Key.W, true));
@@ -583,9 +585,9 @@ it("picks up the coin that lies ahead, and no other", () => {
     }
   };
   until(0.5);
-  expect(rang).toBe(0);
+  expect(rang).toBe(0 as i64);
   until(3.0);
-  expect(rang).toBe(1);
+  expect(rang).toBe(1 as i64);
   game.dispose();
 });
 
@@ -613,4 +615,4 @@ it("keeps what was chosen for the next start", () => {
 - **To hand it on:** [as an app in a window](window.md#6-to-hand-on).
 - **A whole one to read:** [Lamplight](../apps/game).
 
-**Not there yet:** text over a game's picture takes some code of your own (`apps/dolls/src/note.velt` is one), so here the coins stand in a row instead of a number.
+**Not there yet:** text over a game's picture takes some code of your own (`apps/dolls/src/note.velt` is one), so here the number stands in the window's title.

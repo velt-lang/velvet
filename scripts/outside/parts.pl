@@ -1,6 +1,6 @@
 #!/usr/bin/env perl
 # scripts/outside/parts.pl <new folder> [root]: makes programs of the blocks of code that are only a part: all of a package's README.md but its first example, which is a program of
-# its own (publish/first-example.pl), and all in docs/framework and docs/kit.md. Each file of scripts/outside/parts is what such a block takes for granted, and its line
+# its own (publish/first-example.pl), and all in docs/framework, docs/kit.md and docs/window-more.md. Each file of scripts/outside/parts is what such a block takes for granted, and its line
 # `//= <page> <n>` stands for the page's n-th block of ts, tsx or velt, word by word; in docs/kit.md, which a script makes, `//= docs/kit.md Button` is the one under that heading. Who adds a block writes such a file. Said, and then this ends with 1: a block that no program
 # has, a line for a block that isn't there, and one in a file that nobody compiles. What is compiled is in the new folder's `programs`, one a line: each src/….velt by
 # itself, and tests/….test.velt, which are run. A .ts is compiled where one of those imports it.
@@ -11,7 +11,7 @@ my ($to, $root) = (shift // die("usage: parts.pl <new folder> [root]\n"), shift 
 sub text { my ($file) = @_; open my $in, '<:raw', $file or die "parts: no $file\n"; local $/; my $t = <$in> // ''; $t =~ s/\r//g; $t }
 
 my (%blocks, %taken, @faults);
-for my $file (sort(glob("$root/packages/*/README.md"), glob("$root/docs/framework/*.md"), grep { -e } "$root/docs/kit.md")) {
+for my $file (sort(glob("$root/packages/*/README.md"), glob("$root/docs/framework/*.md"), grep { -e } "$root/docs/kit.md", "$root/docs/window-more.md")) {
   my $page = $file =~ s{^\Q$root\E/}{}r;
   my @all = eval { Blocks::blocks(text($file)) };
   if ($@) { push @faults, "$page, $@" =~ s/\n//r; next }

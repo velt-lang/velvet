@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.." || exit 2
 work=$(mktemp -d) && [ -n "$work" ] || { echo "lists-test: no new folder" >&2; exit 2; }
 trap 'rm -rf "$work"' EXIT
 bad=0
-anew() { rm -rf "$work/it"; mkdir -p "$work/it/packages/native" "$work/it/packages/kit" "$work/it/docs"; cp -R packages/native/src "$work/it/packages/native/"; cp -R packages/kit/src "$work/it/packages/kit/"; cp docs/styles.md docs/kit.md "$work/it/docs/"; }
+anew() { rm -rf "$work/it"; mkdir -p "$work/it/docs"; for p in native kit platform scene; do mkdir -p "$work/it/packages/$p"; cp -R "packages/$p/src" "$work/it/packages/$p/"; done; cp docs/styles.md docs/kit.md "$work/it/docs/"; }
 is() { # <what> <exit code> <a part of what is said>
   local said code; said=$(perl scripts/lists.pl --check "$work/it" 2>&1); code=$?
   if [ $code = "$2" ] && [[ $said == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: exit $code, \"${said:0:300}\""; bad=1; fi

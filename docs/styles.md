@@ -12,6 +12,8 @@ are in [a list of their own](kit.md). To see most of this at work: [the gallery]
 What the types' words stand for:
 
 - `AutoComplete`: `"current-password" | "new-password" | "one-time-code"`
+- `Cursor`: `"default" | "pointer" | "text" | "crosshair" | "grab" | "grabbing" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "not-allowed" | "copy" | "context-menu"`
+- `Fit`: `"fill" | "contain" | "cover" | "none" | "scale-down"`
 - `InputMode`: `"text" | "decimal" | "numeric" | "tel" | "search" | "email" | "url"`
 - `InputType`: `"text" | "password" | "email" | "url" | "tel" | "search" | "number"`
 - `Length`: `f64 | string`
