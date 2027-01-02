@@ -30,10 +30,10 @@ test("the five states, with the value and the error of each", async (root) => {
 
 test("with `keepPrevious` what was found stays when the key is another one, until the newest answer is there", async (root) => {
   const outside = new Outside(), said: string[] = [];
-  let key!: Signal<string | null>;
+  let key!: Signal<string | null>, data!: AsyncState<string>;
   await shown(component(({ signal, useData }) => {
     key = signal<string | null>("a");
-    const data = useData(() => key.value, outside.ask, { keepPrevious: true });
+    data = useData(() => key.value, outside.ask, { keepPrevious: true });
     return () => {
       said.push(states(data));
       return <p>{data.match({ pending: (): Child => "waits", error: (e): Child => e.message, ready: (v): Child => v })}</p>;
@@ -47,10 +47,15 @@ test("with `keepPrevious` what was found stays when the key is another one, unti
   same(await step(() => outside.asked[1].answer("B")), "<p>A</p>");
   same([await step(() => outside.asked[2].answer("C")), said.at(-1), root.querySelector("p") === p], ["<p>C</p>", "ready C -", true]);
   await step(() => { key.value = "d"; });
-  same(await step(() => outside.asked[3].refuse("no")), "<p>no</p>");
+  // (What was found is another key's: beside the error it would pass for this one's.)
+  same([await step(() => outside.asked[3].refuse("no")), said.at(-1)], ["<p>no</p>", "errored - no"]);
   // After an error there is nothing to keep, nor without a key.
   same(await step(() => { key.value = "e"; }), "<p>waits</p>");
   await step(() => outside.asked[4].answer("E"));
+  // This key's own value stays when it is asked once more in vain.
+  await step(() => data.refresh());
+  await step(() => outside.asked[5].refuse("gone"));
+  same(said.at(-1), "errored E gone");
   same([await step(() => { key.value = null; }), said.at(-1)], ["<p>waits</p>", "idle - -"]);
 });
 
