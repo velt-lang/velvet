@@ -1,0 +1,79 @@
+// 3d (internal): `Surroundings`, a sky as the shader needs it to light things.
+
+import { Format, GpuFunction, GpuFunctionOptions, Shape, Texture, TextureUse } from "velvet/gpu";
+import { MIRROR, MirrorAll, SCATTER, ScatterAll, skyLight } from "./sampling";
+import { SHAPE, Sky } from "./sky";
+
+/** The side of the sharpest image of the sky, and how many there are, each half as large and blurrier. */
+const SIDE: i32 = 128;
+const LEVELS: i32 = 6;
+const SOFT: i32 = 16;
+
+const HOW: GpuFunctionOptions = { format: Format.Rgba16f, name: "3d/surroundings" };
+
+/** Makes the shaders of `Surroundings` without keeping the thread. */
+export function prepareSurroundings(): Promise<void>[] {
+  return [new GpuFunction(MIRROR, HOW).ready(), new GpuFunction(SCATTER, HOW).ready()];
+}
+
+/** Two cubes around a world: what a mirror shows, by roughness, and what a matt surface gets. */
+export class Surroundings {
+  readonly mirrored: Texture;
+  readonly scattered: Texture;
+  readonly #mirror: GpuFunction<MirrorAll> = new GpuFunction(MIRROR, HOW);
+  readonly #scatter: GpuFunction<ScatterAll> = new GpuFunction(SCATTER, HOW);
+  /** How often its images were worked out (tests). */
+  made: i64 = 0;
+  /** The numbers at `SHAPE` of the sky they are of. */
+  #shown: f32[] = new Array<f32>(SHAPE.length).fill(NaN as f32);
+
+  constructor() {
+    const use = TextureUse.Sampled | TextureUse.Storage;
+    const [format, shape] = [Format.Rgba16f, Shape.Cube];
+    this.mirrored = Texture.make({ width: SIDE, height: SIDE, format, use, shape, mips: LEVELS });
+    this.scattered = Texture.make({ width: SOFT, height: SOFT, format, use, shape });
+  }
+
+  /** Of the roughest image, counted from 0. */
+  get levels(): i32 {
+    return LEVELS - 1;
+  }
+
+  /**
+   * Records what makes them `sky`'s, if they aren't. They hold how much there is of each of its colours, not the
+   * colours: so only another sun asks for new ones, a new `Sky` like the last doesn't. Without a sky the view has
+   * no colours for them.
+   */
+  show(sky: Sky | null): void {
+    if (sky === null) {
+      return;
+    }
+    const data = sky.data();
+    let other = false;
+    for (let i: i64 = 0; i < SHAPE.length; i++) {
+      const x = data[SHAPE[i]];
+      other = other || x !== this.#shown[i];
+      this.#shown[i] = x;
+    }
+    if (!other) {
+      return;
+    }
+    this.made += 1;
+    const light = skyLight(data);
+    for (let mip: i32 = 0; mip < LEVELS; mip++) {
+      const into = this.mirrored.view({ mip, layers: 6, shape: Shape.Array });
+      this.#mirror.run([into, light, (mip as f32) / ((LEVELS - 1) as f32)]);
+      into.dispose();
+    }
+    const into = this.scattered.view({ layers: 6, shape: Shape.Array });
+    this.#scatter.run([into, light]);
+    into.dispose();
+  }
+
+  dispose(): void {
+    this.mirrored.dispose();
+    this.scattered.dispose();
+    this.#mirror.dispose();
+    this.#scatter.dispose();
+  }
+}

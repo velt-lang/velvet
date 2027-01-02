@@ -16,7 +16,7 @@ gives it a window like any other system. So there is no new package for an app t
 | | |
 |---|---|
 | `velvet`, `velvet/router`, `velvet/rpc`, `velvet/session` | unchanged, as on every target |
-| `velvet/native`, `velvet/kit`, `velvet/scene3d` | unchanged names; they learn about edges, fingers and a keyboard on the screen |
+| `velvet/native`, `velvet/kit`, `velvet/3d` | unchanged names; they learn about edges, fingers and a keyboard on the screen |
 | `velvet/platform` | `native/ios` and `native/android` beside `mac`, `win`, `linux`; its header changes for all systems at once |
 | `velvet/gpu`, `/text`, `/sound`, `/media` | on iOS mostly the Mac's folders, on Android mostly Linux's |
 

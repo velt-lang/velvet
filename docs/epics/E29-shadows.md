@@ -3,7 +3,7 @@
 **Goal:** whoever plays, or the level a card begins at, says how much shadows may cost, in every game, with one word. Today a game can only change its own light
 (`Light.shadowDistance`, `Light.size`), as the valley does with two settings of its own, and nothing makes the maps smaller: a sun takes four of 2048 by 2048, 64 MB, on a phone too.
 
-**Status:** pieces 1 to 3 are built; nothing is measured on a card yet. **Folder:** `packages/scene3d`. **First users:** Lamplight, the valley. The rest of piece 4 (a low occlusion, plants) is not in it.
+**Status:** pieces 1 to 3 are built; nothing is measured on a card yet. **Folder:** `packages/3d`. **First users:** Lamplight, the valley. The rest of piece 4 (a low occlusion, plants) is not in it.
 
 ## What is chosen
 
