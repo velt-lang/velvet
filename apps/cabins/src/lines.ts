@@ -1,0 +1,140 @@
+// cabins: the lines, for everybody: the server, its pages and their script have this file. Types, lines and rules; nothing of a server.
+
+import { serverFn, serverForm } from "velvet/rpc";
+import type { Rules } from "velvet/use";
+
+/** A day, "2027-05-14": as it stands in an address, sorts as a text, and is the same day everywhere. */
+export type Day = string;
+
+/** Nights from the day one comes to the day one leaves, which is the next guest's. */
+export interface Span {
+  from: Day;
+  to: Day;
+}
+
+/** What a card shows of a cabin, and what the filters look at. */
+export interface Card {
+  /** Its name in an address and of its pictures: "heron-point". */
+  slug: string;
+  name: string;
+  /** Where it is, as one says it: "Lake Orren, north shore". */
+  place: string;
+  /** One sentence. */
+  line: string;
+  /** Euros for a night, whole ones; from Friday and from Saturday to the next day it is `weekend`. */
+  night: number;
+  weekend: number;
+  guests: number;
+  beds: number;
+  lake: boolean;
+  sauna: boolean;
+  dogs: boolean;
+  /** Out of five, in tenths: 4.8; and of how many reviews. */
+  stars: number;
+  reviews: number;
+}
+
+export interface Review {
+  by: string;
+  /** "May 2026" */
+  when: string;
+  stars: number;
+  says: string;
+}
+
+export interface Cabin extends Card {
+  /** Paragraphs. */
+  about: string[];
+  /** What is there, as short words: "Wood stove", "Rowing boat". */
+  has: string[];
+  /** Once for a stay, in euros. */
+  cleaning: number;
+  /** The fewest nights. */
+  fewest: number;
+  /** How many pictures there are, the card's first: `/pictures/<slug>-<n>-<width>.webp`, n from 1. Each with what is seen on it. */
+  pictures: string[];
+  said: Review[];
+}
+
+export interface Booking {
+  cabin: string;
+  from: Day;
+  to: Day;
+  guests: number;
+  dog: boolean;
+  name: string;
+  email: string;
+  /** What the host should know; may be empty. */
+  note: string;
+}
+
+export interface Trip extends Span {
+  id: number;
+  cabin: string;
+  /** The cabin's name, as the list shows it. */
+  name: string;
+  place: string;
+  guests: number;
+  /** All of it, as it was when it was booked. */
+  euros: number;
+  cancelled: boolean;
+}
+
+export const cabins = {
+  /** Those that are free in all of these nights; with "" for both days all there are. The other filters are the page's (narrowed.ts). */
+  free: serverFn<Span, Card[]>("cabins/free"),
+  /** 404 for a name that none has. */
+  one: serverFn<string, Cabin>("cabins/one"),
+  /** The nights from today on that somebody has. */
+  taken: serverFn<string, Span[]>("cabins/taken"),
+};
+
+export const hearts = {
+  /** The slugs, of who asks: a browser that nobody has signed in with has hearts as well. */
+  all: serverFn<void, string[]>("hearts/all"),
+  set: serverForm<{ cabin: string; on: boolean }, void>("hearts/set"),
+};
+
+export const trips = {
+  /** Its error says so when somebody else was first. */
+  book: serverForm<Booking, Trip>("trips/book"),
+  all: serverFn<void, Trip[]>("trips/all"),
+  one: serverFn<number, Trip>("trips/one"),
+  cancel: serverForm<{ trip: number }, void>("trips/cancel"),
+};
+
+export interface SignIn {
+  email: string;
+  password: string;
+}
+
+export const people = {
+  /** The name of whoever asks; "" for a stranger. */
+  me: serverFn<void, string>("people/me"),
+  signIn: serverForm<SignIn, void>("people/sign-in"),
+  join: serverForm<SignIn & { name: string }, void>("people/join"),
+  signOut: serverForm<void, void>("people/sign-out"),
+};
+
+/** The longest stay that is taken. */
+export const LONGEST = 28;
+
+/** What the type can't say and needs nothing but what was typed. Whether the nights are free, and the cabin big enough, the server knows alone. */
+export const bookingRules: Rules<Booking> = (booking, issues) => {
+  if (booking.from === "" || booking.to === "" || booking.to <= booking.from) {
+    issues.wrong("from", "Choose the day you come and the day you leave.");
+  }
+  if (booking.name.trim() === "") {
+    issues.wrong("name", "Who shall we expect?");
+  }
+  const at = booking.email.trim().indexOf("@");
+  if (at < 1 || at === booking.email.trim().length - 1) {
+    issues.wrong("email", "An address that we can write to.");
+  }
+  if (!Number.isInteger(booking.guests) || booking.guests < 1) {
+    issues.wrong("guests", "One guest at least.");
+  }
+  if (booking.note.length > 1000) {
+    issues.wrong("note", "A thousand letters at most.");
+  }
+};
