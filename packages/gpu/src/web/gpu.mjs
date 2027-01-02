@@ -190,8 +190,9 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
   const startReplacement = () => {
     if (reopening !== null || made !== null) return;
     reopening = openDevice(10000, least).then((next) => {
-      made = next;
       reopening = null;
+      if (givenUp) return void next.destroy(); // too late
+      made = next;
       next.lost.then(() => {
         if (made !== next) return;
         made = null;
@@ -251,8 +252,8 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       if (next !== device) return;
       lost = true;
       error = `the device is lost: ${why.message}`;
-      startReplacement();
-      free(); // the program has to hear of it, in its next picture
+      // (Another one is asked for when the program asks, which knows whether it still may.)
+      free(); // it has to hear of it, in its next picture
     });
   };
   watch(device);
@@ -460,6 +461,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     gpu_generation: () => generation,
     gpu_reopen() {
       if (!lost) return 0;
+      givenUp = false;
       if (install()) return 0;
       if (reopenError !== "") {
         error = `cannot reopen GPU: ${reopenError}`;
@@ -473,9 +475,12 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       lost = true;
       error = "the device was lost by a test";
       device.destroy();
-      startReplacement();
     },
-    gpu_gives_up: () => void (givenUp = true),
+    gpu_gives_up() {
+      const late = made;
+      [givenUp, made] = [true, null];
+      late?.destroy();
+    },
     gpu_error: () => text(error),
     gpu_error_count: () => errors,
     gpu_adapter_name: () => text(device.velvetName),

@@ -67,11 +67,11 @@ export default async function hello(hand) {
   hand.check(`where the card is switched off it says that: ${off}`, off.includes("graphics or hardware acceleration is switched off"));
 
   // A card that goes while the app runs. (`later`: so many ms more on the page's clock, as nobody waits a minute here. `dead`: each new one goes before the
-  // app has it. `asked`: how often for one.)
-  const watched = `globalThis.devices = []; globalThis.none = false; globalThis.dead = false; globalThis.later = 0; globalThis.asked = 0;
+  // app has it. `slow`: they come, but not yet. `asked`: how often for one.)
+  const watched = `globalThis.devices = []; globalThis.none = false; globalThis.dead = false; globalThis.slow = false; globalThis.later = 0; globalThis.asked = 0;
     const now = performance.now.bind(performance); performance.now = () => now() + later;
     const ask = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (...all) {
-      const one = await ask.apply(this, all); devices.push(one); if (dead) { one.destroy(); await one.lost; } return one; };
+      const one = await ask.apply(this, all); while (slow) await new Promise((go) => setTimeout(go, 20)); devices.push(one); if (dead) { one.destroy(); await one.lost; } return one; };
     const find = GPU.prototype.requestAdapter; GPU.prototype.requestAdapter = async function (...all) { asked += 1; return none ? null : find.apply(this, all); };`;
   const goes = (how = "") => hand.tab.evaluate(`later += 61000; ${how}; devices.at(-1).destroy(); 0`);
   const back = async (what) => {
@@ -91,10 +91,23 @@ export default async function hello(hand) {
   hand.check(`where each new one goes at once it asks no oftener than five times a second: ${often.toFixed(1)}`, often < 5.5);
   await hand.tab.evaluate("dead = false; 0");
   await back("and goes on with the first that stays");
-  await goes("none = true");
+  const had = await hand.tab.evaluate("devices.length");
+  await goes("slow = true");
   await until("the end", () => hand.tab.evaluate("later += 61000; document.querySelector('#app').hidden"), 30000);
   const gone = await hand.says();
   hand.check(`where none comes for a minute the page says so: ${gone}`, gone.includes("went away and didn't come back"));
+  await hand.tab.evaluate("slow = false; 0");
+  await until("the one that comes too late", () => hand.tab.evaluate(`devices.length > ${had}`), 30000);
+  hand.check("and lets go of one that comes after that", await hand.tab.evaluate("Promise.race([devices.at(-1).lost.then((l) => l.reason), new Promise((go) => setTimeout(() => go('kept'), 5000))])") === "destroyed");
+
+  // Each new one goes as soon as the app has drawn with it: after the fourth no other is asked for.
+  await hand.open(`${watched} globalThis.had = null; const { submit } = GPUQueue.prototype;
+    GPUQueue.prototype.submit = function (all) { submit.call(this, all); const now = devices.at(-1); if (globalThis.falls && all.length > 0 && now.queue === this && had !== now) { had = now; now.destroy(); } };`);
+  await hand.started();
+  await hand.tab.evaluate("asked = 0; falls = true; 0");
+  const fell = await hand.says();
+  const [more, all] = await hand.tab.evaluate("new Promise((go) => setTimeout(() => go([asked, devices.length]), 1000))");
+  hand.check(`where the fourth goes within a minute no fifth is asked for: ${more} more, ${all} in all; ${fell}`, more === 3 && all === 4 && fell.includes("went away"));
 
   await hand.open(watched);
   await hand.started();
