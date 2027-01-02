@@ -11,4 +11,7 @@ store in a database is another file with the same methods, and a line in `store.
 - **Passwords** are kept as PBKDF2 with a salt each. Whoever misses waits, twice as long with each miss: that is `defineSignInBrake` of
   `velvet/rpc/server`, in `visitor.velt`. Joining is counted by it as well. Joining says when somebody has an address already, as this site sends no
   letters in which it could say so.
+- **From where.** The brake counts by the address that a call comes from. With a server of your own before this one, the one that has the certificate,
+  say so: `CABINS_PROXIES=1`, or everybody seems to come from that one place and shares one count. Nothing said is none. One too many is worse: then
+  anybody writes the address they come from themselves, and is new to the brake with every call.
 - `CABINS_KEY` is what the cookies are signed with. Without it there is a key for each run, and everybody is a stranger after it.
