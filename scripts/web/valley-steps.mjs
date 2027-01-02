@@ -19,7 +19,16 @@ function round() {
 export default async function valley(hand) {
   const { tab } = hand;
   const title = () => tab.evaluate("document.title");
-  const says = (what, has) => until(what, async () => { const now = await title(); return has(now) && now; }, LIMIT);
+  /** As `until`, and over at once when the page has a fault: its title says nothing more then. */
+  const wait = async (what, ask) => {
+    const got = await until(what, async () => (hand.faults.length > 0 ? { fault: hand.faults.join("; ") } : await ask()), LIMIT);
+    if (got.fault) throw new Error(`waiting for ${what}: ${got.fault}`);
+    return got;
+  };
+  const says = (what, has) => wait(what, async () => {
+    const now = await title();
+    return has(now) && now;
+  });
   const key = async (key, code) => {
     await tab.send("Input.dispatchKeyEvent", { type: "keyDown", key, code });
     await tab.send("Input.dispatchKeyEvent", { type: "keyUp", key, code });
@@ -42,14 +51,16 @@ export default async function valley(hand) {
   console.log(`first picture after ${await hand.started()} ms`);
   const all = round();
   hand.check("the table of throws has three holes", all.length === 3);
-  await until("the walk", async () => (await hand.look(0, 0, 0, 0)).colours > 5000, LIMIT);
-  await hand.keep("valley-walk");
-  await until("the game", async () => {
-    if ((await title()).includes("Shore")) return true;
+  // (It loads behind a curtain, and hears no key meanwhile: each press that changes nothing is done again.)
+  await wait("the game", async () => {
     await key("p", "KeyP");
-    await new Promise((done) => setTimeout(done, 3000));
-    return (await title()).includes("Shore");
-  }, LIMIT);
+    for (let waits = 0; waits < 20; waits++) {
+      if (hand.faults.length > 0) return false;
+      if ((await title()).includes("Shore")) return true;
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+    return false;
+  });
   for (const [i, throws] of all.entries()) {
     const [name, par] = ENDS[i];
     for (const [n, s] of throws.entries()) {
