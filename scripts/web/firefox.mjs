@@ -28,8 +28,8 @@ function valueOf(one) {
 }
 
 /** Starts it with its own folder `profile`; `limit`: ms for each answer. */
-export async function firefox(profile, limit, until, { scripts }) {
-  writeFileSync(join(profile, "user.js"), Object.entries({ ...WANTS, "javascript.enabled": scripts, ...JSON.parse(process.env.FIREFOX_WANTS || "{}") }).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
+export async function firefox(profile, limit, until, { scripts, keeps }) {
+  writeFileSync(join(profile, "user.js"), Object.entries({ ...WANTS, "javascript.enabled": scripts, ...(keeps ? {} : { "browser.sessionhistory.max_total_viewers": 0 }), ...JSON.parse(process.env.FIREFOX_WANTS || "{}") }).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
   const child = spawn(process.env.FIREFOX || "firefox", ["--headless", "--no-remote", "--remote-debugging-port=0", "--profile", profile, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   let failed = null, heard = "", address = null;
   child.on("error", (error) => { failed = error; });

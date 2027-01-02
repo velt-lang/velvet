@@ -105,7 +105,7 @@ export function endStarted(file, profile, kill = process.kill) {
   if (pid > 1 && isOf(pid, profile)) try { kill(pid, "SIGKILL"); } catch { /* it has just ended by itself */ }
 }
 
-export async function webkit(profile, limit, until, { scripts }) {
+export async function webkit(profile, limit, until, { scripts, keeps }) {
   const binary = process.env.WEBKIT || PLACES.find(existsSync);
   if (!binary) throw new Error("web-test: no WebKitGTK was found: apt-get install webkit2gtk-driver");
   // (The driver starts the browser, and leaves it when it dies itself. So the browser writes its number down. First of all: if this can't be written, nothing runs yet.)
@@ -135,7 +135,7 @@ export async function webkit(profile, limit, until, { scripts }) {
   let session, over = false;
   try {
     await until("WebKit's driver", async () => { if (failed) throw failed; return (await call("GET", "/status")).ready; }, 30000);
-    const args = ["--automation", `--proxy=http://127.0.0.1:${between.address().port}`, ...(scripts ? [] : ["--enable-javascript=FALSE"])];
+    const args = ["--automation", `--proxy=http://127.0.0.1:${between.address().port}`, ...(scripts ? [] : ["--enable-javascript=FALSE"]), ...(keeps ? [] : ["--enable-page-cache=FALSE"])];
     session = `/session/${(await call("POST", "/session", { capabilities: { alwaysMatch: { acceptInsecureCerts: true, pageLoadStrategy: "none", timeouts: { script: limit }, "webkitgtk:browserOptions": { binary: starts, args } } } })).sessionId}`;
   } catch (error) { child.kill(); end(); throw failed ?? error; }
 

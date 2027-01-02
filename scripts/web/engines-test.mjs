@@ -41,7 +41,7 @@ const odd = (at, body, request, response) => {
   if (!unended) response.end();
   return true;
 };
-const use = (scripts, run) => withBrowser(folder, { path, flags: process.platform === "linux" ? ["--no-sandbox"] : [], scripts, odd, limit: 15000 }, run);
+const use = (scripts, run, keeps = true) => withBrowser(folder, { path, flags: process.platform === "linux" ? ["--no-sandbox"] : [], scripts, keeps, odd, limit: 15000 }, run);
 /** How a press ends: well, in what is left out, or in an error. */
 const pressed = (tab) => tab.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 5, y: 5, button: "left", clickCount: 1 })
   .then(() => "pressed", (error) => (error instanceof Cannot ? "left out" : "an error"));
@@ -146,6 +146,13 @@ try {
       same("a browser that is gone is an error", await pressed(tab), "an error");
     }
   }).catch((error) => same("it ends well though its browser has gone", error.message, ""));
+  await use(true, async (tab) => {
+    await open(tab);
+    await tab.evaluate("addEventListener('pagehide', (e) => { sessionStorage.kept = e.persisted; }), 0");
+    await tab.send("Page.navigate", { url: `${tab.origin}/index.html?next` });
+    await until("the next page", () => tab.evaluate("location.search === '?next' && sessionStorage.kept !== undefined"), 10000);
+    same("a page that is left is gone, where the test wants it", await tab.evaluate("sessionStorage.kept"), "false");
+  }, false);
   await use(false, async (tab) => {
     await open(tab);
     same("without scripts the page's own don't run, and it can be asked all the same", await tab.evaluate("document.title"), "no script ran");
