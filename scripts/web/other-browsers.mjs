@@ -105,6 +105,11 @@ export function asChromium(driver, name, calm) {
       return bind(name);
     },
     "Runtime.evaluate": evaluate,
+    "Page.addScriptToEvaluateOnNewDocument": async ({ source }) => {
+      if (!driver.before) throw new Cannot(`${name}'s driver runs nothing before the page does`);
+      return { identifier: await driver.before(source) };
+    },
+    "Page.removeScriptToEvaluateOnNewDocument": ({ identifier }) => driver.notBefore(identifier),
     "Page.navigate": ({ url }) => navigate(url),
     "Page.reload": () => navigate(null),
     "Page.captureScreenshot": async () => ({ data: await driver.picture() }),

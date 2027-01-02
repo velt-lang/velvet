@@ -35,7 +35,7 @@ not tried, and neither is any browser on Android.
 | A window in a page | Chromium | Firefox | WebKitGTK |
 |---|---|---|---|
 | Without WebGPU the page says so in a sentence | works | works | works |
-| Drawing | works | `hello` draws with Firefox's own switch for WebGPU on Linux, which isn't finished and is off; nothing else tried | has no WebGPU |
+| Drawing | works | `hello` and the kit's gallery draw with Firefox's own switch for WebGPU on Linux, which isn't finished and is off: 13 of its pages looked at, and its button, field and wheel | has no WebGPU |
 | Text: its width, its lines, a font that comes late | works | works | works |
 | An app's files | works | works | works |
 | The router's page: links, back and forward | works | works | works |
@@ -43,8 +43,8 @@ not tried, and neither is any browser on Android.
 | Holding the pointer | works | works; how far the mouse goes left out | works; how far the mouse goes left out |
 | Pictures | works | open, see below | open, see below |
 | Composing by an input method, what a screen reader hears | works | left out | left out |
-| Sound | works | not tried: the machine has no sound | not tried: the same |
-| Gamepads, threads | not in this table yet | not tried | not tried |
+| Sound: silent until the first press, then to the sample, the app's FLAC and MP3, a minute without drift or gap (13 tests) | works | works | works |
+| Gamepads, made up in the page: no real one was there | works | works | works |
 
 ## What is different
 
@@ -58,10 +58,15 @@ not tried, and neither is any browser on Android.
 - **Firefox on Linux has no WebGPU**, and neither has Firefox on a Mac with an Intel processor or on Android ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/GPU#browser_compatibility)). Chrome has it from 113 on Windows, Mac and
   ChromeOS, from 121 on Android and from 144 on Linux with newer Intel cards; Safari from 26.
 
+- **Threads.** No page of Velvet has any yet. What they will need was tried: with the two headers (`Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`) three workers share a program's memory in Chromium and Firefox,
+  and draw on a canvas that the page has handed over. WebKitGTK calls such a page isolated too, but has no `SharedArrayBuffer` and hands no shared memory on. So a page has to ask for `SharedArrayBuffer` and not for
+  `crossOriginIsolated`. Nothing is known of Safari by that.
+
 ## Trying it yourself
 
 `scripts/web/engines.sh firefox webkit` runs the first table but for the hostile texts (`ATTACK=1` adds them). `BROWSER=firefox` or `BROWSER=webkit` works for each test alone. It takes Mozilla's own
 [Firefox](https://www.mozilla.org/firefox/linux/) (`$FIREFOX` says where it is), and for WebKit Ubuntu's package `webkit2gtk-driver` and a screen (`xvfb-run -a`).
+Firefox starts sound only on a machine that has some, and without it the app goes on unheard: PulseAudio with `module-null-sink` is enough. The other two have a stand-in of their own.
 
 ## How others do it
 

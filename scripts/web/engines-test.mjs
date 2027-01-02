@@ -11,7 +11,7 @@ import { endStarted, webkit } from "./webkit.mjs";
 const path = process.env.BROWSER, folder = mkdtempSync(join(tmpdir(), "velvet-engines-"));
 writeFileSync(join(folder, "index.html"), `<!doctype html><title>no script ran</title><body style="margin:0"><button id="b" style="width:100px;height:40px">b</button><input id="i"><script src="page.js"></script>`);
 for (const name of ["never.png", "favicon.ico"]) writeFileSync(join(folder, name), "");
-writeFileSync(join(folder, "page.js"), `document.title = "ran"; window.got = [];
+writeFileSync(join(folder, "page.js"), `document.title = "ran"; window.got = []; window.first = window.before ?? "nothing";
   for (const type of ["click", "touchstart", "touchend", "keydown", "input", "wheel", "focus", "blur"]) addEventListener(type, (e) => got.push(type + (e.key ? " " + e.key : "") + (e.target.id ? " " + e.target.id : "")), true);
   console.log("said", 1); setTimeout(() => { throw new Error("thrown"); });`);
 
@@ -97,6 +97,8 @@ try {
     tab.on("Runtime.exceptionThrown", ({ exceptionDetails: e }) => told.push((e.exception?.description ?? e.text).split("\n")[0]));
     tab.on("Network.responseReceived", ({ type, response }) => type !== "Other" && told.push(`${type} ${response.status}`));
     for (const what of ["Page", "Runtime", "Network"]) await tab.send(`${what}.enable`);
+    // (In an empty page on the way it would be thrown, and told below.)
+    await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: "if (!isSecureContext) throw new Error('in no page')" }).catch((error) => { if (!(error instanceof Cannot)) throw error; });
     await open(tab);
     await until("all that is told", () => told.length >= 5, 5000).catch(() => {});
     same("tells of the page, its script, what it says and throws, and that it has loaded", told.toSorted(), ["Document 200", "Error: thrown", "Script 200", "loaded", "said 1"]);
@@ -115,6 +117,15 @@ try {
       return (await got()).filter((one) => one.startsWith("touch"));
     }, ["touchstart b", "touchend b"]);
     await tried("a size", async () => (await tab.send("Emulation.setDeviceMetricsOverride", { width: 640, height: 400, deviceScaleFactor: 1, mobile: false }), await tab.evaluate("[innerWidth, innerHeight]")), [640, 400]);
+    await tried("a script before the page's own, until it is taken away", async () => {
+      const { identifier } = await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: "window.before = 'something'" }), seen = [];
+      for (const over of [false, true]) {
+        if (over) await tab.send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+        await open(tab);
+        seen.push(await tab.evaluate("first"));
+      }
+      return seen;
+    }, ["something", "nothing"]);
     const wrong = await tab.send("Runtime.evaluate", { expression: "nobody.there" });
     same("an error is one", /ReferenceError: .*nobody/.test(wrong.exceptionDetails?.exception?.description), true);
     same("several statements come to the last", await tab.evaluate("{ const a = 2; a + 1; }"), 3);

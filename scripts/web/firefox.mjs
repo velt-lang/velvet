@@ -92,6 +92,9 @@ export async function firefox(profile, limit, until, { scripts }) {
       let late;
       await Promise.race([there, new Promise((_, reject) => { late = setTimeout(() => reject(new Error(`web-test: deadline waiting for Firefox to be at ${url}`)), limit); })]).finally(() => clearTimeout(late));
     },
+    /** Runs in each page before its own scripts, until `notBefore`. (On its way to another site Firefox passes an empty page, which isn't one.) */
+    before: async (source) => (await ask("script.addPreloadScript", { functionDeclaration: `() => { if (document.URL === "about:blank") return; ${source} }`, contexts: [context] })).script,
+    notBefore: (script) => ask("script.removePreloadScript", { script }),
     letGo: () => ask("input.releaseActions", { context }),
     actions: (actions) => ask("input.performActions", { context, actions }),
     size: (width, height, devicePixelRatio) => ask("browsingContext.setViewport", { context, viewport: { width, height }, devicePixelRatio }),
