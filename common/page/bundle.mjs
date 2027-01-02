@@ -15,7 +15,7 @@ const packages = fileURLToPath(new URL("../../packages", import.meta.url));
 export async function bundle({ contents, folder, ui, outfile, dev = false, files: reader, endings }) {
   const { build } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
   // The page's signals and its core, once they have moved to their packages: beside `ui`, also where that is a copy. Before, they are files of `ui`.
-  const pages = (name) => resolve(ui, `../../${name}/src/page`), inCore = (file) => (existsSync(`${pages("core")}/${file}`) ? `${pages("core")}/${file}` : `${ui}/${file}`);
+  const pages = (name) => resolve(ui, `../../${name}/browser`), inCore = (file) => (existsSync(`${pages("core")}/${file}`) ? `${pages("core")}/${file}` : `${ui}/${file}`);
   const { blocks } = await import(pathToFileURL(`${ui}/transform.mjs`));
   const { metafile } = await build({
     metafile: true,

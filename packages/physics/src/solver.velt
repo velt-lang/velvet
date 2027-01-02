@@ -8,14 +8,19 @@
 //
 // The loops are in rows.velt; what touches and hangs together may go through them on another thread than the rest (lanes.velt).
 
+import { Beside } from "./beside";
 import { Fields } from "./fields";
 import { Contacts, LEFT } from "./contacts";
 import { Frame, Quat, Vec3, ZERO } from "velvet/math";
 import { Joints } from "./joints";
 import { go } from "./lane";
+import type { Lane } from "./lane";
 import { Lanes } from "./lanes";
+import { fraction } from "./pressed";
 import { pushes, Row, Rows, Softs } from "./rows";
 import { Soft } from "./soft";
+import type { Search } from "./search";
+import { Struck } from "./struck";
 import { DYNAMIC, NONE, Store, TARGET } from "./store";
 import { Sym3 } from "./sym3";
 
@@ -26,24 +31,28 @@ export const FASTEST_SPIN: f64 = 500.0;
 /** Rounds in which a spin is found. */
 const TUMBLES: i32 = 4;
 
-/** What presses a body from two sides may weigh this much more than it; if more, it counts as heavier. */
-const CARRIES: f64 = 2.0;
-
 /** Nothing is pressed by more than this times what it hangs together with: that much when all of it falls on it. */
-const HEAPED: f64 = 4.0;
+export const HEAPED: f64 = 4.0;
+
+/**
+ * And what touches one that sleeps, which gives way to nobody, by no more than this times itself. Crushed between that and something heavy it
+ * would count as ever heavier, and fly out with more than it was given.
+ */
+const WEDGED: f64 = 20.0;
+/** It is between the two when this much of all that pushes it comes from the sleepers. */
+const SQUEEZED: f64 = 0.2;
 
 /** Above this fraction of the friction limit, assume no grip remains for lending sideways speed. */
 const HOLDS: f64 = 0.999;
-
-/** How much of the inverse mass and inertia to use against pushes. */
-function fraction(pressed: f64, light: f64): f64 {
-  return Math.min(1.0, CARRIES / Math.max(pressed * light, 1.0e-300));
-}
 
 export class Solver {
   /** All awake bodies, and what pushes those that no lane has. */
   readonly #own: Rows = new Rows();
   readonly #lanes: Lanes;
+  readonly #struck: Struck = new Struck();
+  readonly #beside: Beside = new Beside();
+  /** One that is awake pushed one that sleeps in this step. */
+  #wakes: bool = false;
   /** Whether the lanes have some in this step. */
   #shared: bool = false;
   /** The length of the small steps when the pushes were found. */
@@ -53,6 +62,8 @@ export class Solver {
   /** What pushed each row's body in the last small step: all together, and what was left of it. */
   #sum: f64[] = [];
   #net: Vec3[] = [];
+  /** The part of `#sum` that came from what sleeps: that doesn't give way, and is no load. */
+  #wedged: f64[] = [];
   /** How much faster what pushed it was, each as much as it pushed. */
   #lent: Vec3[] = [];
   /** Of the contact at hand: whether it pushed, how fast its points came together at most, and how hard it was. */
@@ -63,13 +74,36 @@ export class Solver {
   #mass: f64[] = [];
 
   /** `threads`: so many go through the loops at most; `each`: with so many lanes for each. */
-  constructor(threads: i64, each?: i64) {
-    this.#lanes = new Lanes(threads, each);
+  constructor(threads: i64, each?: i64, minimum?: i64, blocks?: i32) {
+    this.#lanes = new Lanes(threads, each, minimum, blocks);
+  }
+
+  search(pairs: i64): Search | null {
+    return this.#lanes.search(pairs);
   }
 
   /** How many parts of the last step's loops could go to other threads. */
   get lanes(): i64 {
+    const paint = this.#lanes.paint;
+    if (paint !== null) {
+      return paint.all.length > 1 ? paint.all.length as i64 : 0;
+    }
     return this.#shared ? this.#lanes.all.length as i64 : 0;
+  }
+
+  /** The heap benchmark counts actual participants, including the caller. */
+  get workers(): i64 {
+    return this.#lanes.paint?.workers ?? 0;
+  }
+
+  get phases(): i64 {
+    return this.#lanes.paint?.phases ?? 0;
+  }
+
+  /** Room for so many bodies, as `Store.reserve`. */
+  reserve(bodies: i64): void {
+    this.#struck.reserve(bodies);
+    this.#beside.reserve(bodies);
   }
 
   run(s: Store, contacts: Contacts, joints: Joints, gravity: Vec3, dt: f64, steps: i64): void {
@@ -77,6 +111,8 @@ export class Solver {
     // A longer step takes a longer push.
     const scale = this.#before > 0.0 ? h / this.#before : 1.0;
     this.#before = h;
+    // (Also what would meet in one more small step: the last round pushes that already, and the contacts wake for it.)
+    this.#struck.run(s, contacts, dt + h);
     this.#load(s, gravity, dt, h, steps);
     const own = this.#own;
     joints.prepare(s, own, dt, h, scale);
@@ -91,6 +127,7 @@ export class Solver {
     joints.finish(dt);
     this.#store(s, contacts, joints, gravity, h);
     this.#unload(s, dt);
+    this.#beside.run(s, contacts, gravity, h, this.#wakes);
   }
 
   #prepare(s: Store, contacts: Contacts, h: f64, scale: f64): void {
@@ -98,6 +135,7 @@ export class Solver {
     const hertz = Math.min(30.0, 0.25 / h);
     const softs: Softs = { moving: Soft.of(hertz, 10.0, h), fixed: Soft.of(hertz * 2.0, 10.0, h) };
     const own = this.#own;
+    const paint = this.#lanes.paint;
     for (const k of contacts.active) {
       if (!pushes(contacts, k)) {
         continue;
@@ -106,11 +144,22 @@ export class Solver {
       if (own.light[a] + own.light[b] === 0.0) {
         continue;
       }
-      if (this.#shared) {
+      if (paint !== null) {
+        const x = own.light[a] > 0.0 ? a : 0 as i32;
+        const y = own.light[b] > 0.0 ? b : 0 as i32;
+        if (!paint.alone) {
+          paint.add(contacts, k, x, y);
+        } else if (!paint.defer(contacts, k, x, y, own.rows.length as i32)) {
+          own.touch(s, contacts, k, a, b, softs, scale);
+        }
+      } else if (this.#shared) {
         this.#lanes.touch(s, contacts, own, k, a, b, softs, scale);
       } else {
         own.touch(s, contacts, k, a, b, softs, scale);
       }
+    }
+    if (paint !== null) {
+      paint.prepare(s, contacts, own, softs, scale);
     }
   }
 
@@ -160,17 +209,25 @@ export class Solver {
     lent.length = 0;
     sum.length = 0;
     net.length = 0;
+    this.#wedged.length = 0;
     for (let i: i64 = 0; i <= (s.awake.length as i64); i++) {
       sum.push(0.0);
       net.push(ZERO);
+      this.#wedged.push(0.0);
       lent.push(ZERO);
     }
     this.#did = false;
+    this.#wakes = false;
     this.#fastest = 0.0;
     this.#hard = 0.0;
-    if (!this.#shared) {
+    const paint = this.#lanes.paint;
+    if (paint !== null) {
+      for (let i: i64 = 0; i < (paint.row.length as i64); i++) {
+        this.#keep(s, contacts, paint.alone ? null : paint.all[paint.lane[i]], paint.row[i] as i64);
+      }
+    } else if (!this.#shared) {
       for (let i: i64 = 0; i < (this.#own.rows.length as i64); i++) {
-        this.#keep(s, contacts, NONE, i);
+        this.#keep(s, contacts, null, i);
       }
     } else {
       // In the order of a step on one thread: who touched is told in that, and by that others wake.
@@ -178,7 +235,7 @@ export class Solver {
         const lane = this.#lanes.all[this.#lanes.laneOf(i)];
         const at = lane.next;
         lane.next = at + 1;
-        this.#keep(s, contacts, this.#lanes.laneOf(i), at);
+        this.#keep(s, contacts, lane, at);
       }
     }
     this.#carry(s, joints, gravity.length(), h);
@@ -187,9 +244,9 @@ export class Solver {
     }
   }
 
-  /** The same for row `i` of the lane `at`; NONE: of all, which nobody shares. */
-  #keep(s: Store, contacts: Contacts, at: i32, i: i64): void {
-    const rows = at === NONE ? this.#own : this.#lanes.all[at].rows;
+  /** The same for row `i` of the lane, or of all when nobody shares. */
+  #keep(s: Store, contacts: Contacts, lane: Lane | null, i: i64): void {
+    const rows = lane === null ? this.#own : lane.rows;
     const r = rows.rows[i];
     const p = rows.patch[i];
     let whole = 0.0;
@@ -206,11 +263,19 @@ export class Solver {
       const [a, b, speed] = [r.a * 2, r.b * 2, rows.speed];
       const slip = speed[b] + speed[b + 1].cross(r.toB) - speed[a] - speed[a + 1].cross(r.toA);
       const by = carried(r, slip, rubU, rubV, r.friction * whole * HOLDS) * whole;
-      const x = at === NONE ? r.a : this.#lanes.all[at].names[r.a];
-      const y = at === NONE ? r.b : this.#lanes.all[at].names[r.b];
+      const x = lane === null ? r.a : lane.names[r.a];
+      const y = lane === null ? r.b : lane.names[r.b];
       const [sum, net, lent] = [this.#sum, this.#net, this.#lent];
       sum[x] += whole;
       sum[y] += whole;
+      if (x === 0 || y === 0) {
+        const k = rows.contact[i];
+        const o = s.body[x === 0 ? contacts.a[k] : contacts.b[k]];
+        if (s.kind[o] === DYNAMIC) {
+          this.#wedged[x === 0 ? y : x] += whole;
+          this.#wakes = true;
+        }
+      }
       lent[x] = lent[x] + by;
       lent[y] = lent[y] - by;
       net[x] = net[x] - r.n * whole;
@@ -220,7 +285,8 @@ export class Solver {
     contacts.twist[p] = rows.twist[i];
     this.#hard += rows.whole[i];
     const k = rows.contact[i];
-    if (i + 1 === (rows.rows.length as i64) || rows.contact[i + 1] !== k) {
+    // Patches are kept in the contact's linked-list order even across blocks.
+    if (contacts.nextPatch[p] === NONE) {
       contacts.pushed(s, k, this.#did, this.#fastest, this.#hard);
       this.#did = false;
       this.#fastest = 0.0;
@@ -258,12 +324,21 @@ export class Solver {
     for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
       const share = 1.0 / Math.max(this.#sum[i + 1], 1.0e-300);
       s.lent[s.awake[i]] = this.#lent[i + 1] * share;
-      const force = (this.#sum[i + 1] - this.#net[i + 1].length()) * 0.5 / h;
+      const total = this.#sum[i + 1];
+      const force =
+        Math.min((total - this.#net[i + 1].length()) * 0.5, total - this.#wedged[i + 1]) / h;
       const all = mass[groups.top((i + 1) as i32)];
       // What hangs on joints is left alone: they hold it well enough, and heaps of them would build up.
       const free = gravity > 0.0 && s.joint[s.awake[i]] === NONE;
       const b = s.awake[i];
-      s.pressed[b] = free ? Math.min(force / gravity, all * HEAPED) : 0.0;
+      s.pressed[b] =
+        free
+          ? Math.min(
+            force / gravity,
+            all * HEAPED,
+            this.#wedged[i + 1] > total * SQUEEZED ? WEDGED / s.light[b] : Infinity,
+          )
+          : 0.0;
       const real = s.light[b];
       if (light[i + 1] < real && real * fraction(s.pressed[b], real) > light[i + 1]) {
         this.#lighter.push((i + 1) as i32);
@@ -304,13 +379,7 @@ export class Solver {
       if (impulse * (now + next - was) < 1.0) {
         continue;
       }
-      for (let p = c.patch[k]; p !== NONE; p = c.nextPatch[p]) {
-        for (let q = p * 4; q < p * 4 + c.points[p]; q++) {
-          c.push[q] *= scale;
-        }
-        c.rub[p] = c.rub[p] * scale;
-        c.twist[p] *= scale;
-      }
+      c.ease(k, scale);
     }
   }
 
@@ -348,6 +417,7 @@ export class Solver {
   restartFields(f: Fields): void {
     f.table("solver");
     this.#before = f.number("before", this.#before);
+    this.#beside.restartFields(f);
   }
 }
 

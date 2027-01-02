@@ -141,10 +141,17 @@ static void by_name(void) {
   OK(vui_life_wants(&life) & VUI_WANTS_KEYBOARD);
   keys(0, 0.2);
   OK(vui_life_wants(&life) & VUI_WANTS_KEYBOARD);
+  // One that went before its height was told leaves no trace: the tap says so itself, once, whatever was wanted before.
+  keys(0, 0);
+  OK(!(vui_life_wants(&life) & VUI_WANTS_KEYBOARD_ANEW));
+  IS(back(VUI_TOUCH_END), "back 3, turn");
+  set(VUI_LIFE_ASKS_KEYBOARD, 0);
+  OK((vui_life_wants(&life) & (VUI_WANTS_KEYBOARD | VUI_WANTS_KEYBOARD_ANEW)) == (VUI_WANTS_KEYBOARD | VUI_WANTS_KEYBOARD_ANEW));
+  OK((vui_life_wants(&life) & (VUI_WANTS_KEYBOARD | VUI_WANTS_KEYBOARD_ANEW)) == VUI_WANTS_KEYBOARD);
   // (Without a text input it brings nothing.)
   set(VUI_LIFE_TYPES, 0);
   set(VUI_LIFE_ASKS_KEYBOARD, 0);
-  OK(!(vui_life_wants(&life) & VUI_WANTS_KEYBOARD));
+  OK(!(vui_life_wants(&life) & (VUI_WANTS_KEYBOARD | VUI_WANTS_KEYBOARD_ANEW)));
   set(VUI_LIFE_TYPES, 1);
   // The user sends it away by its own key. With a finger on the way "back" it goes when that is done, not when it is broken off.
   keys(300, 0);
@@ -324,7 +331,7 @@ static int by_chance(uint32_t first) {
     HOLDS(life.how == VUI_LIFE_NEW || app.links == app.told);
     int32_t wants = vui_life_wants(&life);
     HOLDS(!(wants & VUI_WANTS_PICTURE) || (vui_life_draws(&life) && life.asks));
-    HOLDS(!(wants & (VUI_WANTS_KEYBOARD | VUI_WANTS_BACK)) || app.focused);
+    HOLDS(!(wants & (VUI_WANTS_KEYBOARD | VUI_WANTS_KEYBOARD_ANEW | VUI_WANTS_BACK)) || app.focused);
   }
   return 0;
 }

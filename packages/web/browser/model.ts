@@ -1,9 +1,9 @@
 // An input's two ways to a value. Only a page with a `model` on a tag has this in its script: transform.mjs gives it to the templates that need it.
 
-import { effect, owned, owner, Owner } from "./owner";
-import { Bound, type Model } from "./props";
-import { unread } from "./signal";
-import { decimal, type Later } from "./view";
+import { effect, owned, owner, Owner } from "velvet/reactive/page/owner";
+import { Bound, type Model } from "velvet/core/page/props";
+import { unread } from "velvet/reactive/page/signal";
+import { decimal, type Later } from "velvet/reactive/page/view";
 
 declare const __DEV__: boolean;
 
@@ -30,13 +30,13 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   // What `model` was given last, and whether what stands in the field is no value of its kind.
   let given = of, unreadable = false;
   const take = (): void => {
-    const now = unread(() => model.value);
+    const now = model.peek();
     if (one) {
       if (el.checked) model.value = el.value;
     } else if (box) model.value = !Array.isArray(now) ? el.checked : el.checked ? [...now, el.value] : now.filter((v: string) => v !== el.value);
     else if (many) {
       // What of the list has no option yet stays in it, after those that are chosen: it is chosen when its option comes.
-      const all = options((o) => o.value), picked = options((o) => o).filter((o) => o.selected).map((o) => o.value);
+      const all = options((o) => o.value), picked = [...(el as unknown as HTMLSelectElement).selectedOptions].map((o) => o.value);
       // (A model that is one text stays one: the first that is chosen, or none.)
       model.value = Array.isArray(now) ? [...picked, ...now.filter((v: string) => !all.includes(v))] : picked[0] ?? "";
     }
@@ -56,10 +56,10 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   // waits the field is its writer's too: what the value becomes meanwhile is shown when the typed text has been taken, if it is still another.
   let waits = false, timer = 0;
   const put = (): void => {
-    const now = shown(), value = unread(() => model.value);
+    const now = shown(), value = model.peek();
     if (composing || waits) return;
     // While somebody types "1." into a number, the number is 1: what they typed stays.
-    if (typeof value === "number" && Number(el.value) === Number(now) && el.value !== "") return;
+    if (typeof value === "number" && el.value && +el.value === value) return;
     if (now !== is()) {
       if (box || one) el.checked = now as boolean;
       else if (many) options((o) => (o.selected = listed(value).includes(o.value)));
@@ -110,7 +110,7 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
     on("input", typed);
     on("change", now);
     // (At the key itself: a handler of Enter on the field finds the value as it was typed. `change` comes after it.)
-    on("keydown", (e) => { if ((e as KeyboardEvent).key === "Enter") now(); });
+    on("keydown", (e) => (e as KeyboardEvent).key === "Enter" && now());
     by.onEnd(now);
   }
   on("compositionstart", () => { composing = true; });
@@ -118,14 +118,14 @@ export function bindModel(el: HTMLInputElement, of: Model, found: boolean): Boun
   on("compositionend", () => { composing = false; typed(); if (!waits) put(); });
   // What is no number is forgotten when the field is left.
   on("blur", () => {
-    const now = unread(() => model.value);
-    if (!box && !one && typeof now === "number" && el.value !== String(now)) el.value = String(now);
+    const now = model.peek();
+    if (!box && !one && typeof now === "number") el.value = String(now);
   });
   return Object.assign(model, {
     end: () => by.end(),
     give(next: Model): void {
       // (What was typed for the model that was there is its own: taken before another one comes.)
-      if (waits) now();
+      now();
       Bound.prototype.give.call(model, (given = next));
     },
   });

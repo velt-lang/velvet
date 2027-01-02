@@ -4,11 +4,14 @@
 set -uo pipefail
 none() { ! grep -rnE "$@" | grep .; }
 case ${1:-} in
-  # Apple's headers and frameworks belong in native/mac folders and package manifests only.
+  # Apple's headers and frameworks belong in native/mac and native/ios folders and package manifests only. What a desktop's windows are made of an iPhone hasn't.
   # (The grammars of the editor's languages, which a script makes, name their own parts so: "#import-declaration".)
-  mac) ! grep -rnE '#import|<(Cocoa|Metal|CoreText|QuartzCore)/|objc_msgSend' packages apps \
-    --include='*.velt' --include='*.c' --include='*.h' --include='*.m' --exclude-dir=mac --exclude-dir=target \
-    | grep -v '^packages/code-languages/src/grammars/' ;;
+  mac) bad=0
+    ! grep -rnE '#import|<(Cocoa|AppKit|UIKit|Metal|CoreText|QuartzCore)/|objc_msgSend' packages apps \
+      --include='*.velt' --include='*.c' --include='*.h' --include='*.m' --exclude-dir=mac --exclude-dir=ios --exclude-dir=target \
+      | grep -v '^packages/code-languages/src/grammars/' || bad=1
+    none '<(Cocoa|AppKit)/' packages apps --include='*.velt' --include='*.c' --include='*.h' --include='*.m' --exclude-dir=mac --exclude-dir=target || bad=1
+    exit $bad ;;
   # So do Windows' in native/win folders.
   windows) none -i '#include +<(windows|windowsx|winuser|dwrite|d3d1[12]|dxgi[0-9_]*|dwmapi|imm|mmdeviceapi|wincodec|xinput)\.h>' \
     packages apps --include='*.velt' --include='*.c' --include='*.h' --exclude-dir=win --exclude-dir=target ;;

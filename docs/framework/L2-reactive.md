@@ -9,7 +9,7 @@
 Two things side by side. The package as `velvet/native` uses it (`src/lib.velt` and beside it, 2,800 lines, 130 green tests): a graph in tables of numbers,
 in one variable of the module. And `src/frame.velt` with `src/frame/`: the form that `velvet/core` and the targets were agreed on. All of it is written, and the
 tests in `tests/frame.test.velt` are green. **The tests are right:** the page's signals pass the same file (`common/page/signals.mjs`), so when one seems wrong, look
-at `packages/web/browser/signal.ts` first.
+at `packages/reactive/browser/signal.ts` first.
 
 **One graph for both, and one kind of effect.** An effect is a node of the kind `TURN` in the same tables, and `flush` runs it: by its depth (`src/turns.velt`), before the
 views, and after a view around it that waits. `effect` of `velvet/reactive`, which `velvet/native` gives on, is the frame's: **in a window too, effects run parents first,

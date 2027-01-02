@@ -21,6 +21,7 @@ are kept, without the `aria-`. Where ARIA wants an `id`, a `ref` stands: Velvet 
 | `invalid`, `required`, `readOnly` | the same | `readOnly` is on fields already; its spelling is below |
 | `description` | `aria-description` | more than the name: a hint |
 | `labelledBy`, `describedBy` | the same | a `ref`, or several |
+| `readIn` | near to `aria-owns` | a `ref`: it is read first in that element, and Tab comes to it there, not where it is written. For a bar that lies over its page and so stands behind it in the tree. It counts while that element can be come to and both are in the same dialog |
 | `level` | `aria-level` | headings from 1, rows of a tree |
 | `count`, `index` | `aria-setsize`, `aria-posinset` | `count` on the list, `index` on the row, from 0 as in `renderItem`. A `List` is a `list` of `listitem`s, unless its `role` is "none". Its rows have no attributes for that, which would cost each that comes into view: `elements.roleOf` and `saysOf` ask the list |
 | `sorted` | `aria-sort` | "ascending", "descending" |

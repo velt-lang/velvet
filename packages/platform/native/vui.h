@@ -127,7 +127,9 @@ enum {
   // field. The program sets its caret and tells its text again, as after a VUI_COMMIT.
   VUI_SELECT = 39,
   // --- Of every system again.
-  VUI_TEXT_SCALE = 40 // x: how many times larger than usual the user wants text now, as `vui_text_scale`
+  VUI_TEXT_SCALE = 40, // x: how many times larger than usual the user wants text now, as `vui_text_scale`
+  VUI_LESS_TRANSPARENCY = 41, // a: 1 the user wants less of it, 0 no longer, as `vui_less_transparency`
+  VUI_MORE_CONTRAST = 42 // a: the same, as `vui_more_contrast`
 };
 // NONE: the user chose nothing. CANNOT: the system has no such dialog, or it failed: the program may ask in a way of its own.
 enum { VUI_CHOSEN_PATHS = 1, VUI_CHOSEN_NONE = 2, VUI_CHOSEN_CANNOT = 3 };
@@ -246,6 +248,12 @@ int64_t vui_swaps(void);
 double vui_now(void);
 // 1 when the user has asked the OS for less motion. Each open window is told of a change (VUI_LESS_MOTION).
 int32_t vui_less_motion(void);
+// 1 when the user has asked the OS for less transparency: what is seen through is to be a plain surface. 0: they haven't, or the OS has
+// no such setting. Each open window is told of a change (VUI_LESS_TRANSPARENCY).
+int32_t vui_less_transparency(void);
+// 1 when the user wants stronger contrast than usual; 0 as above. Each open window is told of a change (VUI_MORE_CONTRAST). (Windows'
+// high contrast counts as it, and brings colours of the user's own, which nobody is told of.)
+int32_t vui_more_contrast(void);
 // 1 when the user wants dark colours, 0: light ones, or the OS doesn't say. Each open window is told of a change.
 int32_t vui_dark(void);
 // The colour the user has chosen for what is selected, 0xRRGGBB in sRGB; -1: none, or the OS doesn't say. As above.
@@ -268,8 +276,9 @@ const char *vui_app_variant(void);
 // taken for "none was given": the program says so, and doesn't look for the name elsewhere.
 int32_t vui_app_variant_wrong(void);
 // What the app said yes to in its settings, where the system's view was given that with the packed app, as on a phone: names as "camera microphone",
-// at most VUI_ALLOWS_MOST bytes. "": nothing, or nothing was given. It means something only beside a name of `vui_app_variant`: a desktop's app
-// reads both from the file beside the program. Lives as long as the process.
+// at most VUI_ALLOWS_MOST bytes. NULL: this system has no view that says so, as a desktop, whose app reads it from the file beside the program.
+// "": nothing; also where a phone's view or a page was given nothing, as nobody may be asked then. "*": all, where such a view was given no list, and the
+// name "dev". Who reads the list takes all of it or, where one name in it is none, nothing. Lives as long as the process.
 enum { VUI_ALLOWS_MOST = 255 };
 const char *vui_app_allows(void);
 // 1: on this system one types on the screen, by a keyboard that comes up while text input is on, as on a phone; 0: by keys, as on a
@@ -515,6 +524,8 @@ void vui_test_link_in(vui_window *w, const char *url);
 void vui_test_variant(const char *name);
 // Tests: what the app said yes to, told beside it the same way.
 void vui_test_allows(const char *names);
+// Test support: the program begins on a system with a view that was given no such list (`vui_app_allows`).
+void vui_test_no_allows(void);
 // Tests: as if one typed on the screen here (1), or by keys (0).
 void vui_test_types_on_screen(int32_t on);
 // Tests: as if it were built for that one, a VUI_FOR_…; 0: as it is.
@@ -550,6 +561,9 @@ void vui_test_quit(void);
 int32_t vui_test_windows(void);
 // Tests: as if the user had asked for less motion (1), or not (0), or as it really is (-1).
 void vui_test_less_motion(int32_t on);
+// Tests: the same for less transparency and for more contrast.
+void vui_test_less_transparency(int32_t on);
+void vui_test_more_contrast(int32_t on);
 // Tests: the same for dark colours; and a colour for `vui_accent` (-1: none, -2: as it really is).
 void vui_test_dark(int32_t on);
 void vui_test_accent(int32_t rgb);

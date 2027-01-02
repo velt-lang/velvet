@@ -20,7 +20,7 @@ import {
   TextureUse,
   Format,
 } from "../src/lib";
-import { describe, expect, it } from "velt/test";
+import { act, describe, expect, it } from "velt/test";
 import { canvasForTest, heldForTest, noAdapterForTest } from "../src/web/tests";
 
 const COMPUTE = `
@@ -33,11 +33,28 @@ const PIXEL = `
 }
 @fragment fn fs() -> @location(0) vec4f { return vec4f(1., 0., 0., 1.); }`;
 
+/**
+ * Runs `code` in the page, where `flights` and `tellsSoon` are gpu.mjs' own, and gives what it gives. The page's clock stands still
+ * meanwhile, but for what `later(ms)` adds: a busy machine makes no answer late.
+ */
+async function page(code: string): Promise<string> {
+  const expression = `import("./gpu.mjs").then(async ({ flights, tellsSoon }) => {
+    let time = performance.now(); const later = (ms) => (time += ms); performance.now = () => time;
+    try { ${code} } finally { delete performance.now; }
+  })`;
+  return await act(
+    "Runtime.evaluate",
+    JSON.stringify({ expression, returnByValue: true, awaitPromise: true }),
+  );
+}
+
 async function untilReopened(before: i32): Promise<void> {
   const end = performance.now() + 5000.0;
   while (gpuLost()) {
     reopenGpu();
-    if (performance.now() >= end) throw new Error("device replacement deadline");
+    if (performance.now() >= end) {
+      throw new Error("device replacement deadline");
+    }
     await sleep(1);
   }
   expect(gpuGeneration()).toBe(before + 1);
@@ -45,7 +62,9 @@ async function untilReopened(before: i32): Promise<void> {
 
 function testSurface(): Surface {
   const handle = canvasForTest();
-  if (handle === 0) throw new Error("no browser surface");
+  if (handle === 0) {
+    throw new Error("no browser surface");
+  }
   return new Surface(handle);
 }
 
@@ -81,10 +100,14 @@ describe("browser GPU recovery", () => {
     surface.configure(2, 2);
     const oldTarget = Texture.create(2, 2, Format.Rgba8, TextureUse.Target);
     new Pass({ color: oldTarget });
+    const things = heldForTest(2);
     surface.acquire();
+    expect(heldForTest(2)).toBe(things + 1.0);
     const before = gpuGeneration();
     loseGpuForTest();
     await untilReopened(before);
+    // (Nobody lets go of a surface's frame but the surface.)
+    expect(heldForTest(2)).toBe(things);
     surface.configure(2, 2);
     const target = Texture.create(1, 1, Format.Rgba8, TextureUse.Target | TextureUse.Read);
     const next = new Pass({ color: target });
@@ -149,13 +172,18 @@ describe("browser GPU recovery", () => {
   it("retries when the browser has no adapter", async () => {
     noAdapterForTest(true);
     loseGpuForTest();
-    await sleep(1);
-    try {
-      reopenGpu();
-      expect(false).toBe(true);
-    } catch (error) {
-      expect(`${error}`).toContain("no graphics card");
+    // (The first time only asks the browser; its answer comes later.)
+    let why = "";
+    const end = performance.now() + 5000.0;
+    while (why === "" && performance.now() < end) {
+      try {
+        reopenGpu();
+      } catch (error) {
+        why = `${error}`;
+      }
+      await sleep(1);
     }
+    expect(why).toContain("no graphics card");
     noAdapterForTest(false);
     const before = gpuGeneration();
     reopenGpu();
@@ -172,6 +200,98 @@ describe("browser GPU recovery", () => {
     surface.present();
     surface.configure(0, 0);
     expect(surface.acquire() === null).toBe(true);
+    surface.dispose();
+  });
+});
+
+describe("the pictures that a browser's card isn't done with", () => {
+  /** A card whose answers wait in `waits`. */
+  const CARD = `
+    const waits = []; const queue = { submit() {}, onSubmittedWorkDone: () => new Promise((go) => waits.push(go)) };
+    const turn = () => new Promise((go) => setTimeout(go, 0));
+    let freed = 0; const said = [];`;
+
+  it("are two at most: then there is no room until one of them is done", async () => {
+    const said = await page(`${CARD}
+      const all = flights(() => freed++); all.begin(queue);
+      said.push(all.full); all.shown(); said.push(all.full); all.shown(); said.push(all.full, freed);
+      waits.shift()(); await turn(); said.push(all.full, freed);
+      waits.shift()(); await turn(); said.push(all.full, freed);
+      return said.join();`);
+    expect(said).toBe(`"false,false,true,0,false,1,false,1"`);
+  });
+
+  it("of a card that is gone are not the next one's", async () => {
+    const said = await page(`${CARD}
+      const all = flights(() => freed++); all.begin(queue);
+      all.shown(); all.shown(); said.push(all.full);
+      all.begin({ ...queue }); said.push(all.full);
+      all.shown(); waits.shift()(); waits.shift()(); await turn(); all.shown(); said.push(all.full);
+      return said.join();`);
+    expect(said).toBe(`"true,false,true"`);
+  });
+
+  it(
+    "aren't counted where a browser tells late, until it has told soon many times in a row",
+    async () => {
+      const said = await page(`${CARD}
+      const all = flights(() => freed++, false); all.begin(queue);
+      const one = async (ms) => { all.shown(); later(ms); waits.shift()(); await turn(); };
+      all.shown(); all.shown(); all.shown(); said.push(all.full);
+      later(40); waits.splice(0).forEach((go) => go()); await turn();
+      for (let i = 0; i < 8; i++) await one(0);
+      await one(40);
+      for (let i = 0; i < 11; i++) await one(0);
+      all.shown(); all.shown(); said.push(all.full);
+      waits.splice(0).forEach((go) => go()); await turn();
+      all.shown(); all.shown(); said.push(all.full);
+      return said.join();`);
+      expect(said).toBe(`"false,false,true"`);
+    },
+  );
+
+  it(
+    "are known soon by a browser that says so of a card with nothing to do, but for the first time",
+    async () => {
+      // (How many ms each answer takes; what comes of it, and after how many of them.)
+      const asks = async (...late: i64[]): Promise<string> => await page(`
+      const late = [${late.join()}]; let asked = 0;
+      const soon = await tellsSoon({ submit() {}, onSubmittedWorkDone: async () => { later(late[asked++]); } });
+      return soon + " " + asked;`);
+      expect([await asks(0, 0, 0), await asks(0, 60, 60), await asks(60, 60, 0)]).toEqual([
+        `"true 2"`,
+        `"false 3"`,
+        `"true 3"`,
+      ]);
+    },
+  );
+
+  it("are those of the surface, and a lost card leaves no program waiting", async () => {
+    // (The browser's own answers wait, until the end.)
+    const _ = await page(
+      `globalThis.own = GPUQueue.prototype.onSubmittedWorkDone; globalThis.waits = [];
+      GPUQueue.prototype.onSubmittedWorkDone = () => new Promise((go) => waits.push(go));`,
+    );
+    const full = (): Promise<string> => page("return velvetWebTest.host.full();");
+    const surface = testSurface();
+    surface.configure(2, 2);
+    surface.acquire();
+    surface.present();
+    const one = await full();
+    surface.acquire();
+    surface.present();
+    expect([one, await full()]).toEqual(["false", "true"]);
+    const before = gpuGeneration();
+    const __ = await page("globalThis.freed = 0; velvetWebTest.host.free = () => freed++;");
+    loseGpuForTest();
+    expect(await full()).toBe("false");
+    await untilReopened(before);
+    expect(await page("return [velvetWebTest.host.full(), freed > 0].join();")).toBe(
+      `"false,true"`,
+    );
+    const ___ = await page(
+      "GPUQueue.prototype.onSubmittedWorkDone = own; waits.forEach((go) => go());",
+    );
     surface.dispose();
   });
 });

@@ -33,7 +33,10 @@ enum {
   VUI_WANTS_END = 16,
   // What a screen reader hears is another since the view last asked (`vui_host_heard_changed`). Never while nobody listens, and a
   // few times a second at most: the `due` of a call says when it may be asked again.
-  VUI_WANTS_HEARD = 32
+  VUI_WANTS_HEARD = 32,
+  // The user tapped what they type into since the last call: with VUI_WANTS_KEYBOARD, the keyboard is asked for anew though it was wanted
+  // before too. One that the user sent away as it began to come went without a word: the view told no height of it.
+  VUI_WANTS_KEYBOARD_ANEW = 64
 };
 
 // The app begins, once in a process and never again. A view that the system takes away, as an activity that is closed, is no end:
@@ -48,7 +51,7 @@ vui_next vui_host_begin(void (*wake)(void *context), void *context);
 void vui_host_variant(const char *name);
 // What the app said yes to (the camera, the microphone …), as the packer wrote it beside that name: the names of app.config.velt with a blank
 // between them, "" for none. Before `vui_host_begin`, once. Not called, or NULL: it said yes to nothing, which is right for a package
-// that was packed before this was there. The program asks for it with `vui_app_allows`.
+// that was packed before this was there; but to all where the variant is "dev", the copy of who works on the app. The program asks for it with `vui_app_allows`.
 void vui_host_allows(const char *names);
 // The system ends the app. It seldom says so, and may end the process at any moment without: nothing relies on this call, and what
 // must be kept is kept when the app goes behind. Nothing is called after it.
