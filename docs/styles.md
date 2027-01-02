@@ -179,7 +179,7 @@ What the types' words stand for:
 | | Takes | |
 |---|---|---|
 | `onPress` | `Handler` | The main button went down and up on it, or Enter or Space did with the focus on it. |
-| `href` | `string` | It is a link, and a press goes there: "https://…", "http://…" and "mailto:…" in the user's browser or mail program, and what begins with one "/" in the app itself (`history`). Any other address is none (`linkKind`), so it may come from outside. Readers hear "link", and the focus comes to it, as to all that can be pressed. An `onPress` beside it is called first, and `e.stop()` in it keeps the user here. |
+| `href` | `string` | It is a link, and a press goes there: "https://…", "http://…" and "mailto:…" in the user's browser or mail program, and what begins with one "/" in the app itself: to that page of its router, or else of `useWindow().history`. Any other address is none (`linkKind`), so it may come from outside. Readers hear "link", and the focus comes to it, as to all that can be pressed. An `onPress` beside it is called first, and `e.stop()` in it keeps the user here. |
 | `onHover` | `Handler` | The pointer came in or left (`e.inside`). |
 | `onPointerDown` | `Handler` | Any button; `e.capture()` keeps the pointer until it is up again. |
 | `onPointerMove` | `Handler` |  |
