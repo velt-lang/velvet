@@ -132,7 +132,7 @@ renderer.shown(seconds, interval);           // after each picture that was show
 - **The aim is a wish and no quality:** a line of its own in `graphics.settings`, that no level says and none takes back. It is kept with the rest.
 - **What isn't drawn is left out evenly.** `every` says how many of the screen's pictures there are to one of the game's: 2 for 60 on a screen of 120. Where the aim is no whole part of the
   screen's rate it is the next that is more: 72 for 60 on a screen of 144. On a slower screen than the aim it is the screen's own.
-- **"auto" is sixty, and more where there is room:** each of a quick screen's turns once sixty were held for five seconds at the largest size. By trying, as for the size, since a card
+- **"auto" is sixty, and more where there is room:** each of a quick screen's turns once sixty were held for five seconds at the largest size. A picture that is late takes half a second off those; it doesn't begin them anew, as a screen misses one now and then. By trying, as for the size, since a card
   that rests tells nothing of what more it could do. At the third turn missed of sixteen it is sixty again, and the next try comes twice as late, up to five minutes. The size stays
   as it is meanwhile. It needs `renderer.shown`.
 - **A size chosen by hand stays,** also when the aim is missed.

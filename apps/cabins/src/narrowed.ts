@@ -36,10 +36,8 @@ function fits(card: Card, wanted: Wanted, words: readonly string[]): boolean {
 
 /** A new list; those that are alike stay in our own order. */
 export function narrowed(cards: readonly Card[], wanted: Wanted): Card[] {
-  const words = wanted.q
-    .toLowerCase()
-    .split(" ")
-    .filter((word) => word !== "");
+  // (Two blanks make an empty word, which every text has.)
+  const words = wanted.q.toLowerCase().split(" ");
   const found = cards.filter((card) => fits(card, wanted, words));
   switch (wanted.sort) {
     case "price":

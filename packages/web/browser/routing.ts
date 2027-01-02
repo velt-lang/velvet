@@ -33,9 +33,15 @@ class LevelPart extends ChildPart {
 /** What an app does around a change: web-router/src/provider.velt says it. */
 type Change = (show: () => void, move: Move) => void;
 
-class Half extends PageHalf {
+/** So long (ms) an app has to show a change: a little longer than a browser gives its own transition. */
+const LATE = 5000;
+
+/** (Exported for tests, which hand one to `createRouter`.) */
+export class Half extends PageHalf {
   arrival: Arrival | null = null;
   change: Change | undefined;
+  /** Shows what an app never did. */
+  private late: number | undefined;
 
   constructor() {
     super(child as any);
@@ -48,15 +54,13 @@ class Half extends PageHalf {
   override told(): any {
     return this.arrival && taking && sent(ASKED)?.value;
   }
-  override changes(show: () => void, move: Move): void {
+  override changes(show: (() => void) | null, move: Move | null): void {
     const { change } = this;
-    if (!change) return show();
-    try {
-      change(show, move);
-    } catch (e) {
-      show();
-      reportError(e);
-    }
+    clearTimeout(this.late);
+    if (!change || !move?.from || !show) return show?.();
+    this.late = setTimeout(show, LATE);
+    // (Async, so that what it throws at once and what it refuses later are one. A second `show` does nothing.)
+    (async () => change(show, move))().catch((e) => { show(); reportError(e); });
   }
   override leaves(): void {
     this.arrival?.leaves();
@@ -67,8 +71,7 @@ class Half extends PageHalf {
 }
 
 /** `cx`: of the component that provides it, whose app's stores the guards are given, and with which the router ends. Nothing of the browser's is touched: for tests, and a page in a page. */
-export const createRouter = (cx: Context, { pages, history, change }: { pages: Pages; history: History; change?: Change }, half: Half = new Half()): Router => {
-  half.change = change;
+export const createRouter = (cx: Context, { pages, history }: { pages: Pages; history: History }, half: Half = new Half()): Router => {
   const moves = new Moves(pages as unknown as Tabled, history, half, cx);
   cx.onUnmounted(() => moves.end());
   return new Router(moves);
@@ -77,7 +80,8 @@ export const createRouter = (cx: Context, { pages, history, change }: { pages: P
 const setup = (cx: Context) => {
   const { props, slots, effect, provide, onUnmounted } = cx;
   const history = new BrowserHistory(baseOf(props.base)), half = new Half();
-  const r = createRouter(cx, { pages: props.pages, history, change: props.change }, half), { moves } = r;
+  half.change = props.change;
+  const r = createRouter(cx, { pages: props.pages, history }, half), { moves } = r;
   const arrival = (half.arrival = new Arrival(history, () => r.title));
   provide(router as any, r);
   effect(() => {

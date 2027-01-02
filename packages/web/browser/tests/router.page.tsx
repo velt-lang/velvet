@@ -2,7 +2,7 @@
 
 import { type Child, component, type Define } from "velvet/core";
 import { layout, type LayoutProps, MemoryHistory, type Move, page, type PageProps, pages, route, Router, router, RouterView, number } from "velvet/router";
-import { createRouter } from "../routing";
+import { createRouter, Half } from "../routing";
 import { html, Outside, press, same, settled, shown, test, unheard } from "./kit";
 
 const home = route("/"), book = route("/books/:id", { query: { page: number(1) } }), bad = route("/bad"), late = route("/late"), shelf = route("/shelves/:shelf"), on = route("/shelves/:shelf/:id");
@@ -41,6 +41,7 @@ const Late = component(({ useData }) => {
   const data = useData("late", outside.ask, { late: true });
   return () => <p>{data.match({ pending: () => "waits", ready: (v) => v })}</p>;
 });
+const slow = late;
 const all = pages([
   layout(Shell, [
     page(home, Home), page(book, Book), page(late, Late),
@@ -95,7 +96,7 @@ test("the next page is begun while the old one stands, and takes its place in th
 
 /** As `at`, with what an app does around each change. */
 const changing = (address: string, change: (show: () => void, move: Move) => void) => component((cx) => {
-  last = createRouter(cx as any, { pages: all, history: new MemoryHistory(address), change });
+  last = createRouter(cx as any, { pages: all, history: new MemoryHistory(address) }, Object.assign(new Half(), { change }));
   cx.provide(router, last);
   return () => <main><RouterView /></main>;
 });
@@ -160,6 +161,70 @@ test("a change that comes too late does nothing, and one that throws shows the p
   last.push(home.to());
   await settled();
   same([root.querySelector("i")?.textContent, last.place.href, unheard.splice(0)], ["home", "/", ["no such movement"]]);
+  end();
+});
+
+test("a change is shown though its app forgets it, refuses it or throws after it, and never twice", async (root) => {
+  let change: (show: () => void) => unknown = () => {};
+  const wait = globalThis.setTimeout, late: (() => void)[] = [], gone: unknown[] = [], stop = globalThis.clearTimeout;
+  (globalThis as any).setTimeout = (run: () => void, ms: number) => (ms === 5000 ? late.push(run) : wait(run, ms));
+  (globalThis as any).clearTimeout = (id: number) => { if (id !== undefined) gone.push(id); stop(id); };
+  const seen: string[] = [];
+  const end = await shown(changing("/", (show) => change(show) as void), root);
+  last.afterEach(({ to }) => seen.push(to.href));
+  last.push(slow.to());
+  await settled();
+  same([root.querySelector("i")?.textContent, last.pending, late.length, gone], ["home", true, 1, []]);
+  late[0]();
+  await settled();
+  same([root.querySelector("p")?.textContent, last.pending, gone], ["waits", false, [1]]);
+  change = async () => { await null; throw new Error("refused"); };
+  last.push(home.to());
+  await settled();
+  same([root.querySelector("i")?.textContent, last.pending, unheard.splice(0)], ["home", false, ["refused"]]);
+  change = (show) => { show(); throw new Error("after it"); };
+  last.push(on.to({ shelf: "a", id: "1" }));
+  await settled();
+  same([root.querySelector("i")?.textContent, unheard.splice(0)], ["on 1", ["after it"]]);
+  same(seen, ["/late", "/", "/shelves/a/1"]);
+  // One that is given up, by another change or with the app, waits for nothing any more.
+  change = () => {};
+  last.push(home.to());
+  await settled();
+  const before = gone.length;
+  end();
+  same([gone.length > before, last.pending], [true, false]);
+  Object.assign(globalThis, { setTimeout: wait, clearTimeout: stop });
+});
+
+test("a place that goes while a change is held gives it up: nothing is shown in what isn't there", async (root) => {
+  const shows: (() => void)[] = [];
+  let there!: { value: boolean };
+  said = [];
+  const App = component((cx) => {
+    there = cx.signal(true);
+    last = createRouter(cx as any, { pages: all, history: new MemoryHistory("/") }, Object.assign(new Half(), { change: (show: () => void) => { shows.push(show); } }));
+    cx.provide(router, last);
+    return () => <main>{there.value && <RouterView />}</main>;
+  });
+  const end = await shown(App, root);
+  told();
+  last.push(on.to({ shelf: "a", id: "1" }));
+  await settled();
+  same([shows.length, last.pending], [1, true]);
+  there.value = false;
+  await settled();
+  same([last.pending, last.place.href, told()], [false, "/", ["shelf a", "on 1 setup", "on 1 out", "home out", "shell out"]]);
+  there.value = true;
+  await settled();
+  shows[0]();
+  await settled();
+  same([root.querySelector("i")?.textContent, last.place.href, last.pending], ["home", "/", false]);
+  last.push(on.to({ shelf: "a", id: "2" }));
+  await settled();
+  shows[1]();
+  await settled();
+  same([root.querySelector("i")?.textContent, last.place.href], ["on 2", "/shelves/a/2"]);
   end();
 });
 

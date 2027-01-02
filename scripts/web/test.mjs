@@ -1,6 +1,6 @@
 // web: runs one built Velt module in Chromium: test.mjs <folder> <browser> <seconds>.
 
-import { until, withBrowser } from "./browser.mjs";
+import { Cannot, until, withBrowser } from "./browser.mjs";
 import { linesOf } from "./heard-lines.mjs";
 
 const [root, path, limitText = "60"] = process.argv.slice(2);
@@ -11,6 +11,8 @@ const flags = leaves ? ["--disable-features=BackForwardCache"] : [];
 let failed = false;
 /** Servers that a page may meet, by a part of the file's name (files-browser.test.velt). Each asking is counted for the test. */
 const asked = [];
+/** Answers to addresses with `?held`, until a test lets them go (`Runner.release`). */
+const held = [];
 function odd(path, body, request, response) {
   // (The page of a packed app, which says which copy it is.)
   const variant = process.env.VELVET_WEB_VARIANT;
@@ -19,6 +21,7 @@ function odd(path, body, request, response) {
   // (A server that answers with its first page where there is nothing.)
   if (path === "/assets.json" && process.env.VELVET_WEB_NO_LIST === "1") return void response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html>"), true;
   if (!path.startsWith("/assets/")) return false;
+  if (request.url.endsWith("?held")) return void held.push(() => response.writeHead(200).end(body)), true;
   asked.push(`${path.slice(8)} ${request.headers.range ?? "whole"}`);
   if (path.includes("no-pieces") && !path.includes("grown")) return void response.writeHead(200).end(body), true;
   if (path.includes("slow")) return void setTimeout(() => response.writeHead(200).end(body), 300), true;
@@ -49,11 +52,12 @@ try {
     on("Runtime.bindingCalled", async ({ payload }) => {
       const { id, method, params } = JSON.parse(payload);
       const own = {
+        "Runner.release": async () => ({ result: { value: held.splice(0).map((go) => go()).length } }),
         "Runner.asked": async () => ({ result: { value: asked.splice(0).join("; ") } }),
         "Runner.heard": async () => ({ result: { value: linesOf((await send("Accessibility.getFullAXTree")).nodes).join("\n") } }),
       }[method];
       const answer = await (own ? own() : send(method, params)).then((r) => ({ id, ok: true, value: JSON.stringify(r.result?.value ?? null) }),
-        (error) => ({ id, ok: false, value: `${error.message}` }));
+        (error) => ({ id, ok: false, value: `${error instanceof Cannot ? "left out: " : ""}${error.message}` }));
       // (A page that is left meanwhile takes no answer: `ended` says so.)
       await evaluate(`velvetWebTest.answered(${JSON.stringify(answer)})`).catch(() => {});
     });

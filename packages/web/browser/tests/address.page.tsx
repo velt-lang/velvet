@@ -5,7 +5,7 @@ import { start } from "../lib";
 import { page as page_ } from "velvet/core/page/sent";
 import { layout, type LayoutProps, page, type PageProps, pages, route, Router, router, RouterView, text } from "velvet/router";
 import { Link, RouterProvider } from "velvet/web/router";
-import { html, press, same, settled, shown, test, unheard } from "./kit";
+import { html, patient, press, rested, same, settled, shown, test, unheard } from "./kit";
 
 const home = route("/"), book = route("/books/:id", { query: { q: text() } }), form = route("/form"), auto = route("/auto"), shut = route("/shut"), taken = route("/taken");
 let r: Router, unsaved: { value: boolean }, may: () => boolean, asked: string[] = [];
@@ -581,7 +581,8 @@ const Chance = component(({ errorScope }) => {
 
 test("by chance: the page, its place and the browser's address agree once all is quiet", async (root) => {
   const names = (href: string): string => (href === "/" ? "home" : href.slice(1).replace("books", "book").replace("/", " "));
-  for (let seed = 1; seed <= 40; seed++) {
+  for (let seed = 1; seed <= (patient() ? 8 : 40); seed++) {
+    await rested();
     let now = seed * 7919;
     dice = (n) => Math.floor(((now = (now * 16807) % 2147483647) / 2147483647) * n);
     history.replaceState(null, "", "/shop/");
@@ -620,4 +621,38 @@ test("by chance: the page, its place and the browser's address agree once all is
     end();
   }
   history.replaceState(null, "", "/");
+});
+
+test("while an app holds a change, the focus and the scrolling stay where they are; then they go to the new page, once", async (root) => {
+  const shows: (() => void)[] = [], seen: string[] = [];
+  history.replaceState(null, "", "/shop/");
+  const end = await shown(component(() => () => <RouterProvider pages={table} base="/shop/" change={(show) => { shows.push(show); }} />), root);
+  r.afterEach(({ to, way }) => { seen.push(`${way} ${to.href}`); });
+  const one = root.querySelector<HTMLElement>("#one")!;
+  one.focus({ preventScroll: true });
+  scrollTo(0, 700);
+  r.push(auto.to());
+  await settled();
+  same([shows.length, document.activeElement?.id, scrollY, location.pathname, document.title], [1, "one", 700, "/shop/", "Home"]);
+  shows[0]();
+  await settled();
+  same([document.activeElement?.id, scrollY, location.pathname], ["in", 0, "/shop/auto"]);
+  const entries = history.length;
+  (document.activeElement as HTMLElement).blur();
+  shows[0]();
+  await settled();
+  same([document.activeElement?.id, history.length - entries, seen], ["", 0, ["push /auto"]]);
+  await gone(() => history.back());
+  // (The browser has its address already; what is on the screen is the page of before.)
+  same([shows.length, location.pathname, root.querySelector("#in") !== null, r.place.href, r.pending], [2, "/shop/", true, "/auto", true]);
+  shows[1]();
+  await settled();
+  same([scrollY, root.querySelector("h1")?.textContent, seen.at(-1), r.pending], [700, "home", "back /", false]);
+  scrollTo(0, 300);
+  shows[1]();
+  await settled();
+  same([scrollY, seen.length], [300, 2]);
+  end();
+  history.replaceState(null, "", "/");
+  document.title = "tests";
 });

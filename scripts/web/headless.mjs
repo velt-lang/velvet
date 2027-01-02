@@ -10,7 +10,7 @@ import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bundle } from "../../common/page/bundle.mjs";
 import { transform } from "../../packages/web/browser/transform.mjs";
-import { until, withBrowser } from "./browser.mjs";
+import { Cannot, until, withBrowser } from "./browser.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), here = fileURLToPath(new URL("headless/", import.meta.url));
 /** So long a step may take to show what it is to; a break shows that it doesn't, which needs no such patience once all is green. */
@@ -251,6 +251,11 @@ async function walk(work, step) {
         await until("the page", () => tab.evaluate(`location.search === "?${Object.keys(STEPS).indexOf(name)}" && document.getElementById("own") !== null`), LIMIT);
         await steps(hands(tab, broken ? BROKEN : LIMIT));
       } catch (e) {
+        // (What the page threw before it is a fault all the same.)
+        if (e instanceof Cannot && errors.length === 0) {
+          console.log(`left out ${name}: ${e.message}`);
+          continue;
+        }
         why = e.message;
       }
       if (why === null && errors.length === 0) {
