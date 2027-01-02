@@ -28,7 +28,6 @@ one() {
       if [ "$named" != 0 ]; then
         word=FAIL
         echo "FAILED no test ran: \`velt test\` finds no file *.test.velt in it" >> "$out/$f"
-        [ "$p" != tune ] || echo "Its tests: scripts/tune.sh test" >> "$out/$f"
       fi
     fi
   fi

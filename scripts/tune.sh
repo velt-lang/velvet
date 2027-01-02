@@ -4,16 +4,12 @@
 # and Z; F2 hides the tools. It is for the mouse: a finger works the gallery itself. build: only builds it, into apps/tune/target.
 # test: drags on every page of the gallery and looks for each move in the next picture, drops every piece into every page, adds every
 # value to every tag that can have it, types each text half, empty and odd, and lets the compiler check what that wrote; it writes in a copy.
-# Under "Add" there are components to drag into the page: packages/tune/pieces.
+# Under "Add" there are components to drag into the page: apps/tune/src/pieces.
 # It is built from a copy of the gallery's files with a mark on each tag, made here anew each time.
 set -euo pipefail
 cd "$(dirname "$0")/.."; source scripts/env.sh
-mark() { (cd packages/tune && velt run tools/mark.velt -- "$1" "../../apps/tune/target/$2"); }
-mark ../../apps/gallery/src pages
-mark pieces pieces
-# (What the code editor builds: src/live.velt. It makes this copy itself; here it is for the check of all types.)
-mark ../../apps/gallery/src live
 cd apps/tune
+velt run tools/copies.velt
 case "${1:-}" in
   build) velt build --release --backend cranelift ;;
   test)
