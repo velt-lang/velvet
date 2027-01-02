@@ -33,9 +33,9 @@ const PIXEL = `
 }
 @fragment fn fs() -> @location(0) vec4f { return vec4f(1., 0., 0., 1.); }`;
 
-/** Runs `code` in the page, where `flights` is gpu.mjs' own, and gives what it gives. */
+/** Runs `code` in the page, where `flights` and `tellsSoon` are gpu.mjs' own, and gives what it gives. */
 async function page(code: string): Promise<string> {
-  const expression = `import("./gpu.mjs").then(async ({ flights }) => { ${code} })`;
+  const expression = `import("./gpu.mjs").then(async ({ flights, tellsSoon }) => { ${code} })`;
   return await act(
     "Runtime.evaluate",
     JSON.stringify({ expression, returnByValue: true, awaitPromise: true }),
@@ -190,16 +190,15 @@ describe("browser GPU recovery", () => {
 });
 
 describe("the pictures that a browser's card isn't done with", () => {
-  /** A card whose answers wait in `waits` once it was asked four times how soon they come, which takes `late` ms each. */
-  const card = (late: i64): string => `
-    const waits = []; let asked = 0;
-    const queue = { submit() {}, onSubmittedWorkDone: () => ++asked > 4 ? new Promise((go) => waits.push(go)) : new Promise((go) => setTimeout(go, ${late})) };
-    let freed = 0; const all = flights(() => freed++); const said = [];
-    const turn = () => new Promise((go) => setTimeout(go));
-    all.begin(queue); while (asked < 4) await turn(); await new Promise((go) => setTimeout(go, ${late} + 20));`;
+  /** A card whose answers wait in `waits`. */
+  const CARD = `
+    const waits = []; const queue = { submit() {}, onSubmittedWorkDone: () => new Promise((go) => waits.push(go)) };
+    const turn = (ms = 0) => new Promise((go) => setTimeout(go, ms));
+    let freed = 0; const said = [];`;
 
   it("are two at most: then there is no room until one of them is done", async () => {
-    const said = await page(`${card(0)}
+    const said = await page(`${CARD}
+      const all = flights(() => freed++); all.begin(queue);
       said.push(all.full); all.shown(); said.push(all.full); all.shown(); said.push(all.full, freed);
       waits.shift()(); await turn(); said.push(all.full, freed);
       waits.shift()(); await turn(); said.push(all.full, freed);
@@ -207,25 +206,50 @@ describe("the pictures that a browser's card isn't done with", () => {
     expect(said).toBe(`"false,false,true,0,false,1,false,1"`);
   });
 
-  it(
-    "aren't counted where a browser tells only long after that a card is done, as Firefox does",
-    async () => {
-      const said = await page(`${card(60)}
-      for (let i = 0; i < 5; i++) all.shown();
-      said.push(all.full, freed);
-      return said.join();`);
-      expect(said).toBe(`"false,1"`);
-    },
-  );
-
   it("of a card that is gone are not the next one's", async () => {
-    const said = await page(`${card(0)}
+    const said = await page(`${CARD}
+      const all = flights(() => freed++); all.begin(queue);
       all.shown(); all.shown(); said.push(all.full);
       all.begin({ ...queue }); said.push(all.full);
       all.shown(); waits.shift()(); waits.shift()(); await turn(); all.shown(); said.push(all.full);
       return said.join();`);
     expect(said).toBe(`"true,false,true"`);
   });
+
+  it(
+    "aren't counted where a browser tells late, until it has told soon many times in a row",
+    async () => {
+      const said = await page(`${CARD}
+      const all = flights(() => freed++, false); all.begin(queue);
+      const one = async (ms) => { all.shown(); await turn(ms); waits.shift()(); await turn(); };
+      all.shown(); all.shown(); all.shown(); said.push(all.full);
+      waits.splice(0).forEach((go) => go()); await turn(40);
+      for (let i = 0; i < 8; i++) await one(0);
+      await one(40);
+      for (let i = 0; i < 11; i++) await one(0);
+      all.shown(); all.shown(); said.push(all.full);
+      waits.splice(0).forEach((go) => go()); await turn();
+      all.shown(); all.shown(); said.push(all.full);
+      return said.join();`);
+      expect(said).toBe(`"false,false,true"`);
+    },
+  );
+
+  it(
+    "are known soon by a browser that says so of a card with nothing to do, but for the first time",
+    async () => {
+      // (How many ms each answer takes; what comes of it, and after how many of them.)
+      const asks = async (...late: i64[]): Promise<string> => await page(`
+      const late = [${late.join()}]; let asked = 0;
+      const soon = await tellsSoon({ submit() {}, onSubmittedWorkDone: () => new Promise((go) => setTimeout(go, late[asked++])) });
+      return soon + " " + asked;`);
+      expect([await asks(0, 0, 0), await asks(0, 60, 60), await asks(60, 60, 0)]).toEqual([
+        `"true 2"`,
+        `"false 3"`,
+        `"true 3"`,
+      ]);
+    },
+  );
 
   it("are those of the surface, and a lost card leaves no program waiting", async () => {
     // (The browser's own answers wait, until the end.)

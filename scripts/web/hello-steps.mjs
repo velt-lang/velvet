@@ -39,9 +39,10 @@ export default async function hello(hand) {
   await hand.tab.evaluate(`document.querySelectorAll("button").forEach((b) => b.remove())`);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 
-  // A card that is behind: what it is given isn't done. (The first four are gpu.mjs asking how soon a browser says so.)
-  await hand.open(`globalThis.behind = []; let asked = 0; const own = GPUQueue.prototype.onSubmittedWorkDone;
-    GPUQueue.prototype.onSubmittedWorkDone = function () { return ++asked > 4 ? new Promise((go) => behind.push(go)) : own.call(this); };`);
+  // A card that is behind: what it is given isn't done. (Before anything is given to it, gpu.mjs asks how soon a browser says so.)
+  await hand.open(`globalThis.behind = []; let given = false; const { submit, onSubmittedWorkDone: own } = GPUQueue.prototype;
+    GPUQueue.prototype.submit = function (all) { given ||= all.length > 0; submit.call(this, all); };
+    GPUQueue.prototype.onSubmittedWorkDone = function () { return given ? new Promise((go) => behind.push(go)) : own.call(this); };`);
   await hand.started();
   const pictures = async (n) => await until(`${n} pictures`, () => hand.tab.evaluate(`behind.length >= ${n}`), 30000);
   await pictures(2); // (its clock asks for the second)

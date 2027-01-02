@@ -62,7 +62,7 @@ export async function openDevice(patience = 10000, least = false) {
 
 /** What package.velt's `hostModules` names (velvet/platform's platform.mjs says what `host` is). `copied`: as for `gpuHost`. */
 export default function gpu(host) {
-  const made = gpuHost(host.device, host.memory, { copied: host.copied, canvas: host.canvas, drawn: () => host.drawn?.(), free: () => host.free?.() });
+  const made = gpuHost(host.device, host.memory, { tells: host.tells, copied: host.copied, canvas: host.canvas, drawn: () => host.drawn?.(), free: () => host.free?.() });
   host.full = () => made.full;
   let number = 0;
   host.surface = () => (number ||= made.surface());
@@ -73,6 +73,7 @@ export default function gpu(host) {
 gpu.ready = async (host) => {
   try {
     host.device = await openDevice();
+    host.tells = await tellsSoon(host.device.queue);
   } catch (error) {
     error.plain = "This app draws with WebGPU, which this browser doesn't give it. Try a new version of Chrome, Edge, Firefox or Safari, "
       + "at an address that begins with https.";
@@ -80,41 +81,46 @@ gpu.ready = async (host) => {
   }
 };
 
+/** Calls back once the card is done with all that it was given; of a card that is gone at once. */
+const done = (queue) => queue.onSubmittedWorkDone().catch(() => {});
+
+/**
+ * Whether a browser says soon that its card is done. Firefox looks for that ten times a second and no oftener (bugzilla.mozilla.org, 1870699). Asked of
+ * a card that has nothing to do, so before the program begins.
+ */
+export async function tellsSoon(queue) {
+  for (let i = 0; i < 3; i++) {
+    const since = performance.now();
+    queue.submit([]);
+    await done(queue);
+    // (The first answer may come just before the browser looks, by chance.)
+    if (i > 0 && performance.now() - since < LATE) return true;
+  }
+  return false;
+}
+
 /**
  * The pictures that were handed over and that the card isn't done with. A browser takes as many as it is given: to a card that is behind they queue
- * up. `free`: called when there is room again. `begin(queue)`: for each device.
- *
- * It rests on `onSubmittedWorkDone`. Firefox looks for that ten times a second and no oftener (bugzilla.mozilla.org, 1870699), so two pictures each
- * time would be 20 a second. So at first an idle card is asked a few times how long its answer takes, and where that is long nothing is held back.
+ * up. `free`: called when there is room again. `tells`: what `tellsSoon` said. Where a browser tells late, two pictures for each time would be 20 a
+ * second, so nothing is held back there. (It may have been another page that had the card then: after so many answers in a row that came soon, more
+ * than can come between two looks of Firefox's, it is a browser that tells.)
  */
-export function flights(free) {
-  let [queue, count, tells, known] = [null, 0, true, false];
-  const done = (of) => of.onSubmittedWorkDone().catch(() => {});
-  const listen = async (of) => {
-    let least = Infinity;
-    // (The first may come just before the browser looks.)
-    for (let i = 0; i < 4; i++) {
-      const since = performance.now();
-      of.submit([]);
-      await done(of);
-      if (i > 0) least = Math.min(least, performance.now() - since);
-    }
-    tells = least < LATE;
-    if (!tells) free();
-  };
+export function flights(free, tells = true) {
+  const IN_A_ROW = 12;
+  let [queue, count, soon] = [null, 0, 0];
   return {
+    /** For each device: what the one before had is over with it. */
     begin(of) {
       [queue, count] = [of, 0];
-      if (!known) listen(of);
-      known = true;
     },
     shown() {
-      const of = queue;
+      const [of, since] = [queue, performance.now()];
       count += 1;
       done(of).then(() => {
-        // (Of a device that is gone: it was counted out with that.)
         if (of !== queue) return;
         count -= 1;
+        soon = performance.now() - since < LATE ? soon + 1 : 0;
+        tells ||= soon === IN_A_ROW;
         if (count === FLIGHTS - 1) free();
       });
     },
@@ -144,8 +150,8 @@ export function lending(memory) {
  * `copied`: a picture is read back and painted on a plain canvas, for browsers that bring no canvas of WebGPU to the screen (headless
  * ones without a graphics card). `timed`: `timed` of the result has how long the card had for passes of each name.
  */
-export function gpuHost(initialDevice, memory, { copied = false, timed = false, canvas = null, drawn = () => {}, free = () => {} } = {}) {
-  const flying = flights(free);
+export function gpuHost(initialDevice, memory, { copied = false, timed = false, canvas = null, drawn = () => {}, free = () => {}, tells = true } = {}) {
+  const flying = flights(free, tells);
   let device = initialDevice;
   const things = new Map();
   let next = 0;
