@@ -1,0 +1,128 @@
+// velvet/rpc/server: `defineSignInBrake`, for a server that takes passwords: whoever guesses at them waits, longer with each miss.
+
+import { randomBytes, sha256Hex } from "velt/crypto";
+import { hexEncode } from "velt/encoding";
+import { defineSession } from "velvet/session";
+import type { Session } from "velvet/session";
+import { Brake } from "./brake";
+import { ServerFnError } from "./errors";
+import { Gate } from "./gate";
+import type { AnswerHead } from "./handle";
+
+/** For `defineSignInBrake`. */
+export type SignInBrakeOptions = {
+  /** What its cookie is signed with, as a session's: the same keys will do. */
+  keys: () => string[];
+  /** The address by which the server is known, as for a session. */
+  at?: () => string;
+  /** The time in milliseconds, for a test. */
+  now?: () => number;
+};
+
+/** Who tries. All but the first two are what the server's function is given itself. */
+export type SignInTry = {
+  /** As whom: the name as it is looked up, in small letters if that is how names are compared. */
+  name: string;
+  /** What is stored of that name's password, never the password; null when nobody has the name. With another password an earlier signing in counts for nothing. */
+  kept: string | null;
+  /** The function's own `from`, the address of who calls. With servers of your own before this one say how many, `proxies`, or all of them call from one place. */
+  from: string;
+  request: Request;
+  response: AnswerHead;
+};
+
+const HALF_A_YEAR = 15552000;
+const BUSY = "Many are signing in just now. Try again in a moment.";
+
+/** A name as it is counted: short however long it is, and not to be read in the memory of a server. */
+function signOf(text: string): string {
+  return sha256Hex(text).slice(0, 32);
+}
+
+/** What `defineSignInBrake` gives. */
+export class SignInBrake {
+  /**
+   * What a browser keeps of a signing in that went well: a name of chance for itself, and `of`, the sign of what was stored of the password then. It opens nothing.
+   * It says by what this browser's tries for that name are counted.
+   */
+  readonly #known: Session<{ device: string; of: string }>;
+  readonly #brake: Brake;
+  readonly #gate: Gate;
+
+  /** `brake`, `gate`: for a test of this package. */
+  constructor(options: SignInBrakeOptions, brake?: Brake, gate: Gate = new Gate()) {
+    const { keys, at, now } = options;
+    this.#known = defineSession<{ device: string; of: string }>({
+      name: "known",
+      keys: () => keys(),
+      // (None said is none of one's own machine: the cookie is for https alone.)
+      at: () => at?.() ?? "",
+      lasts: HALF_A_YEAR,
+    });
+    this.#brake = brake ?? new Brake(now);
+    this.#gate = gate;
+  }
+  /**
+   * Whether `compare` says yes. The try is counted as a miss before it runs, and taken back when it did; when it throws, the miss stays. Throws 429, with how
+   * long to wait, when it is too soon, and 503 when as many passwords are being compared as may be at one time: both are for the page to show, as any error of a
+   * function is. `compare` has to take as long for a name that nobody has: compare with something stored that fits no password.
+   *
+   * For somebody who joins it serves as well, with the name they want and `kept: null`: make what is stored of the new password in `compare` and give false, so
+   * that each joining stays counted, and nobody joins a hundred times in an hour.
+   */
+  async check(who: SignInTry, compare: () => Promise<boolean>): Promise<boolean> {
+    const { kept, from, request, response } = who;
+    if (from === "") {
+      // (Counted so everybody would be one caller, and wait for what any of them missed.)
+      throw new Error(
+        "defineSignInBrake: `from` is empty: hand on what the function is given as `from`, and give `app.answer(request, { from })` the address that the request came from",
+      );
+    }
+    const name = signOf(who.name);
+    const sign = kept === null ? null : signOf(kept);
+    const before = this.#known.read(request);
+    const device = before !== null && before.of === sign ? before.device : null;
+    const entered = this.#brake.enter(name, from, device);
+    if (!this.#gate.enter(device !== null)) {
+      this.#brake.back(entered);
+      throw new ServerFnError(503, BUSY, "busy");
+    }
+    let right = false;
+    try {
+      right = await compare();
+    } finally {
+      this.#gate.leave();
+    }
+    if (right) {
+      this.#brake.back(entered);
+      if (sign !== null) {
+        this.#known.write(response.headers, {
+          device: device ?? hexEncode(randomBytes(16)),
+          of: sign,
+        });
+      }
+    }
+    return right;
+  }
+}
+
+/**
+ * A brake on guessing passwords, a constant of the server's:
+ *
+ *     const signIns = defineSignInBrake({ keys: () => [KEY], at: () => KNOWN });
+ *     // in the function that signs in, `async ({ input, request, response, from, inject }) => …`:
+ *     const right = await signIns.check(
+ *       { name: input.name, kept, from, request, response },
+ *       () => verifyPassword(input.password, kept ?? NOBODY),
+ *     );
+ *
+ * Three misses are free, from one place and for one name from there, then each doubles a wait, from two seconds to five minutes; after an hour without one all is
+ * forgotten. A name that is tried from everywhere waits after a hundred. A browser that signed in as that name before is counted by itself, so that strangers who
+ * miss in somebody's name don't keep that one out.
+ *
+ * What it doesn't do: the counts are in the memory of one process, so each of several servers has its own, and a restart forgets them. Many addresses that try many
+ * names, each a few times, aren't held. And no account is ever locked for good: where that is asked for, the app does it.
+ */
+export function defineSignInBrake(options: SignInBrakeOptions): SignInBrake {
+  return new SignInBrake(options);
+}
