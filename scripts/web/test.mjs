@@ -52,7 +52,11 @@ try {
     on("Runtime.bindingCalled", async ({ payload }) => {
       const { id, method, params } = JSON.parse(payload);
       const own = {
-        "Runner.release": async () => ({ result: { value: held.splice(0).map((go) => go()).length } }),
+        "Runner.release": async () => {
+          // (The browser says that it loads before its question is here.)
+          await until("a question that is held", () => held.length > 0, 5000);
+          return { result: { value: held.splice(0).map((go) => go()).length } };
+        },
         "Runner.asked": async () => ({ result: { value: asked.splice(0).join("; ") } }),
         "Runner.heard": async () => ({ result: { value: linesOf((await send("Accessibility.getFullAXTree")).nodes).join("\n") } }),
       }[method];
