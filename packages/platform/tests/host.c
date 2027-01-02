@@ -339,6 +339,11 @@ int main(void) {
   vui_host_variant("007");
   vui_host_variant("store");
   OK(!strcmp(vui_app_variant(), "007") && !vui_app_variant_wrong());
+  // And what the app said yes to, once too.
+  OK(!*vui_app_allows());
+  vui_host_allows("camera photos");
+  vui_host_allows("microphone");
+  OK(!strcmp(vui_app_allows(), "camera photos"));
   // What the system tells before the program is there is kept.
   // An error of the app's own before there is a host waits for it. With one: a line in the system's log, and the process ends as failed.
   vui_failed("Error: early");

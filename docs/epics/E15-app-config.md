@@ -289,6 +289,37 @@ name that is none is an error and never a reason to look elsewhere. Under
 one. What was tried in staging is then the very program that goes to the
 store.
 
+The same small file has a second line, `allows: camera microphone`: what
+the app said yes to. `appAllows("camera")` reads it, so that a package
+which wishes for the camera shows no button where the app left it out. A
+package has it from `velvet/platform`, as a library never imports
+`velvet/app`. A file without the line says no to all, and where nobody
+packed the app it says yes. (So does one that `scripts/package` packed
+from an `app.txt`: it has no such file.) A phone and a page have it where they have the
+name: `velvet.allows` in Android's manifest and in the page's head,
+`VelvetAllows` in an iPhone's `Info.plist`. The host tells it with
+`vui_host_allows`. It is a hint for what to show and protects nothing.
+
+**Not built: asking the person.** When the first package of ours needs it,
+one function in `velvet/platform`:
+
+```ts
+const camera = permission("camera");
+camera.state;        // "granted" | "denied" | "ask" | "off"
+await camera.ask();  // the state after it; shows something only when the state was "ask"
+```
+
+"off" is one word for two things, as a package does the same in both: the
+app left it out, or there is no such thing here. The plan says which of
+the two it was, to whoever builds. A system that has no such question
+says "granted". Where only the use itself tells, as on Windows, the state
+is "ask" and the use decides. Velvet never asks by itself. The states are
+those of the web's
+[Permissions API](https://developer.mozilla.org/en-US/docs/Web/API/Permissions_API)
+and the two functions those of .NET MAUI's
+[permissions](https://learn.microsoft.com/en-us/dotnet/maui/platform-integration/appmodel/permissions),
+without its six states.
+
 Use `velt dev` to run the app and `velt build` to build it. The proposed
 package command `velt pack` makes the archive. `velt pack --plan` prints
 the result without writing anything. Choose a variant by name.
