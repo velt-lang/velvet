@@ -78,6 +78,20 @@ export default async function real(hand) {
   await hand.keep("real-ball-late");
   hand.check(`a ball thrown before the castle was whole is seen (${whole.toFixed(0)}, then ${(await middle()).toFixed(0)})`, true);
 
+  // Its last step and the whole castle in one picture: no ball is left.
+  await tab.evaluate("document.querySelector('button').click()");
+  await until("the order to build once more", () => tab.evaluate("orders.filter((what) => what === 2).length === 2"), LIMIT);
+  await tab.evaluate("tell({ again: 0, taken: 2, balls: [11.5, 41.5, 29.3, 0] }); tell({ again: 1, taken: 3 }); 0");
+  await until("no ball", async () => Math.abs((await middle()) - whole) < 4, LIMIT);
+  hand.check("no ball is left where the castle is whole right after a step", true);
+
+  // A second program that never begins: the page goes on as the one with `#laid`, and says why in the console alone.
+  await tab.send("Page.navigate", { url: "about:blank" });
+  await hand.open(`globalThis.Worker = class { constructor() { setTimeout(() => this.onerror({ message: "not there" })); } postMessage() {} };`);
+  await until("the page that goes on without it", () => tab.evaluate("location.hash === '#laid'"), LIMIT);
+  await until("its castle", async () => (await hand.look(0, 0, 0, 0)).colours > 1000, LIMIT);
+  hand.check("without its second program the page goes on by the formula", !(await line()).includes("thread"));
+
   // With `#laid` the ways are reckoned, and no second program is started. (Another address first: the same one with another ending isn't loaded anew.)
   await tab.send("Page.navigate", { url: "about:blank" });
   await hand.open("globalThis.workers = 0; const Ordinary = Worker; globalThis.Worker = class extends Ordinary { constructor(...all) { super(...all); workers += 1; } };", "#laid");
