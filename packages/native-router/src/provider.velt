@@ -2,7 +2,7 @@
 
 import type { Define, Out } from "velvet/core";
 import { DEV } from "velvet/core/target";
-import { component, usePageMoves, useWindow } from "velvet/native";
+import { component, defineProvide, leadLinks, usePageMoves, useWindow } from "velvet/native";
 import type { BackWay } from "velvet/native";
 import { NativeOut } from "velvet/native/out";
 import { router, RouterView } from "velvet/router";
@@ -13,6 +13,7 @@ import { placeOf } from "velvet/router/resolve";
 import { Going } from "velvet/router/stack";
 import type { Stack } from "velvet/router/stack";
 import { WindowHistory } from "./history";
+import { Leads, useLeadsAround } from "./leads";
 import { Focus, Levels } from "./levels";
 import { Moving } from "./moving";
 import { cameBy, LONGEST } from "./opened";
@@ -40,6 +41,10 @@ export type ProviderProps = Define.Slot<"default"> & {
 /**
  * Around the app, in a window: `<RouterProvider pages={pages} />`; it begins at "/", or at `start`. No address is seen; the pages one came by are kept in memory.
  *
+ * A page may have a `RouterProvider` of its own. `<Link>` and `href` go to the nearest one above them; an `href` beside all of them, as in a bar, to the
+ * outermost. "Back" is for the innermost whose page is seen and that has a page to go back to, and an address from outside for the innermost whose page is
+ * seen and that names `links`.
+ *
  * A phone's "back" leads to the page before, and on the first one it is the system's, which leaves the app. A dialog or a menu that is open closes first.
  *
  * Under a finger a page comes in from the side over the one before, and goes back that way; where the system shows a finger on its way back, both pages go
@@ -63,7 +68,7 @@ export type ProviderProps = Define.Slot<"default"> & {
  * and that key of a keyboard.
  */
 export const RouterProvider = component<ProviderProps>((
-  { props, slots, out, provide, computed, effect, onUnmounted },
+  { props, slots, out, provide, inject, computed, effect, onUnmounted },
 ) => {
   const win = useWindow();
   const { table, options } = tableOf(props.pages);
@@ -110,42 +115,99 @@ export const RouterProvider = component<ProviderProps>((
     ended: (seat) => moving.ended(seat),
   };
   const r = routerOf(out, { table, options }, history, stack);
+  // (In a page of another router: what that one and this one know of each other.)
+  const around = useLeadsAround();
+  const here = new Leads(around, around === null ? null : inject(router));
+  const _ = defineProvide(useLeadsAround, () => here);
   provide(router, r);
+  const goes = (address: string): void => {
+    // (Also where nobody has it: then the table's `missing` is what is gone to.)
+    stack.going.begins("push");
+    r.moves.go(placeOf(table.reach(address))?.href ?? address, "push");
+  };
   const follow = (url: string): void => {
     const address = own(url);
     if (address !== null) {
-      // (Also where nobody has it: then the table's `missing` is what is gone to.)
-      stack.going.begins("push");
-      r.moves.go(placeOf(table.reach(address))?.href ?? address, "push");
+      goes(address);
     }
   };
-  onUnmounted(win.onLink(follow));
+  // (`<view href="/books/7">`: an address in the app by itself, whatever `links` say.)
+  leadLinks(goes);
+  if (around === null) {
+    onUnmounted(win.onLink(follow));
+    onUnmounted(win.onInside(goes));
+  } else if (props.links !== undefined) {
+    // (An address from outside is for a page that is seen; else the router around has it.)
+    effect((onCleanup) => {
+      if (here.seen) {
+        onCleanup(win.onLink(follow));
+      }
+    });
+  }
   onUnmounted(() => history.end());
   // (Only while there is a page to go back to: else a phone's "back" would never leave the app.)
   // (As one value: what hears of a finger's beginning is to hear of its end as well, whatever page came meanwhile.)
-  const leads = computed(() => r.canGoBack);
+  const canGoBack = computed(() => r.canGoBack);
+  // (And only in a page that is seen; of routers in each other, the innermost.)
+  const wants = computed(() => here.seen && (canGoBack.value || here.inner));
+  const leads = computed(() => wants.value && !here.inner);
   effect((onCleanup) => {
-    if (leads.value) {
-      const { swipe } = moving;
+    if (wants.value) {
+      onCleanup(here.takes());
+    }
+  });
+  const { swipe } = moving;
+  effect((onCleanup) => {
+    if (canGoBack.value) {
       swipe.way = { back: () => r.back(), at: () => history.position };
       onCleanup(() => {
         swipe.way = null;
       });
+    }
+  });
+  // (Who followed the beginning of a finger on its way back hears its end, also when its page went under another or ended meanwhile: else
+  // that end would be a whole "back" for whoever is left, and take a page away that the finger never touched.)
+  effect((onCleanup) => {
+    if (leads.value) {
+      // Whether one is on its way here. (Each time its own: who begins to listen while a finger is down already hears nothing of that one.)
+      let finger = false;
+      let over = false;
+      let off: (() => void) | null = null;
       const follows: BackWay = (phase, far, _) => {
         if (phase === "begin") {
+          finger = true;
           swipe.begins(far, history.position, () => moving.pair(history.position - 1));
-        } else if (phase === "move") {
+          return;
+        }
+        if (phase === "move") {
           swipe.moves(far);
-        } else if (phase === "end") {
+          return;
+        }
+        finger = false;
+        if (phase === "end") {
           swipe.lifts();
         } else {
           swipe.cancels();
         }
+        if (over) {
+          off?.();
+        }
       };
-      onCleanup(win.onBack(() => swipe.ends(() => r.back(), history.position), follows));
+      off = win.onBack(() => swipe.ends(() => r.back(), history.position), follows);
+      onCleanup(() => {
+        over = true;
+        if (!finger) {
+          off?.();
+        }
+      });
     }
   });
-  effect(() => moving.swipe.rests());
+  effect(() => {
+    if (!here.seen) {
+      swipe.leaves();
+    }
+  });
+  effect(() => swipe.rests());
   effect(() => history.titled(r.title));
   return () => slots.default?.() ?? <RouterView />;
 });

@@ -1,0 +1,344 @@
+// velvet/native/router: a router in a page of another one. A link goes to the router nearest above it, and a page that isn't seen has no "back", no finger
+// and no address from outside.
+
+import { describe, expect, it } from "velt/test";
+import { component, defineProvide, signal, Stage, usePageMoves } from "velvet/native";
+import { endApp, NativeOut } from "velvet/native/out";
+import { handle } from "velvet/native/turn";
+import type { Event, TouchPhase } from "velvet/platform";
+import { number, page, PageProps, pages, Router, route, router } from "velvet/router";
+import { Link, RouterProvider } from "../src/lib";
+import { SLIDE, xOf } from "./moved";
+
+const shop = route("/", { query: { sort: number(0) } });
+const details = route("/details/:id");
+const list = route("/");
+const item = route("/items/:id");
+const back: Event = { kind: "back", phase: "end", far: 0.0, from: null };
+
+/**
+ * The shop's page has a router of its own, with a list and its items, and beside that one a link of the shop's. Both tables have "/details/:id" or
+ * "/items/:id" alone, so what goes to the wrong one is seen at once.
+ */
+class Nested {
+  outer: Router | null = null;
+  inner: Router | null = null;
+  /** Where the link on a page of details leads. */
+  readonly next = signal("/details/2");
+  readonly s: Stage;
+  now: f64 = 5000.0;
+
+  constructor(links: (readonly string[]) | undefined = undefined, keep: number = 10) {
+    const List = component(({ inject }) => {
+      this.inner = inject(router);
+      return () => <view href="/items/1" label="first item" style={{ height: 20.0 }} />;
+    });
+    const Item = component<PageProps<typeof item>>(
+      ({ props }) => () => (
+        <view label={`item ${props.params.id}`} style={{ width: 200.0, height: 20.0 }} />
+      ),
+    );
+    const inside = pages<NativeOut>([page(list, List), page(item, Item)]);
+    const Shop = component(({ inject }) => {
+      this.outer = inject(router);
+      return () => (
+        <view style={{ grow: 1.0 }}>
+          <Link to={details.to({ id: "1" })} label="to details" style={{ height: 20.0 }} />
+          <view href="/details/3" label="beside" style={{ height: 20.0 }} />
+          <RouterProvider pages={inside} links={links} keep={keep} />
+        </view>
+      );
+    });
+    const Details = component<PageProps<typeof details>>(
+      ({ props }) => () => (
+        <view>
+          <text>{`details ${props.params.id}`}</text>
+          <view href={this.next.value} label="next" style={{ height: 20.0 }} />
+        </view>
+      ),
+    );
+    const all = pages<NativeOut>([page(shop, Shop), page(details, Details)]);
+    const App = component(() => {
+      const _ = defineProvide(usePageMoves, () => SLIDE);
+      return () => (
+        <view style={{ width: 200.0, height: 200.0 }}>
+          <view href="/details/9" label="bar" style={{ height: 20.0 }} />
+          <RouterProvider pages={all} links={["shop:"]} />
+        </view>
+      );
+    });
+    this.s = new Stage(200.0, 200.0, 1.0, () => <App />);
+    this.s.clock = () => this.now;
+    this.s.frame();
+  }
+  /** What was asked for is done, and every page has come to its place. */
+  async settled(): Promise<void> {
+    await this.inner?.settled();
+    await this.outer?.settled();
+    for (let i = 0; i < 40; i++) {
+      this.now += 0.01;
+      const _ = this.s.update();
+      this.s.frame();
+    }
+  }
+  async press(link: string): Promise<void> {
+    expect(this.s.act("link", link, "press")).toBe(true);
+    await this.settled();
+  }
+  async tell(e: Event): Promise<void> {
+    const _ = handle(e, this.s);
+    await this.settled();
+  }
+  /** A finger's whole way back, or one that is taken back. */
+  async swipe(last: TouchPhase): Promise<void> {
+    for (const phase of ["begin", "move", last] as TouchPhase[]) {
+      this.finger(phase, phase === "begin" ? 0.0 : 0.6);
+    }
+    await this.settled();
+  }
+  /** One step of a finger, a hundredth of a second after the last. */
+  finger(phase: TouchPhase, far: f64): void {
+    this.now += 0.01;
+    const _ = handle({ kind: "back", phase, far, from: "left" }, this.s);
+    const _u = this.s.update();
+    this.s.frame();
+  }
+  /** Where the outer and the inner router are, and the window's own history. */
+  get at(): string {
+    // (The level's own router stays where its page was left: the entry one is at is asked of the history.)
+    const of = (r: Router | null): string => r?.moves.now.peek().place.href ?? "";
+    return `${of(this.outer)} ${of(this.inner)} ${this.s.window.history.address}`;
+  }
+  end(): void {
+    this.s.dispose();
+    endApp();
+  }
+}
+
+/** At details 1, over the shop, whose own router is at an item. */
+async function atDetails(links: (readonly string[]) | undefined = undefined): Promise<Nested> {
+  const w = new Nested(links);
+  await w.settled();
+  await w.press("first item");
+  expect(w.at).toBe("/ /items/1 /");
+  await w.press("to details");
+  expect(w.at).toBe("/details/1 /items/1 /");
+  expect(w.s.heard()).toContain("details 1");
+  expect(w.s.heard()).not.toContain("item 1");
+  return w;
+}
+
+describe("a link by its address, with a router in a page of another", () => {
+  it(
+    "goes to the router nearest above it, also where the inner one is in a page that is kept",
+    async () => {
+      const w = await atDetails();
+      await w.press("next");
+      expect(w.at).toBe("/details/2 /items/1 /");
+      expect(w.s.heard()).toContain("details 2");
+      // One that leads elsewhere later still goes there.
+      w.next.value = "/details/4";
+      await w.settled();
+      await w.press("next");
+      expect(w.at).toBe("/details/4 /items/1 /");
+      w.end();
+    },
+  );
+
+  it("beside the inner router is the outer one's, and so is one beside them both", async () => {
+    const w = new Nested();
+    await w.settled();
+    await w.press("beside");
+    expect(w.at).toBe("/details/3 / /");
+    await w.press("bar");
+    expect(w.at).toBe("/details/9 / /");
+    w.end();
+  });
+});
+
+describe("back, with a router in a page of another", () => {
+  it(
+    "is for the page that is seen, and for the inner router once its page is seen again",
+    async () => {
+      const w = await atDetails();
+      await w.tell(back);
+      expect(w.at).toBe("/ /items/1 /");
+      expect(w.s.heard()).toContain("item 1");
+      expect(w.s.window.goesBack).toBe(true);
+      await w.tell(back);
+      expect(w.at).toBe("/ / /");
+      expect(w.s.heard()).toContain("first item");
+      // Neither has a page to go back to: "back" leaves the app.
+      expect(w.s.window.goesBack).toBe(false);
+      w.end();
+    },
+  );
+
+  it("is for the inner router first, also where the outer one went on last", async () => {
+    const w = new Nested();
+    await w.settled();
+    await w.press("first item");
+    // (The same page at another address: it stays, with the router in it.)
+    w.outer?.push(shop.to({ sort: 1 }));
+    await w.settled();
+    expect(w.at).toBe("/?sort=1 /items/1 /");
+    await w.tell(back);
+    expect(w.at).toBe("/?sort=1 / /");
+    await w.tell(back);
+    expect(w.at).toBe("/ / /");
+    w.end();
+  });
+
+  it(
+    "isn't for an inner router that went on last and whose page is under another now",
+    async () => {
+      const w = new Nested();
+      await w.settled();
+      await w.press("to details");
+      // (The shop once more, over that: a page of its own, with a router of its own.)
+      w.outer?.push(shop.to());
+      await w.settled();
+      await w.press("first item");
+      await w.press("to details");
+      expect(w.at).toBe("/details/1 /items/1 /");
+      await w.swipe("end");
+      expect(w.at).toBe("/ /items/1 /");
+      await w.press("to details");
+      await w.tell(back);
+      expect(w.at).toBe("/ /items/1 /");
+      expect(w.s.heard()).toContain("item 1");
+      w.end();
+    },
+  );
+
+  it("under a finger takes the page that is seen, or nothing when it is taken back", async () => {
+    const w = await atDetails();
+    await w.swipe("cancel");
+    expect(w.at).toBe("/details/1 /items/1 /");
+    expect(w.s.heard()).toContain("details 1");
+    await w.swipe("end");
+    expect(w.at).toBe("/ /items/1 /");
+    expect(w.s.heard()).toContain("item 1");
+    await w.swipe("cancel");
+    expect(w.at).toBe("/ /items/1 /");
+    await w.swipe("end");
+    expect(w.at).toBe("/ / /");
+    expect(w.s.heard()).toContain("first item");
+    w.end();
+  });
+});
+
+describe(
+  "a finger on its way back in the inner router, whose page goes under another meanwhile",
+  () => {
+    /** The finger is half way from the item to the list, and the shop is at details 1. */
+    async function under(): Promise<Nested> {
+      const w = new Nested();
+      await w.settled();
+      await w.press("first item");
+      w.finger("begin", 0.0);
+      w.finger("move", 0.5);
+      expect(`${xOf(w.s, "item 1")} ${xOf(w.s, "first item")}`).toBe("100 -30");
+      w.outer?.push(details.to({ id: "1" }));
+      await w.settled();
+      w.finger("move", 0.7);
+      return w;
+    }
+
+    for (const last of ["cancel", "end"] as TouchPhase[]) {
+      it(`leads nowhere, and all is at its place when it is seen again: ${last}`, async () => {
+        const w = await under();
+        w.finger(last, 0.7);
+        await w.settled();
+        expect(w.at).toBe("/details/1 /items/1 /");
+        expect(w.s.heard()).toContain("details 1");
+        await w.tell(back);
+        expect(w.at).toBe("/ /items/1 /");
+        expect(`${xOf(w.s, "item 1")} ${xOf(w.s, "first item")}`).toBe("0 unseen");
+        await w.tell(back);
+        expect(w.at).toBe("/ / /");
+        expect(w.s.window.goesBack).toBe(false);
+        w.end();
+      });
+    }
+
+    for (const last of ["cancel", "end"] as TouchPhase[]) {
+      it(
+        `holds no back of a router that went under twice beneath one finger: ${last}`,
+        async () => {
+          const w = await under();
+          w.s.window.goBack();
+          await w.settled();
+          w.outer?.push(details.to({ id: "2" }));
+          await w.settled();
+          w.finger(last, 0.7);
+          await w.settled();
+          expect(w.at).toBe("/details/2 /items/1 /");
+          await w.tell(back);
+          expect(w.at).toBe("/ /items/1 /");
+          await w.tell(back);
+          expect(w.at).toBe("/ / /");
+          expect(w.s.window.goesBack).toBe(false);
+          w.end();
+        },
+      );
+    }
+
+    it("leaves a button's back to the page that is seen", async () => {
+      const w = await under();
+      w.s.window.goBack();
+      await w.settled();
+      expect(w.at).toBe("/ /items/1 /");
+      expect(`${xOf(w.s, "item 1")} ${xOf(w.s, "first item")}`).toBe("0 unseen");
+      // (The finger that is still there began before all that.)
+      w.finger("end", 0.7);
+      await w.settled();
+      expect(w.at).toBe("/ /items/1 /");
+      w.end();
+    });
+
+    for (const keep of [10, 0] as number[]) {
+      it(`leads nowhere where the inner router ended with its page, and kept ${keep}`, async () => {
+        const w = new Nested(undefined, keep);
+        await w.settled();
+        await w.press("to details");
+        w.outer?.push(shop.to());
+        await w.settled();
+        await w.press("first item");
+        w.finger("begin", 0.0);
+        w.finger("move", 0.5);
+        w.outer?.replace(details.to({ id: "2" }));
+        await w.settled();
+        w.finger("end", 0.7);
+        await w.settled();
+        // (Nor did the one that ended take a step: in a browser the whole page would have gone back.)
+        expect(w.at).toBe("/details/2 /items/1 /");
+        await w.tell(back);
+        expect(w.at).toBe("/details/1 /items/1 /");
+        w.end();
+      });
+    }
+  },
+);
+
+describe("an address from outside, with a router in a page of another", () => {
+  it("goes to the inner router while its page is seen, and to the outer one else", async () => {
+    const w = await atDetails(["shop:"]);
+    await w.tell({ kind: "link", url: "shop:/details/5" });
+    expect(w.at).toBe("/details/5 /items/1 /");
+    await w.tell(back);
+    await w.tell(back);
+    expect(w.at).toBe("/ /items/1 /");
+    await w.tell({ kind: "link", url: "shop:/items/6" });
+    expect(w.at).toBe("/ /items/6 /");
+    w.end();
+  });
+
+  it("is the outer router's where the inner one names no `links`", async () => {
+    const w = new Nested();
+    await w.settled();
+    await w.tell({ kind: "link", url: "shop:/details/5" });
+    expect(w.at).toBe("/details/5 / /");
+    w.end();
+  });
+});
