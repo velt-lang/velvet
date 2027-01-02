@@ -1,0 +1,166 @@
+// endless (internal): the kinds of things in the city: each puts its own into the picture's world when it comes, and takes it out when it goes.
+
+import { Vec3, vec3 } from "velvet/math";
+import { Light, Object3D, rgb, World } from "velvet/3d";
+import { Kind, many, Placed, Things } from "velvet/3d/levels";
+import { FADED, FADES, Looks } from "./looks";
+import { FLOOR, LAMP_HIGH, storeysOf } from "./plan";
+
+/** What the city's things work with. */
+export type Stage = { readonly world: World; readonly looks: Looks; readonly lights: Lights };
+
+/** A lamp on the street: how bright, and how far it reaches, in metres. */
+const [BRIGHT, REACH]: [f64, f64] = [26.0, 17.0];
+
+/** What is made of the `i`th of some things. */
+type Making<V> = (stage: Stage, all: Things<V>, i: i64) => Object3D[];
+
+/** Things that stand once for the whole city, some objects for each, by its number. */
+class Standing<V> extends Placed {
+  readonly #stage: Stage;
+  readonly #make: Making<V>;
+  readonly #objects: (readonly Object3D[])[] = [];
+
+  constructor(stage: Stage, all: Things<V>, make: Making<V>) {
+    super();
+    [this.#stage, this.#make] = [stage, make];
+    for (let i: i64 = 0; i < all.count; i++) {
+      this.#objects.push(make(stage, all, i));
+    }
+  }
+
+  swap(gone: readonly i64[], come: Things<V>, numbers: readonly i64[]): bool {
+    for (const n of gone) {
+      this.#take(n);
+    }
+    for (let i: i64 = 0; i < numbers.length; i++) {
+      const its = this.#make(this.#stage, come, i);
+      if (numbers[i] < this.#objects.length) {
+        this.#objects[numbers[i]] = its;
+      } else {
+        this.#objects.push(its);
+      }
+    }
+    return true;
+  }
+
+  #take(n: i64): void {
+    const { world, lights } = this.#stage;
+    for (const o of this.#objects[n]) {
+      lights.remove(o);
+      world.remove(o);
+    }
+    this.#objects[n] = [];
+  }
+
+  override release(): bool {
+    for (let n: i64 = 0; n < this.#objects.length; n++) {
+      this.#take(n);
+    }
+    return true;
+  }
+}
+
+function standing<V>(name: string, defaults: V, make: Making<V>): Kind<Stage> {
+  return many<Stage, V, Standing<V>>(name, defaults, {
+    make: (stage: Stage, all) => new Standing<V>(stage, all, make),
+    swap: (its: Standing<V>, gone, come, numbers) => its.swap(gone, come, numbers),
+  });
+}
+
+type Plain = { seed: i64 };
+type House = { wide: i64; deep: i64; floors: i64; look: i64 };
+
+const PLAIN: Plain = { seed: 1 };
+const HOUSE: House = { wide: 10, deep: 10, floors: 4, look: 0 };
+
+function house({ world, looks }: Stage, all: Things<House>, i: i64): Object3D[] {
+  const { wide, deep, floors, look } = all.values;
+  const [x, z] = [all.x[i], all.z[i]];
+  const its = { wide: wide[i], deep: deep[i], floors: floors[i], look: look[i] };
+  return storeysOf(its).map((s) => {
+    const high = (s.floors as f64) * FLOOR;
+    const o = world.add({
+      geometry: looks.box,
+      material: looks.house,
+      position: vec3(x, (s.low as f64) * FLOOR + high * 0.5, z),
+      scale: vec3(s.wide as f64, high, s.deep as f64),
+      castsShadow: false,
+    });
+    // (As looks.velt takes it apart.)
+    const bits = s.wide | (s.deep << 6) | (s.floors << 12) | ((s.low / 4) << 19);
+    world.setCustom(o, bits as f64, its.look as f64);
+    return o;
+  });
+}
+
+function ground({ world, looks }: Stage, all: Things<Plain>, i: i64): Object3D[] {
+  const { sheet: geometry, ground: material } = looks;
+  return [world.add({ geometry, material, position: all.at(i), castsShadow: false })];
+}
+
+function lamp({ world, looks }: Stage, all: Things<Plain>, i: i64): Object3D[] {
+  const { box: geometry, post, head } = looks;
+  const at = all.at(i);
+  return [
+    world.add({
+      geometry,
+      material: post,
+      position: vec3(at.x, LAMP_HIGH * 0.5, at.z),
+      scale: vec3(0.14, LAMP_HIGH, 0.14),
+      castsShadow: false,
+    }),
+    world.add({
+      geometry,
+      material: head,
+      position: at,
+      scale: vec3(0.5, 0.16, 0.5),
+      castsShadow: false,
+    }),
+  ];
+}
+
+function light({ world, lights }: Stage, all: Things<Plain>, i: i64): Object3D[] {
+  // (Dark until the next picture says how near it is.)
+  const shines = Light.point({ color: rgb(0xffb46a), intensity: 0.0, range: REACH });
+  const at = all.at(i) - vec3(0.0, 0.2, 0.0);
+  const o = world.add({ light: shines, position: at });
+  lights.add(o, shines, at);
+  return [o];
+}
+
+export const KINDS: readonly Kind<Stage>[] = [
+  standing("ground", PLAIN, ground),
+  standing("house", HOUSE, house),
+  standing("lamp", PLAIN, lamp),
+  standing("light", PLAIN, light),
+];
+
+/** The lamps near the eye that really shine. */
+export class Lights {
+  readonly #by: Map<i32, { readonly light: Light; readonly at: Vec3 }> = new Map();
+
+  add(o: Object3D, light: Light, at: Vec3): void {
+    this.#by.set(o.index, { light, at });
+  }
+
+  remove(o: Object3D): void {
+    const _ = this.#by.delete(o.index);
+  }
+
+  get count(): i64 {
+    return this.#by.size as i64;
+  }
+
+  /** Before each picture: those that are far go over into what the shader paints. */
+  fade(eye: Vec3): void {
+    for (const { light, at } of this.#by.values()) {
+      const far = at.distanceTo(eye);
+      const t = Math.min(Math.max((FADED - far) / (FADED - FADES), 0.0), 1.0);
+      const bright = BRIGHT * t * t * (3.0 - 2.0 * t);
+      if (light.intensity !== bright) {
+        light.intensity = bright;
+      }
+    }
+  }
+}

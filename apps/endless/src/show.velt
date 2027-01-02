@@ -1,0 +1,126 @@
+// endless: `show`, the city in a window.
+
+import { Loop } from "velvet/3d/game";
+import { StatsOverlay, frameStats, Part } from "velvet/devtools";
+import { Format, Surface, Texture, TextureUse } from "velvet/gpu";
+import { App, Event, Key, Window } from "velvet/platform";
+import { Pace, Renderer, Unready } from "velvet/3d";
+import { City } from "./city";
+import { lens } from "./eye";
+import { Ride } from "./ride";
+
+export type ShowOptions = {
+  seed?: i64;
+  width?: f64;
+  height?: f64;
+  visible?: bool;
+  /** Draws into a texture and not into the window, which may then be hidden: for tests. */
+  offscreen?: bool;
+  /** After each picture. */
+  shown?: (win: Window, city: City, ride: Ride) => void;
+};
+
+/** Of the first city; N goes to the next. */
+export const SEED: i64 = 7;
+
+export async function show(app: App, options: ShowOptions = {}): Promise<void> {
+  const win = app.openWindow({
+    title: "Endless",
+    width: options.width ?? 1280.0,
+    height: options.height ?? 800.0,
+    minWidth: 320.0,
+    minHeight: 200.0,
+    visible: options.visible ?? true,
+  });
+  const surface: Surface | null =
+    options.offscreen ?? false ? null : new Surface(win.surfaceHandle);
+  const camera = lens();
+  let city = new City(options.seed ?? SEED);
+  let ride = new Ride(city.seed);
+  // (What is new is left out until its shaders are there: no picture waits for them.)
+  const renderer = new Renderer({ unready: Unready.LeaveOut });
+  let own: Texture | null = null;
+  app.useGamepads();
+  const stats = new StatsOverlay({ world: () => renderer.stats, redraw: () => win.requestFrame() });
+  const pace = new Pace({ card: () => stats.shown ? frameStats().gpu?.ms ?? null : null });
+  let interval = 1.0 / 60.0;
+  let raised = false;
+  const loop = new Loop({
+    step: (dt) => {
+      if (raised) {
+        ride.step(dt);
+      }
+    },
+    draw: (t, seconds) => {
+      const pixels = (points: f64): i32 => Math.max(Math.round(points * win.scale), 1.0) as i32;
+      const [width, height] = [pixels(win.width), pixels(win.height)];
+      surface?.configure(width, height);
+      if (surface == null && own == null) {
+        own = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+      }
+      const target = surface == null ? own : surface.acquire();
+      if (target == null) {
+        return false;
+      }
+      const pose = ride.draw(t, seconds);
+      [camera.position, camera.rotation] = [pose.position, pose.rotation];
+      stats.part(Part.World);
+      if (raised) {
+        city.around(pose.position);
+      } else {
+        raised = city.raise(pose.position);
+      }
+      // (Cars go round in so many seconds: a time that grows for ever gets coarse in 32 bits.)
+      city.world.time = (city.world.time + seconds) % 3200.0;
+      renderer.render(city.world, camera, target);
+      stats.draw(target, win.scale);
+      surface?.present();
+      stats.end(true);
+      if (surface != null) {
+        renderer.scale = pace.picture(seconds, interval, (width * height) as i64);
+      }
+      options.shown?.(win, city, ride);
+      return true;
+    },
+  });
+  const another = (): void => {
+    const seed = city.seed + 1;
+    city.dispose();
+    city = new City(seed);
+    ride = new Ride(seed);
+    raised = false;
+  };
+  const event = (e: Event): void => {
+    if (e.kind === "frame" && e.interval > 0.0) {
+      interval = e.interval;
+    }
+    if (stats.event(e)) {
+      return;
+    }
+    ride.input.feed(e);
+    if (e.kind === "mouseButton" && e.pressed && !win.pointerLocked && win.focused) {
+      win.lockPointer(true);
+    } else if (e.kind === "key" && e.pressed && !e.repeat) {
+      if (e.key === Key.Escape) {
+        win.lockPointer(false);
+      } else if (e.key === Key.F) {
+        win.setFullScreen(!win.fullScreen);
+      } else if (e.key === Key.G) {
+        ride.land();
+      } else if (e.key === Key.N) {
+        another();
+      }
+    }
+  };
+  try {
+    await loop.run(win, event);
+  } finally {
+    pace.stop();
+    stats.dispose();
+    renderer.dispose();
+    city.dispose();
+    own?.dispose();
+    surface?.dispose();
+    win.close();
+  }
+}
