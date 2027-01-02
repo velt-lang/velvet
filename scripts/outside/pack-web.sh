@@ -50,7 +50,7 @@ site=$app/target/web/store/site
 step first "$top/pack" web; cp -R "$site" "$top/first"
 is "an app from outside is packed for a browser" [ -f "$top/first/index.html" ]
 (cd "$top/first" && find . -type f | grep -v '/hosts/' | sed 's/app-[0-9a-f]*/B/' | LC_ALL=C sort | tr '\n' ' ') > "$said/files.txt"
-is "with the app's files and no other" grep -qx './B/assets.json ./B/assets/words.txt ./B/page.mjs ./B/program.wasm ./B/velt_modules.mjs ./B/velt_web.mjs ./LICENCES.txt ./app.webmanifest ./icon-180.png ./icon-192.png ./icon-512.png ./index.html ' "$said/files.txt"
+is "with the app's files and no other" grep -qx './B/assets.json ./B/assets/words.txt ./B/page.mjs ./B/page.mjs.br ./B/program.wasm ./B/program.wasm.br ./B/velt_modules.mjs ./B/velt_web.mjs ./B/velt_web.mjs.br ./LICENCES.txt ./app.webmanifest ./icon-180.png ./icon-192.png ./icon-512.png ./index.html ' "$said/files.txt"
 step again "$top/pack" web
 is "a second time it is the same, byte for byte" diff -r "$top/first" "$site"
 echo "the second words" > "$app/assets/words.txt"

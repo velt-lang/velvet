@@ -3,8 +3,8 @@
 What a system knows about an app: its name, icon, category and what it may do, in `app.config.velt` beside `package.velt`, which is read as data where the app
 is packed. No program takes the packer in.
 
-**Runs on:** an app's own half wherever Velt does, tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64). It packs for Linux (tried on clean systems) and Windows (tried on one PC); for macOS it is
-written and not proved, and nothing is signed.
+**Runs on:** an app's own half wherever Velt does, tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64). It packs for Linux (tried on clean systems), and on Windows and macOS our own
+apps were packed and start; nothing is signed. The command for it, `velt pack`, comes with a coming Velt.
 
 ```sh
 velt add --dev velvet/app

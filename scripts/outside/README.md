@@ -7,6 +7,10 @@ publishing on the current host, a graphics device for the off-screen picture and
 Perl with JSON::PP. It starts no registry server, and has a home of
 the compiler of its own in its folder: nothing it installs lies in the user's cache afterwards, which it checks.
 
+**The blocks of code in the packages' pages** and in `docs/framework` are compiled in the checkout trial. A page's first one is a program of its own, which
+`scripts/publish-rehearsal.sh` runs. Of the others each is a part of something: `parts/` has what it takes for granted, and a line `//= <page> <n>` where the page's
+n-th block goes, word by word (`parts.pl`). A block that no file there has is a fault.
+
 `scripts/outside/pack-web.sh <new folder>` tries `velt pack web` in the same way, with `web-app`, an
 app of its own: a quarter of an hour, and Chromium.
 

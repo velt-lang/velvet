@@ -1,0 +1,231 @@
+// castle: `Lighting`, the light of many lamps on moving stones, picture by picture: seen, by rays, over time, along the surface.
+
+import { Format, GpuArray, GpuFunction, Texture, TextureUse } from "velvet/gpu";
+import type { Around } from "./around/lib";
+import { BALL, BALLS } from "./balls";
+import type { Brands } from "./brands";
+import { Eye, numbersOf } from "./camera";
+import { CELLS, GATHERED, WORDS } from "./cells";
+import type { gathered } from "./cells";
+import { Drawn, Look } from "./drawn";
+import { MIRRORED, TILE } from "./mirror";
+import type { mirrored } from "./mirror";
+import { BROUGHT, LIT, PUT } from "./shade";
+import type { brought, lit, put } from "./shade";
+import { ALONG_SURFACE, OVER_TIME } from "./smooth";
+import type { alongSurface, overTime } from "./smooth";
+import type { StoneTree } from "./stones";
+
+const USE: i32 = TextureUse.Storage | TextureUse.Sampled | TextureUse.Read;
+
+export class Lighting {
+  readonly #drawn: Drawn;
+  /** This picture's and the one before. */
+  #looks: [Look, Look];
+  #kept: [Texture, Texture];
+  /** What the rays found: the share that comes through, and what there would be. */
+  readonly raw: Texture;
+  readonly #aside: [Texture, Texture];
+  readonly #eye: GpuArray<f32> = new GpuArray<f32>(16);
+  #eyeWas: Eye | null = null;
+  /** Of another size, whose light the next picture goes on from. */
+  #before: Lighting | null = null;
+  /** Which lamps reach where. */
+  readonly #cells: GpuArray<u32> = new GpuArray<u32>(CELLS * (WORDS as i64));
+  readonly #gathered: GpuFunction<typeof gathered> = new GpuFunction(GATHERED);
+  readonly #ballsWas: GpuArray<f32> = new GpuArray<f32>(BALLS * (BALL as i64));
+  /** What the balls mirror, a square for each. */
+  readonly mirror: Texture;
+  readonly #mirrored: GpuFunction<typeof mirrored> = new GpuFunction(MIRRORED, {
+    format: Format.Rgba32f,
+  });
+  readonly #lit: GpuFunction<typeof lit> = new GpuFunction(LIT, { format: Format.Rgba16f });
+  readonly #overTime: GpuFunction<typeof overTime> = new GpuFunction(OVER_TIME, {
+    format: Format.Rgba16f,
+  });
+  readonly #along: GpuFunction<typeof alongSurface> = new GpuFunction(ALONG_SURFACE, {
+    format: Format.Rgba16f,
+  });
+  readonly #put: GpuFunction<typeof put> = new GpuFunction(PUT, { format: Format.Rgba16f });
+  #picture: u32 = 0;
+  /** The land, where there is more than a plain. */
+  around: Around | null = null;
+  /** What the flames burn on, if one sees it. */
+  brands: Brands | null = null;
+
+  /** The picture at its full size, where the light is worked out for a smaller one. */
+  readonly #full: { drawn: Drawn; look: Look; light: Texture } | null;
+  readonly #brought: GpuFunction<typeof brought> = new GpuFunction(BROUGHT, {
+    format: Format.R32f,
+  });
+
+  /** `width` and `height`: of the picture that the rays and all that is smoothed are for, where that is a smaller one. */
+  constructor(fullWidth: i32, fullHeight: i32, width: i32 = fullWidth, height: i32 = fullHeight) {
+    this.#full =
+      width !== fullWidth || height !== fullHeight
+        ? {
+          drawn: new Drawn(fullWidth, fullHeight),
+          look: new Look(fullWidth, fullHeight),
+          light: Texture.create(fullWidth, fullHeight, Format.R32f, USE),
+        }
+        : null;
+    this.mirror = Texture.create(TILE * (BALLS as i32), TILE, Format.Rgba32f, USE);
+    const one = (): Texture => Texture.create(width, height, Format.Rgba16f, USE);
+    this.#drawn = new Drawn(width, height);
+    this.#looks = [new Look(width, height), new Look(width, height)];
+    this.#kept = [one(), one()];
+    this.raw = one();
+    this.#aside = [one(), one()];
+  }
+
+  /** What is seen in this picture. */
+  get look(): Look {
+    return this.#full?.look ?? this.#looks[0];
+  }
+  /** The numbers of the eye that it was drawn for. */
+  get eye(): GpuArray<f32> {
+    return this.#eye;
+  }
+  /** The light over time, not yet along the surface. */
+  get overTime(): Texture {
+    return this.#kept[0];
+  }
+
+  /** The next picture goes on from the light of `other`, which has another size and is done then. */
+  after(other: Lighting): void {
+    this.#before = other;
+  }
+
+  /**
+   * The light in this picture: of each pixel its first number. `tree` has followed `poses`; `posesWas`: those of the picture before. `rays`: for a pixel;
+   * 0 asks for every lamp and smooths nothing, and is for the whole picture alone.
+   */
+  light(
+    tree: StoneTree,
+    lamps: GpuArray<f32>,
+    poses: GpuArray<f32>,
+    posesWas: GpuArray<f32>,
+    eye: Eye,
+    rays: u32,
+  ): Texture {
+    this.#looks = [this.#looks[1], this.#looks[0]];
+    this.#picture += 1;
+    this.#eye.set(numbersOf(eye));
+    this.#gathered.run([this.#cells, lamps]);
+    const look = this.#looks[0];
+    if (this.brands !== null) {
+      this.brands.poses = poses;
+    }
+    this.#drawn.draw(look, tree, this.#eye, this.around, this.brands);
+    const { stones, low, middle, high } = tree;
+    this.#lit.run([
+      look.where,
+      look.facing,
+      this.raw,
+      this.#kept[0],
+      this.#picture * 4 + rays,
+      lamps,
+      this.#cells,
+      stones,
+      low,
+      middle,
+      high,
+      tree.balls,
+    ]);
+    const [a, b] = this.#aside;
+    if (rays === 0) {
+      this.#put.run([this.raw, this.raw, a]);
+      return a;
+    }
+    this.#kept = [this.#kept[1], this.#kept[0]];
+    const now = this.#kept[0];
+    const [other, before] = [this.#before, this.#before ?? this];
+    const [had, whereWas] =
+      other === null
+        ? [this.#kept[1], this.#looks[1].where]
+        : [other.#kept[0], other.#looks[0].where];
+    const was = before.#eyeWas ?? eye;
+    this.#overTime.run([
+      this.raw,
+      look.where,
+      look.facing,
+      had,
+      whereWas,
+      now,
+      was,
+      poses,
+      posesWas,
+      tree.balls,
+      before.#ballsWas,
+    ]);
+    other?.dispose();
+    this.#before = null;
+    this.#eyeWas = eye;
+    this.#ballsWas.set(tree.ballsNow);
+    this.#along.run([now, look.where, look.facing, a, 1]);
+    this.#along.run([a, look.where, look.facing, b, 2]);
+    const full = this.#full;
+    if (full === null) {
+      this.#mirrors(tree, lamps, eye);
+      this.#put.run([b, this.raw, a]);
+      return a;
+    }
+    full.drawn.draw(full.look, tree, this.#eye, this.around, this.brands);
+    this.#mirrors(tree, lamps, eye);
+    this.#brought.run([
+      b,
+      look.where,
+      look.facing,
+      full.look.where,
+      full.look.facing,
+      full.light,
+      lamps,
+      this.#cells,
+    ]);
+    return full.light;
+  }
+
+  #mirrors(tree: StoneTree, lamps: GpuArray<f32>, eye: Eye): void {
+    // (Once without any, in the first picture: what the card makes for it would be made when the first ball is thrown, and that picture would be late.)
+    if (this.#picture > 1 && !tree.ballsNow.some((n) => n !== 0.0)) {
+      return;
+    }
+    const { stones, low, middle, high, balls, order } = tree;
+    this.#mirrored.run([
+      this.mirror,
+      eye,
+      lamps,
+      this.#cells,
+      stones,
+      low,
+      middle,
+      high,
+      balls,
+      order,
+    ]);
+  }
+
+  dispose(): void {
+    this.#drawn.dispose();
+    this.#full?.drawn.dispose();
+    this.#full?.look.dispose();
+    this.#full?.light.dispose();
+    this.#brought.dispose();
+    for (const l of this.#looks) {
+      l.dispose();
+    }
+    for (const t of [this.raw, ...this.#kept, ...this.#aside]) {
+      t.dispose();
+    }
+    this.#eye.dispose();
+    this.#cells.dispose();
+    this.#gathered.dispose();
+    this.#ballsWas.dispose();
+    this.mirror.dispose();
+    this.#mirrored.dispose();
+    this.#lit.dispose();
+    this.#put.dispose();
+    this.#overTime.dispose();
+    this.#along.dispose();
+  }
+}

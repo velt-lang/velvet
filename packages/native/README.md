@@ -2,7 +2,7 @@
 
 Native apps in TSX: elements, styles and events in a window that Velvet lays out and draws itself, on the graphics card. No browser and no web view inside.
 
-**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new and tested in Chromium alone.
+**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new ([which browsers were tried](https://github.com/velt-lang/velvet/blob/main/docs/framework/browsers.md)).
 
 ```sh
 velt add velvet/native
@@ -36,4 +36,5 @@ async function main() {
 }
 ```
 
+[All styles and events](https://github.com/velt-lang/velvet/blob/main/docs/styles.md), and [an app in a window](https://github.com/velt-lang/velvet/blob/main/docs/window.md), step by step.
 `velt dev` keeps its window open and brings in what you save. Buttons, fields and tables with a look: `velvet/kit`. 3D in a page: `velvet/canvas3d`.

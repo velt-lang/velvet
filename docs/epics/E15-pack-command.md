@@ -227,8 +227,15 @@ site/
   packages with a `/` before them as `velvet/files` reads it; no entry
   holds a path of this machine. The gallery's program, built with today's
   compiler, holds none.
-- **Said at the end:** the size, plain and with gzip, and what the server has
-  to send: https, `application/wasm`, `index.html` with `no-cache`, and for
+- **Made small once:** beside the program and each script lies a `.br`, the
+  same file by brotli, for a server that is told to hand it out. Velt's
+  library makes it; where there is Node, that makes the program's, as it
+  finds more. What Node gives is unpacked and compared first. Packed twice
+  the files are the same byte for byte; a `.br` is too where Node, in the
+  same version, was there both times. The app's own files go along as they
+  are, and a `.br` among them is the app's.
+- **Said at the end:** the size, plain, with gzip and with brotli, and what
+  the server has to send: https, `application/wasm`, `index.html` with `no-cache`, and for
   an app with threads the two Cross-Origin headers. No file for one host's
   own way of setting headers.
 
@@ -564,7 +571,8 @@ part, and says first what it will make in the account.
 4. The command that gets a profile.
 5. The store. Apple asks for
    [the kit of iOS 26](https://developer.apple.com/news/upcoming-requirements/)
-   or a later one there. And `ios.icons`, for the dark and tinted.
+   or a later one there.
+6. `ios.icons`, for the dark and tinted: written, not seen on a phone yet.
 
 The build for both systems needs a coming Velt.
 

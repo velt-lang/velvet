@@ -7,6 +7,7 @@
 # A block of `text` right after it is what it prints, and it is run too. What is for a page alone, or is no program, is checked. All else is built.
 use strict; use warnings;
 use File::Basename 'dirname'; use File::Path 'make_path';
+use lib dirname(__FILE__) . '/../outside'; use Blocks;
 my ($package, $app) = @ARGV;
 sub text { my ($file) = @_; open my $in, '<:raw', $file or die "no $file\n"; local $/; my $t = <$in>; $t =~ s/\r//g; $t }
 my $readme = text("$package/README.md");
@@ -14,7 +15,8 @@ my ($name) = text("$package/package.velt") =~ /^  name: "(.*)",$/m or die "$pack
 sub wrong { die "its README.md $_[0]\n" }
 $readme =~ /\A# \Q$name\E\n/ or wrong("doesn't begin with \"# $name\"");
 $readme =~ /^\*\*Runs on:\*\* \S/m or wrong('doesn\'t say what it runs on ("**Runs on:** …")');
-my ($shell) = $readme =~ /^```sh\n(.*?)^```$/ms;
+my @blocks = eval { Blocks::blocks($readme) }; wrong("has, in $@") if $@;
+my ($shell) = map { $_->{code} } grep { $_->{kind} eq 'sh' } @blocks;
 # (With what has to be there beside it, such as the package whose tags its example writes.)
 # Nothing but that, and packages of Velvet's: what stands in a README runs here.
 my @add = ($shell // '') =~ /^velt (add .+)$/mg;
@@ -22,7 +24,13 @@ for (split /\n/, $shell // '') {
   m{^velt add (?:--dev )?velvet(?:/[a-z0-9-]+)+$} || $_ eq 'velt build --release --host velvet/wasm' or wrong("has another command than this runs: $_");
 }
 (grep { /^add (?:--dev )?\Q$name\E$/ } @add) or wrong("doesn't say `velt add $name` in its first block of sh");
-my ($before, $example, $prints) = $readme =~ /^(.*?)^```tsx?\n(.*?)^```\n(?:\s*^```text\n(.*?)^```$)?/ms;
+my $first = Blocks::example(@blocks); my ($before, $example, $prints);
+if ($first) {
+  ($before, $example) = (substr($readme, 0, $first->{before}), $first->{code});
+  # (What it prints stands right after it, with nothing but empty lines between.)
+  my ($next) = grep { $_->{before} > $first->{before} } @blocks;
+  $prints = $next->{code} if $next && $next->{kind} eq 'text' && substr($readme, $first->{before}, $next->{before} - $first->{before}) =~ /\n[\s>]*(?:`{3,}|~{3,})\s*\z/;
+}
 # (The one package that is a page, and nothing to import, has a command in its example's place.)
 my ($host) = $shell =~ /^velt (build .*--host .*)$/m;
 defined $example || defined $host or wrong('has no example');

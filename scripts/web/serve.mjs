@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { brotliCompress, constants, gzip } from "node:zlib";
+import { brotliCompress, brotliDecompress, constants, gzip } from "node:zlib";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".mjs": "text/javascript", ".wasm": "application/wasm" };
 
@@ -24,11 +24,21 @@ function wayOf(accepts = "") {
   return Object.keys(WAYS).filter((way) => likes.get(way) > 0).sort((a, b) => likes.get(b) - likes.get(a))[0];
 }
 
+/** What `velt pack web` laid beside `file` (`.br`), if it is `body` made small: by what is in it, as a time says nothing. Else undefined. */
+async function packed(file, body) {
+  try {
+    const small = readFileSync(`${file}.br`);
+    return (await promisify(brotliDecompress)(small, { maxOutputLength: body.length + 1 })).equals(body) ? small : undefined;
+  } catch {
+    return undefined; // none there, or none that can be read
+  }
+}
+
 /** `body`, which is what `file` has now, made smaller that way; undefined where that fails, and then it is tried again the next time. */
 async function smaller(file, body, way) {
   const key = `${way} ${file}`;
   let have = made.get(key);
-  if (!have?.of.equals(body)) made.set(key, (have = { of: body, body: WAYS[way](body) }));
+  if (!have?.of.equals(body)) made.set(key, (have = { of: body, body: way === "br" ? packed(file, body).then((small) => small ?? WAYS.br(body)) : WAYS[way](body) }));
   try {
     return await have.body;
   } catch {

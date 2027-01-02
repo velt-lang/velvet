@@ -58,12 +58,14 @@ function hands(tab, limit) {
       await tab.send("Input.dispatchKeyEvent", { type: "keyUp", key, windowsVirtualKeyCode: code, modifiers });
     },
     middle: (id) => tab.evaluate(`(() => { const b = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`),
+    /** "": where nothing is. */
+    place: async (id) => (id === "" ? { x: 700, y: 5 } : await it.middle(id)),
     async over(id) {
-      const at = id === "" ? { x: 700, y: 5 } : await it.middle(id);
+      const at = await it.place(id);
       await tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
     },
     async click(id) {
-      const at = await it.middle(id);
+      const at = await it.place(id);
       for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await tab.send("Input.dispatchMouseEvent", { type, ...at, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
     },
     async tap(id) {
@@ -117,6 +119,14 @@ const STEPS = {
     await u.is("closed by Escape, told once", `[document.getElementById("dialog").open, ${FOCUS}, ${u.told()}]`, [false, "ask", "dialog button,dialog escape"]);
     await u.is("the page told of both ends", "window.ends", 2);
     await u.is("nothing was told twice", u.told(), "dialog button,dialog escape");
+    await u.key("Enter");
+    await u.click("question");
+    await u.click("keep");
+    await u.is("a press on its words left it open", u.told(), "dialog button,dialog escape,dialog button");
+    await u.key("Enter");
+    await u.is("open once more", 'document.getElementById("dialog").open', true);
+    await u.click("");
+    await u.is("closed by a press beside it", `[document.getElementById("dialog").open, ${u.told()}]`, [false, "dialog button,dialog escape,dialog button,dialog outside"]);
   },
   "Disclosure: a press and the keys of its button open and close it": async (u) => {
     await u.click("more");
