@@ -1,39 +1,73 @@
 // castle-light: `Scene`, the wall, its torches, the balls and their light, for whoever has a picture to draw it into.
 
+import { castle, COUNT } from "castle-layout";
+import type { Layout } from "castle-layout";
 import { GpuArray, Texture } from "velvet/gpu";
 import { vec3f } from "velt/gpu";
 import { eye, wayThrough } from "./camera";
 import type { Eye } from "./camera";
-import { Fall, torches } from "./falling";
+import { Fall } from "./falling";
 import { Lighting } from "./lighting";
 import { entersStone } from "./mirror";
 import { Shown } from "./shown";
 import { within } from "./sizes";
 import type { Size } from "./sizes";
 import { StoneTree } from "./stones";
-import { Torches } from "./torches";
+import { Torches, torchesOf } from "./torches";
 import { place } from "./tree";
-import { halvesFor, wall } from "./wall";
 
-const COUNT: i64 = 10000;
+/** From where one looks at the place `to`: `around` it and `above` it, as angles, and from how far. */
+export type View = {
+  readonly around: f64;
+  readonly above: f64;
+  readonly far: f64;
+  readonly to: readonly f64[];
+};
+
+/** From high above, with all of it in the picture. */
+export const FIRST_VIEW: View = { around: 0.42, above: 0.92, far: 57.0, to: [-0.5, 3.0, 2.5] };
+
+/** The eye at `view`, for a picture `wide` times as wide as high: a narrow one shows the castle from further away. */
+export function eyeAt(view: View, wide: f64): Eye {
+  const far = view.far * Math.max(1.5 / wide, 1.0);
+  const [flat, up] = [Math.cos(view.above) * far, Math.sin(view.above) * far];
+  const to = vec3f(view.to[0] as f32, view.to[1] as f32, view.to[2] as f32);
+  const at = vec3f(
+    (Math.sin(view.around) * flat) as f32,
+    up as f32,
+    (Math.cos(view.around) * flat) as f32,
+  );
+  return eye(to + at, to, 0.72, wide);
+}
+
 /** So many pictures after the last change their light is as good as it gets, and nothing is worked out any more. */
 const SETTLED: i64 = 40;
 /** After the stones have come to rest the order is made once more from its beginning: twice as many parts as it has. */
 const PARTS: i64 = 24;
 
+function same(a: View, b: View): bool {
+  return (
+    a.around === b.around &&
+    a.above === b.above &&
+    a.far === b.far &&
+    a.to.every((n, i) => n === b.to[i])
+  );
+}
+
 export class Scene {
-  readonly #start: f32[] = wall(COUNT, 0.0);
-  readonly #halves: f32[] = halvesFor(COUNT);
+  readonly #layout: Layout = castle();
+  readonly #start: f32[] = this.#layout.poses;
+  readonly #halves: f32[] = this.#layout.halves;
   readonly #fall: Fall = new Fall(this.#start);
   readonly #tree: StoneTree = new StoneTree(this.#start, this.#halves);
-  readonly #held: Torches = new Torches(torches());
+  readonly #held: Torches = new Torches(torchesOf(this.#layout.torches));
   readonly #shown: Shown = new Shown();
   #lighting: Lighting | null = null;
   #width: i32 = 0;
   #height: i32 = 0;
   #lightWidth: i32 = 0;
   #lightHeight: i32 = 0;
-  #around: f64 = 0.0;
+  #view: View = FIRST_VIEW;
   /** So many pictures nothing has moved, and so many parts of the order are still to be made. */
   #still: i64 = 0;
   #parts: i64 = 0;
@@ -42,11 +76,33 @@ export class Scene {
   #now: GpuArray<f32> = new GpuArray<f32>(this.#start);
   #was: GpuArray<f32> = new GpuArray<f32>(this.#start);
 
+  /** The view from `by` times as near to what is seen at (`x`, `y`) of the picture, as `drop` has them. */
+  nearer(view: View, by: f64, x: f64, y: f64): View {
+    const at = this.#placeAt(x, y, 0.0);
+    const far = Math.max(5.0, Math.min(90.0, view.far / by));
+    const part = far / view.far;
+    return {
+      around: view.around,
+      above: view.above,
+      far,
+      to: at === null ? view.to : view.to.map((n, i) => at[i] + (n - at[i]) * part),
+    };
+  }
+
   /** A ball is dropped at what is seen at (`x`, `y`) of the picture, each from -1 to 1, to the right and up. `now`: seconds, as for `draw`. */
   drop(x: f64, y: f64, now: f64): void {
+    // (Not at the stone's face: in the middle of it, or the ball would only graze the wall.)
+    const at = this.#placeAt(x, y, 0.5);
+    if (at !== null) {
+      this.#fall.drop(at[0], at[2], now);
+    }
+  }
+
+  /** What is seen there, and from a stone's face so much further `into` it. Null: nothing was drawn yet. */
+  #placeAt(x: f64, y: f64, into: f64): f64[] | null {
     const sees = this.#sees;
     if (sees === null) {
-      return;
+      return null;
     }
     const [from, way] = [sees.from.xyz, wayThrough(sees, x as f32, y as f32)];
     const poses = this.#fall.poses;
@@ -55,13 +111,14 @@ export class Scene {
     for (let i: i64 = 0; i < COUNT; i++) {
       const to = vec3f(poses[i * 8], poses[i * 8 + 1], poses[i * 8 + 2]) - from;
       const along = to.dot(way);
-      if (to.dot(to) - along * along < 0.12) {
+      const h = vec3f(this.#halves[i * 3], this.#halves[i * 3 + 1], this.#halves[i * 3 + 2]);
+      if (to.dot(to) - along * along < h.dot(h)) {
         few.push(i as u32);
       }
     }
     const stones = new Array<f32>(few.length * 10).fill(0.0);
     place(stones, poses, this.#halves, few);
-    let far: f32 = way.y < 0.0 ? -from.y / way.y : 40.0;
+    let far: f32 = way.y < 0.0 ? -from.y / way.y : 200.0;
     let hit = false;
     for (let i: u32 = 0; i < (few.length as u32); i++) {
       const at = entersStone(stones, i, from, way);
@@ -69,9 +126,8 @@ export class Scene {
         [far, hit] = [at, true];
       }
     }
-    // (Not at the stone's face: in the middle of it, or the ball would only graze the wall.)
-    const at = from + way * (Math.min(far, 40.0) + (hit ? 0.5 : 0.0));
-    this.#fall.drop(at.x as f64, at.z as f64, now);
+    const at = from + way * (Math.min(far, 200.0) + (hit ? into as f32 : 0.0));
+    return [at.x as f64, at.y as f64, at.z as f64];
   }
 
   /** The wall is built up again, and the balls are gone. */
@@ -80,11 +136,11 @@ export class Scene {
   }
 
   /** Whether the next picture would be the same as the last one: then none has to be drawn. */
-  rests(width: i32, height: i32, around: f64): bool {
+  rests(width: i32, height: i32, view: View): bool {
     return (
       this.#still >= SETTLED &&
       !this.#fall.moves &&
-      around === this.#around &&
+      same(view, this.#view) &&
       width === this.#width &&
       height === this.#height
     );
@@ -95,8 +151,8 @@ export class Scene {
     return [this.#lightWidth, this.#lightHeight];
   }
 
-  /** `now`: seconds. `around`: from where one looks, as an angle; 0 is from before the wall. `size`: how large the light may be, and its rays. */
-  draw(into: Texture, width: i32, height: i32, now: f64, around: f64, size: Size): void {
+  /** `now`: seconds. `size`: how large the light may be, and its rays. */
+  draw(into: Texture, width: i32, height: i32, now: f64, view: View, size: Size): void {
     const lighting = this.#lightingFor(width, height, size);
     const moved = this.#fall.step(now);
     const was = this.#now;
@@ -116,11 +172,9 @@ export class Scene {
       this.#held.follow(this.#now);
       this.#first = false;
     }
-    this.#still = moved || around !== this.#around ? 0 : this.#still + 1;
-    this.#around = around;
-    const turned = Math.max(-1.2, Math.min(1.2, around));
-    const at = vec3f((Math.sin(turned) * 13.0) as f32, 3.4, (Math.cos(turned) * 11.0 + 1.0) as f32);
-    const sees = eye(at, vec3f(0.0, 2.2, 1.0), 0.85, (width as f64) / (height as f64));
+    this.#still = moved || !same(view, this.#view) ? 0 : this.#still + 1;
+    this.#view = view;
+    const sees = eyeAt(view, (width as f64) / (height as f64));
     this.#sees = sees;
     const light = lighting.light(this.#tree, this.#held.lamps, this.#now, was, sees, size.rays);
     this.#shown.draw(into, light, lighting.look, lighting.mirror);
