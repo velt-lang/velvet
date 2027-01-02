@@ -19,9 +19,12 @@ What it has, because the pieces have it:
 
 What it lacks, and where the shelf shows it:
 
-- **A brake.** Nothing slows somebody who tries a thousand passwords. In the shelf it is one line where the app is made,
-  `middleware: [brakeOn("people/sign-in", BRAKE, isKnown)]`, and a file of the shelf's own, which no package has, so copy it as you did
-  `passwords.velt`: [`brake.velt`](../apps/shelf/src/server/brake.velt). A try is counted before the password is looked at, by where it comes from and by the name; a few are free, then each doubles a wait.
+- **A brake.** Nothing slows somebody who tries a thousand passwords. The shelf has a brake that no package has, so copy it as you did `passwords.velt`, here two
+  files: [`brake.velt`](../apps/shelf/src/server/brake.velt) and [`place.velt`](../apps/shelf/src/server/place.velt), into `src`. In `src/server.velt` import `Brake` and `brakeOn` from
+  `./brake`, and give `createServerApp` one more line: `middleware: [brakeOn("people/sign-in", new Brake(), () => false)]`. Some tries from one place are free. Then
+  it answers 429 and says how long to wait, twice as long each time, before anybody has looked at the password.
+  That counts places alone. Who tries one name from many places is told by the name: in the shelf that is the first line of `signIn`
+  (`enterName` in [`answers.velt`](../apps/shelf/src/server/answers.velt)). There a browser that has signed in before is known too, which is what `isKnown` stands for in place of `() => false`.
 - **Work.** A password costs a core for a moment: [`gate.velt`](../apps/shelf/src/server/gate.velt) compares a few at one time and tells the rest
   to come again.
 - **An end for a session** that nobody signed out of, and a number of them for each person: [`store.velt`](../apps/shelf/src/server/store.velt).

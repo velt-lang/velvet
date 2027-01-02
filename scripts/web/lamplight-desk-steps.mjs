@@ -6,6 +6,8 @@ import { apart, light, looking } from "./pictures-seen.mjs";
 
 const [WIDTH, HEIGHT] = [960, 540];
 const MOVED = 6;
+/** Less than this where the camera is nearly back, and where it is. */
+const [NEAR, BACK] = [15, 4];
 const LIMIT = Number(process.env.LIMIT ?? 30) * 1000;
 const { fields, still } = looking(WIDTH, HEIGHT, LIMIT);
 
@@ -72,6 +74,15 @@ export default async function lamplight(hand) {
   await until("another view, as it turns by the pad", async () => apart(rests, await fields(hand)) > MOVED, LIMIT);
   hand.check("and its right one turns the camera", true);
   await tab.evaluate("pads[0].axes[2] = 0; 0");
+  await still(hand);
   await hand.keep("desk-pad");
+  // (Whoever had walked instead would never see the same picture by turning.) From where it was pressed, in small steps once it is near.
+  let [x, off] = [400, 255];
+  await until("the view from before, by the mouse", async () => {
+    await mouse("mouseMoved", (x -= off < NEAR ? 5 : 20), 200);
+    off = apart(rests, await still(hand));
+    return off < BACK;
+  }, LIMIT);
+  hand.check(`which only turned it: the mouse brings the same view back (${off.toFixed(1)})`, true);
   hand.check(`nothing went wrong in the page: ${hand.faults.join("; ") || "nothing"}`, hand.faults.length === 0);
 }

@@ -58,8 +58,26 @@ console.warn = (...what: unknown[]) => {
   warn(...what);
 };
 
+// WebKit takes 100 changes of the history in ten seconds and throws at the next. No person comes near it, all these tests in one page do: so they wait there.
+const changes: number[] = [];
+for (const name of ["pushState", "replaceState"] as const) {
+  const own = History.prototype[name];
+  History.prototype[name] = function (...all) {
+    changes.push(performance.now());
+    own.apply(this, all);
+  };
+}
+let most = Infinity;
+/** Whether the history takes only so many changes here. */
+export const patient = (): boolean => most < Infinity;
+export async function rested(): Promise<void> {
+  const late = (): number => 10_500 - (performance.now() - (changes.at(-most - 1) ?? -Infinity));
+  while (late() > 0) await new Promise((go) => setTimeout(go, late()));
+}
+
 /** What each test said, for run.mjs: its name, and why it is red or null. */
-export async function results(only: string): Promise<[string, string | null][]> {
+export async function results(only: string, changes: number | null): Promise<[string, string | null][]> {
+  most = changes ?? Infinity;
   const out: [string, string | null][] = [];
   for (const [name, run] of all) {
     if (!name.includes(only)) continue;
@@ -68,6 +86,7 @@ export async function results(only: string): Promise<[string, string | null][]> 
     unheard.length = 0;
     said.once = false;
     let why: string | null = null;
+    await rested();
     try {
       await run(root);
       await settled();

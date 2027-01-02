@@ -16,7 +16,8 @@ mkdir "$VELT_REGISTRY" "$VELT_HOME" "$top/said" "$top/publish"
 [ -n "${VELT_PACKAGES:-}" ] || { echo "start: Velt's own packages aren't on this machine (scripts/framework-toolchain.sh fetches them)" >&2; exit 2; }
 
 perl "$root/scripts/outside/guide.pl" "$root/$page"
-[ "$guide" != window ] || (cd "$root" && perl scripts/outside/steps.pl "$page" scripts/outside/window)
+# (Who goes on in the folder of the step before has all that the next one needs. docs/full-stack.md goes on where the first hour's step 4 ends.)
+(cd "$root" && perl scripts/outside/steps.pl "$page" "scripts/outside/$guide" $([ "$guide" != full ] || echo scripts/outside/start/4))
 
 step() {
   local log="$top/said/$1.txt"; shift
@@ -56,8 +57,10 @@ cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src"
 cp "$VELT_PACKAGES"/../LICENSE-* "$top/publish/http-server/" 2> /dev/null || echo "start: Velt's licence isn't beside its packages" >&2
 # Before anything is installed or published: nothing says another registry than the trial's, or another place for a package; neither one of them nor a
 # file in a folder above, which velt would read too.
+perl "$root/scripts/publish/no-other-registry.pl" "$top/publish" || { echo "start: nothing was published" >&2; exit 2; }
 for it in "$top"/publish/*/package.velt; do
-  if grep -En 'registry|"workspace"|devDependencies|(path|git): ' "$it"; then echo "start: $it names a place of its own for packages. Nothing was published" >&2; exit 2; fi
+  # (Outside of a comment that has its line for itself.)
+  if grep -Ev '^ *//' "$it" | grep -E '"workspace"|devDependencies|(path|git): '; then echo "start: $it names a place of its own for packages. Nothing was published" >&2; exit 2; fi
 done
 above=$top
 while :; do
@@ -146,7 +149,7 @@ one_step() {
   if [ "$guide" = window ]; then window_step "$n"; exit $?; fi
   # The server, at a port that is free here (the page says 3000; only this copy says another), and its page in a browser.
   port=$(free_port)
-  sed -i.bak "s/3000/$port/g" src/server.velt
+  for file in src/server.velt src/known.velt; do [ ! -f "$file" ] || sed -i.bak "s/3000/$port/g" "$file"; done
   step "$n-build" build src/server.velt -o "$top/step$n.program"
   if COMMON_NODE="$root/target/common/node" "$root/scripts/limit.pl" "${LIMIT:-900}" node "$root/scripts/outside/$guide-page.mjs" "$top/step$n" "$VELT_HOME/cache" "$top/step$n.program" "http://127.0.0.1:$port" "$n" > "$top/said/$n-page.txt" 2>&1; then
     echo "ok   start: $n-page.txt"; grep '^start: ' "$top/said/$n-page.txt"

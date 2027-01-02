@@ -33,7 +33,7 @@ for name in reactive core a11y layout threads wasm gpu app platform text scene n
   to=$top/publish/$name; mkdir "$to"
   (cd "$root/packages/$name" && git ls-files -z -- package.velt src native 'LICEN*' 'NOTICE*' 'COPYING*' | tar --null -T - -cf -) | tar -xf - -C "$to"
   ls "$to"/LICEN* > /dev/null 2>&1 || cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$to/"
-  sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e "s/^    targets: \[.*\],$/    targets: [\"$host\"],/" "$to/package.velt"
+  sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e '/^    prebuilt: {$/,/^    },$/d' -e "s/^    targets: \[.*\],$/    targets: [\"$host\"],/" "$to/package.velt"
   (cd "$to"; step "install-$name" velt install; step "publish-$name" velt publish)
 done
 echo "ok   Velvet's packages are published"

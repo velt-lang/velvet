@@ -13,16 +13,20 @@ It is written for somebody who knows TypeScript and React. Three things are othe
 - **A server's function is a line with two types**, and the page calls it as if it stood there. Nothing is generated, and no route is written.
 - **A page works before its script is there.** The server writes it whole; a form in it is sent by the browser itself when it has to be.
 
-As in the first hour: a block's heading names the file in this repository, in your folder it is what follows the step's number. A block is often a
-part of its file, and some changes are only told of, a page's tags or the store's plain calls: the whole files are in the step's folder, take them
-from there. After a change of `package.velt` run `velt install`; each step runs with `velt run src/server.velt`, at `http://127.0.0.1:3000`.
+As in the first hour: a block's heading names the file in this repository, in your folder it is what follows the step's number. The steps are longer
+now, so the text shows what is new in a file and not all of it. Each step begins with **In your folder**: the files that it makes or changes, each a
+link to the whole of it. Take them from there, and read here why they are as they are. After a change of `package.velt` run `velt install`. Each step
+runs with `velt run src/server.velt`, at `http://127.0.0.1:3000`.
 
 ## 1. A form, and how it looks
 
 *After this step somebody can add a book with its year, is told what is wrong beside the field, and can do both with scripts turned off.*
 
+**In your folder:** [`package.velt`](../scripts/outside/full/1/package.velt), [`src/answers.velt`](../scripts/outside/full/1/src/answers.velt), [`src/pages.velt`](../scripts/outside/full/1/src/pages.velt), [`src/server.velt`](../scripts/outside/full/1/src/server.velt), a new
+[`public/books.css`](../scripts/outside/full/1/public/books.css), and `src/books.velt`, which is here whole. `package.velt` has one more package, `velvet/use`.
+
 A form is a server's function whose line says `serverForm`: what is sent is the type of its fields. The rules that a type can't say are one function,
-for the page and for the server. `velvet/use` is one more line in `package.velt`.
+for the page and for the server.
 
 **`scripts/outside/full/1/src/books.velt`**
 ```tsx
@@ -167,9 +171,12 @@ in [E39](epics/E39-server-functions.md), "From where".
 
 *After this step what the app keeps is one file, which a test asks as the answers do; the answers are a few lines each.*
 
+**In your folder:** [`package.velt`](../scripts/outside/full/2/package.velt) (one more package, `velvet/core`), [`src/answers.velt`](../scripts/outside/full/2/src/answers.velt), a new test
+[`tests/store.test.velt`](../scripts/outside/full/2/tests/store.test.velt), and a new `src/store.velt`, which is here whole.
+
 What is kept had its place in the file of the answers. It gets a file of its own that knows nothing of a request: plain calls. It is the one file
 that changes when the books go into a database. Requests come on several threads, so what they share lies behind a lock; under the lock stand plain
-lists and loops, and a book is made of them outside it. `velvet/core` is one more line in `package.velt`. The shelf begins empty now.
+lists and loops, and a book is made of them outside it. The shelf begins empty now.
 
 **`scripts/outside/full/2/src/store.velt`**
 ```tsx
@@ -255,6 +262,9 @@ More: [`TestAsker`](../packages/rpc/src/testing.velt); how the shelf keeps peopl
 
 *After this step somebody signs in with a name and a password, only who is signed in adds a book, and signing out ends it at once, in every browser.*
 
+**In your folder:** [`src/answers.velt`](../scripts/outside/full/3/src/answers.velt), [`src/pages.velt`](../scripts/outside/full/3/src/pages.velt), [`src/server.velt`](../scripts/outside/full/3/src/server.velt), [`src/store.velt`](../scripts/outside/full/3/src/store.velt), [`tests/store.test.velt`](../scripts/outside/full/3/tests/store.test.velt),
+a new [`src/passwords.velt`](../scripts/outside/full/3/src/passwords.velt), and the new `src/people.velt` and `src/users.velt`, which are here whole.
+
 Two lines more, forms both, and one function that says who asks. They get a file of their own, for the page and for the server:
 
 **`scripts/outside/full/3/src/people.velt`**
@@ -274,13 +284,15 @@ export const people = {
 
 A cookie says who somebody is. `defineSession` signs it, so nobody can write one; it is not hidden, so it holds an id and never a secret. Its key comes
 from the surroundings. The id names a session that the store keeps, and `defineAccess` says how a request's person is found from it. `velvet/session` is
-in `package.velt` since the first hour.
+in `package.velt` since the first hour. `at` is the address by which the server is known, which `server.velt` has told `createServerApp` so far: it moves to a file of
+its own, [`known.velt`](../scripts/outside/full/3/src/known.velt). The cookie goes over https alone, unless that address is http on your own machine.
 
 **`scripts/outside/full/3/src/users.velt`**
 ```tsx
 import { randomBytes } from "velt/crypto";
 import { hexEncode } from "velt/encoding";
 import { defineAccess, defineSession } from "velvet/session";
+import { KNOWN } from "./known";
 import { store } from "./store";
 import type { Person } from "./store";
 
@@ -289,7 +301,7 @@ import type { Person } from "./store";
 const KEY: string = process.env.BOOKS_KEY ?? hexEncode(randomBytes(32));
 
 /** The cookie holds the id of a session that the store keeps, and no more: so signing out ends it at once, also for whoever kept a copy of it. */
-export const session = defineSession<{ id: string }>({ keys: () => [KEY] });
+export const session = defineSession<{ id: string }>({ keys: () => [KEY], at: () => KNOWN });
 
 /** Who a request comes from; null: a stranger. It is looked for once in a request, however many ask. */
 export const users = defineAccess<Person>(async ({ request, last }) => {
@@ -412,8 +424,8 @@ BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct-horse-battery" velt 
 ```
 
 Signing in takes a second or some: that is the work that makes a stolen list of passwords hard to use, and `velt run` doesn't optimise it. It was
-tried in Chromium. The cookie is `Secure`, and here there is no HTTPS: a browser that keeps no such cookie then, as Safari is said to, doesn't get
-past this step on your own machine.
+tried in Chromium, and with the shelf, which does it in the same way, in Firefox and Safari's engine too ([browsers](framework/browsers.md)). Here there is no HTTPS, and the cookie isn't `Secure`. Where others reach your
+server, `KNOWN` is the address with https that they see, and then it is.
 
 In a test somebody is signed in without a cookie: `new TestAsker(bookAnswers).as(users, { name: "ann" })`.
 
@@ -427,6 +439,8 @@ this, a session that gets too old and a brake: [`apps/shelf/README.md`](../apps/
 ## 4. Each person's own things
 
 *After this step a book says whose it is, and only who added it can take it away, whatever anybody sends by hand.*
+
+**In your folder:** [`src/books.velt`](../scripts/outside/full/4/src/books.velt), [`src/answers.velt`](../scripts/outside/full/4/src/answers.velt), [`src/pages.velt`](../scripts/outside/full/4/src/pages.velt), [`src/store.velt`](../scripts/outside/full/4/src/store.velt), [`tests/store.test.velt`](../scripts/outside/full/4/tests/store.test.velt).
 
 A book gets an owner, `owner: string` in its type, and a number of its own: its place on the shelf won't do any more, or the next book would have the
 number of one that was taken away ([the store](../scripts/outside/full/4/src/store.velt) counts them). There is one more line, a form for taking a
