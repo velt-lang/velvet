@@ -17,6 +17,10 @@ Press again to return to the same score, lie and disc.
 | Cabin | 3 | A shorter throw. Go around the cabin or lift the disc over the roof. |
 | Home | 4 | Throw over the pool or play along the south bank in two stages. |
 
+The walk says in its corner for some seconds that the game is there. In a
+browser the mouse can't be held: there the pointer aims and throws as it moves,
+with the same lengths, and **Tab** opens the settings as in a window.
+
 The four numbers beside the disc are speed, glide, turn and fade. The first
 choice at a lie is a putter below 20 m, midrange below 55 m and driver beyond.
 Change it before pulling. The suggestion never changes a repeat.
@@ -37,10 +41,13 @@ Only the chosen basket counts. Crossing the course boundary or hitting the pool
 costs a penalty throw. Play again from the previous lie. Repeating a release
 also replaces any penalty it incurred.
 
-The card shows score/par for each completed hole and the total relative
-to par. E means even. After a putt stays in, follow the dots to see the
-next tee. Press Enter to go there or R to repeat before moving on.
-The last score stays up until you choose to play again.
+The panel at the top left says how far it is, and while a disc flies how far it
+went. At the bottom is what is in the hand: the disc, its lift and tilt, and the
+power of the pull. When a putt stays in, the card of the round comes up, with par
+and score of each hole and how the played ones stand against par. E means even.
+Follow the dots to see the next tee. Press Enter to go there or R to repeat before
+moving on. The last card stays up until you choose to play again. The window's
+title says the same in a line.
 
 Edit [the level](assets/shore.level.json) to change the route. Start at
 `first` and follow each hole's `next` to an empty name. Use metres east
@@ -65,11 +72,16 @@ leaving play.
 
 ## What a throw costs
 
-For six stills run
+For pictures of a whole round run
 `velt run --release --backend cranelift tools/course.velt <folder> quick`
-from this folder. It shows each tee, both ways to the next mat and the final
-card. For this check each release is a short putt from 70 cm away. The scores
-in the pictures show those putts alone.
+from this folder: each lie, the disc on its way, the chains when they are hit, the
+way to the next mat and the last card. It plays the moves of a mouse that
+`tests/golf_player.velt` has, as do `tests/golf_played.test.velt` and the robot in
+the browser (`scripts/web/valley-page.sh`). `tools/drives.velt` looks for such
+moves: run it again when a tee, a pin or the flight changes.
+
+`tools/cost.velt` is for a counter of instructions: a picture of the walk, of the
+tee, of a drive in the air and of chains that swing, all with the same eye.
 
 From this folder run
 `velt run --release --backend cranelift bench/hole.velt 5 1440 900 quick`.
@@ -82,7 +94,8 @@ geometry and material so the renderer can draw the visible links together
 in each pass. Scene draws include shadows and reflections.
 
 Read best, median and worst separately for building a green and settling
-its chains. The game spreads settling over several ticks. The Enter time
+its chains. The game does both in small pieces while the throw before is in the
+air, so the next lie is ready at once. The Enter time
 covers the key handler alone. The Enter frame includes that handler, one
 game tick, the return camera, score and drawing through GPU completion.
 Use the longest of those frames to check for a hitch. It excludes window
