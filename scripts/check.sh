@@ -51,6 +51,8 @@ step "one number for Velvet" scripts/velvet-version.pl
 step "another number is told of" scripts/velvet-version-test.sh
 step "others' licences go along with a package" perl scripts/publish/notices.pl
 step "what is published wrongly is told of" scripts/publish-rehearsal-test.sh
+step "the lists of styles and components are the code's" scripts/lists.pl --check
+step "another list is told of" scripts/lists-test.sh
 step "the docs' example is the one that runs" scripts/docs-example.sh
 step "another one is told of" scripts/docs-example-test.sh
 step limits scripts/limit-test.sh
