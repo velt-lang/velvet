@@ -36,6 +36,14 @@ export default async function (hand) {
     await hand.keep(name.replace(" ", "-"));
   }
 
+  // (The first thing that is ever given to the card is the last: nothing of the castle is made yet.)
+  await hand.open(`${WATCHED}
+    const first = GPUQueue.prototype.submit;
+    GPUQueue.prototype.submit = function (...a) { if (devices[0]?.queue === this) devices[0].destroy(); return first.apply(this, a); };`);
+  await until("the castle by the second device", async () => (await hand.look(0, 0, 0, 0)).colours > 100, LIMIT);
+  assert.equal(await says(), "", "the page doesn't say that it has stopped");
+  hand.check("the castle comes where the card goes right at the start", true);
+
   await hand.open(WATCHED);
   // (The very first picture is black: its programs for the card are still being made.)
   await until("the castle", async () => (await hand.look(0, 0, 0, 0)).colours > 100, LIMIT);
