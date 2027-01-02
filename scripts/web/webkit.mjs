@@ -60,7 +60,9 @@ async function proxy(tell, folder) {
     const { "accept-encoding": _, ...headers } = request.headers; // (what is written before a script is no gzip)
     const on = ask(request.url, { method: request.method, headers }, (answer) => {
       const mimeType = (answer.headers["content-type"] ?? "").split(";")[0];
-      const type = request.headers["sec-fetch-dest"] === "document" || (mimeType === "text/html" && /text\/html/.test(request.headers.accept)) ? "Document" : mimeType === "text/css" ? "Stylesheet" : request.headers["sec-fetch-dest"] === "script" || mimeType.endsWith("javascript") ? "Script" : "Other";
+      // (What it is for says the browser. Where it says nothing, what it asks for, as it does for a page.)
+      const of = request.headers["sec-fetch-dest"];
+      const type = of === "document" || (of === undefined && mimeType === "text/html" && /text\/html/.test(request.headers.accept)) ? "Document" : mimeType === "text/css" ? "Stylesheet" : of === "script" || mimeType.endsWith("javascript") ? "Script" : "Other";
       tell("answered", { type, response: { status: answer.statusCode, mimeType, url: seen } });
       if (type === "Script" && answer.statusCode === 200) {
         delete answer.headers["content-length"];
@@ -91,6 +93,16 @@ async function proxy(tell, folder) {
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   return Object.assign(server, { coming });
+}
+
+/**
+ * From one page to another. `look`: which page is there and how far it is, or null where nobody answers; `leave(old)` only sends off. So the old page has to be known before that:
+ * it is still there for a while, and would be taken for the new one.
+ */
+export async function arrive(where, look, leave, limit, until) {
+  const from = await until("the page that is to be left", look, limit);
+  await leave(from);
+  await until(`WebKit to be at ${where}`, async () => { const at = await look(); return at && at[0] !== from[0]; }, limit);
 }
 
 /** Whether a process was started for this browser's folder: that name is in its surroundings, is made for one run, and no other process has it. Not known is no. */
@@ -167,13 +179,11 @@ export async function webkit(profile, limit, until, { scripts, keeps }) {
       await new Promise((go) => setTimeout(go, 20));
     }
   };
-  const go = async (url) => {
-    const from = await look();
-    told ??= from?.[0] ?? null; // (the empty page that it began with is no news)
+  const go = (url) => arrive(url ?? "the same page anew", look, ([old]) => {
+    told ??= old; // (the empty page that it began with is no news)
     if (!looking) void watch();
-    await call("POST", url === null ? `${session}/refresh` : `${session}/url`, url === null ? {} : { url });
-    await until(`WebKit to be at ${url}`, async () => { const at = await look(); return at && at[0] !== from?.[0]; }, limit);
-  };
+    return call("POST", url === null ? `${session}/refresh` : `${session}/url`, url === null ? {} : { url });
+  }, limit, until);
   return Object.assign(driver, {
     child,
     async evaluate(code) {

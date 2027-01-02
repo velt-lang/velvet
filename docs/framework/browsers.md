@@ -58,13 +58,15 @@ not tried, and neither is any browser on Android.
 - **Firefox on Linux has no WebGPU**, and neither has Firefox on a Mac with an Intel processor or on Android ([MDN](https://developer.mozilla.org/en-US/docs/Web/API/GPU#browser_compatibility)). Chrome has it from 113 on Windows, Mac and
   ChromeOS, from 121 on Android and from 144 on Linux with newer Intel cards; Safari from 26.
 
-- **Threads.** No page of Velvet has any yet. What they will need was tried: with the two headers (`Cross-Origin-Opener-Policy`, `Cross-Origin-Embedder-Policy`) three workers share a program's memory in Chromium and Firefox,
-  and draw on a canvas that the page has handed over. WebKitGTK calls such a page isolated too, but has no `SharedArrayBuffer` and hands no shared memory on. So a page has to ask for `SharedArrayBuffer` and not for
-  `crossOriginIsolated`. Nothing is known of Safari by that.
+- **Threads.** The castle's page is the only one of ours that has some: its stones fall in a second program, on several threads where the server sends `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy`. Tried by hand:
+  in Firefox (with its switch for WebGPU) they fall on three threads with the headers, and on one without, which the page says. In WebKitGTK, without WebGPU, only that second program was tried: on one thread without the headers.
+  With them it never starts and nothing says so, as WebKitGTK calls the page isolated and has no `SharedArrayBuffer`: so ask for that, and not for `crossOriginIsolated`. Nothing is known of Safari by this.
+- **A worker that a worker starts** sometimes never runs in Firefox: 2 to 8 times in 120, with a script of one line. Started by the page it always did (150 times). Start workers from the page.
 
 ## Trying it yourself
 
-`scripts/web/engines.sh firefox webkit` runs the first table but for the hostile texts (`ATTACK=1` adds them). `BROWSER=firefox` or `BROWSER=webkit` works for each test alone. It takes Mozilla's own
+`scripts/web/engines.sh firefox webkit` runs the first table but for the hostile texts (`ATTACK=1` adds them). `BROWSER=firefox` or `BROWSER=webkit` works for each test alone. `scripts/web/no-webgpu.mjs` and `scripts/web/gallery-short-steps.mjs` are
+what was done without WebGPU and with the gallery; how to start them stands in each. It takes Mozilla's own
 [Firefox](https://www.mozilla.org/firefox/linux/) (`$FIREFOX` says where it is), and for WebKit Ubuntu's package `webkit2gtk-driver` and a screen (`xvfb-run -a`).
 Firefox starts sound only on a machine that has some, and without it the app goes on unheard: PulseAudio with `module-null-sink` is enough. The other two have a stand-in of their own.
 
