@@ -8,12 +8,18 @@ import { Fall, torches } from "./falling";
 import { Lighting } from "./lighting";
 import { entersStone } from "./mirror";
 import { Shown } from "./shown";
+import { within } from "./sizes";
+import type { Size } from "./sizes";
 import { StoneTree } from "./stones";
 import { Torches } from "./torches";
 import { place } from "./tree";
 import { halvesFor, wall } from "./wall";
 
 const COUNT: i64 = 10000;
+/** So many pictures after the last change their light is as good as it gets, and nothing is worked out any more. */
+const SETTLED: i64 = 40;
+/** After the stones have come to rest the order is made once more from its beginning: twice as many parts as it has. */
+const PARTS: i64 = 24;
 
 export class Scene {
   readonly #start: f32[] = wall(COUNT, 0.0);
@@ -25,6 +31,13 @@ export class Scene {
   #lighting: Lighting | null = null;
   #width: i32 = 0;
   #height: i32 = 0;
+  #lightWidth: i32 = 0;
+  #lightHeight: i32 = 0;
+  #around: f64 = 0.0;
+  /** So many pictures nothing has moved, and so many parts of the order are still to be made. */
+  #still: i64 = 0;
+  #parts: i64 = 0;
+  #first: bool = true;
   #sees: Eye | null = null;
   #now: GpuArray<f32> = new GpuArray<f32>(this.#start);
   #was: GpuArray<f32> = new GpuArray<f32>(this.#start);
@@ -36,12 +49,21 @@ export class Scene {
       return;
     }
     const [from, way] = [sees.from.xyz, wayThrough(sees, x as f32, y as f32)];
-    const stones = new Array<f32>(COUNT * 10).fill(0.0);
-    const order = Array.from({ length: COUNT as f64 }, (_, i) => i as u32);
-    place(stones, this.#fall.poses(now), this.#halves, order);
+    const poses = this.#fall.poses;
+    // (Only the few are worked out that the ray comes near.)
+    const few: u32[] = [];
+    for (let i: i64 = 0; i < COUNT; i++) {
+      const to = vec3f(poses[i * 8], poses[i * 8 + 1], poses[i * 8 + 2]) - from;
+      const along = to.dot(way);
+      if (to.dot(to) - along * along < 0.12) {
+        few.push(i as u32);
+      }
+    }
+    const stones = new Array<f32>(few.length * 10).fill(0.0);
+    place(stones, poses, this.#halves, few);
     let far: f32 = way.y < 0.0 ? -from.y / way.y : 40.0;
     let hit = false;
-    for (let i: u32 = 0; i < (COUNT as u32); i++) {
+    for (let i: u32 = 0; i < (few.length as u32); i++) {
       const at = entersStone(stones, i, from, way);
       if (at < far) {
         [far, hit] = [at, true];
@@ -57,27 +79,74 @@ export class Scene {
     this.#fall.again();
   }
 
-  /** `now`: seconds. `around`: from where one looks, as an angle; 0 is from before the wall. */
-  draw(into: Texture, width: i32, height: i32, now: f64, around: f64): void {
-    if (this.#lighting === null || width !== this.#width || height !== this.#height) {
-      this.#lighting?.dispose();
-      this.#lighting = new Lighting(width, height, true);
-      [this.#width, this.#height] = [width, height];
+  /** Whether the next picture would be the same as the last one: then none has to be drawn. */
+  rests(width: i32, height: i32, around: f64): bool {
+    return (
+      this.#still >= SETTLED &&
+      !this.#fall.moves &&
+      around === this.#around &&
+      width === this.#width &&
+      height === this.#height
+    );
+  }
+
+  /** The size of the light in the last picture. */
+  get light(): [i32, i32] {
+    return [this.#lightWidth, this.#lightHeight];
+  }
+
+  /** `now`: seconds. `around`: from where one looks, as an angle; 0 is from before the wall. `size`: how large the light may be, and its rays. */
+  draw(into: Texture, width: i32, height: i32, now: f64, around: f64, size: Size): void {
+    const lighting = this.#lightingFor(width, height, size);
+    const moved = this.#fall.step(now);
+    const was = this.#now;
+    if (moved) {
+      [this.#now, this.#was] = [this.#was, this.#now];
+      this.#now.set(this.#fall.poses);
+      this.#tree.roll(this.#fall.balls);
+      this.#held.follow(this.#now);
+      this.#parts = PARTS;
     }
-    const lighting = this.#lighting!;
-    const poses = this.#fall.poses(now);
-    [this.#now, this.#was] = [this.#was, this.#now];
-    this.#now.set(poses);
-    const _ = this.#tree.reorder(poses);
-    this.#tree.roll(this.#fall.balls(now));
-    this.#tree.follow(this.#now);
-    this.#held.follow(this.#now);
+    this.#parts -= 1;
+    const anew = this.#parts >= 0 && this.#tree.reorder(this.#fall.poses);
+    if (moved || anew || this.#first) {
+      this.#tree.follow(this.#now);
+    }
+    if (this.#first) {
+      this.#held.follow(this.#now);
+      this.#first = false;
+    }
+    this.#still = moved || around !== this.#around ? 0 : this.#still + 1;
+    this.#around = around;
     const turned = Math.max(-1.2, Math.min(1.2, around));
     const at = vec3f((Math.sin(turned) * 13.0) as f32, 3.4, (Math.cos(turned) * 11.0 + 1.0) as f32);
     const sees = eye(at, vec3f(0.0, 2.2, 1.0), 0.85, (width as f64) / (height as f64));
     this.#sees = sees;
-    const light = lighting.light(this.#tree, this.#held.lamps, this.#now, this.#was, sees, 2);
+    const light = lighting.light(this.#tree, this.#held.lamps, this.#now, was, sees, size.rays);
     this.#shown.draw(into, light, lighting.look, lighting.mirror);
+  }
+
+  /** That for these sizes: another one goes on from the light of the last. */
+  #lightingFor(width: i32, height: i32, size: Size): Lighting {
+    const [w, h] = within(width as f64, height as f64, size.light);
+    const last = this.#lighting;
+    if (
+      last !== null &&
+      width === this.#width &&
+      height === this.#height &&
+      w === this.#lightWidth &&
+      h === this.#lightHeight
+    ) {
+      return last;
+    }
+    const next = new Lighting(width, height, w, h);
+    if (last !== null) {
+      next.after(last);
+    }
+    this.#lighting = next;
+    [this.#width, this.#height, this.#lightWidth, this.#lightHeight] = [width, height, w, h];
+    this.#still = 0;
+    return next;
   }
 
   dispose(): void {

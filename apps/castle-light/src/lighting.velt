@@ -3,6 +3,8 @@
 import { Format, GpuArray, GpuFunction, Texture, TextureUse } from "velvet/gpu";
 import { BALL, BALLS } from "./balls";
 import { Eye, numbersOf } from "./camera";
+import { CELLS, GATHERED, WORDS } from "./cells";
+import type { gathered } from "./cells";
 import { Drawn, Look } from "./drawn";
 import { MIRRORED } from "./mirror";
 import type { mirrored } from "./mirror";
@@ -24,42 +26,45 @@ export class Lighting {
   readonly #aside: [Texture, Texture];
   readonly #eye: GpuArray<f32> = new GpuArray<f32>(16);
   #eyeWas: Eye | null = null;
+  /** Of another size, whose light the next picture goes on from. */
+  #before: Lighting | null = null;
+  /** Which lamps reach where. */
+  readonly #cells: GpuArray<u32> = new GpuArray<u32>(CELLS * (WORDS as i64));
+  readonly #gathered: GpuFunction<typeof gathered> = new GpuFunction(GATHERED);
   readonly #ballsWas: GpuArray<f32> = new GpuArray<f32>(BALLS * (BALL as i64));
   /** What the balls mirror, in the picture at its full size. */
   readonly mirror: Texture;
   readonly #mirrored: GpuFunction<typeof mirrored> = new GpuFunction(MIRRORED, {
     format: Format.Rgba32f,
   });
-  readonly #lit: GpuFunction<typeof lit> = new GpuFunction(LIT, { format: Format.Rgba32f });
+  readonly #lit: GpuFunction<typeof lit> = new GpuFunction(LIT, { format: Format.Rgba16f });
   readonly #overTime: GpuFunction<typeof overTime> = new GpuFunction(OVER_TIME, {
-    format: Format.Rgba32f,
+    format: Format.Rgba16f,
   });
   readonly #along: GpuFunction<typeof alongSurface> = new GpuFunction(ALONG_SURFACE, {
-    format: Format.Rgba32f,
+    format: Format.Rgba16f,
   });
-  readonly #put: GpuFunction<typeof put> = new GpuFunction(PUT, { format: Format.Rgba32f });
+  readonly #put: GpuFunction<typeof put> = new GpuFunction(PUT, { format: Format.Rgba16f });
   #picture: u32 = 0;
 
-  /** The picture at its full size, where the light is worked out at half of it. */
+  /** The picture at its full size, where the light is worked out for a smaller one. */
   readonly #full: { drawn: Drawn; look: Look; light: Texture } | null;
   readonly #brought: GpuFunction<typeof brought> = new GpuFunction(BROUGHT, {
-    format: Format.Rgba32f,
+    format: Format.R32f,
   });
 
-  /** `half`: the rays and all that is smoothed are for a picture half as wide and high. */
-  constructor(fullWidth: i32, fullHeight: i32, half: bool = false) {
+  /** `width` and `height`: of the picture that the rays and all that is smoothed are for, where that is a smaller one. */
+  constructor(fullWidth: i32, fullHeight: i32, width: i32 = fullWidth, height: i32 = fullHeight) {
     this.#full =
-      half
+      width !== fullWidth || height !== fullHeight
         ? {
           drawn: new Drawn(fullWidth, fullHeight),
           look: new Look(fullWidth, fullHeight),
-          light: Texture.create(fullWidth, fullHeight, Format.Rgba32f, USE),
+          light: Texture.create(fullWidth, fullHeight, Format.R32f, USE),
         }
         : null;
-    const [width, height] =
-      half ? [(fullWidth + 1) / 2, (fullHeight + 1) / 2] : [fullWidth, fullHeight];
     this.mirror = Texture.create(fullWidth, fullHeight, Format.Rgba32f, USE);
-    const one = (): Texture => Texture.create(width, height, Format.Rgba32f, USE);
+    const one = (): Texture => Texture.create(width, height, Format.Rgba16f, USE);
     this.#drawn = new Drawn(width, height);
     this.#looks = [new Look(width, height), new Look(width, height)];
     this.#kept = [one(), one()];
@@ -74,6 +79,11 @@ export class Lighting {
   /** The light over time, not yet along the surface. */
   get overTime(): Texture {
     return this.#kept[0];
+  }
+
+  /** The next picture goes on from the light of `other`, which has another size and is done then. */
+  after(other: Lighting): void {
+    this.#before = other;
   }
 
   /**
@@ -91,6 +101,7 @@ export class Lighting {
     this.#looks = [this.#looks[1], this.#looks[0]];
     this.#picture += 1;
     this.#eye.set(numbersOf(eye));
+    this.#gathered.run([this.#cells, lamps]);
     const look = this.#looks[0];
     this.#drawn.draw(look, tree, this.#eye);
     const { stones, low, middle, high } = tree;
@@ -101,6 +112,7 @@ export class Lighting {
       this.#picture,
       rays,
       lamps,
+      this.#cells,
       stones,
       low,
       middle,
@@ -113,21 +125,28 @@ export class Lighting {
       return a;
     }
     this.#kept = [this.#kept[1], this.#kept[0]];
-    const [now, had] = this.#kept;
-    const was = this.#eyeWas ?? eye;
+    const now = this.#kept[0];
+    const [other, before] = [this.#before, this.#before ?? this];
+    const [had, whereWas] =
+      other === null
+        ? [this.#kept[1], this.#looks[1].where]
+        : [other.#kept[0], other.#looks[0].where];
+    const was = before.#eyeWas ?? eye;
     this.#overTime.run([
       this.raw,
       look.where,
       look.facing,
       had,
-      this.#looks[1].where,
+      whereWas,
       now,
       was,
       poses,
       posesWas,
       tree.balls,
-      this.#ballsWas,
+      before.#ballsWas,
     ]);
+    other?.dispose();
+    this.#before = null;
     this.#eyeWas = eye;
     this.#ballsWas.set(tree.ballsNow);
     this.#along.run([now, look.where, look.facing, a, 1]);
@@ -148,11 +167,15 @@ export class Lighting {
       full.look.facing,
       full.light,
       lamps,
+      this.#cells,
     ]);
     return full.light;
   }
 
   #mirrors(tree: StoneTree, lamps: GpuArray<f32>, look: Look, eye: Eye): void {
+    if (!tree.ballsNow.some((n) => n !== 0.0)) {
+      return;
+    }
     const { stones, low, middle, high, balls, order } = tree;
     this.#mirrored.run([
       look.where,
@@ -160,6 +183,7 @@ export class Lighting {
       this.mirror,
       eye,
       lamps,
+      this.#cells,
       stones,
       low,
       middle,
@@ -182,6 +206,8 @@ export class Lighting {
       t.dispose();
     }
     this.#eye.dispose();
+    this.#cells.dispose();
+    this.#gathered.dispose();
     this.#ballsWas.dispose();
     this.mirror.dispose();
     this.#mirrored.dispose();

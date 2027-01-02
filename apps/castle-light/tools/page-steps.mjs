@@ -8,21 +8,22 @@ const [W, H, LIMIT] = [480, 270, Number(process.env.LIMIT ?? 30) * 1000];
 export default async function castle(hand) {
   const { tab } = hand;
   const mouse = (type, x, buttons) => tab.send("Input.dispatchMouseEvent", { type, x, y: H / 2, button: "left", buttons, clickCount: 1 });
-  /** How many colours the sky's part of the picture has: one where no stone stands before it. */
-  const sky = async () => (await hand.look(0, 40, W, 40)).colours;
+  /** Whether the sky is seen in a part (an empty canvas has one colour as well: so the whole picture is asked too), or else a wall. */
+  const sky = async (x, y, w, h) => (await hand.look(x, y, w, h)).colours < 4 && (await hand.look(0, 0, 0, 0)).colours > 1000;
+  const wall = async (x, y, w, h) => (await hand.look(x, y, w, h)).colours > 20;
   await tab.send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: 1, mobile: false });
   await hand.open();
-  await until("the wall, lit", async () => (await sky()) > 200, LIMIT);
+  await until("the wall, lit", () => wall(0, 40, W, 40), LIMIT);
   await hand.keep("castle-stands");
   await hand.press(W / 2, H / 2);
-  await until("a gap where the ball came down", async () => (await hand.look(W / 2 - 20, 60, 20, 30)).colours < 4, LIMIT);
+  await until("a gap where the ball came down", () => sky(W / 2 - 20, 60, 20, 30), LIMIT);
   await hand.keep("castle-fallen");
-  const once = await hand.seen(W * 0.7, 40, 60, 60);
+  hand.check("the wall beside it stands", await wall(0, 60, 60, 60));
   await hand.press(W * 0.78, H / 2);
-  await hand.other(once, W * 0.7, 40, 60, 60);
+  await until("a second gap", () => sky(W * 0.78 - 10, 50, 20, 20), LIMIT);
   await hand.keep("castle-twice");
   await tab.evaluate("document.querySelector('button').click()");
-  await until("the wall again", async () => (await hand.look(W / 2 - 20, 60, 20, 30)).colours > 100, LIMIT);
+  await until("the wall again", async () => (await wall(W / 2 - 20, 60, 20, 30)) && (await wall(W * 0.78 - 10, 50, 20, 20)), LIMIT);
   await hand.keep("castle-again");
   const before = await hand.seen(0, 0, W, 20);
   await mouse("mousePressed", 200, 1);

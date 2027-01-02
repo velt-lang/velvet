@@ -1,5 +1,5 @@
 // castle-light: `Fall`, a wall that gives way where heavy balls are dropped on it, by a formula and not by physics: what the light is tried with until the
-// real ones are there. Whoever has those gives `poses` and `balls` in its place.
+// real ones are there. Whoever has those gives `step`, `poses` and `balls` in its place.
 
 import { BALL, BALLS } from "./balls";
 import { chance } from "./wall";
@@ -43,127 +43,210 @@ function heightOf(h: Hit, t: f64): f64 {
 }
 
 export class Fall {
-  /** The stones where they lay before the balls in `#hits`. */
-  #rest: f32[];
+  /** The stones where they lay before the balls in `#hits`, and where they are now. */
+  readonly #rest: f32[];
+  readonly #poses: f32[];
   readonly #start: readonly f32[];
+  readonly #balls: f32[] = new Array<f32>(BALLS * (BALL as i64)).fill(0.0);
   #hits: Hit[] = [];
   /** Balls that lie still. */
   #lies: Hit[] = [];
+  /** The stones that the balls in `#hits` may move, each once: no other is asked. */
+  #near: i64[] = [];
+  readonly #isNear: bool[];
+  #changed: bool = true;
 
   constructor(start: readonly f32[]) {
     this.#start = start;
     this.#rest = start.slice();
+    this.#poses = start.slice();
+    this.#isNear = new Array<bool>((start.length as i64) / 8).fill(false);
+  }
+
+  /** Eight numbers for each stone as of the last `step`, as they are drawn (`POSE`). One array for all times. */
+  get poses(): readonly f32[] {
+    return this.#poses;
+  }
+
+  /** Four numbers for each ball (`BALL`), 0 where there is none. One array as well. */
+  get balls(): readonly f32[] {
+    return this.#balls;
+  }
+
+  /** Whether the next `step` may find something moved. */
+  get moves(): bool {
+    return this.#changed || this.#hits.length > 0;
   }
 
   /** The wall as it was, and no ball. */
   again(): void {
-    this.#rest = this.#start.slice();
+    for (let i: i64 = 0; i < this.#start.length; i++) {
+      this.#rest[i] = this.#start[i];
+      this.#poses[i] = this.#start[i];
+    }
     this.#hits = [];
     this.#lies = [];
+    this.#forget();
+    this.#changed = true;
   }
 
   /** A ball is dropped over (`x`, `z`) at the time `now`, in seconds. */
   drop(x: f64, z: f64, now: f64): void {
-    const poses = this.poses(now);
-    let top = 0.0;
-    for (let i: i64 = 0; i < poses.length; i += 8) {
-      if (Math.abs(poses[i] as f64 - x) < 0.6 && Math.abs(poses[i + 2] as f64 - z) < 0.5) {
-        top = Math.max(top, (poses[i + 1] as f64) + 0.125);
-      }
-    }
-    this.#hits.push({ x, z, from: now, top });
-    while (this.#hits.length + this.#lies.length > BALLS) {
+    const _ = this.step(now);
+    while (this.#hits.length + this.#lies.length >= BALLS) {
       if (this.#lies.length > 0) {
         this.#lies = this.#lies.slice(1);
       } else {
-        this.#settle(this.#hits[0].from + OVER);
+        this.#settle();
       }
     }
+    const poses = this.#poses;
+    // (What another ball has in the air now may come closer yet.)
+    const more = this.#hits.length > 0 ? 3.0 : 0.0;
+    let top = 0.0;
+    for (let i: i64 = 0; i < this.#isNear.length; i++) {
+      const [dx, dz] = [poses[i * 8] as f64 - x, poses[i * 8 + 2] as f64 - z];
+      const y = poses[i * 8 + 1] as f64;
+      if (Math.abs(dx) < 0.6 && Math.abs(dz) < 0.5) {
+        top = Math.max(top, y + 0.125);
+      }
+      const most = 1.35 + 0.42 * y + more;
+      if (!this.#isNear[i] && dx * dx + dz * dz < most * most) {
+        this.#isNear[i] = true;
+        this.#near.push(i);
+      }
+    }
+    this.#hits.push({ x, z, from: now, top });
+    this.#changed = true;
   }
 
-  /** The first ball is done: what it moved lies where it is then. */
-  #settle(at: f64): void {
+  #forget(): void {
+    for (const i of this.#near) {
+      this.#isNear[i] = false;
+    }
+    this.#near = [];
+  }
+
+  /** The first ball is done: what it moved lies where it came down. */
+  #settle(): void {
     const first = this.#hits[0];
-    this.#rest = moved(this.#rest, [first], at);
+    for (const i of this.#near) {
+      const _ = flies(this.#rest, i, first, first.from + 60.0);
+    }
     this.#hits = this.#hits.slice(1);
     this.#lies = [...this.#lies, first];
+    if (this.#hits.length === 0) {
+      this.#forget();
+    }
   }
 
-  /** Eight numbers for each stone, as they are drawn (`POSE`). */
-  poses(now: f64): f32[] {
+  /** All as it is at the time `now`. False: nothing has moved since the last time. */
+  step(now: f64): bool {
+    if (this.#hits.length === 0 && !this.#changed) {
+      return false;
+    }
+    this.#changed = false;
+    const [rest, poses, hits] = [this.#rest, this.#poses, this.#hits];
+    for (const i of this.#near) {
+      for (let a = i * 8; a < i * 8 + 8; a++) {
+        poses[a] = rest[a];
+      }
+      for (let n: i64 = 0; n < hits.length; n++) {
+        if (!flies(poses, i, hits[n], now)) {
+          break;
+        }
+      }
+    }
+    let at: i64 = 0;
+    for (const h of this.#lies) {
+      at = put(this.#balls, at, h, now);
+    }
+    for (const h of hits) {
+      at = put(this.#balls, at, h, now);
+    }
+    for (; at < this.#balls.length; at++) {
+      this.#balls[at] = 0.0;
+    }
     while (this.#hits.length > 0 && now - this.#hits[0].from > OVER) {
-      this.#settle(now);
+      this.#settle();
     }
-    return moved(this.#rest, this.#hits, now);
-  }
-
-  /** Four numbers for each ball (`BALL`). */
-  balls(now: f64): f32[] {
-    const all: f32[] = [];
-    for (const h of [...this.#lies, ...this.#hits]) {
-      all.push(h.x as f32, heightOf(h, now - h.from) as f32, h.z as f32, RADIUS as f32);
-    }
-    return all.slice(0, (BALLS as f64) * (BALL as f64));
+    return true;
   }
 }
 
-/** The stones at the time `now`, after each of `hits`. */
-function moved(rest: readonly f32[], hits: readonly Hit[], now: f64): f32[] {
-  const poses = rest.slice();
-  for (let i: i64 = 0; i < (rest.length as i64) / 8; i++) {
-    for (let n: i64 = 0; n < hits.length; n++) {
-      if (!flies(poses, i, hits[n], n, now)) {
-        break;
-      }
-    }
-  }
-  return poses;
+/** Ball `h` into `balls`, from `at` on; gives where the next one begins. */
+function put(balls: f32[], at: i64, h: Hit, now: f64): i64 {
+  balls[at] = h.x as f32;
+  balls[at + 1] = heightOf(h, now - h.from) as f32;
+  balls[at + 2] = h.z as f32;
+  balls[at + 3] = RADIUS as f32;
+  return at + 4;
+}
+
+/** Chance `c` of stone `i` for the ball that was dropped at `from`. */
+function wild(i: i64, from: f64, c: i64): f64 {
+  return chance(i, c + (Math.floor(from * 16.0) as i64) * 64);
 }
 
 /** Stone `i` as ball `h` moves it. False: it is in the air, and the next ball finds nothing at its place. */
-function flies(poses: f32[], i: i64, h: Hit, n: i64, now: f64): bool {
+function flies(poses: f32[], i: i64, h: Hit, now: f64): bool {
   const k = i * 8;
-  const [x, y, z] = [poses[k] as f64, poses[k + 1] as f64, poses[k + 2] as f64];
-  const wild = (c: i64): f64 => chance(i, c + n * 16 + (Math.floor(h.from * 16.0) as i64) * 64);
-  const [dx, dz] = [x - h.x, z - h.z];
-  const d = Math.hypot(dx, dz);
+  const x = poses[k] as f64;
+  const y = poses[k + 1] as f64;
+  const z = poses[k + 2] as f64;
+  const dx = x - h.x;
+  const dz = z - h.z;
+  const d = Math.sqrt(dx * dx + dz * dz);
+  const from = h.from;
   // (What stands higher hangs over the hole, and goes with it.)
-  if (d > 0.85 + 0.42 * y + 0.5 * wild(1)) {
+  if (d > 1.35 + 0.42 * y || d > 0.85 + 0.42 * y + 0.5 * wild(i, from, 1)) {
     return true;
   }
-  const since = now - passes(h, y) - d * 0.11 - 0.06 * wild(2);
+  const since = now - passes(h, y) - d * 0.11 - 0.06 * wild(i, from, 2);
   if (since <= 0.0) {
     return true;
   }
   // Outward from the ball, and rather to the wall's sides than along it, where others stand.
-  const [ux, uz] = d > 0.05 ? [dx / d, dz / d] : [wild(3) - 0.5, wild(4) - 0.5];
-  const fast = (1.2 + 3.2 * wild(5)) / (0.6 + 0.5 * d);
-  const [vx, vz] = [ux * fast * 0.5 + (wild(6) - 0.5) * 0.8, uz * fast + (wild(7) - 0.5) * 2.2];
-  const vy = 0.4 + 2.4 * wild(8);
+  const ux = d > 0.05 ? dx / d : wild(i, from, 3) - 0.5;
+  const uz = d > 0.05 ? dz / d : wild(i, from, 4) - 0.5;
+  const fast = (1.2 + 3.2 * wild(i, from, 5)) / (0.6 + 0.5 * d);
+  const vx = ux * fast * 0.5 + (wild(i, from, 6) - 0.5) * 0.8;
+  const vz = uz * fast + (wild(i, from, 7) - 0.5) * 2.2;
+  const vy = 0.4 + 2.4 * wild(i, from, 8);
   // Where it comes to lie: the nearer, the higher the heap.
   const guess = Math.sqrt(2.0 * y / PULL) + vy / PULL;
   const away = Math.hypot(dx + vx * guess, dz + vz * guess);
-  const lies = Math.min(0.13 + Math.max(1.25 - 0.4 * away, 0.0) * wild(9), Math.max(y, 0.13));
+  const lies = Math.min(
+    0.13 + Math.max(1.25 - 0.4 * away, 0.0) * wild(i, from, 9),
+    Math.max(y, 0.13),
+  );
   const lands = (vy + Math.sqrt(vy * vy + 2.0 * PULL * (y - lies))) / PULL;
   const t = Math.min(since, lands);
   poses[k] = (x + vx * t) as f32;
   poses[k + 1] = (y + vy * t - 0.5 * PULL * t * t) as f32;
   poses[k + 2] = (z + vz * t) as f32;
-  turn(poses, k, [wild(10) - 0.5, wild(11) - 0.5, wild(12) - 0.5], (1.5 + 5.0 * wild(13)) * t);
+  turn(
+    poses,
+    k,
+    wild(i, from, 10) - 0.5,
+    wild(i, from, 11) - 0.5,
+    wild(i, from, 12) - 0.5,
+    (1.5 + 5.0 * wild(i, from, 13)) * t,
+  );
   return since >= lands;
 }
 
-/** Turns the stone at `k` by `angle` about `axis`, whatever its length, after what it was turned already. */
-function turn(poses: f32[], k: i64, axis: f64[], angle: f64): void {
-  const l = Math.max(Math.hypot(axis[0], axis[1], axis[2]), 1e-6);
-  const s = Math.sin(angle * 0.5) / l;
-  const [ax, ay, az, aw] = [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(angle * 0.5)];
-  const [bx, by, bz, bw] = [
-    poses[k + 4] as f64,
-    poses[k + 5] as f64,
-    poses[k + 6] as f64,
-    poses[k + 7] as f64,
-  ];
+/** Turns the stone at `k` by `angle` about the axis (`x`, `y`, `z`), whatever its length, after what it was turned already. */
+function turn(poses: f32[], k: i64, x: f64, y: f64, z: f64, angle: f64): void {
+  const s = Math.sin(angle * 0.5) / Math.max(Math.hypot(x, y, z), 1e-6);
+  const ax = x * s;
+  const ay = y * s;
+  const az = z * s;
+  const aw = Math.cos(angle * 0.5);
+  const bx = poses[k + 4] as f64;
+  const by = poses[k + 5] as f64;
+  const bz = poses[k + 6] as f64;
+  const bw = poses[k + 7] as f64;
   poses[k + 4] = (aw * bx + ax * bw + ay * bz - az * by) as f32;
   poses[k + 5] = (aw * by - ax * bz + ay * bw + az * bx) as f32;
   poses[k + 6] = (aw * bz + ax * by - ay * bx + az * bw) as f32;

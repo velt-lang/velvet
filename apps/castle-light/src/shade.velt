@@ -1,7 +1,7 @@
 // castle-light: the light of the lamps in each pixel, by rays.
 
 import { gpu, GpuCode, gpuCode, Texture2D, vec2i, vec4f, WritableTexture2D } from "velt/gpu";
-import { byAll, byLot, whole } from "./lamps";
+import { byAll, byLot, drawn, whole } from "./lamps";
 import { sameSurface } from "./surface";
 
 /**
@@ -16,6 +16,7 @@ export function lit(
   picture: u32,
   rays: u32,
   lamps: readonly f32[],
+  cells: readonly u32[],
   stones: readonly f32[],
   low: readonly f32[],
   middle: readonly f32[],
@@ -29,13 +30,14 @@ export function lit(
       let share: f32 = 0.0;
       let all: f32 = 0.0;
       if (way.w > 0.0) {
-        all = whole(lamps, at.xyz, way.xyz);
+        const seed = ((y * 8192 + x) as u32) + picture * 0x2545f491;
+        const by = drawn(lamps, cells, at.xyz, way.xyz, seed);
+        all = by.x;
         if (rays === 0) {
           share =
             byAll(lamps, stones, low, middle, high, balls, at.xyz, way.xyz) / Math.max(all, 1e-9);
         } else {
-          const seed = ((y * 8192 + x) as u32) + picture * 0x2545f491;
-          share = byLot(lamps, stones, low, middle, high, balls, at.xyz, way.xyz, all, seed, rays);
+          share = byLot(lamps, stones, low, middle, high, balls, at.xyz, way.xyz, by, rays);
         }
       }
       into.store(vec2i(x, y), vec4f(share, all, 0.0, 1.0));
@@ -55,8 +57,8 @@ export function put(share: Texture2D, all: Texture2D, into: WritableTexture2D): 
 }
 
 /**
- * The light of a larger picture, by the share of one half as wide and high: of the four pixels around those that lie on the same surface. What the lamps
- * would give is worked out for each pixel anew, so a stone's edge and the shine beside a flame are as sharp as the picture is.
+ * The light of the picture by the share of a smaller one: of the four pixels around those that lie on the same surface. What the lamps would give is worked
+ * out for each pixel anew, so a stone's edge and the shine beside a flame are as sharp as the picture is.
  */
 @gpu
 export function brought(
@@ -67,6 +69,7 @@ export function brought(
   facing: Texture2D,
   into: WritableTexture2D,
   lamps: readonly f32[],
+  cells: readonly u32[],
 ): void {
   for (let y: i32 = 0; y < into.size().y; y++) {
     for (let x: i32 = 0; x < into.size().x; x++) {
@@ -74,29 +77,31 @@ export function brought(
       const way = facing.load(vec2i(x, y), 0);
       let light: f32 = 0.0;
       if (way.w > 0.0) {
-        const size = share.size(0);
-        const u = (x as f32 + 0.5) * 0.5 - 0.5;
-        const v = (y as f32 + 0.5) * 0.5 - 0.5;
+        const [size, full] = [share.size(0), into.size()];
+        const u = (x as f32 + 0.5) * (size.x as f32) / (full.x as f32) - 0.5;
+        const v = (y as f32 + 0.5) * (size.y as f32) / (full.y as f32) - 0.5;
         let sum: f32 = 0.0;
         let weight: f32 = 0.0;
-        // (Two more around the four: on a narrow side of a stone none of those may be its own.)
-        for (let b: i32 = -1; b <= 2; b++) {
-          for (let a: i32 = -1; a <= 2; a++) {
-            const q = vec2i((Math.floor(u) as i32) + a, (Math.floor(v) as i32) + b);
-            if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) {
-              continue;
-            }
-            const [dx, dy] = [q.x as f32 - u, q.y as f32 - v];
-            const near =
-              Math.max(1.0 - Math.abs(dx), 0.0) * Math.max(1.0 - Math.abs(dy), 0.0) + 0.001;
-            if (sameSurface(at.xyz, way.xyz, whereSmall.load(q, 0), facingSmall.load(q, 0))) {
-              sum += share.load(q, 0).x * near;
-              weight += near;
+        // (First the four around; where none of them lies on it, as on a narrow side of a stone, two more around those.)
+        for (let more: i32 = 0; more < 2 && weight <= 0.0; more++) {
+          for (let b: i32 = -more; b < 2 + more; b++) {
+            for (let a: i32 = -more; a < 2 + more; a++) {
+              const q = vec2i((Math.floor(u) as i32) + a, (Math.floor(v) as i32) + b);
+              if (q.x < 0 || q.y < 0 || q.x >= size.x || q.y >= size.y) {
+                continue;
+              }
+              const [dx, dy] = [q.x as f32 - u, q.y as f32 - v];
+              const near =
+                Math.max(1.0 - Math.abs(dx), 0.0) * Math.max(1.0 - Math.abs(dy), 0.0) + 0.001;
+              if (sameSurface(at.xyz, way.xyz, whereSmall.load(q, 0), facingSmall.load(q, 0))) {
+                sum += share.load(q, 0).x * near;
+                weight += near;
+              }
             }
           }
         }
         if (weight > 0.0) {
-          light = sum / weight * whole(lamps, at.xyz, way.xyz);
+          light = sum / weight * whole(lamps, cells, at.xyz, way.xyz);
         }
       }
       into.store(vec2i(x, y), vec4f(light, 0.0, 0.0, 1.0));
