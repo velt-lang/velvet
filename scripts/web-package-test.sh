@@ -8,7 +8,10 @@ source "$here/scripts/env.sh"
 source_dir="${WEB_PACKAGE_TEST_ROOT:-$here/packages}/$package"
 [ -d "$source_dir/tests" ] || { echo "web-package-test: no tests for $package" >&2; exit 2; }
 # (By its real path: a Mac's lies behind a link, through which the files of a workspace don't build, velt #8124.)
-tmp=$(mktemp -d) || exit 1; tmp=$(cd "$tmp" && pwd -P) || exit 1
+tmp=$(mktemp -d) || exit 1
+# (Before the cd: with nothing in it that stays where it is, and this folder would be deleted at the end.)
+[ -n "$tmp" ] && [ -d "$tmp" ] || { echo "web-package-test: there is no new folder to work in" >&2; exit 1; }
+tmp=$(cd "$tmp" && pwd -P) || exit 1
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/packages" "$tmp/scripts/web"
 # (With the packages of ours that it names, and those that they name.)

@@ -7,7 +7,10 @@
 set -euo pipefail
 out=$(mkdir -p "$1" && cd "$1" && pwd -P)
 cd "$(dirname "$0")/.."; source scripts/env.sh; root=$VELVET_ROOT
-tmp=${TMPDIR:-/tmp}; copy=$(mktemp -d "${tmp%/}/live-chain.XXXXXX"); copy=$(cd "$copy" && pwd -P); trap 'rm -rf "$copy"' EXIT
+tmp=${TMPDIR:-/tmp}; copy=$(mktemp -d "${tmp%/}/live-chain.XXXXXX")
+# (Before the cd: with nothing in it that stays where it is, and this folder would be deleted at the end.)
+[ -n "$copy" ] && [ -d "$copy" ] || { echo "live-chain: there is no new folder to work in" >&2; exit 1; }
+copy=$(cd "$copy" && pwd -P); trap 'rm -rf "$copy"' EXIT
 # (Git Bash: its programs take C:/…, and others nothing else.)
 if command -v cygpath > /dev/null; then copy=$(cygpath -m "$copy"); out=$(cygpath -m "$out"); fi
 git archive HEAD | tar -C "$copy" -xf -; scripts/take-graphics.sh "$copy"
