@@ -35,6 +35,10 @@ file(join(many, "src/lib.velt"), `import type { Outline } from "outlines";\n\n${
 await velt(many, "install");
 await velt(many, "publish");
 
+/** Installs, one app after the other: on Windows two at once can't put the same package into the cache. */
+let last = Promise.resolve();
+const install = (folder) => (last = last.then(() => velt(folder, "install")));
+
 /** An app that names `count` of the marks; `table`: all of them, in one. */
 async function app(name, count, table = false) {
   const folder = join(work, name), used = numbers(count).map((n) => `mark${n}`);
@@ -43,7 +47,7 @@ async function app(name, count, table = false) {
   const shown = table ? `{[${used.join(", ")}].map((one) => <Icon key={one.d} outline={one} size={20} />)}` : used.map((mark) => `<Icon outline={${mark}} size={20} />`).join("\n      ");
   file(join(folder, "src/page.velt"), `import { component } from "velvet/web";\nimport { Icon } from "outlines/web";\nimport { ring } from "outlines/set";\n${named}\nexport const Page = component<{}>(() => () => (\n    <p>\n      <Icon outline={ring} size={20} />\n      ${shown}\n    </p>\n));\n`);
   file(join(folder, "src/main.velt"), 'import { pageText, ServerOut } from "velvet/web/ssr";\nimport { Page } from "./page";\n\nasync function main() {\n  const out = new ServerOut(new Request("http://localhost/"), new AbortController().signal);\n  console.log(await pageText((to) => Page({}, to), out));\n}\n');
-  await velt(folder, "install");
+  await install(folder);
   const program = join(folder, "program"), script = join(folder, "page.js");
   await velt(folder, "build", "src/main.velt", "--release", "--backend", "cranelift", "-o", program);
   await pageScript({ app: folder, installed, contents: 'import { start } from "velvet"; import { Page } from "./src/page.velt"; start(Page, document.getElementById("app"));', outfile: script });
