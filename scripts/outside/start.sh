@@ -44,7 +44,7 @@ for name in $names; do
   copy_inputs "$root/packages/$name" "$dest" package.velt src native LICENSE LICENCE NOTICE
   (
     cd "$dest"
-    sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e "s/^    targets: \[.*\],$/    targets: [\"${host:-}\"],/" package.velt
+    sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e '/^    prebuilt: {$/,/^    },$/d' -e "s/^    targets: \[.*\],$/    targets: [\"${host:-}\"],/" package.velt
     step "install-$name" install
     step "publish-$name" publish
   )
