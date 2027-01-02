@@ -1,6 +1,6 @@
 // web: what a setup is given: refs, hooks, stores, error scopes, sleep and wake.
 
-import { component as core, type Context, defineInjectable, Define, hydrate, mount, ref } from "velvet/core";
+import { component as core, type Context, defineInjectable, Define, hydrate, mount, ref, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
 import { html, press, same, settled, shown, test, unheard } from "./kit";
 
@@ -159,4 +159,102 @@ test("a style with the same values in a new object leaves the element alone, and
   press(root);
   await settled();
   same([style.color, style.padding, style.width], ["blue", "1px", "5px"]);
+});
+
+test("a watch goes on from where its own `run` left what it watches", async (root) => {
+  const said: string[] = [];
+  let done!: Signal<boolean>;
+  await shown(component(({ signal, watch }) => {
+    done = signal(false);
+    watch(() => done.value, (now, before) => {
+      said.push(`${before} to ${now}`);
+      // (As who adds a thing and makes the form ready for the next.)
+      done.value = false;
+    });
+    return () => <p />;
+  }), root);
+  for (let i = 0; i < 2; i++) {
+    done.value = true;
+    await settled();
+  }
+  same(said, ["false to true", "false to true"]);
+});
+
+test("a watch follows what its source reads after its own `run`, and nothing that `run` read", async (root) => {
+  const said: string[] = [];
+  let all!: Record<"a" | "b" | "other", Signal<number>>, asked = 0;
+  await shown(component(({ signal, watch }) => {
+    const left = signal(true);
+    all = { a: signal(0), b: signal(10), other: signal(0) };
+    watch(() => { asked++; return left.value ? all.a.value : all.b.value; }, (now, before) => {
+      said.push(`${before} to ${now}, ${all.other.value}`);
+      left.value = false;
+    });
+    return () => <p />;
+  }), root);
+  all.a.value = 1;
+  await settled();
+  // (It is asked once more, as it was read before; what is watched is `b` by now, and that is as it was.)
+  all.a.value = 5;
+  await settled();
+  same(said, ["0 to 1, 0"]);
+  all.b.value = 11;
+  await settled();
+  same(said, ["0 to 1, 0", "10 to 11, 0"]);
+  asked = 0;
+  all.a.value = 2;
+  all.other.value = 1;
+  await settled();
+  same([said.length, asked], [2, 0]);
+});
+
+test("a watch hears at once of what its source reads only since its own `run`", async (root) => {
+  const said: string[] = [];
+  let all!: Record<"a" | "b", Signal<number>>;
+  await shown(component(({ signal, watch }) => {
+    const left = signal(true);
+    all = { a: signal(0), b: signal(10) };
+    watch(() => (left.value ? all.a.value : all.b.value), (now, before) => {
+      said.push(`${before} to ${now}`);
+      left.value = false;
+    });
+    return () => <p />;
+  }), root);
+  all.a.value = 1;
+  await settled();
+  all.b.value = 11;
+  await settled();
+  same(said, ["0 to 1", "10 to 11"]);
+});
+
+test("a watch goes on after an error in its `run`, which has been told of that value", async (root) => {
+  const said: string[] = [];
+  let n!: Signal<number>;
+  await shown(component(({ signal, watch }) => {
+    n = signal(0);
+    watch(() => n.value, (now, before) => {
+      said.push(`${before} to ${now}`);
+      if (now === 1) throw new Error("run");
+    });
+    return () => <p />;
+  }), root);
+  n.value = 1;
+  await settled();
+  n.value = 2;
+  await settled();
+  same([said, unheard.splice(0)], [["0 to 1", "1 to 2"], ["run"]]);
+});
+
+test("a watch's source is asked nothing any more when its own `run` ended the component", async (root) => {
+  const said: string[] = [];
+  let n!: Signal<number>;
+  const end = await shown(component(({ signal, watch, onUnmounted }) => {
+    n = signal(0);
+    onUnmounted(() => said.push("ends"));
+    watch(() => { said.push("asked"); return n.value; }, () => end());
+    return () => <p />;
+  }), root);
+  n.value = 1;
+  await settled();
+  same(said, ["asked", "asked", "ends"]);
 });

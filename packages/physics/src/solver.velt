@@ -14,10 +14,12 @@ import { Contacts, LEFT } from "./contacts";
 import { Frame, Quat, Vec3, ZERO } from "velvet/math";
 import { Joints } from "./joints";
 import { go } from "./lane";
+import type { Lane } from "./lane";
 import { Lanes } from "./lanes";
 import { fraction } from "./pressed";
 import { pushes, Row, Rows, Softs } from "./rows";
 import { Soft } from "./soft";
+import type { Search } from "./search";
 import { Struck } from "./struck";
 import { DYNAMIC, NONE, Store, TARGET } from "./store";
 import { Sym3 } from "./sym3";
@@ -72,13 +74,30 @@ export class Solver {
   #mass: f64[] = [];
 
   /** `threads`: so many go through the loops at most; `each`: with so many lanes for each. */
-  constructor(threads: i64, each?: i64) {
-    this.#lanes = new Lanes(threads, each);
+  constructor(threads: i64, each?: i64, minimum?: i64, blocks?: i32) {
+    this.#lanes = new Lanes(threads, each, minimum, blocks);
+  }
+
+  search(pairs: i64): Search | null {
+    return this.#lanes.search(pairs);
   }
 
   /** How many parts of the last step's loops could go to other threads. */
   get lanes(): i64 {
+    const paint = this.#lanes.paint;
+    if (paint !== null) {
+      return paint.all.length > 1 ? paint.all.length as i64 : 0;
+    }
     return this.#shared ? this.#lanes.all.length as i64 : 0;
+  }
+
+  /** The heap benchmark counts actual participants, including the caller. */
+  get workers(): i64 {
+    return this.#lanes.paint?.workers ?? 0;
+  }
+
+  get phases(): i64 {
+    return this.#lanes.paint?.phases ?? 0;
   }
 
   /** Room for so many bodies, as `Store.reserve`. */
@@ -116,6 +135,7 @@ export class Solver {
     const hertz = Math.min(30.0, 0.25 / h);
     const softs: Softs = { moving: Soft.of(hertz, 10.0, h), fixed: Soft.of(hertz * 2.0, 10.0, h) };
     const own = this.#own;
+    const paint = this.#lanes.paint;
     for (const k of contacts.active) {
       if (!pushes(contacts, k)) {
         continue;
@@ -124,11 +144,22 @@ export class Solver {
       if (own.light[a] + own.light[b] === 0.0) {
         continue;
       }
-      if (this.#shared) {
+      if (paint !== null) {
+        const x = own.light[a] > 0.0 ? a : 0 as i32;
+        const y = own.light[b] > 0.0 ? b : 0 as i32;
+        if (!paint.alone) {
+          paint.add(contacts, k, x, y);
+        } else if (!paint.defer(contacts, k, x, y, own.rows.length as i32)) {
+          own.touch(s, contacts, k, a, b, softs, scale);
+        }
+      } else if (this.#shared) {
         this.#lanes.touch(s, contacts, own, k, a, b, softs, scale);
       } else {
         own.touch(s, contacts, k, a, b, softs, scale);
       }
+    }
+    if (paint !== null) {
+      paint.prepare(s, contacts, own, softs, scale);
     }
   }
 
@@ -189,9 +220,14 @@ export class Solver {
     this.#wakes = false;
     this.#fastest = 0.0;
     this.#hard = 0.0;
-    if (!this.#shared) {
+    const paint = this.#lanes.paint;
+    if (paint !== null) {
+      for (let i: i64 = 0; i < (paint.row.length as i64); i++) {
+        this.#keep(s, contacts, paint.alone ? null : paint.all[paint.lane[i]], paint.row[i] as i64);
+      }
+    } else if (!this.#shared) {
       for (let i: i64 = 0; i < (this.#own.rows.length as i64); i++) {
-        this.#keep(s, contacts, NONE, i);
+        this.#keep(s, contacts, null, i);
       }
     } else {
       // In the order of a step on one thread: who touched is told in that, and by that others wake.
@@ -199,7 +235,7 @@ export class Solver {
         const lane = this.#lanes.all[this.#lanes.laneOf(i)];
         const at = lane.next;
         lane.next = at + 1;
-        this.#keep(s, contacts, this.#lanes.laneOf(i), at);
+        this.#keep(s, contacts, lane, at);
       }
     }
     this.#carry(s, joints, gravity.length(), h);
@@ -208,9 +244,9 @@ export class Solver {
     }
   }
 
-  /** The same for row `i` of the lane `at`; NONE: of all, which nobody shares. */
-  #keep(s: Store, contacts: Contacts, at: i32, i: i64): void {
-    const rows = at === NONE ? this.#own : this.#lanes.all[at].rows;
+  /** The same for row `i` of the lane, or of all when nobody shares. */
+  #keep(s: Store, contacts: Contacts, lane: Lane | null, i: i64): void {
+    const rows = lane === null ? this.#own : lane.rows;
     const r = rows.rows[i];
     const p = rows.patch[i];
     let whole = 0.0;
@@ -227,8 +263,8 @@ export class Solver {
       const [a, b, speed] = [r.a * 2, r.b * 2, rows.speed];
       const slip = speed[b] + speed[b + 1].cross(r.toB) - speed[a] - speed[a + 1].cross(r.toA);
       const by = carried(r, slip, rubU, rubV, r.friction * whole * HOLDS) * whole;
-      const x = at === NONE ? r.a : this.#lanes.all[at].names[r.a];
-      const y = at === NONE ? r.b : this.#lanes.all[at].names[r.b];
+      const x = lane === null ? r.a : lane.names[r.a];
+      const y = lane === null ? r.b : lane.names[r.b];
       const [sum, net, lent] = [this.#sum, this.#net, this.#lent];
       sum[x] += whole;
       sum[y] += whole;
@@ -249,7 +285,8 @@ export class Solver {
     contacts.twist[p] = rows.twist[i];
     this.#hard += rows.whole[i];
     const k = rows.contact[i];
-    if (i + 1 === (rows.rows.length as i64) || rows.contact[i + 1] !== k) {
+    // Patches are kept in the contact's linked-list order even across blocks.
+    if (contacts.nextPatch[p] === NONE) {
       contacts.pushed(s, k, this.#did, this.#fastest, this.#hard);
       this.#did = false;
       this.#fastest = 0.0;

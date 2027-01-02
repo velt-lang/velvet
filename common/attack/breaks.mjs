@@ -29,7 +29,7 @@ cpSync(`${root}apps`, `${copy}/apps`, { recursive: true, filter: (from) => !/\/(
  */
 function attack(nonce = "") {
   try {
-    execFileSync(`${root}scripts/limit.pl`, ["180", "velt", "build", "-o", `${work}/broken.program`], { cwd: `${copy}/common/attack`, stdio: "pipe" });
+    execFileSync("perl", [`${root}scripts/limit.pl`, "180", "velt", "build", "-o", `${work}/broken.program`], { cwd: `${copy}/common/attack`, stdio: "pipe" });
   } catch (e) {
     return { is: "unbuilt", out: `${e.stdout}${e.stderr}`.slice(-400) };
   }

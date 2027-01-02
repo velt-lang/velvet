@@ -128,8 +128,10 @@ somebody else's. A package that names none has the licences beside its
 `package.velt` taken along whole, those that Velt publishes with it
 (`LICENSE`, `COPYING`, `NOTICE` and the like), and the pack says so in a
 line; one without any is named once, and the pack goes on. What is reached
-goes along: a package has no way to say
-"only sometimes", so Wayland's stand in every system's package.
+goes along, unless the notice names its systems: `systems: ["linux"]`, as
+Wayland's do. A server for the web is a program for Linux, and has those
+too. A notice for another system is looked for all the same: one that is
+missing stops the pack everywhere.
 
 ## What it needs of Velt
 

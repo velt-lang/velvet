@@ -15,7 +15,7 @@ import { pageScript } from "./page-script.mjs";
 const [work, installed] = process.argv.slice(2).map((p) => resolve(p));
 const limit = fileURLToPath(new URL("../limit.pl", import.meta.url));
 const ALL = 51, run = promisify(execFile);
-const velt = (cwd, ...words) => run(limit, ["900", "velt", ...words], { cwd, maxBuffer: 1 << 24 }).catch((e) => { throw new Error(`many: velt ${words.join(" ")}: ${e.stdout}${e.stderr}`); });
+const velt = (cwd, ...words) => run("perl", [limit, "900", "velt", ...words], { cwd, maxBuffer: 1 << 24 }).catch((e) => { throw new Error(`many: velt ${words.join(" ")}: ${e.stdout}${e.stderr}`); });
 const file = (path, text) => { mkdirSync(join(path, ".."), { recursive: true }); writeFileSync(path, text); };
 const manifest = (name, rest) => `import type { Package } from "velt/package";\n\nexport const pkg: Package = { name: "${name}", version: "1.0.0", ${rest} };\n`;
 

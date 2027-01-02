@@ -33,7 +33,10 @@ enum {
   VUI_WANTS_END = 16,
   // What a screen reader hears is another since the view last asked (`vui_host_heard_changed`). Never while nobody listens, and a
   // few times a second at most: the `due` of a call says when it may be asked again.
-  VUI_WANTS_HEARD = 32
+  VUI_WANTS_HEARD = 32,
+  // The user tapped what they type into since the last call: with VUI_WANTS_KEYBOARD, the keyboard is asked for anew though it was wanted
+  // before too. One that the user sent away as it began to come went without a word: the view told no height of it.
+  VUI_WANTS_KEYBOARD_ANEW = 64
 };
 
 // The app begins, once in a process and never again. A view that the system takes away, as an activity that is closed, is no end:
