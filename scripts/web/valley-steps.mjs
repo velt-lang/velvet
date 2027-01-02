@@ -17,12 +17,19 @@ function round() {
   return new Function(`return ${table}`)();
 }
 
-/** Where the driver is seen in the lower half of the picture, in points: the middle of all that has its pink. Null: nowhere. */
-const DISC = `(() => { const c = document.querySelector("#app"); const s = devicePixelRatio; const top = c.height >> 1;
-  const { data } = c.getContext("2d").getImageData(0, top, c.width, c.height - top); let [n, x, y] = [0, 0, 0];
+/** Where the driver is seen low in the middle of the picture, in points: the middle of all that has its pink. Null: nowhere. (The card has a dot of
+ * the same pink, at its left end.) */
+const DISC = `(() => { const c = document.querySelector("#app"); const s = devicePixelRatio; const [left, top] = [c.width >> 2, c.height >> 1];
+  const wide = c.width >> 1;
+  const { data } = c.getContext("2d").getImageData(left, top, wide, c.height - top); let [n, x, y] = [0, 0, 0];
   for (let i = 0; i < data.length; i += 4) if (data[i] > 190 && data[i + 1] < 110 && data[i + 2] > 80) {
-    n++; x += (i / 4) % c.width; y += top + Math.floor(i / 4 / c.width); }
+    n++; x += left + ((i / 4) % wide); y += top + Math.floor(i / 4 / wide); }
   return n < 20 ? null : [x / n / s, y / n / s]; })()`;
+
+/** $LATE=1: only the first throw, by who opens the page behind another one and comes to it with a click. */
+const LATE = process.env.LATE === "1";
+const AWAY = `{ let away = true; const has = document.hasFocus.bind(document); document.hasFocus = () => !away && has();
+  addEventListener("pointerdown", () => { if (away) { away = false; dispatchEvent(new Event("focus")); } }, true); }`;
 
 export default async function valley(hand) {
   const { tab } = hand;
@@ -57,7 +64,7 @@ export default async function valley(hand) {
   await tab.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 0.5, mobile: false });
   // (Without the lock of the pointer, which a browser may refuse at any time: the free one has to do. A held one counts every movement, also those to
   // where the next begins.)
-  await hand.open("Element.prototype.requestPointerLock = () => Promise.reject(new Error('refused'));");
+  await hand.open(`Element.prototype.requestPointerLock = () => Promise.reject(new Error('refused')); ${LATE ? AWAY : ""}`);
   console.log(`first picture after ${await hand.started()} ms`);
   const all = round();
   hand.check("the table of throws has three holes", all.length === 3);
@@ -71,6 +78,11 @@ export default async function valley(hand) {
     }
     return false;
   });
+  if (LATE) {
+    await begin(WIDTH / 2, HEIGHT / 2);
+    await mouse("mousePressed", "left", 1);
+    await mouse("mouseReleased", "left");
+  }
   // ($FINGERS=only: without the round, which takes long on a card in software.)
   for (const [i, throws] of process.env.FINGERS === "only" ? [] : all.entries()) {
     const [name, par] = ENDS[i];
@@ -94,7 +106,7 @@ export default async function valley(hand) {
       const end = await says(`the end of ${name}'s throw ${n + 1}`, (now) => /lies|in after|out of bounds/.test(now));
       hand.check(`${end}`, last ? end.includes(`${name}: in after ${n + 1}, par ${par}`) : end.includes(`throw ${n + 1} lies`));
       if (last) await hand.keep(`valley-${i + 1}-card`);
-      if (process.exitCode) return;
+      if (process.exitCode || LATE) return;
       if (!last || i < all.length - 1) await key("Enter", "Enter");
     }
   }
