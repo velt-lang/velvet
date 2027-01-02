@@ -417,5 +417,52 @@ Each row is at most a day. Start with a failing case and keep the proof outside 
 | 9 | The packer takes them along on Linux, Windows and a Mac; its plan names them; a moved app reads them | 0.7.0 |
 | 10 | A page's list has them; a picture by its name comes back after a lost graphics card | 0.7.0 |
 | 11 | Register fonts from bytes and test distinct faces | 0.7.0, after the packer |
-| 12 | Prove D on desktop with the settings file and permission checks: `scripts/outside/asks.sh`. Seen on Linux; a Mac and Windows are to come | 0.7.0, after the packer |
+| 12 | Prove D on desktop with the settings file and permission checks: `scripts/outside/asks.sh`. Seen on Linux and on a Mac; Windows is to come | 0.7.0, after the packer |
 | 13 | Bind resource reads, then camera access, one piece per phone host for each | Later |
+
+## Later: phones
+
+A plan, agreed and not built, but for the first row of its order. A package's own half on an iPhone, an iPad or Android needs a coming
+Velt. Two things are then the package's, and one of them the packer's to bring:
+
+| Half | How it comes into the app |
+|---|---|
+| C, and Objective-C for iPhone and iPad | `platforms: { ios: …, android: … }` in `package.velt`, as on a desktop. It is built into the app's one program or library, and the packer has nothing to do. An iPhone's half may be built beforehand, on a Mac, or go along as its sources, which are then built where the app is: a Mac with Xcode either way |
+| Java for Android | `android: { java: "native/android/java" }` in `app.needs.velt`. **The packer makes it from the source** |
+
+**Most packages need no Java.** Android has C for the [camera, sound, sensors and decoding](https://developer.android.com/ndk/guides/stable_apis).
+Java is for what has none: asking a person, choosing a photo, sharing, a tap that is felt, notices.
+
+- **From source, by `javac` and `d8`,** into a second file of classes beside the host's. Android
+  [reads several by itself](https://developer.android.com/build/multidex) since version 5. The JDK, the platform and the build tools that
+  packing asks for today have both programs. An app without such a package starts neither, as the host's classes come finished.
+  A finished file from each author would be nothing that anybody can read, and would have to fit their tools and ours.
+- **Refused, with the package and the path:** a class outside a Java package that begins with the package's own name (`acme/camera`:
+  `acme.camera`), a class that is there twice, and whatever `javac` says.
+- **No `.jar`, no `.aar`, no Maven, AndroidX or Kotlin for now.** That shuts out what Google gives only as a library: paying, signing in,
+  its maps, its push messages. The guide will say so.
+- **From C to Java.** `velvet/platform` hands over a table of functions by one call: this thread's `JNIEnv`, the app's `Context`, a class
+  by its name. A C file includes nothing of another package, so the author lays a copy of the table's header into their own `native/`. The class has to
+  come from the host: [`FindClass`](https://developer.android.com/ndk/guides/jni-tips) knows an app's classes only as the library is loaded or
+  below a call from Java.
+- **What the activity is answered** (may I, which photo) goes to the package by one public class of the host, which keeps the question while
+  the phone turns. Asking the person, in [E15-app-config](E15-app-config.md#choosing-a-copy), stands on it.
+- **Objective-C has one room for all classes:** each name begins with the package's. What the half wants to hear of the app's life it takes from
+  `NSNotificationCenter`.
+- **Not planned:** a service, a receiver, a provider or an activity of a package's own, code that runs while the app doesn't, a view of the
+  system's inside ours. Sharing a file will be the first to miss its provider.
+
+**How others do it.** [Flutter](https://docs.flutter.dev/packages-and-plugins/developing-packages) and
+[Expo](https://docs.expo.dev/modules/module-config/) have a package name its classes for each system in a file, and the app says nothing. **Taken.**
+Both build through Gradle and CocoaPods. **Not taken.** In [Tauri](https://v2.tauri.app/develop/plugins/develop-mobile/) the class that a plugin begins
+from asks for permissions. **Taken**, as the host's. Its halves send messages to each other. **Not taken:** C is there, and is quick enough for a
+camera's pictures. [React Native](https://reactnative.dev/docs/turbo-native-modules-introduction) makes the halves from a typed description.
+**Not taken:** `declare c` against the header is one.
+
+| Order | Piece |
+|---|---|
+| 1 | What the app said yes to reaches `appAllows` on a phone: the header, the packer's files and the page are there; the two hosts' own lines come with them |
+| 2 | The needs' field, `javac` and `d8`, the second file of classes, the refusals |
+| 3 | The activity's answers, then the table for C |
+| 4 | With that Velt: our own manifests name both systems, and `microphones` of `scripts/outside` gets its two halves |
+| 5 | The guide's part |

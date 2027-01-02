@@ -17,12 +17,11 @@ then `http://localhost:3000`. What the program reads from its surroundings stand
 `SHELF_PEOPLE` is for trying alone: a password on a command line stays in the shell's history and in the list of what runs on the machine. People
 with passwords of their own come with the database, and with a page to join.
 
-**`package.velt` is the one file written for this repository.** `"workspace"` as a version means "the package of that name beside me"; in a folder
-of your own each of those lines names the framework's version, `"velvet/web": "0.7.0"`, and so does `version`. Velt's server is named by a commit
-because it is in no registry before Velt 0.7.0; after that it is a version too.
+`package.velt` names the framework's packages by their version, as in a folder of your own. Velt's server is named by a commit because it is in no
+registry before Velt 0.7.0; after that it is a version too.
 
 **What it doesn't have yet:** the shelf is kept in memory and begins anew with each start (`src/server/store.velt` is the one file that changes when
-it goes into a database); there is no window beside it. There is no router either: two pages are told apart
+it goes into a database). There is no router: two pages are told apart
 by hand in `src/server/site.velt`, which shows how little is needed; a third page is the moment for `velvet/web/router`.
 
 ## How it looks
@@ -94,7 +93,7 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
 - **What this doesn't solve.** Somebody with very many addresses can keep signing in closed for browsers that have never signed in here, while
   browsers that have still get in. Nothing in an app tells such a flood from its people: what stands before the server, a proxy or the host, has to
   help there.
-- **The session.** A new one at each signing in; the cookie is `HttpOnly`, `Secure`, `SameSite=Lax` and signed with `SHELF_KEYS`. Without that
+- **The session.** A new one at each signing in; the cookie is `HttpOnly`, `Secure` (but at http://localhost), `SameSite=Lax` and signed with `SHELF_KEYS`. Without that
   variable the key lasts for one run and everybody is signed out at the next start: set it, with at least 32 bytes of chance each, the first signs.
   The cookie holds an id of a list that the server keeps: signing out ends it at once, also for a copy of the cookie; it ends by itself after two
   weeks, on the server too; and a person has ten at a time, the oldest goes with the eleventh.
@@ -104,8 +103,8 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
   `refill` are filled in again.
 - **What a page says of itself:** `nosniff`, no frames, and a referrer for our own pages alone. A page of somebody signed in is private and no cache
   between keeps it.
-- **HTTPS** is the business of the server that stands before this one. Without it a `Secure` cookie reaches `http://localhost` alone, and not in every
-  browser: it was tried in Chromium; Safari is said to take none there.
+- **HTTPS** is the business of the server that stands before this one. `SHELF_KNOWN` is the address that people see, with its https:
+  only where it is http://localhost the cookies aren't `Secure`, so that one can sign in on one's own machine in Safari too.
 
 ## Checks
 

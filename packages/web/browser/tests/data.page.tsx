@@ -28,6 +28,40 @@ test("the five states, with the value and the error of each", async (root) => {
   same(said, ["idle - -", "pending - -", "ready A -", "refreshing A -", "errored A no", "pending A no", "ready B -", "idle - -"]);
 });
 
+test("with `keepPrevious` what was found stays when the key is another one, until the newest answer is there", async (root) => {
+  const outside = new Outside(), said: string[] = [];
+  let key!: Signal<string | null>, data!: AsyncState<string>;
+  await shown(component(({ signal, useData }) => {
+    key = signal<string | null>("a");
+    data = useData(() => key.value, outside.ask, { keepPrevious: true });
+    return () => {
+      said.push(states(data));
+      return <p>{data.match({ pending: (): Child => "waits", error: (e): Child => e.message, ready: (v): Child => v })}</p>;
+    };
+  }), root);
+  const step = async (run: () => void) => { run(); await settled(); return html(root); };
+  same(await step(() => outside.asked[0].answer("A")), "<p>A</p>");
+  const p = root.querySelector("p");
+  same([await step(() => { key.value = "b"; }), said.at(-1)], ["<p>A</p>", "refreshing A -"]);
+  same([await step(() => { key.value = "c"; }), outside.asked.map((a) => a.signal.aborted)], ["<p>A</p>", [false, true, false]]);
+  same(await step(() => outside.asked[1].answer("B")), "<p>A</p>");
+  same([await step(() => outside.asked[2].answer("C")), said.at(-1), root.querySelector("p") === p], ["<p>C</p>", "ready C -", true]);
+  await step(() => { key.value = "d"; });
+  // (What was found is another key's: beside the error it would pass for this one's.)
+  same([await step(() => outside.asked[3].refuse("no")), said.at(-1)], ["<p>no</p>", "errored - no"]);
+  // After an error there is nothing to keep, nor without a key.
+  same(await step(() => { key.value = "e"; }), "<p>waits</p>");
+  await step(() => outside.asked[4].answer("E"));
+  // This key's own value stays when it is asked once more in vain.
+  await step(() => data.refresh());
+  await step(() => outside.asked[5].refuse("gone"));
+  same(said.at(-1), "errored E gone");
+  // (Found again: after an error nothing would be kept in any case.)
+  await step(() => data.refresh());
+  await step(() => outside.asked[6].answer("E"));
+  same([await step(() => { key.value = null; }), said.at(-1)], ["<p>waits</p>", "idle - -"]);
+});
+
 test("a refresh shows nothing new until the answer is there", async (root) => {
   const outside = new Outside();
   let data!: AsyncState<string>, renders = 0;
@@ -139,6 +173,39 @@ test("a load whose answer never came asks for itself once the page is read to it
   // And nobody waits for the server from now on.
   await shown(component(() => () => <Waits keys={["c"]} outside={outside} seen={[]} />), root.appendChild(document.createElement("div")));
   same(outside.asked.length, 2);
+  delete page.wait;
+  delete page.late;
+});
+
+test("with `keepPrevious` what was found is asked for anew while the server still sends the next, and a switch away from it goes on", async (root) => {
+  const outside = new Outside(), through = writing();
+  let data!: AsyncState<string>, key!: Signal<string>;
+  page.wait = { b: 1, c: 1 };
+  page.late = () => {};
+  await shown(component(({ signal, useData }) => {
+    key = signal("a");
+    data = useData(() => key.value, outside.ask, { keepPrevious: true });
+    return () => <p>{states(data)}</p>;
+  }), root);
+  const now = async () => { await settled(); return [root.textContent, (data as unknown as { there: boolean }).there, outside.asked.length]; };
+  outside.asked[0].answer("A");
+  same(await now(), ["ready A -", true, 1]);
+  key.value = "b";
+  same(await now(), ["refreshing A -", false, 1]);
+  page.data.b = "B";
+  page.late("");
+  same(await now(), ["ready B -", true, 1]);
+  key.value = "c";
+  same(await now(), ["refreshing B -", false, 1]);
+  // Away before it is there: the server's answer is nobody's.
+  key.value = "d";
+  same(await now(), ["refreshing B -", false, 2]);
+  page.data.c = "C";
+  page.late("");
+  same(await now(), ["refreshing B -", false, 2]);
+  outside.asked[1].answer("D");
+  same(await now(), ["ready D -", true, 2]);
+  through();
   delete page.wait;
   delete page.late;
 });

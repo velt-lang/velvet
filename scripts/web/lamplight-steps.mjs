@@ -2,47 +2,16 @@
 // under the thumb, the round at the top rests it and a tap goes on, and a key takes the controls away.
 
 import { until } from "./browser.mjs";
+import { apart, light, looking } from "./pictures-seen.mjs";
 
 const [WIDTH, HEIGHT] = [844, 390];
 // Lamplight's `Feel`: the jump's round from the lower right corner, the pause's from the upper right one.
 const JUMP = { x: WIDTH - 84, y: HEIGHT - 96, radius: 36 };
 const PAUSE = { x: WIDTH - 38, y: 38 };
-/** How far two pictures' fields are apart on the average: less than the one where nothing moves, more than the other where the camera has. */
-const [STILL, MOVED] = [0.6, 6];
+/** How far two pictures' fields are apart on the average, at least, where the camera has moved. */
+const MOVED = 6;
 const LIMIT = Number(process.env.LIMIT ?? 30) * 1000;
-
-/** How light a part of the picture is, 0 to 255, in points. */
-async function light(hand, x, y, width, height) {
-  return await hand.tab.evaluate(`(() => { const c = document.querySelector("#app"); const s = devicePixelRatio;
-    const { data } = c.getContext("2d").getImageData(${x} * s, ${y} * s, ${width} * s, ${height} * s);
-    let sum = 0; for (let i = 0; i < data.length; i += 4) sum += data[i] + data[i + 1] + data[i + 2];
-    return sum / (data.length / 4 * 3); })()`);
-}
-
-/** A part of the picture in 24 by 12 fields, how light each is: what is only a lamp that flickers changes little in it. */
-async function fields(hand, x = 0, y = 0, width = WIDTH, height = HEIGHT) {
-  return await hand.tab.evaluate(`(() => { const s = devicePixelRatio; const small = new OffscreenCanvas(24, 12).getContext("2d");
-    small.imageSmoothingQuality = "high";
-    small.drawImage(document.querySelector("#app"), ${x} * s, ${y} * s, ${width} * s, ${height} * s, 0, 0, 24, 12);
-    const { data } = small.getImageData(0, 0, 24, 12); const all = [];
-    for (let i = 0; i < data.length; i += 4) all.push((data[i] + data[i + 1] + data[i + 2]) / 3);
-    return all; })()`);
-}
-const apart = (a, b) => a.reduce((sum, v, i) => sum + Math.abs(v - b[i]), 0) / a.length;
-
-/** Waits until one picture is as the one before it: a robot that walks takes the camera along. (Something flickers in each: the same one is no new one.) */
-async function still(hand) {
-  const all = [0, 0, WIDTH, HEIGHT];
-  let [was, before] = [await hand.seen(...all), await fields(hand)];
-  await until("a picture that stands still", async () => {
-    was = await hand.other(was, ...all);
-    const now = await fields(hand);
-    const rests = apart(before, now) < STILL;
-    before = now;
-    return rests;
-  }, LIMIT);
-  return before;
-}
+const { fields, still } = looking(WIDTH, HEIGHT, LIMIT);
 
 /** The fingers that are down, as the browser is told of them; none ends them all. */
 async function fingers(hand, type, points) {

@@ -48,6 +48,13 @@ const [BEGINS, LONG]: [f64, f64] = [1.0, 0.1];
 const BETWEEN: f64 = 0.5;
 /** Seconds of late pictures at the smallest size, less those in time, after which it is said that the card can't hold them. */
 const OVER: f64 = 2.0;
+/**
+ * Two heavy moments that last, within so many seconds, are no accident but how the game goes: it stands, and then something flies. After the second
+ * nothing larger than what came in time then is tried for so many seconds, and for twice as many after each further one, so many at most.
+ */
+const [AGAIN, KEEPS, LONGER]: [f64, f64, f64] = [180.0, 60.0, 600.0];
+/** What gets smaller once more within so many seconds is still at the same heavy moment. */
+const SAME: f64 = 4.0;
 /** Seconds until the card is asked again when it wasn't what was late. */
 const NOT_THE_CARD: f64 = 2.0;
 
@@ -63,7 +70,8 @@ const NOT_THE_CARD: f64 = 2.0;
  * could do no more when it could. So it gets larger only by trying: after a while in time the next size, and back at the first late picture; then
  * it waits twice as long before the next try, and half as long after one that was kept. It gets smaller when several were late and the card
  * is why: then the card is busy, and its times are right; and soon after that it tries again, as what was late may be over. A picture that
- * waits for the program gets no smaller, as that would help nobody.
+ * waits for the program gets no smaller, as that would help nobody. And where heavy and light moments take turns, it stays for minutes at what the heavy
+ * ones can hold.
  */
 export class Pace {
   readonly #from: f64;
@@ -105,6 +113,16 @@ export class Pace {
   /** Seconds of late pictures less those in time, 0 to `OVER`, where there is no smaller size. */
   #over: f64 = 0.0;
   #tooMuch: bool = false;
+  /** Seconds of pictures, and when the size had to get smaller last. */
+  #clock: f64 = 0.0;
+  #fell: f64 = -Infinity;
+  /** The largest size that may be tried, or -1; for how many seconds more; and how many it was last. */
+  #cap: i64 = -1;
+  #capped: f64 = 0.0;
+  #keeps: f64 = 0.0;
+  #steady: bool = false;
+  /** The size when `steady` began. */
+  #began: i64 = 0;
 
   constructor(options: PaceOptions = {}) {
     const [from, to] = [options.from ?? LEAST, options.to ?? 1.0];
@@ -116,6 +134,26 @@ export class Pace {
     const start = options.start ?? to;
     const at = SIZES.findIndex((s) => s <= start + 1.0e-9) as i64;
     this.#size = at < 0 ? SIZES.length as i64 - 1 : at;
+  }
+
+  /**
+   * While it is true no picture is tried that is larger than when it began: for a game whose player follows something just now, a ball in the air or a
+   * cut scene, as each change of the size is seen. It may still get smaller, and up to that size again.
+   */
+  get steady(): bool {
+    return this.#steady;
+  }
+
+  set steady(on: bool) {
+    if (on && !this.#steady) {
+      this.#began = this.#size;
+    }
+    this.#steady = on;
+  }
+
+  /** The largest size that may be tried now. */
+  get #most(): i64 {
+    return this.#steady && this.#began > this.#cap ? this.#began : this.#cap;
   }
 
   /** For `Renderer.scale`. */
@@ -140,6 +178,7 @@ export class Pace {
     // (In another window, or with another aim, what had held says nothing. An interval is measured, and never quite the same.)
     if (pixels !== this.#pixels || Math.abs(interval - this.#interval) > this.#interval * 0.1) {
       [this.#home, this.#interval] = [-1, interval];
+      [this.#cap, this.#keeps, this.#fell] = [-1, 0.0, -Infinity];
     }
     if (!(seconds > 0.0 && interval > 0.0) || pixels !== this.#pixels) {
       this.#pixels = pixels;
@@ -148,6 +187,11 @@ export class Pace {
       return this.scale;
     }
     this.#kept += seconds;
+    this.#clock += seconds;
+    if (this.#cap >= 0) {
+      this.#capped -= seconds;
+      this.#cap = this.#capped > 0.0 ? this.#cap : -1;
+    }
     if (this.#fresh > 0 || this.#begins > 0.0) {
       this.#fresh -= 1;
       this.#begins -= Math.min(seconds, LONG);
@@ -208,12 +252,15 @@ export class Pace {
   #has(by: i64): bool {
     return by > 0
       ? this.#size + 1 < (SIZES.length as i64) && this.scale > this.#from
-      : this.#size > 0 && this.scale < this.#to;
+      : this.#size > 0 && this.scale < this.#to && this.#size > this.#most;
   }
 
   #try(): void {
     const back = this.#home >= 0 ? this.#size - this.#home : 0;
     this.#by = back > 0 ? back : this.#climbing && SIZES[this.#size - 1] < this.#to ? CLIMBS : 1;
+    if (this.#by > this.#size - this.#most && this.#most >= 0) {
+      this.#by = this.#size - this.#most;
+    }
     this.#change(-this.#by);
     this.#between = false;
     this.#fresh = MAKES;
@@ -250,15 +297,32 @@ export class Pace {
       if (this.#by === 1) {
         this.#rest = Math.min(this.#rest * 2.0, LONGEST);
       }
+      if (back) {
+        this.#lasts();
+      }
       return;
     }
     this.#trying -= seconds;
     if (this.#trying <= 0.0) {
       this.#count();
       this.#climbing = !back && this.#rest === REST;
-      this.#kept = 0.0;
+      // (That it is back where it had held before is no luck.)
+      this.#kept = back ? LUCK : 0.0;
       this.#rest = back ? this.#homeRest : Math.max(this.#rest * 0.5, REST);
       this.#home = -1;
+    }
+  }
+
+  /** What made it smaller isn't over at once: the size that had held doesn't any more. Is it a habit of this game? */
+  #lasts(): void {
+    const since = this.#clock - this.#fell;
+    if (since > SAME) {
+      this.#keeps = since > AGAIN ? 0.0 : Math.min(Math.max(this.#keeps * 2.0, KEEPS), LONGER);
+    }
+    this.#fell = this.#clock;
+    if (this.#keeps > 0.0) {
+      [this.#cap, this.#capped, this.#home] = [this.#size, this.#keeps, -1];
+      [this.#climbing, this.#between] = [false, false];
     }
   }
 

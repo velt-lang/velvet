@@ -1,7 +1,37 @@
-# velvet/rpc: functions on a server
+# velvet/rpc
 
 A function that runs on the server is called from a page, a window or a phone as if it stood beside the caller, with its types. The caller gets
-the call and never the body. What is decided and why: [E39](../../docs/epics/E39-server-functions.md).
+the call and never the body. What is decided and why: [E39](https://github.com/velt-lang/velvet/blob/main/docs/epics/E39-server-functions.md).
+
+**Runs on:** the server, wherever Velt does, tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64). Called from a window of `velvet/native` and from another server;
+from a page's script only from a checkout of Velvet's repository so far, tested in Chromium.
+
+```sh
+velt add velvet/session
+velt add velvet/rpc
+```
+
+All of it in one file, with the asker of `velvet/rpc/testing` in the network's place:
+
+```ts
+import { serverFn } from "velvet/rpc";
+import { handle, handlers } from "velvet/rpc/server";
+import { TestAsker } from "velvet/rpc/testing";
+import { everyone } from "velvet/session";
+
+const lines = { greet: serverFn<string, string>("greet") };
+const answers = handlers(lines, {
+  greet: handle(lines.greet, { authorize: everyone, handler: async ({ input }) => `Hello ${input}` }),
+});
+
+async function main() {
+  console.log(await new TestAsker(answers).run(() => lines.greet("Ann")));
+}
+```
+
+```text
+Hello Ann
+```
 
 ## Three files
 
@@ -113,13 +143,15 @@ address that isn't a function's (`/rpc/…`), and the page is written then.
 `velvet/session` has the cookie and the people:
 
 ```ts
-export const session = defineSession<{ user: number }>({ keys: () => [process.env.SESSION_KEY!] });
+export const session = defineSession<{ user: number }>({ keys: () => [process.env.SESSION_KEY!], at: () => KNOWN });
 export const users = defineAccess<User>(async ({ request }) => {
   const held = session.read(request);
   return held === null ? null : await people.find(held.user);
 });
 ```
 
+- `at` is the address that `createServerApp` has as `known`. The cookie is `Secure` and called `__Host-session`, but where that address is http on one's own
+  machine: Safari keeps no such cookie there. What a request says of itself counts for nothing.
 - The cookie is signed and not hidden: it holds an id, never a secret. Each key is at least 32 bytes of chance and comes from the surroundings.
   A new key is put before the old one, which goes when its last cookie is too old.
 - Signing in: `session.write(response.headers, { user: user.id })`, then `users.set(last, user)` when the same answer goes on to show something.
@@ -128,6 +160,35 @@ export const users = defineAccess<User>(async ({ request }) => {
   itself. **An app that calls `session.read` by itself says `Cache-Control: private` for that page by itself as well.**
 - Whoever has a copy of a cookie is that user until its time is over. To put somebody out at once takes a list on the server, and an entry's id
   in the session.
+
+## Passwords, and who guesses at them
+
+Everybody on the network can call the function that signs in, a thousand times a minute. `defineSignInBrake` makes them wait:
+
+```ts
+const signIns = defineSignInBrake({ keys: () => [process.env.SESSION_KEY!], at: () => KNOWN });
+
+handler: async ({ input, request, response, from, inject }) => {
+  const kept = inject(people).passwordOf(input.name);
+  const right = await signIns.check(
+    { name: input.name, kept, from, request, response },
+    () => verifyPassword(input.password, kept ?? NOBODY),
+  );
+  if (!right) throw new ServerFnError(403, "The name or the password isn't right.");
+```
+
+- Three misses are free, from one place and for one name from there. Then each doubles a wait, from two seconds to five minutes, and `check` throws 429
+  with a sentence for the page. A name that is tried from everywhere waits after a hundred. Who doesn't try for an hour is
+  forgotten. A try that is refused lengthens no wait, but it is one for that hour: whoever goes on knocking stays held.
+- A browser that signed in as that name before is known by a cookie of its own, which opens nothing. It is counted by itself, so strangers who miss in
+  somebody's name don't keep that one out.
+- A few passwords are compared at one time. Who comes then is told to come again, 503, and that was no try.
+- `kept` is what is stored for `name`, looked up by that very name; null when nobody has it, and then the answer is no, whatever the comparison says.
+  `kept ?? NOBODY`: it takes as long as a wrong password all the same, as the same work is done against a text that fits none.
+- **`from` has to be the caller's address.** Give it to `app.answer(request, { from })`, and say by `proxies` how many servers of your own stand before
+  this one. Without an address `check` throws; with the address of your own proxy for everybody, everybody is one caller.
+- **What it doesn't do.** The counts are in the memory of one process: each of several servers has its own, and a restart forgets them. Many addresses
+  that try many names, each a few times, aren't held; what stands before the server has to help there. No account is ever locked for good.
 
 ## In a test
 
