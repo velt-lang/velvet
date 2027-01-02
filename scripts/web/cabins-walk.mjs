@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { until, withBrowser } from "./browser.mjs";
+import { bookedPlain, bookedScripted } from "./cabins-booked.mjs";
 
 const [program, files, way] = process.argv.slice(2);
 const said = [];
@@ -39,7 +40,8 @@ async function handsOf(tab, at) {
 }
 
 async function plain(tab, at) {
-  const { documents, next, go, shown, count, path, click } = await handsOf(tab, at);
+  const hands = await handsOf(tab, at);
+  const { documents, next, go, shown, count, path, click } = hands;
   await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
   const set = (selector, value) => tab.evaluate(`document.querySelector(${text(selector)}).value = ${text(value)}`);
   await go("/");
@@ -62,10 +64,12 @@ async function plain(tab, at) {
     await go(odd);
     check(`an address that somebody made up: ${odd}`, documents.at(-1) === 200);
   }
+  await bookedPlain(tab, at, hands, check);
 }
 
 async function scripted(tab, at) {
-  const { documents, go, shown, count, path, click, is } = await handsOf(tab, at);
+  const hands = await handsOf(tab, at);
+  const { documents, go, shown, count, path, click, is } = hands;
   const faults = [];
   await tab.send("Runtime.enable");
   tab.on("Runtime.exceptionThrown", ({ exceptionDetails }) => faults.push(exceptionDetails.exception?.description ?? exceptionDetails.text));
@@ -110,6 +114,7 @@ async function scripted(tab, at) {
   check("no document was loaded in all that", documents.length === pages && (await tab.evaluate("window.mark")) === "still here", `${documents.length - pages}`);
   await go("/cabins");
   check("light or dark, as chosen, is written by the server into the next page", (await tab.evaluate("document.documentElement.dataset.look")) === look && look !== undefined);
+  await bookedScripted(tab, at, hands, check);
   check("nothing was thrown", faults.length === 0, faults.join("\n"));
 }
 
