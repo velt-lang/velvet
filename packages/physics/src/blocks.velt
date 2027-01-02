@@ -1,79 +1,202 @@
-// physics (internal): split a single large group by place. Always the same
+// physics (internal): split all that is awake by place, where a large heap is among it. Always the same
 // number of blocks, even when the caller will have to do them all.
-import { Groups } from "./groups";
 import { DYNAMIC, NONE, Store } from "./store";
 
-export const BLOCKS: i32 = 8;
+export const BLOCKS: i32 = 16;
 
-function cell(x: f64, lo: f64, span: f64, n: i32): i32 {
-  if (span === 0.0) {
-    return 0;
+/** The number that `at` others of `all` are not greater than. Changes the order of `all`. */
+function nth(all: f64[], at: i64): f64 {
+  let [low, high]: [i64, i64] = [0, (all.length as i64) - 1];
+  while (low < high) {
+    const pivot = all[low + (high - low) / 2];
+    let [i, j] = [low, high];
+    while (i <= j) {
+      while (all[i] < pivot) {
+        i += 1;
+      }
+      while (all[j] > pivot) {
+        j -= 1;
+      }
+      if (i <= j) {
+        [all[i], all[j]] = [all[j], all[i]];
+        i += 1;
+        j -= 1;
+      }
+    }
+    if (at <= j) {
+      high = j;
+    } else if (at >= i) {
+      low = i;
+    } else {
+      break;
+    }
   }
-  const i = ((x - lo) * (n as f64) / span) as i32;
-  return i < n ? i : n - 1;
+  return all[at];
 }
 
-/** Halve the longest side at each cut. Ties go to x, then y. */
+/**
+ * Each part is halved where as many bodies lie on one side as on the other, across the longest side of its middle half: a few stones that fly far
+ * away move no cut, and a tower that has most of them is cut itself. Ties go to x, then y.
+ */
 export class Blocks {
   /** Indexed by solver row. Zero is the shared floor, not a block member. */
   readonly block: i32[] = [];
-  nx: i32 = 1;
-  ny: i32 = 1;
-  nz: i32 = 1;
+  /** So many cuts lie between the whole heap and a block. */
+  levels: i32 = 0;
+  /** The rows of the heap, those of a part side by side, and where each part ends. */
+  #rows: i32[] = [];
+  #next: i32[] = [];
+  readonly #ends: i64[] = [];
+  readonly #along: f64[] = [];
 
-  cut(s: Store, count: i32, groups?: Groups, root: i32 = NONE): void {
-    let [x, y, z] = [1.0e30, 1.0e30, 1.0e30];
-    let [u, v, t] = [-1.0e30, -1.0e30, -1.0e30];
+  cut(s: Store, count: i32): void {
     const block = this.block;
     block.length = 0;
     block.push(NONE);
+    this.#rows.length = 0;
     for (const b of s.awake) {
       const i = block.length as i32;
-      if (s.kind[b] === DYNAMIC && (groups === undefined || groups.top(i) === root)) {
+      if (s.kind[b] === DYNAMIC) {
         block.push(0);
-        const p = s.place[b];
-        x = Math.min(x, p.x);
-        y = Math.min(y, p.y);
-        z = Math.min(z, p.z);
-        u = Math.max(u, p.x);
-        v = Math.max(v, p.y);
-        t = Math.max(t, p.z);
+        this.#rows.push(i);
       } else {
         block.push(NONE);
       }
     }
-    const [width, height, depth] = [u - x, v - y, t - z];
-    let nx: i32 = 1;
-    let ny: i32 = 1;
-    let nz: i32 = 1;
-    while (nx * ny * nz < count) {
-      const dx = width / (nx as f64);
-      const dy = height / (ny as f64);
-      const dz = depth / (nz as f64);
-      if (dx >= dy && dx >= dz) {
-        nx *= 2;
-      } else if (dy >= dz) {
-        ny *= 2;
-      } else {
-        nz *= 2;
-      }
-    }
-    this.nx = nx;
-    this.ny = ny;
-    this.nz = nz;
-    for (let i: i32 = 1; i < (block.length as i32); i++) {
-      if (block[i] !== NONE) {
-        const p = s.place[s.awake[i - 1]];
-        block[i] =
-          cell(p.x, x, width, nx) + nx * (cell(p.y, y, height, ny) + ny * cell(p.z, z, depth, nz));
-      }
+    this.#ends.length = 0;
+    this.#ends.push(this.#rows.length as i64);
+    this.levels = 0;
+    for (let parts: i32 = 1; parts < count; parts *= 2) {
+      this.levels += 1;
+      this.#halve(s, parts);
     }
   }
 
-  /** Zero at either end denotes read-only data. Keep other groups and
-   * contacts between blocks in one ordered run after the interiors. */
-  inside(a: i32, b: i32): i32 {
-    const [i, j] = [this.block[a], this.block[b]];
-    return a === 0 ? j : b === 0 || i === j ? i : NONE;
+  /** Part `i` of `parts` becomes `i` and `i + parts`. */
+  #halve(s: Store, parts: i32): void {
+    const [rows, next, along, block, ends] = [
+      this.#rows,
+      this.#next,
+      this.#along,
+      this.block,
+      this.#ends,
+    ];
+    next.length = 0;
+    const upper: i32[] = [];
+    const [lowEnds, highEnds]: [i64[], i64[]] = [[], []];
+    let from: i64 = 0;
+    for (const end of ends) {
+      const { side, value } = cutOf(s, rows, from, end, along);
+      for (let i = from; i < end; i++) {
+        const row = rows[i];
+        if (at(s, row, side) < value) {
+          next.push(row);
+        } else {
+          block[row] += parts;
+          upper.push(row);
+        }
+      }
+      lowEnds.push(next.length as i64);
+      highEnds.push(upper.length as i64);
+      from = end;
+    }
+    const low = next.length as i64;
+    for (const row of upper) {
+      next.push(row);
+    }
+    ends.length = 0;
+    for (const end of lowEnds) {
+      ends.push(end);
+    }
+    for (const end of highEnds) {
+      ends.push(low + end);
+    }
+    [this.#rows, this.#next] = [next, rows];
   }
+
+  /**
+   * Between which parts a contact of `a` and `b` lies: 0 inside one block, 1 across the last cut and so on, up to `levels` across the first one. What
+   * lies across a cut touches only blocks that were one part before it. Row 0, what stands or is moved by hand, is in every block.
+   */
+  levelOf(a: i32, b: i32): i32 {
+    const [i, j] = [this.block[a], this.block[b]];
+    if (a === 0 || b === 0 || i === j) {
+      return 0;
+    }
+    let level = this.levels;
+    for (let differs = i ^ j; (differs & 1) === 0; differs = differs >> 1) {
+      level -= 1;
+    }
+    return level;
+  }
+}
+
+/** Where the body of `row` is along x (0), y or z. */
+function at(s: Store, row: i32, side: i32): f64 {
+  const p = s.place[s.awake[row - 1]];
+  return side === 0 ? p.x : side === 1 ? p.y : p.z;
+}
+
+/** So many bodies of a part are asked for its longest side. */
+const ASKED: i64 = 64;
+
+/** A cut that leaves one part in so many on its smaller side is even enough. */
+const EVEN: i64 = 4;
+
+/** What lies at less than `value` along `side` (0: x) is on one side of a cut: `less` of them. */
+struct Cut {
+  readonly side: i32;
+  readonly value: f64;
+  readonly less: i64;
+}
+
+/**
+ * Where to cut the bodies from `from` to `end`: across the side along which their middle half is longest, as far as a few of them tell. Where that is
+ * far from even, as those few were the ones that fly, the other sides are tried, and the most even cut is taken; of equal ones the one tried first.
+ */
+function cutOf(s: Store, rows: i32[], from: i64, end: i64, along: f64[]): Cut {
+  const count = end - from;
+  let best: Cut = { side: 0, value: 0.0, less: 0 };
+  if (count === 0) {
+    return best;
+  }
+  const step = (count + ASKED - 1) / ASKED;
+  const long: f64[] = [];
+  for (let side: i32 = 0; side < 3; side++) {
+    along.length = 0;
+    for (let i = from; i < end; i += step) {
+      along.push(at(s, rows[i], side));
+    }
+    const asked = along.length as i64;
+    long.push(nth(along, asked * 3 / 4) - nth(along, asked / 4));
+  }
+  let most: i64 = -1;
+  for (let tries = 0; tries < 3 && most * EVEN < count; tries++) {
+    const side: i32 = long[0] >= long[1] && long[0] >= long[2] ? 0 : long[1] >= long[2] ? 1 : 2;
+    long[side] = -1.0;
+    along.length = 0;
+    for (let i = from; i < end; i++) {
+      along.push(at(s, rows[i], side));
+    }
+    const cut = halfOf(along, side);
+    const smaller = cut.less < count - cut.less ? cut.less : count - cut.less;
+    if (smaller > most) {
+      most = smaller;
+      best = cut;
+    }
+  }
+  return best;
+}
+
+/** So that as near to half of `all` as can be are less than it. (Those of a course lie equally high: they stay together.) */
+function halfOf(all: f64[], side: i32): Cut {
+  const count = all.length as i64;
+  const value = nth(all, count / 2);
+  let [less, more, after]: [i64, i64, f64] = [0, 0, Infinity];
+  for (const v of all) {
+    less += v < value ? 1 : 0;
+    more += v > value ? 1 : 0;
+    after = v > value ? Math.min(after, v) : after;
+  }
+  return more > less ? { side, value: after, less: count - more } : { side, value, less };
 }
