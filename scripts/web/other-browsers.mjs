@@ -123,6 +123,7 @@ export function asChromium(driver, name, calm) {
       if (JSON.stringify(features) !== JSON.stringify(calm)) throw new Cannot(`${name} can't be told what its user wants once it runs`);
     },
     "Network.getCookies": async () => ({ cookies: await driver.cookies() }),
+    "Network.clearBrowserCookies": () => driver.noCookies(),
   };
   const send = async (method, params = {}) => {
     if (ITSELF.includes(method)) return {};

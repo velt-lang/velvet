@@ -4,7 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { until, withBrowser } from "./browser.mjs";
+import { Cannot, until, withBrowser } from "./browser.mjs";
 import { answered, bookedPlain, bookedScripted, stay } from "./cabins-booked.mjs";
 
 const [program, files, way] = process.argv.slice(2);
@@ -39,6 +39,16 @@ async function handsOf(tab, at) {
   };
 }
 
+/** As narrow as a phone, or as the engine's own window gets: the stylesheet's phone begins at 640. */
+async function narrow(tab) {
+  const size = (width) => tab.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+  await size(390).catch(async (error) => {
+    if (!(error instanceof Cannot)) throw error;
+    console.log(`left out: 390 wide, 480 in its place (${error.message})`);
+    await size(480);
+  });
+}
+
 async function plain(tab, at) {
   const hands = await handsOf(tab, at);
   const { documents, next, go, shown, count, path, click } = hands;
@@ -57,13 +67,13 @@ async function plain(tab, at) {
   check("a heart is a form: kept, on the same page", (await path()).startsWith("/cabins?place=Lake+Orren") && (await tab.evaluate("document.querySelector('.card .heart').getAttribute('aria-pressed')")) === "true", await path());
   await next(() => click(".card h3 a"));
   check("a cabin has its words, and says that it is kept", (await count(".about p")) === 2 && (await shown(".keep")) === "Kept");
-  await tab.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await narrow(tab);
   await go(`/cabins/heron-point?${stay(200)}`);
   const box = await tab.evaluate("(() => { const { width, height } = document.querySelector('.ask .press').getBoundingClientRect(); return [width, height]; })()");
   check("on a phone the way to book is there without a script too", box[0] > 100 && box[1] > 40 && (await tab.evaluate("document.querySelector('.stay').getBoundingClientRect().height")) === 0, box.join(" x "));
   await next(() => click(".ask .press"));
   check("  and leads to booking those days", (await path()).startsWith(`/book/heron-point?${stay(200)}`), await path());
-  await tab.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await tab.send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   await go("/cabins/no-such-cabin");
   check("a cabin that isn't there: 404, in our own words", documents.at(-1) === 404 && (await shown("h1")) === "There is only forest here");
   for (const odd of ["/cabins?from=tomorrow&to=x", "/cabins/heron-point?from=2027-13-99&to=%00", "/cabins?most=1e999&guests=-4"]) {

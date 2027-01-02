@@ -105,7 +105,7 @@ export async function bookedScripted(tab, at, { documents, go, shown, count, pat
   await is("the door", "document.querySelector('.door h1')?.textContent === 'Join us'");
   for (const [name, value] of [["name", "Ann"], ["email", "scripted@x.example"], ["password", "a long secret"]]) await typed(tab, name, value);
   await click(".steps .press");
-  check("joined: a new document, the trip and what was kept still there", (await is("the list", "document.querySelector('.known')?.textContent.startsWith('You are Ann.')")) && (await tab.evaluate("window.mark")) === undefined && (await count(".trips li")) === 1 && (await count(".cards .card")) === 1, await shown("main"));
+  check("joined: a new document, the trip and what was kept still there", (await is("the list", "document.querySelector('.known')?.textContent.startsWith('You are Ann.')")) && (await tab.evaluate("window.mark === undefined")) && (await count(".trips li")) === 1 && (await count(".cards .card")) === 1, await shown("main"));
   await tab.evaluate("window.mark = 'still here'");
   await click(".trips a");
   await is("the trip", "document.querySelector('.give') !== null");
@@ -114,7 +114,7 @@ export async function bookedScripted(tab, at, { documents, go, shown, count, pat
   await click(".bar a[href='/trips']");
   await is("the list", "document.querySelector('.known button') !== null");
   await click(".known button");
-  check("signed out: a new document, with nothing of hers", (await is("the front page", "location.pathname === '/' && document.querySelector('.first') !== null")) && (await tab.evaluate("window.mark")) === undefined);
+  check("signed out: a new document, with nothing of hers", (await is("the front page", "location.pathname === '/' && document.querySelector('.first') !== null")) && (await tab.evaluate("window.mark === undefined")));
   await go("/trips");
   check("  nor among the trips", (await count(".trips li")) === 0 && (await count(".cards .card")) === 0);
   await atOnce(tab, { go, count, is }, check);
