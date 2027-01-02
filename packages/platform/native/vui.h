@@ -125,7 +125,9 @@ enum {
   // a program may count on; c is the other end, c == d: nothing is selected. Only while text input is on and the program told its
   // text: both are in what it told, and cut no letter of two units. What was composed counted as typed before it. Never of a secret
   // field. The program sets its caret and tells its text again, as after a VUI_COMMIT.
-  VUI_SELECT = 39
+  VUI_SELECT = 39,
+  // --- Of every system again.
+  VUI_TEXT_SCALE = 40 // x: how many times larger than usual the user wants text now, as `vui_text_scale`
 };
 // NONE: the user chose nothing. CANNOT: the system has no such dialog, or it failed: the program may ask in a way of its own.
 enum { VUI_CHOSEN_PATHS = 1, VUI_CHOSEN_NONE = 2, VUI_CHOSEN_CANNOT = 3 };
@@ -182,7 +184,10 @@ enum {
   VUI_FIELD_GO = 4, VUI_FIELD_FIND = 8, VUI_FIELD_SEND = 16, VUI_FIELD_NEXT = 32, VUI_FIELD_DONE = 64,
   // A secret that is made now, not one the user has: the system may offer one, where it does. Never without SECRET: who says FRESH
   // alone has said both.
-  VUI_FIELD_FRESH = 128
+  VUI_FIELD_FRESH = 128,
+  // What is typed into has no text of its own, as a date's parts: each letter comes as it is typed, nothing is suggested, corrected
+  // or held back as a word, and the system's side keeps no copy, as of a secret. It is shown, and may be learnt.
+  VUI_FIELD_BARE = 256
 };
 // The buttons of a title bar.
 enum { VUI_BUTTON_NONE = 0, VUI_BUTTON_MINIMISE = 1, VUI_BUTTON_MAXIMISE = 2, VUI_BUTTON_CLOSE = 3 };
@@ -224,6 +229,11 @@ void vui_end(void);
 typedef void (*vui_turn)(void *context);
 void vui_run(vui_turn turn, void *context);
 void vui_stop(void);
+// The app's own code failed, and its loop is about to be stopped for it: `message` is the error as the app worded it, which is the
+// app's to keep free of what a user typed. Where the loop is the system's and never comes back to the program, as on a phone, nobody
+// would hear of the error after: there the line goes to the system's log and the process ends as one that failed. Elsewhere this does
+// nothing, and the program says it itself.
+void vui_failed(const char *message);
 // Makes the loop call `turn` soon: safe on any thread (ForeignLoopWake.callback's shape). Before the first `vui_begin` it does
 // nothing; `vui_run` begins with a turn anyway.
 void vui_wake(void *context);
@@ -240,6 +250,10 @@ int32_t vui_less_motion(void);
 int32_t vui_dark(void);
 // The colour the user has chosen for what is selected, 0xRRGGBB in sRGB; -1: none, or the OS doesn't say. As above.
 int32_t vui_accent(void);
+// How many times larger than usual the user wants text, by the system's setting for all programs: 1 as a rule, and 1 where the
+// system has none or doesn't say; never less than 0.5 or more than 3.5. Each open window is told of a change (VUI_TEXT_SCALE).
+// It is the factor for running text: how much less large text grows is the program's matter.
+double vui_text_scale(void);
 // The modifier of an app's own shortcuts, as a bit of mods: Command on macOS, Control elsewhere.
 int32_t vui_main_modifier(void);
 // The folder in which this user's programs keep their settings, a whole path in UTF-8 without a slash at its end. It may not
@@ -253,6 +267,15 @@ const char *vui_app_variant(void);
 // 1: a name was given with the packed app and is none, so the app was packed wrongly: `vui_app_variant` is "" then, which must not be
 // taken for "none was given": the program says so, and doesn't look for the name elsewhere.
 int32_t vui_app_variant_wrong(void);
+// 1: on this system one types on the screen, by a keyboard that comes up while text input is on, as on a phone; 0: by keys, as on a
+// desktop. So what is typed into and has no text of its own (VUI_FIELD_BARE) turns text input on only where that brings its keyboard:
+// elsewhere its keys come as they are, and no input method holds them back.
+int32_t vui_types_on_screen(void);
+// Which system the program was built for, a VUI_FOR_…, never 0: for looks that differ by it and for nothing else, as the program does the
+// same on every system. An iPad is IOS, and a page is WEB, whatever its browser runs on. It stays as long as the process lives. On any
+// thread, and before `vui_begin` too.
+enum { VUI_FOR_MAC = 1, VUI_FOR_WINDOWS = 2, VUI_FOR_LINUX = 3, VUI_FOR_IOS = 4, VUI_FOR_ANDROID = 5, VUI_FOR_WEB = 6 };
+int32_t vui_built_for(void);
 // Whether `name` can be a variant's: 1 to 64 of the letters a to z and A to Z, the digits, "-" and "_". The one rule, for who packs
 // and for who reads.
 int32_t vui_is_variant_name(const char *name);
@@ -383,12 +406,19 @@ void vui_window_set_text_input(vui_window *w, int32_t on, double x, double y, do
                                int64_t to);
 // What is typed there: a VUI_KIND_…, and VUI_FIELD_… as bits. Said before text input is turned on, and it stays until it is said anew.
 void vui_window_set_text_kind(vui_window *w, int32_t kind, int32_t flags);
+// Brings a keyboard on the screen back that the user sent away ("back", its own key): the user tapped what they type into, also where that
+// had the focus already, or went on to another field. No effect while text input is off, and where one doesn't type on the screen.
+void vui_window_ask_keyboard(vui_window *w);
 // What is covered now, as VUI_COVERED has it: top, right, bottom, left, the keyboard. For the first picture; then the events tell.
 void vui_window_covered(vui_window *w, double all[5]);
 // Whether the window would go back somewhere, as from a dialog or a second page; not at first. The system asks before the user has
 // decided, as it shows where "back" leads while the finger moves: so it is said as soon as it is so, not when VUI_BACK comes. While
-// it doesn't, "back" is the system's, and leaves the app. No effect on a desktop.
+// it doesn't, "back" is the system's, and leaves the app. A desktop's host does nothing with it.
 void vui_window_set_takes_back(vui_window *w, int32_t on);
+// Whether the system has a way back of its own, a finger's or a button: 1 on a phone, which tells it as VUI_BACK, and in a browser, whose
+// own "back" is told as a step of its history. 0: none, as on a desktop, and the program may find a finger that goes back itself. The
+// same as long as the program runs; on any thread.
+int32_t vui_leads_back(void);
 // What a screen reader hears of the window: what changed since the last call, in the format of native/common/heard.h.
 // Copied. The adapter keeps the tree and answers the system from it alone, also in the middle of a turn: it never calls the
 // program for it. The system may ask from other threads (UI Automation, D-Bus): whether the adapter has itself asked on
@@ -466,6 +496,9 @@ void vui_test_scroll(vui_window *w, double x, double y, double dx, double dy, in
 void vui_test_pinch(vui_window *w, double x, double y, double by, int32_t phase, int32_t mods);
 // Tests: a finger; `id` is the test's own for it, not the number it gets.
 void vui_test_touch(vui_window *w, int32_t id, int32_t what, double x, double y);
+// Tests: the error that `vui_failed` was given while no phone's host listened, as a host that begins now would be told it; "" when
+// there is none. It is forgotten with this.
+const char *vui_test_failed(void);
 // Tests: what a phone tells, as the events have it. `all`: top, right, bottom, left, the keyboard. `vui_test_back` gives 0 when the
 // window doesn't take it, `vui_test_text_kind` the kind, and the flags 8 bits higher.
 void vui_test_paused(vui_window *w, int32_t on);
@@ -475,8 +508,13 @@ int32_t vui_test_back(vui_window *w, int32_t what, double how_far, int32_t edge)
 void vui_test_link_in(vui_window *w, const char *url);
 // Tests: the name that a phone's view was given with the packed app, as its host tells it: once in a process, before anything asks.
 void vui_test_variant(const char *name);
+// Tests: as if one typed on the screen here (1), or by keys (0).
+void vui_test_types_on_screen(int32_t on);
+// Tests: as if it were built for that one, a VUI_FOR_…; 0: as it is.
+void vui_test_built_for(int32_t as);
 int32_t vui_test_takes_back(vui_window *w);
 int32_t vui_test_text_kind(vui_window *w);
+int32_t vui_test_asked_keyboard(vui_window *w); // 1: asked for since the last call
 // Tests: the shape the pointer would have over the content, by CSS's name.
 const char *vui_test_cursor(vui_window *w);
 // Whether the window takes a press at x, y in the content, as `vui_window_set_solid` was told.
@@ -508,6 +546,8 @@ void vui_test_less_motion(int32_t on);
 // Tests: the same for dark colours; and a colour for `vui_accent` (-1: none, -2: as it really is).
 void vui_test_dark(int32_t on);
 void vui_test_accent(int32_t rgb);
+// Tests: as if the user wanted text so many times larger; 0: as it really is.
+void vui_test_text_scale(double times);
 // Tests: an event that only some systems make.
 void vui_test_event(vui_window *w, int32_t kind, int32_t a, int32_t b);
 // Tests: how often the user's own clipboard has changed, where the system counts it (else 0): ghosts leave it alone.

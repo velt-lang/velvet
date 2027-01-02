@@ -26,6 +26,10 @@ const BLENDS = [undefined, { color: OVER, alpha: OVER }, { color: mix("one", "on
 const MOST = 256 << 20;
 const PAGE = 65536;
 let testNoAdapter = false;
+/** So many pictures the card may have that it isn't done with, as on a desktop (surface.velt). With more of them a drag or a press is seen later. */
+const FLIGHTS = 2;
+/** A browser that says only after so long (ms) that an idle card is done. */
+const LATE = 30;
 
 /**
  * The card, with all that it allows; throws where the browser has none. A browser that has just begun says "none" until the
@@ -58,7 +62,8 @@ export async function openDevice(patience = 10000, least = false) {
 
 /** What package.velt's `hostModules` names (velvet/platform's platform.mjs says what `host` is). `copied`: as for `gpuHost`. */
 export default function gpu(host) {
-  const made = gpuHost(host.device, host.memory, { copied: host.copied, canvas: host.canvas, drawn: () => host.drawn?.() });
+  const made = gpuHost(host.device, host.memory, { tells: host.tells, copied: host.copied, canvas: host.canvas, drawn: () => host.drawn?.(), free: () => host.free?.() });
+  host.full = () => made.full;
   let number = 0;
   host.surface = () => (number ||= made.surface());
   return made.imports;
@@ -68,12 +73,60 @@ export default function gpu(host) {
 gpu.ready = async (host) => {
   try {
     host.device = await openDevice();
+    host.tells = await tellsSoon(host.device.queue);
   } catch (error) {
     error.plain = "This app draws with WebGPU, which this browser doesn't give it. Try a new version of Chrome, Edge, Firefox or Safari, "
       + "at an address that begins with https.";
     throw error;
   }
 };
+
+/** Calls back once the card is done with all that it was given; of a card that is gone at once. */
+const done = (queue) => queue.onSubmittedWorkDone().catch(() => {});
+
+/**
+ * Whether a browser says soon that its card is done. Firefox looks for that ten times a second and no oftener (bugzilla.mozilla.org, 1870699). Asked of
+ * a card that has nothing to do, so before the program begins.
+ */
+export async function tellsSoon(queue) {
+  for (let i = 0; i < 3; i++) {
+    const since = performance.now();
+    queue.submit([]);
+    await done(queue);
+    // (The first answer may come just before the browser looks, by chance.)
+    if (i > 0 && performance.now() - since < LATE) return true;
+  }
+  return false;
+}
+
+/**
+ * The pictures that were handed over and that the card isn't done with. A browser takes as many as it is given: to a card that is behind they queue
+ * up. `free`: called when there is room again. `tells`: what `tellsSoon` said. Where a browser tells late, two pictures for each time would be 20 a
+ * second, so nothing is held back there. (It may have been another page that had the card then: after so many answers in a row that came soon, more
+ * than can come between two looks of Firefox's, it is a browser that tells.)
+ */
+export function flights(free, tells = true) {
+  const IN_A_ROW = 12;
+  let [queue, count, soon] = [null, 0, 0];
+  return {
+    /** For each device: what the one before had is over with it. */
+    begin(of) {
+      [queue, count] = [of, 0];
+    },
+    shown() {
+      const [of, since] = [queue, performance.now()];
+      count += 1;
+      done(of).then(() => {
+        if (of !== queue) return;
+        count -= 1;
+        soon = performance.now() - since < LATE ? soon + 1 : 0;
+        tells ||= soon === IN_A_ROW;
+        if (count === FLIGHTS - 1) free();
+      });
+    },
+    get full() { return tells && count >= FLIGHTS; },
+  };
+}
 
 /**
  * A piece of the module's own memory, which Velt's allocator never had, for what is told in one call: the function gives where
@@ -83,8 +136,9 @@ export function lending(memory) {
   let [at, size] = [0, 0];
   return (bytes) => {
     if (bytes > MOST) throw new Error(`velvet: ${bytes} bytes at once: at most ${MOST}`);
-    if (bytes > size) {
-      const pages = Math.ceil(Math.max(bytes, size * 2) / PAGE);
+    // (Also for nothing, when that is asked for first: 0 is no address to the program.)
+    if (bytes > size || size === 0) {
+      const pages = Math.ceil(Math.max(bytes, size * 2, 1) / PAGE);
       at = memory().grow(pages) * PAGE;
       size = pages * PAGE;
     }
@@ -97,7 +151,8 @@ export function lending(memory) {
  * `copied`: a picture is read back and painted on a plain canvas, for browsers that bring no canvas of WebGPU to the screen (headless
  * ones without a graphics card). `timed`: `timed` of the result has how long the card had for passes of each name.
  */
-export function gpuHost(initialDevice, memory, { copied = false, timed = false, canvas = null, drawn = () => {} } = {}) {
+export function gpuHost(initialDevice, memory, { copied = false, timed = false, canvas = null, drawn = () => {}, free = () => {}, tells = true } = {}) {
+  const flying = flights(free, tells);
   let device = initialDevice;
   const things = new Map();
   let next = 0;
@@ -181,12 +236,14 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     return true;
   };
   const watch = (next) => {
+    flying.begin(next.queue);
     next.addEventListener("uncapturederror", (e) => told(e.error.message));
     next.lost.then((why) => {
       if (next !== device) return;
       lost = true;
       error = `the device is lost: ${why.message}`;
       startReplacement();
+      free(); // the program has to hear of it, in its next picture
     });
   };
   watch(device);
@@ -597,6 +654,7 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
       drop(s.frame);
       s.frame = 0;
       shown();
+      flying.shown();
       drawn();
       if (copied) paint(s);
     },
@@ -723,6 +781,8 @@ export function gpuHost(initialDevice, memory, { copied = false, timed = false, 
     imports,
     /** The number by which a program names the page's canvas. */
     surface,
+    /** The card has as many pictures as it may: the next one waits for `free`. (A lost one has none, and the program has to hear of it.) */
+    get full() { return !lost && flying.full; },
     /** How many things the program has, and how many errors there were. */
     get things() { return things.size; },
     /** Bytes of the card's memory in its textures and its buffers. (Not the pictures of the canvas itself.) */

@@ -1,15 +1,18 @@
 # E15: Packaging
 
-**Folders:** `scripts/package.sh`, `scripts/package/`, `apps/*/app.txt`. **Goal:** somebody who has neither Velt nor this
+**Folders:** `scripts/package.sh`, `scripts/package/`, `apps/*/app.config.velt`, `packages/app`. **Goal:** somebody who has neither Velt nor this
 repository gets one file, and starts the app by a double click. **Done when:** `hello` and Hearth do so on a clean macOS, Windows
 and Linux, and a test on each system fails when a file is left out. Nothing is uploaded by any of this.
 
 ## One command
 
-`scripts/package.sh <app>`, run on the system it is for, writes to `target/package/`. The steps are the same everywhere; what
-differs lies in `scripts/package/{mac,win,linux}.sh`. Velt builds and links, and has nothing for icons, folders or archives.
+`scripts/package.sh <app>`, run on the system it is for, writes to `target/package/`. The steps are the same everywhere. Linux is
+packed by `packages/app`'s own program ([The command that packs](E15-pack-command.md)), and `scripts/package/appimage.sh` makes the
+AppImage of its archive; what differs on the others lies in `scripts/package/{mac,win}.sh`. Velt builds and links, and has nothing
+for icons, folders or archives.
 
-1. Copy the files of the current commit to a fixed folder outside anybody's home, and build there: `velt build --release` by LLVM.
+1. Build by `velt build --release`, by LLVM. On Linux in the checkout as it stands, and the script says so when something isn't
+   committed; on the others in a fixed folder outside anybody's home, from a copy of the current commit.
 2. Lay out the folder: program (the graphics library is in it), the app's own files, icon, licences.
 3. Refuse it if the program names a folder of the machine, or needs a library or a glibc that isn't on the list below.
 4. Start it from another folder and wait for its first picture, then make the archive.
@@ -22,19 +25,28 @@ differs lies in `scripts/package/{mac,win,linux}.sh`. Velt builds and links, and
 
 ## What an app says about itself
 
-Name, version and description are in `package.velt`. Velt refuses keys there that it doesn't know, so the rest is in
-`apps/<app>/app.txt`, lines that a shell script reads on all three systems without further tools:
+Name, version and description are in `package.velt`. The rest is in `apps/<app>/app.config.velt`
+([E15 · What the system knows about an app](E15-app-config.md)), which is read as data and never run:
 
-```
-title: Hearth
-id: io.github.velt_lang.Hearth
-icon: icon.png
-category: music
-opens: wav flac mp3 m4a
+```ts
+import type { AppConfig } from "velvet/app";
+
+export const app: AppConfig = {
+  title: "Hearth",
+  id: "io.github.velt_lang.Hearth",
+  icon: "icon.png",
+  category: "music",
+  opens: ["wav", "flac", "mp3", "m4a"],
+  linux: { opens: ["wav", "flac", "mp3"] },
+};
 ```
 
-- `icon`: a square PNG of 1024 pixels; the script makes each system's sizes. Neither app has one yet.
-- `category`, `opens`: words of our own; one table in `scripts/package/` turns them into each system's names.
+- `scripts/package.sh` asks `packages/app` for the app's plan for this system and variant, and is given its files: each system's
+  own (the `.desktop` file, `Info.plist`), the name of the variant where the program reads it, and the values it read of
+  `app.txt` before. `VELVET_VARIANT_PACKED` names another copy than the store's; it lands in `target/package/<variant>/`.
+- `icon`: a square PNG of 1024 pixels; the script makes each system's sizes.
+- `category`, `opens`: words of our own; one table in `packages/app` (`src/kinds.velt`) turns them into each system's names.
+- An app that still has an `app.txt` is packed from that as before, but not on Linux. One with both files is refused.
 
 ## How it finds its files
 
@@ -43,6 +55,7 @@ opens: wav flac mp3 m4a
 | Graphics library | In the program | Nothing |
 | Shaders | In the program | Nothing |
 | An app's files | In the folder `assets` beside its `package.velt`, always: `assets()` of `velvet/files` finds them beside the program where it is packed (`assets`, `../share/assets`, `../Resources/assets`), and else going up from the program to the folder with `package.velt`; never where it was started. `package.sh` takes them along by itself | Nothing. No line in `app.txt`, no function in `vui.h` |
+| An app's files on Android | Inside the .apk, under `assets/`, stored as they are; `assets()` gives them as parts of that one file (`packages/files/src/stored.velt`). They have no path of their own | Nothing |
 | The city's people (`apps/neon/src/files.velt`) | `assets/people`, fetched, not in Git | Nothing |
 | glTF files with pictures beside them | By the path given | By name, `loadGltf(name, { from: assets() })` |
 | Settings | The user's folder; `scripts/env.sh` turns them off here | Nothing |
@@ -67,7 +80,8 @@ refuses them; `hello` made see-through shows the same, Hearth made solid doesn't
 graphics card's driver gives X its pictures in another way, so there it should not matter; that is not tried.)
 
 - **Velt's own linker is a must for shipping:** the program then needs glibc 2.30 and the graphics library 2.28. Our pinned
-  toolchain is built without it (`--no-bundled-linker`), so packages take a second one beside it (below).
+  toolchain is built without it (`--no-bundled-linker`), so packages take a second one beside it (below), named by
+  `VELVET_PACKAGE_TOOLCHAIN`. A Velt without one says so, and nothing is packed.
 - **Asked for:** a Vulkan driver and `libvulkan1`; FreeType, HarfBuzz, fontconfig and one font; libxkbcommon; libwayland-client
   and -cursor, or libX11 with Xcursor, Xi, Xrandr and Xfixes. Every desktop has them, so we don't bring them along.
 - **Better with:** ICU (else word and line ends are guessed), libhyphen, D-Bus, PipeWire or ALSA, fonts for other scripts.
@@ -78,7 +92,7 @@ graphics card's driver gives X its pictures in another way, so there it should n
 ## Making one on Linux
 
 ```sh
-VELVET_PACKAGE_TOOLCHAIN=velvet/kit scripts/package.sh hello
+VELVET_PACKAGE_TOOLCHAIN=velvet-kit scripts/package.sh hello
 scripts/package/try-linux.sh target/package/Hello-0.1.0-linux-x86_64.tar.gz
 ```
 
@@ -91,7 +105,7 @@ The toolchain with Velt's own linker, beside the pinned one, from the folder whe
 host=x86_64-unknown-linux-gnu
 cp -r dist/velt-0.6.0-$host ../kit && mkdir -p ../kit/lib/velt && cp -L "$(command -v lld)" ../kit/lib/velt/lld
 target/release/velt-kit build --target $host --lld ../kit/lib/velt/lld --out ../kit/lib/targets/$host
-velt toolchain link velvet/kit "$PWD/../kit"
+velt toolchain link velvet-kit "$PWD/../kit"
 ```
 
 ## Making one on a Mac
@@ -105,7 +119,7 @@ packed there yet.** What is still to be seen there:
   only by the user's leave.
 - What an app opens isn't told to macOS until `platform` takes the event for it (task 6).
 - `VELVET_SIGN` names a Developer ID; without it the app is signed for itself only, as `scripts/app.sh` does. That one stays until
-  this one has made a package, and the apps that use it have an `app.txt`.
+  this one has made a package, and the apps that use it have an `app.config.velt`.
 
 ## Making one on Windows
 

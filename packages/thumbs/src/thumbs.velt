@@ -1,0 +1,169 @@
+// thumbs: `Thumbs`, which draws a game's controls for a touch screen over its picture.
+
+import {
+  Bindings,
+  Blend,
+  Buffer,
+  BufferUse,
+  gpuGeneration,
+  Pass,
+  Pipeline,
+  submit,
+  Texture,
+} from "velvet/gpu";
+import { Thumb } from "velvet/3d/game";
+import { EACH, lay, MOST, strengthAfter, ThumbSymbol } from "./rounds";
+import { ROUNDS } from "./shader";
+
+/** `symbols`: what the button of each action shows, by the action's name: `{ jump: "up", pause: "pause" }`. */
+export type ThumbsOptions = { symbols?: Record<string, ThumbSymbol> };
+
+/** The target's size, then the rounds. */
+const HEAD: i64 = 4;
+
+/**
+ * Draws what `Input.thumbs()` gives, over a picture that a game draws itself:
+ *
+ *     renderer.render(world, camera, target);
+ *     thumbs.draw(target, win.scale, input.thumbs(), seconds);
+ *     surface.present();
+ *
+ * A stick is seen while a thumb holds it; a button is lighter under a finger, so that it is seen beside the finger. When
+ * nothing was touched for a while they fade, and the game is seen better: also while a thumb only looks around. While there is nothing to draw, as when the game
+ * is played with keys or a gamepad, it costs nothing.
+ */
+export class Thumbs {
+  readonly #symbols: Record<string, ThumbSymbol>;
+  /** What the card reads: the target's size, then the rounds. */
+  readonly #data: f32[] = new Array<f32>(HEAD + MOST * EACH).fill(0.0);
+  #buffer: Buffer | null = null;
+  #pipeline: Pipeline | null = null;
+  #bindings: Bindings | null = null;
+  #pass: Pass | null = null;
+  #format: i32 = -1;
+  #device: i32 = -1;
+  #idle: f64 = 0.0;
+  #count: i64 = 0;
+
+  constructor(options: ThumbsOptions = {}) {
+    this.#symbols = options.symbols ?? {};
+  }
+
+  /** How strong the controls are drawn now, 1 to a half: they fade while nothing is touched. */
+  get strength(): f64 {
+    return strengthAfter(this.#idle);
+  }
+
+  /** Whether what draws is made: by `prepare`, or by the first round that was drawn. */
+  get ready(): bool {
+    return this.#pipeline !== null && this.#device === gpuGeneration();
+  }
+
+  /**
+   * Makes what draws into targets of `format` (a window's: `windowFormat()`), which takes a moment: a game that may be played
+   * by fingers calls it at its start, so that the picture of the first touch doesn't wait for it. `draw` makes it where nobody did.
+   */
+  prepare(format: i32): void {
+    if (this.#pipeline !== null && this.#format === format && this.#device === gpuGeneration()) {
+      return;
+    }
+    if (this.#device === gpuGeneration()) {
+      this.dispose();
+    }
+    const buffer = new Buffer(((HEAD + MOST * EACH) * 4) as i64, BufferUse.Uniform);
+    const pipeline = Pipeline.render(ROUNDS, {
+      name: "thumbs",
+      format,
+      blend: Blend.Over,
+      strip: true,
+    });
+    this.#bindings = pipeline.bind(0, [buffer]);
+    this.#buffer = buffer;
+    this.#pipeline = pipeline;
+    this.#pass = null;
+    this.#format = format;
+    this.#device = gpuGeneration();
+  }
+
+  /**
+   * `thumbs` over what is in `target`, in a pass of its own, and submits it. `scale`: pixels a point. `seconds`: since the
+   * last picture, for the fading. Without a thumb it does nothing, and makes nothing.
+   */
+  draw(target: Texture, scale: f64, thumbs: readonly Thumb[], seconds: f64): void {
+    if (!this.#laid(target.width, target.height, target.format, scale, thumbs, seconds)) {
+      return;
+    }
+    let pass = this.#pass;
+    if (pass === null) {
+      pass = new Pass({ name: "thumbs", color: target });
+      this.#pass = pass;
+    } else {
+      pass.again({ name: "thumbs", color: target });
+    }
+    this.#into(pass);
+    pass.end();
+    submit();
+  }
+
+  /**
+   * The same into a pass that the game has open on its picture, as the last thing in it: `width`, `height` and `format` are
+   * its target's. On a phone every further pass on a picture brings all of it in and writes it out again, so a game that
+   * can lay the rounds into its own last pass should. Nothing is ended or submitted.
+   */
+  drawIn(
+    pass: Pass,
+    width: i32,
+    height: i32,
+    format: i32,
+    scale: f64,
+    thumbs: readonly Thumb[],
+    seconds: f64,
+  ): void {
+    if (this.#laid(width, height, format, scale, thumbs, seconds)) {
+      this.#into(pass);
+    }
+  }
+
+  /** Counts the fading's time and writes the rounds for the card; false: there is nothing to draw. */
+  #laid(
+    width: i32,
+    height: i32,
+    format: i32,
+    scale: f64,
+    thumbs: readonly Thumb[],
+    seconds: f64,
+  ): bool {
+    if (thumbs.length === 0) {
+      this.#idle += seconds;
+      return false;
+    }
+    this.#idle = thumbs.some((t) => t.down) ? 0.0 : this.#idle + seconds;
+    const data = this.#data;
+    this.#count = lay(thumbs, scale, this.#symbols, this.strength, data, HEAD);
+    data[0] = width as f32;
+    data[1] = height as f32;
+    this.prepare(format);
+    this.#buffer?.write(data);
+    return this.#count > 0;
+  }
+
+  #into(pass: Pass): void {
+    const pipeline = this.#pipeline;
+    const bindings = this.#bindings;
+    if (pipeline !== null && bindings !== null) {
+      pass.pipeline(pipeline);
+      pass.bind(0, bindings);
+      pass.draw(4, this.#count as i32);
+    }
+  }
+
+  /** Frees what it has on the graphics card. */
+  dispose(): void {
+    this.#bindings?.dispose();
+    this.#buffer?.dispose();
+    this.#bindings = null;
+    this.#buffer = null;
+    this.#pipeline = null;
+    this.#pass = null;
+  }
+}

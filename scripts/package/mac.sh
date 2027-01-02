@@ -22,7 +22,8 @@ fits() {
 fits "$built"
 names_no_folder "$built"
 
-case "$category" in
+# (Apple's word for what the app is: only where the Info.plist is written here, below.)
+[ -n "${written:-}" ] || case "$category" in
   music) kind=public.app-category.music ;;
   game) kind=public.app-category.games ;;
   developer) kind=public.app-category.developer-tools ;;
@@ -36,6 +37,8 @@ cp "$built" "$app_folder/MacOS/$name"
 assets "$app_folder/Resources/assets"
 strip -x "$app_folder/MacOS/$name" 2> /dev/null
 licences "$app_folder/Resources/LICENCES.txt"
+# Which copy of the app this is, where its plan wrote that (an app.config.velt): the program reads it among its files.
+[ -z "${written:-}" ] || cp "$written/Contents/Resources/velvet-variant" "$app_folder/Resources/"
 
 icons=$built.iconset
 if [ -e "$icons" ]; then rm -r "$icons"; fi
@@ -47,6 +50,8 @@ done
 iconutil -c icns "$icons" -o "$app_folder/Resources/icon.icns"
 
 # What it opens is left out: macOS tells a program of such a file by an event, which platform doesn't take yet.
+# An app with an app.config.velt has its Info.plist from its plan ($written, packages/app); the rest is for one with an app.txt.
+if [ -n "${written:-}" ]; then cp "$written/Contents/Info.plist" "$app_folder/Info.plist"; else
 xml() { sed 's/&/\&amp;/g; s/</\&lt;/g' <<< "$1"; }
 entry() { printf '<key>%s</key><string>%s</string>\n' "$1" "$(xml "$2")"; }
 {
@@ -64,12 +69,14 @@ entry() { printf '<key>%s</key><string>%s</string>\n' "$1" "$(xml "$2")"; }
   entry LSApplicationCategoryType "$kind"
   echo '<key>NSHighResolutionCapable</key><true/>'
   echo '</dict></plist>'
-} > "$app_folder/Info.plist"
+} > "$app_folder/Info.plist"; fi
 plutil -lint -s "$app_folder/Info.plist"
 
 xattr -cr "$made/$title.app"
 how=(--force -s "${VELVET_SIGN:--}")
 if [ -n "${VELVET_SIGN:-}" ]; then how+=(--options runtime --timestamp); fi
+# (What it may ask a person for needs a right beside its sentence: the plan wrote both, or no file where there is none.)
+if [ -n "${written:-}" ] && [ -f "$written/app.entitlements" ]; then how+=(--entitlements "$written/app.entitlements"); fi
 codesign "${how[@]}" "$made/$title.app"
 codesign --verify --deep --strict "$made/$title.app"
 

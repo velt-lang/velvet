@@ -1,0 +1,156 @@
+// motion: the cards' pictures: what is drawn, in which order, what is kept, and that the wall gets them from another thread.
+
+import { describe, expect, it } from "velt/test";
+import { effect, flush } from "velvet/reactive";
+import { loseGpuForTest, reopenGpu } from "velvet/gpu";
+import { elements, Stage } from "velvet/native";
+import { Motion } from "../src/app";
+import { HIGH, landscape, WIDE } from "../src/landscape";
+import { everMade, Painted } from "../src/painted";
+
+describe("a card's picture", () => {
+  it("is of its number alone, fills its size, and lets nothing through", () => {
+    const [a, again, b] = [landscape(7, 40, 30), landscape(7, 40, 30), landscape(8, 40, 30)];
+    expect([a.length, a.join() === again.join(), a.join() === b.join()]).toEqual([
+      40 * 30 * 4,
+      true,
+      false,
+    ]);
+    let through: i64 = 0;
+    for (let i: i64 = 3; i < a.length; i += 4) {
+      through += a[i] === 255 ? 0 : 1;
+    }
+    expect(through).toBe(0);
+    // The nearest hills are darker than the sky above them.
+    const light = (x: i64, y: i64): i64 =>
+      (a[(y * 40 + x) * 4] as i64) +
+      (a[(y * 40 + x) * 4 + 1] as i64) +
+      (a[(y * 40 + x) * 4 + 2] as i64);
+    expect(light(20, 29) < light(20, 2)).toBe(true);
+    expect(landscape(7).length as i64).toBe(WIDE * HIGH * 4);
+  });
+});
+
+describe("the pictures that are kept", () => {
+  const pixels = (): u8[] => landscape(1);
+
+  it("gives out the card that asked last, each once, and none that left", () => {
+    const p = new Painted();
+    const before = p.work.peek();
+    p.want(1);
+    p.want(2);
+    p.want(2);
+    p.want(3);
+    p.leave(2);
+    expect(p.work.peek() - before).toBe(3);
+    expect([p.next(), p.next(), p.next()]).toEqual([3, 1, -1]);
+    // One that is on its way is not wanted again; one that is there neither.
+    p.want(3);
+    expect(p.next()).toBe(-1);
+    p.put(3, pixels());
+    p.want(3);
+    expect([p.next(), p.drawn, p.kept]).toEqual([-1, 1, 1]);
+    p.end();
+  });
+
+  it(
+    "tells a card that shows when its picture has come, and says so when there is work again",
+    () => {
+      const p = new Painted();
+      expect(p.of(5)).toBe(null);
+      p.want(5);
+      const id = p.next();
+      const before = p.work.peek();
+      // Who reads the card's picture, as its render does, reads it again when it has come.
+      const read: bool[] = [];
+      effect(() => {
+        read.push(p.of(5) !== null);
+      });
+      p.put(id, pixels());
+      flush();
+      expect(read).toEqual([false, true]);
+      expect([p.of(5) !== null, p.work.peek() - before]).toEqual([true, 1]);
+      // A drawing that failed leaves no picture, and the card may ask again.
+      p.want(6);
+      p.put(p.next(), null);
+      expect([p.of(6), p.drawn]).toEqual([null, 1]);
+      p.want(6);
+      expect(p.next()).toBe(6);
+      p.end();
+    },
+  );
+
+  it("asks anew for a picture that was lost while its card was on its way out", () => {
+    const p = new Painted();
+    const s = new Stage(40.0, 40.0, 1.0, () => {
+      const image = p.of(3);
+      return image === null ? null : <view style={{ width: 40.0, height: 40.0, image }} />;
+    });
+    p.want(3);
+    p.put(p.next(), pixels());
+    flush();
+    s.frame();
+    loseGpuForTest();
+    reopenGpu();
+    elements.dirty = true;
+    s.frame();
+    // It was asked for, and its card goes before anybody drew it.
+    p.leave(3);
+    expect(p.next()).toBe(-1);
+    // The card is back.
+    p.want(3);
+    expect(p.next()).toBe(3);
+    s.dispose();
+    p.end();
+  });
+
+  it("keeps 240 and lets the oldest go whose card doesn't show", () => {
+    const p = new Painted();
+    const one = pixels();
+    // Card 0 shows all the time; the others come and go.
+    const _ = p.of(0);
+    for (let id: i64 = 0; id < 300; id++) {
+      p.want(id);
+      p.put(p.next(), one);
+    }
+    expect([p.kept, p.of(0) !== null, p.drawn]).toEqual([240, true, 300]);
+    p.want(1);
+    p.want(299);
+    expect([p.next(), p.next()]).toEqual([1, -1]);
+    p.end();
+    expect(p.kept).toBe(0);
+    // After the end nothing is wanted or kept any more.
+    p.want(7);
+    p.put(7, one);
+    expect([p.next(), p.kept]).toEqual([-1, 0]);
+  });
+});
+
+describe("the wall's pictures", () => {
+  it("come from another thread while it shows, one for each card that is there", async () => {
+    const s = new Stage(390.0, 844.0, 1.0, () => <Motion width={390.0} height={844.0} />);
+    const before = everMade();
+    s.frame();
+    // Eight cards are seen, and some rows more are there: each asks as it shows, and its picture is made of what another thread drew.
+    const end = performance.now() + 20000.0;
+    while (everMade() - before < 8 && performance.now() < end) {
+      await sleep(10);
+      flush();
+      s.frame();
+    }
+    expect(everMade() - before >= 8).toBe(true);
+    // The graphics card is lost, and every picture with it: as a window does then, all is painted, and each that is seen is drawn once more.
+    loseGpuForTest();
+    reopenGpu();
+    elements.dirty = true;
+    const there = everMade();
+    const later = performance.now() + 20000.0;
+    while (everMade() - there < 8 && performance.now() < later) {
+      s.frame();
+      await sleep(10);
+      flush();
+    }
+    expect(everMade() - there >= 8).toBe(true);
+    s.dispose();
+  });
+});

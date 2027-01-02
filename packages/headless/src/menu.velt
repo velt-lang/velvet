@@ -1,0 +1,490 @@
+// velvet/headless (internal): `Menu`, a button that opens a list of things to do. It has whether it is open, the item the keys are on, and
+// what was typed to find one; the button, the list and an item are the app's, by three slots. Showing it beside its button and moving the
+// focus are the target's own.
+
+import { component, Define, Signal } from "velvet/core";
+import type { Child, Model } from "velvet/core";
+
+/**
+ * Why a menu closed: an item was chosen, the key Escape, the key Tab, or a press beside it; and "back" for a menu in a menu that closed alone, by
+ * Escape or the arrow left, so that the keys are on its item again.
+ */
+export type MenuLeft = "chosen" | "escape" | "tab" | "outside" | "back";
+
+/** So long (s) after a letter the next one goes on with the same word. */
+export const WORD: number = 1.0;
+
+export type MenuProps = {
+  /** The items, by a name each that stays its own when they change, in the order they are shown in. */
+  ids: string[];
+  /** Whether an item can't be used now: the keys pass it by, and a press on it does nothing. */
+  off?: (id: string) => boolean;
+  /** What an item says, for whoever types to find it; its id when not given. */
+  label?: (id: string) => string;
+  /** Whether the menu stays open when that item is chosen: one that is ticked, or one of several. */
+  stays?: (id: string) => boolean;
+  /** For a menu in a menu: the item of the other one that opens this, as its slot `item` was given it. */
+  of?: MenuItem;
+  /** The arrows go round at the ends; true when not said. */
+  wrap?: boolean;
+  /** An item of this menu was chosen, not one of a menu in it: it has closed already, unless the item stays. */
+  onChoose?: (id: string) => void;
+  /** It closed by one of its own ways, and which: after "chosen" and "escape" the focus belongs on its button again. Not called when the model is closed from outside. */
+  onClose?: (why: MenuLeft) => void;
+} & Define.Model<boolean> & Define.Slot<"button", MenuState> & Define.Slot<"list", MenuFrame> & Define.Slot<"item", MenuItem>;
+
+/**
+ * What the menu reads of its tag, the newest each time. A target whose menu is written in parts (a root, a button, items as children with
+ * lines and names between them) makes a `MenuState` of its own from these, and its items name themselves to `ids` as they are made.
+ */
+export type MenuGiven = {
+  readonly ids: () => string[];
+  readonly off: (id: string) => boolean;
+  readonly label: (id: string) => string;
+  readonly stays: (id: string) => boolean;
+  readonly open: () => Model<boolean>;
+  readonly wrap: () => boolean;
+  readonly chose: (id: string) => void;
+  readonly closed: (why: MenuLeft) => void;
+};
+
+/** What is left of a tag when its menu has ended: nothing, closed. */
+function gone(): MenuGiven {
+  return {
+    ids: () => [],
+    off: (_) => false,
+    label: (id) => id,
+    stays: (_) => false,
+    open: () => new Signal<boolean>(false, false),
+    wrap: () => true,
+    chose: (_) => {},
+    closed: (_) => {},
+  };
+}
+
+/**
+ * The menu's state, and what the keys do. The target's own elements take the focus and hand their keys on: a page by their names, the button's
+ * to `pressButton` and the list's to `press`; a window, whose keys have other names, to the moves themselves.
+ */
+export class MenuState {
+  /** An app's slots may hold this state, and the state holds them by the tag: so it lets go of that at its end. */
+  #given: MenuGiven;
+  /** The item that the keys were on last; "": none. It may have gone since: `active` is what is asked. */
+  readonly #at: Signal<string>;
+  /** What was typed to find an item, in small letters, and when the last of it was (the target's seconds). */
+  #word: string = "";
+  #typed: number = 0.0;
+  /** The item that opens it, for a menu in a menu. */
+  readonly #of: MenuItem | null;
+  /** The menus in this one, while they are there. */
+  #subs: MenuState[] = [];
+
+  /** `of`: see `MenuProps`. Whoever makes one calls `end` when what shows it goes. */
+  constructor(given: MenuGiven, at: Signal<string>, of: MenuItem | null = null) {
+    this.#given = given;
+    this.#at = at;
+    this.#of = of;
+    if (of !== null) {
+      of.menu.#subs.push(this);
+    }
+  }
+  /** What shows it is gone: nothing that is told of it does anything any more. A menu in a menu isn't open when it comes again. */
+  end(): void {
+    const of = this.#of;
+    if (of !== null) {
+      const { menu } = of;
+      menu.#subs = menu.#subs.filter((s) => s !== this);
+      if (this.#is()) {
+        this.#given.open().value = false;
+      }
+    }
+    this.#given = gone();
+  }
+
+  get open(): boolean {
+    return this.#given.open().value;
+  }
+  /**
+   * The item the keys are on, which is where the focus belongs: "" while it is closed, and when it was opened by a press, which comes to no
+   * item, or the item they were on has gone or is off now: then the focus belongs on the list. Nothing keeps it right in an effect, so a
+   * server's HTML has it too.
+   */
+  get active(): string {
+    const at = this.#at.value;
+    return this.open && at !== "" && this.#usable().includes(at) ? at : "";
+  }
+
+  /** Opens it with the keys on no item: what a press on its button does while it is closed. */
+  show(): void {
+    this.#opens("");
+  }
+  /** Opens it with the keys on its first item that can be used: Enter, a space and the arrow down on its button. */
+  showFirst(): void {
+    this.#opens(this.#usable()[0] ?? "");
+  }
+  /** The same on its last: the arrow up on its button. */
+  showLast(): void {
+    const usable = this.#usable();
+    this.#opens(usable[usable.length - 1] ?? "");
+  }
+  /**
+   * A press on its button: opens it, or closes it as Escape would. The button counts as inside the menu: a target that calls
+   * `close("outside")` when a press goes down beside the list must leave out a press on the button, or this opens it again at once.
+   */
+  toggle(): void {
+    if (this.#is()) {
+      this.#leaves();
+    } else {
+      this.show();
+    }
+  }
+  /** Closes it and the menus in it, those first, for a reason, which each one's `onClose` is told. Nothing when it is closed already. */
+  close(why: MenuLeft = "escape"): void {
+    if (!this.#is()) {
+      return;
+    }
+    const { closed } = this.#given;
+    this.#closeSubs(why, "");
+    this.#given.open().value = false;
+    this.#forget();
+    closed(why);
+  }
+
+  /** To the item after the one the keys are on, or the first when they are on none; round after the last, unless `wrap` is false. */
+  next(): void {
+    this.#move(1);
+  }
+  previous(): void {
+    this.#move(-1);
+  }
+  first(): void {
+    this.#to(this.#usable()[0] ?? "");
+  }
+  last(): void {
+    const usable = this.#usable();
+    this.#to(usable[usable.length - 1] ?? "");
+  }
+  /**
+   * The keys are on that item from now on: what a pointer that comes over an item does. A menu that another item opened closes at once: a target
+   * that lets the pointer cross the items on its way to that menu calls this later. Over the item of the open one the keys are on that item again,
+   * and the menu stays: the target gives it the focus.
+   */
+  point(id: string): void {
+    if (this.#is() && this.#usable().includes(id)) {
+      this.#to(id);
+      const sub = this.#sub(id);
+      if (sub !== null) {
+        sub.#at.value = "";
+      }
+    }
+  }
+  /** Does what the item the keys are on is for: Enter or a space. Nothing while they are on none. */
+  choose(): void {
+    const { active } = this;
+    if (active !== "") {
+      this.pick(active);
+    }
+  }
+  /**
+   * Does what that item is for. One that opens a menu opens it, with the keys on its first item. Else `onChoose` is told, after the menu has closed
+   * and all it is in, or while they stay open, if the item says so. Nothing for one that has gone or is off: a press may come late.
+   */
+  pick(id: string): void {
+    if (!this.#is() || !this.#usable().includes(id)) {
+      return;
+    }
+    const sub = this.#sub(id);
+    if (sub !== null) {
+      sub.#enter();
+      return;
+    }
+    // (Taken first: who is told that a menu closes may have all drawn at once, and then this one has ended.)
+    const { chose } = this.#given;
+    if (this.#given.stays(id)) {
+      this.#to(id);
+    } else {
+      this.#root().close("chosen");
+    }
+    chose(id);
+  }
+  /**
+   * `text` was typed at `seconds` of the target's clock: to the next item whose label begins with it. Within a second of the letter before it
+   * goes on with the same word, and the item the keys are on stays while it still fits; the same letter again and again goes from one item
+   * that begins with it to the next. Without `seconds` every letter begins anew. True: an item was found.
+   */
+  type(text: string, seconds?: number): boolean {
+    if (!this.#is()) {
+      return false;
+    }
+    if (!this.#finding(seconds)) {
+      this.#word = "";
+    }
+    const usable = this.#usable();
+    if (usable.length === 0 || text === "" || (this.#word === "" && text.trim() === "")) {
+      return false;
+    }
+    const begins = this.#word === "";
+    const letter = text.toLowerCase();
+    this.#word += letter;
+    this.#typed = seconds ?? 0.0;
+    const here = usable.indexOf(this.active);
+    let found = this.#seek(this.#word, usable, begins ? here + 1 : here);
+    if (found === "" && this.#word === letter.repeat(this.#word.length / letter.length)) {
+      found = this.#seek(letter, usable, here + 1);
+    }
+    if (found === "") {
+      return false;
+    }
+    this.#to(found);
+    return true;
+  }
+
+  /**
+   * A key on the button, by the name a page gives it (`KeyboardEvent.key`): Enter, a space and ArrowDown open it on its first item, ArrowUp on
+   * its last. False: it is none of the menu's, or the menu is open: then the keys are the list's. The button of a menu in a menu is an item, whose
+   * keys are those of the list it is in: it has none of its own.
+   */
+  pressButton(key: string): boolean {
+    if (this.#is() || this.#of !== null) {
+      return false;
+    }
+    if (key === "Enter" || key === " " || key === "ArrowDown") {
+      this.showFirst();
+    } else if (key === "ArrowUp") {
+      this.showLast();
+    } else {
+      return false;
+    }
+    return true;
+  }
+  /**
+   * A key in the open menu, by the name a page gives it: the arrows up and down, Home, End, Enter or a space to choose, Escape to close, and a
+   * letter to find an item (`seconds`: see `type`; a space is a letter while a word is typed). Tab closes it and is false, as every key that
+   * is none of the menu's: the page does with it what it would, which for Tab is to go on. The arrow right opens the menu of the item the keys are
+   * on; in that one the arrow left and Escape lead back. While the keys are in a menu in this one, none is this one's.
+   *
+   * A page hands a key that was a menu's no further (`stopPropagation`): the list of a menu in a menu lies in the other's.
+   */
+  press(key: string, seconds?: number): boolean {
+    if (!this.#is() || this.#subs.some((s) => s.active !== "")) {
+      return false;
+    }
+    if (key === "ArrowDown") {
+      this.next();
+    } else if (key === "ArrowUp") {
+      this.previous();
+    } else if (key === "Home") {
+      this.first();
+    } else if (key === "End") {
+      this.last();
+    } else if (key === "Enter" || (key === " " && !this.#finding(seconds))) {
+      this.choose();
+    } else if (key === "Escape") {
+      // (One that is open and has no keys, opened by a pointer or with all its items off, goes first.)
+      (this.#subs.find((s) => s.#is()) ?? this).#leaves();
+    } else if (key === "ArrowLeft" && this.#of !== null) {
+      this.#leaves();
+    } else if (key === "ArrowRight") {
+      return this.inward();
+    } else if (key === "Tab") {
+      this.#root().close("tab");
+      return false;
+    } else if (key.length === 1) {
+      const _ = this.type(key, seconds);
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  /** Opens the menu of the item the keys are on, with the keys on its first item: the arrow right. False: that item opens none. */
+  inward(): boolean {
+    const { active } = this;
+    const sub = active === "" ? null : this.#sub(active);
+    if (sub === null) {
+      return false;
+    }
+    sub.#enter();
+    return true;
+  }
+
+  /** Escape, and a press on its button: a menu in a menu leads back to its item. */
+  #leaves(): void {
+    this.close(this.#of === null ? "escape" : "back");
+  }
+  /** The menu that all the others are in. */
+  #root(): MenuState {
+    const of = this.#of;
+    return of === null ? this : of.menu.#root();
+  }
+  /** The menu that an item opens. */
+  #sub(id: string): MenuState | null {
+    return this.#subs.find((s) => s.#of?.id === id) ?? null;
+  }
+  /** Opens it, or is in it from now on when it is open, with the keys on its first item. */
+  #enter(): void {
+    if (this.#is()) {
+      this.first();
+    } else {
+      this.showFirst();
+    }
+  }
+  /** Closes the menus in this one, but for that of the item `but`. */
+  #closeSubs(why: MenuLeft, but: string): void {
+    for (const s of this.#subs) {
+      if (s.#of?.id !== but) {
+        s.close(why);
+      }
+    }
+  }
+  /** Whether it is open, read without following: an effect that closes it is not run again each time it opens. */
+  #is(): boolean {
+    return this.#given.open().peek();
+  }
+  /** A word is being typed at `seconds`. */
+  #finding(seconds: number | undefined): boolean {
+    return seconds !== undefined && this.#word !== "" && seconds - this.#typed <= WORD;
+  }
+  #forget(): void {
+    this.#word = "";
+    this.#at.value = "";
+  }
+  #opens(on: string): void {
+    if (!this.#is()) {
+      // (The keys of the menu around it are on its item, whoever opened it.)
+      const of = this.#of;
+      if (of !== null) {
+        of.menu.#to(of.id);
+      }
+      this.#word = "";
+      this.#at.value = on;
+      this.#given.open().value = true;
+    }
+  }
+  /** The items the keys may come to, in their order. */
+  #usable(): string[] {
+    return this.#given.ids().filter((id) => !this.#given.off(id));
+  }
+  #move(by: number): void {
+    const usable = this.#usable();
+    const count = usable.length;
+    if (!this.#is() || count === 0) {
+      return;
+    }
+    const from = usable.indexOf(this.active);
+    if (from === -1) {
+      this.#to(usable[by > 0 ? 0 : count - 1]);
+    } else if (this.#given.wrap() || (from + by >= 0 && from + by < count)) {
+      this.#to(usable[(from + by + count) % count]);
+    }
+  }
+  /** To that item; a menu that another one opened closes. Nothing for "", and while it is closed. */
+  #to(id: string): void {
+    if (id !== "" && this.#is()) {
+      this.#closeSubs("outside", id);
+      this.#at.value = id;
+    }
+  }
+  /** The first of `usable` from place `from` on, going round, whose label begins with `word`; "": none does. */
+  #seek(word: string, usable: string[], from: number): string {
+    const count = usable.length;
+    for (let step = 0; step < count; step++) {
+      const id = usable[((from + step) % count + count) % count];
+      if (this.#given.label(id).trimStart().toLowerCase().startsWith(word)) {
+        return id;
+      }
+    }
+    return "";
+  }
+}
+
+/** What the slot `item` is given, for one item. */
+export class MenuItem {
+  readonly id: string;
+  /** Its place, from 0. */
+  readonly index: number;
+  /** The keys are on it: the focus belongs here. */
+  readonly active: boolean;
+  /** It can't be used now. */
+  readonly off: boolean;
+  /** The menu it is in. */
+  readonly menu: MenuState;
+
+  constructor(id: string, index: number, active: boolean, off: boolean, menu: MenuState) {
+    this.id = id;
+    this.index = index;
+    this.active = active;
+    this.off = off;
+    this.menu = menu;
+  }
+  /** For a press on the item, also on one that opens a menu. */
+  choose(): void {
+    this.menu.pick(this.id);
+  }
+  /** For a pointer that comes over it. */
+  point(): void {
+    this.menu.point(this.id);
+  }
+}
+
+/** What the slot `list` is given: the items, to be put into the element that is the menu, and the menu to hand its keys to. */
+export type MenuFrame = { readonly items: Child; readonly menu: MenuState };
+
+/** One item, so that it keeps its place by its key. */
+const Item = component<{ item: MenuItem; show: (item: MenuItem) => Child }>(
+  ({ props }) => () => <>{props.show(props.item)}</>,
+);
+
+/**
+ * A menu:
+ *
+ *     <Menu ids={["rename", "copy", "delete"]} model={open} label={(id) => NAMES[id]} onChoose={(id) => …} slots={{
+ *       button: (m) => <button aria-haspopup="menu" aria-expanded={m.open} onClick={() => m.toggle()}
+ *                        onKeyDown={(e) => m.pressButton(e.key) && e.preventDefault()}>More</button>,
+ *       list: (f) => <ul role="menu" tabIndex={-1} onKeyDown={(e) => f.menu.press(e.key, e.timeStamp / 1000) && e.preventDefault()}>{f.items}</ul>,
+ *       item: (i) => <li role="menuitem" tabIndex={i.active ? 0 : -1} aria-disabled={i.off} onClick={() => i.choose()}>{NAMES[i.id]}</li>,
+ *     }} />
+ *
+ * The button is shown always; the list and its items only while it is open. Without `item` an item is its id; without `list` the items stand
+ * where the tag does.
+ *
+ * A menu in a menu stands in the slot `item`, where its button is the item: `<Menu of={i} ids={…} model={shares} slots={{ button: … }} />`.
+ */
+export const Menu = component<MenuProps>(({ props, slots, signal, onUnmounted }) => {
+  const of = props.of ?? null;
+  const menu = new MenuState(
+    {
+      ids: () => props.ids,
+      off: (id) => props.off?.(id) ?? false,
+      label: (id) => props.label?.(id) ?? id,
+      stays: (id) => props.stays?.(id) ?? false,
+      open: () => props.model,
+      wrap: () => props.wrap ?? true,
+      chose: (id) => props.onChoose?.(id),
+      closed: (why) => props.onClose?.(why),
+    },
+    signal<string>(""),
+    of,
+  );
+  onUnmounted(() => menu.end());
+  const list = (): Child => {
+    const { active } = menu;
+    // (One function for all items: one for each would be a block an item.)
+    const show = (i: MenuItem): Child => slots.item?.(i) ?? i.id;
+    const items = props.ids.map((id, index) => (
+      <Item
+        key={id}
+        item={new MenuItem(id, index, id === active, props.off?.(id) ?? false, menu)}
+        show={show}
+      />
+    ));
+    return slots.list?.({ items, menu }) ?? items;
+  };
+  // (In one place whether it is open or not: a page makes what stands in another tag's place anew, and a button made anew has lost the focus.)
+  return () => (
+    <>
+      {slots.button?.(menu)}
+      {menu.open ? list() : null}
+    </>
+  );
+});

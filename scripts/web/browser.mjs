@@ -34,18 +34,18 @@ export async function until(what, ask, milliseconds) {
 export const CALM = [{ name: "prefers-color-scheme", value: "light" }, { name: "prefers-reduced-motion", value: "no-preference" }];
 
 /**
- * Serves `folder` (`odd`: serve.mjs) and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. `tab`: `origin`;
+ * Serves `folder` (`odd`, `below`: serve.mjs) and starts a browser (`path`, else the one that is found) for `use(tab)`, and ends both after it. `tab`: `origin`;
  * `send(method, params)`, a call of the protocol, which throws when there is no answer within `limit` ms; `evaluate(code)`, a value of the page's; `on(method, fn)`, an event of the protocol.
  */
-export async function withBrowser(folder, { path, flags = [], odd, limit = 60000 }, use) {
-  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd);
+export async function withBrowser(folder, { path, flags = [], odd, below, limit = 60000 }, use) {
+  const server = await serve(folder, 0, (missing) => console.error(`web-test: 404 ${missing}`), odd, below);
   const profile = mkdtempSync(join(tmpdir(), "velvet-web-profile-"));
   // (A stand-in for a browser is a script, which Windows doesn't start by its name.)
   const [program, ...first] = path?.endsWith(".mjs") ? [process.execPath, path] : [path || findBrowser()];
   const child = spawn(program, [...first, "--headless", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...flags,
     "--no-first-run", "--no-default-browser-check", "--mute-audio", "about:blank"], { stdio: "ignore" });
   child.on("error", (error) => { spawnError = error; });
-  let socket;
+  let socket, leave;
   try {
     const debugging = await until("Chrome debugging port", () => {
       const file = join(profile, "DevToolsActivePort");
@@ -67,10 +67,17 @@ export async function withBrowser(folder, { path, flags = [], odd, limit = 60000
       pending.get(message.id)?.(message);
       pending.delete(message.id);
     };
+    // One that has gone answers nothing any more: whoever waits for it is told, and no deadline holds this program up. (It also goes without an answer when it is asked to.)
+    const gone = "the browser has gone";
+    socket.onclose = () => {
+      for (const tell of pending.values()) tell(gone);
+      pending.clear();
+    };
     let opened = false;
     socket.onopen = () => { opened = true; };
     await until("the browser's WebSocket", () => opened, STARTUP);
     const send = (method, params = {}) => new Promise((resolve, reject) => {
+      if (socket.readyState !== WebSocket.OPEN) return void reject(new Error(`web-test: ${gone}: ${method}`));
       const id = ++next;
       const late = setTimeout(() => {
         pending.delete(id);
@@ -78,36 +85,52 @@ export async function withBrowser(folder, { path, flags = [], odd, limit = 60000
       }, limit);
       pending.set(id, (message) => {
         clearTimeout(late);
-        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        if (message === gone) reject(new Error(`web-test: ${gone}: ${method}`));
+        else if (message.error) reject(new Error(JSON.stringify(message.error)));
         else resolve(message.result);
       });
       socket.send(JSON.stringify({ id, method, params }));
     });
+    leave = () => send("Browser.close").catch(() => {});
     const evaluate = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.value;
     // The same on every machine, whatever its user wants. (A test may set others.)
     await send("Emulation.setEmulatedMedia", { features: CALM });
     await use({ origin: `http://127.0.0.1:${server.address().port}`, send, evaluate, on: (method, fn) => heard.set(method, fn) });
   } finally {
+    // Asked to go it ends its other processes first, and nothing writes into its folder any more; a browser that is killed leaves them to end by themselves.
+    await end(child, leave);
     socket?.close();
     server.close();
     server.closeAllConnections(); // or this would go on for as long as somebody holds one
-    await end(child);
-    try { rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch (error) {
-      console.error(`web-test: could not remove Chrome profile: ${error.message}`);
-    }
+    await removed(profile);
   }
 }
 
-/** Ends the browser that was started here, and waits until it is gone, as its folder is in use until then. */
-async function end(child) {
+/** Takes the browser's folder away: again while something of a killed browser still writes there. (`rmSync`'s own `maxRetries` doesn't see that.) */
+async function removed(profile) {
+  let why = "";
+  const gone = () => {
+    try { rmSync(profile, { recursive: true, force: true }); } catch (error) { why = error.message; }
+    return !existsSync(profile);
+  };
+  try { await until("the browser's folder to go", gone, 10000); } catch { console.error(`web-test: could not remove Chrome profile: ${why}`); }
+}
+
+/** Ends the browser that was started here, by asking it (`leave`) when it answers, and waits until it is gone, as its folder is in use until then. */
+async function end(child, leave) {
   if (!(child.pid > 1) || child.exitCode !== null) return;
+  const gone = new Promise((resolve) => child.once("exit", () => resolve(true)));
+  const within = (ms) => new Promise((resolve) => { const late = setTimeout(() => resolve(false), ms); gone.then(() => { clearTimeout(late); resolve(true); }); });
+  if (leave !== undefined) {
+    void leave();
+    if (await within(5000)) return;
+  }
   if (process.platform === "win32") {
     try { execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" }); } catch {}
     return;
   }
-  const gone = new Promise((resolve) => child.once("exit", resolve));
   child.kill();
-  await Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 5000))]);
+  await within(5000);
 }
 
 function findBrowser() {

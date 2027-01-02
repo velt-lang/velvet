@@ -8,7 +8,7 @@ same page again and what was wrong (422).
 
 ```
 velt install
-velt test                                   # 43 tests, none needs a network
+velt test                                   # 49 tests, none needs a network
 SHELF_PEOPLE="ann:a-long-password ben:another-one" velt run src/server/main.velt
 ```
 
@@ -41,6 +41,14 @@ The server hands out `shelf.js` when the folder of files has one, and writes its
 of its content, so a browser keeps it for good and never runs an old one over a newer server's page. Making that file is the one thing this
 folder can't do by itself yet: the compiler that this repository is pinned to builds no script for a browser, so the repository has a stand-in
 (`scripts/web/shelf-script.mjs` fills a folder with the stylesheet and the script; `SHELF_FILES` names it).
+
+## To another machine
+
+`velt pack web` makes one archive for a machine with Linux: the program, `public/`, the licences, and `START.txt`, which says what the server has to
+be given there (`app.config.velt` names it, in words). **A file in `public/` can be read by everybody.** What is the server's alone goes into `assets/`:
+nobody is handed a file from there. No key, no password and no database goes along: the packer takes nothing that lies elsewhere, and stops where it
+finds one among those files. (`velt pack` comes with a later Velt than the pinned one; until then it is started by its file, as
+`scripts/web/shelf-packed.sh` does.)
 
 ## The order in which it was written
 
@@ -75,7 +83,10 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
 - **Guessing.** A try is counted before the password is looked at, three ways: by where it comes from (an address of IPv6 by its first 64 bits), by
   the name from that place, and, far later, by the name alone. Three misses are free, then each doubles a wait, five minutes at most. Who signs in
   rightly takes back that one try, never what the place missed before: that only ages. Who misses in somebody's name from many places can still make
-  that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it. When a table of the brake holds nothing but places that wait, those of one network (an IPv4 /24, an IPv6 /48) become
+  that name wait for everybody new; a browser in which that person signed in before is known by a cookie of its own and isn't held by it, nor by what others at its address miss: it is
+  counted by itself alone, three free misses and then the same waits, and ten browsers for each name are remembered; an eleventh waits
+  while all ten have misses. Who has a copy of the cookie can keep that one browser waiting, and no other. For another name than its own
+  the cookie is worth nothing, so collecting them gives nobody more tries; with a new password the old ones are worth nothing either. When a table of the brake holds nothing but places that wait, those of one network (an IPv4 /24, an IPv6 /48) become
   one line: a flood from one block of addresses is braked as one caller. That is
   as far as it goes: the cookie opens nothing, and a person in a new browser waits with the strangers until they stop.
 - **Work.** A password costs a core for a moment. Four are compared at one time and no more; who comes then is told to come again, and the rest of
@@ -93,8 +104,8 @@ The tests came in the same order, and each was seen failing once (`mutations.txt
   `refill` are filled in again.
 - **What a page says of itself:** `nosniff`, no frames, and a referrer for our own pages alone. A page of somebody signed in is private and no cache
   between keeps it.
-- **HTTPS** is the business of the server that stands before this one. Without it a `Secure` cookie reaches `http://localhost` alone, and that in
-  Chromium and Firefox: Safari takes none there, so try it in one of the two.
+- **HTTPS** is the business of the server that stands before this one. Without it a `Secure` cookie reaches `http://localhost` alone, and not in every
+  browser: it was tried in Chromium; Safari is said to take none there.
 
 ## Checks
 

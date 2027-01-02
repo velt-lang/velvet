@@ -117,6 +117,7 @@ void vgpu_lose(void);                // gives the device up, as if it were lost 
 const char *vgpu_error(void);        // the last failure, "" when none; valid until the next call
 int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program
 const char *vgpu_adapter_name(void);
+int32_t vgpu_adapter_kind(void);     // what kind of card it is: 0 unknown, 1 integrated (shares the memory), 2 discrete, 3 software
 int32_t vgpu_most_buffers(void);     // storage buffers that one shader may have: 8 to 16
 int32_t vgpu_most_textures(void);    // textures that one shader may have in slots: 16 to 64
 int32_t vgpu_most_in_array(void);    // textures that the arrays of one shader may have together: 0 without arrays, else up to 1024

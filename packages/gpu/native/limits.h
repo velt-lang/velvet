@@ -5,7 +5,7 @@
 #include "functions.h"
 
 // Fills in the features to ask for, of those this GPU has, and gives how many; whether passes can be timed, and whether there
-// are arrays of textures.
+// are arrays of textures. It also keeps what kind of GPU it is, for `vgpu_adapter_kind`.
 enum { VGPU_USEFUL = 5 };
 size_t vgpu_features(const vgpu_functions *w, WGPUAdapter a, WGPUFeatureName wanted[VGPU_USEFUL], int32_t *clock, int *arrays);
 // What to ask of a GPU that has `has` (all 0 when it doesn't say): no more than there is, or the device is refused.

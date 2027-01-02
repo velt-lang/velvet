@@ -17,6 +17,8 @@ if (!program) {
   process.exit(2);
 }
 
+// ($ATTACK_NONCE: the program writes its pages with that nonce and a policy for it, main.velt: then the policy is looked at as well.)
+const policy = (process.env.ATTACK_NONCE ?? "") !== "";
 const all = texts(Number(seed), Number(many));
 const asked = all.map((text, id) => JSON.stringify({ id, text })).join("\n");
 const answer = spawnSync(program, [], { input: `${asked}\n`, encoding: "utf8", maxBuffer: 1 << 30 });
@@ -32,8 +34,16 @@ for (const line of answer.stdout.split("\n")) {
   }
 }
 
-const found = [];
-const say = (text, what) => found.push(`${JSON.stringify(text)}: ${what}`);
+/** What is wrong, by its kind: the texts it is wrong with, and all that was said of the first. */
+const kinds = new Map();
+let faults = 0;
+function say(text, what) {
+  faults++;
+  const kind = what.replace(/ is .*| has .*|(?<!scripts): .*/s, "");
+  const had = kinds.get(kind) ?? { texts: [], what };
+  had.texts.push(text);
+  kinds.set(kind, had);
+}
 await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [], limit: 120000 }, async (tab) => {
   let shape = null;
   // Some at a time, so that no message to the browser is too long for it.
@@ -44,7 +54,7 @@ await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === 
       if (page === undefined || page.status !== 200) say(all[id], `no page, but ${page?.status}: ${page?.html.slice(0, 300)}`);
       else some.push([all[id], page.html]);
     }
-    const code = `(async () => { const out = []; for (const [T, html] of ${JSON.stringify(some)}) out.push(await (${look})(html, T, ${JSON.stringify(shape)}, true)); return out; })()`;
+    const code = `(async () => { const out = []; for (const [T, html] of ${JSON.stringify(some)}) out.push(await (${look})(html, T, ${JSON.stringify(shape)}, true, ${policy})); return out; })()`;
     const { result, exceptionDetails: e } = await tab.send("Runtime.evaluate", { expression: code, returnByValue: true, awaitPromise: true });
     if (e) throw new Error(e.exception?.description ?? e.text);
     result.value.forEach((one, i) => {
@@ -54,13 +64,10 @@ await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === 
   }
 });
 
-// The same fault with many texts is said once, with the shortest of them.
-const kinds = new Map();
-for (const line of found) {
-  const at = line.indexOf(": "), kind = line.slice(at + 2).replace(/ is .*| has .*|(?<!scripts): .*/s, "");
-  const had = kinds.get(kind);
-  kinds.set(kind, { count: (had?.count ?? 0) + 1, line: had !== undefined && had.line.length <= line.length ? had.line : line });
+// The same fault with many texts is said once, with the shortest of them first.
+for (const [kind, { texts: with_, what }] of kinds) {
+  const shortest = with_.toSorted((a, b) => a.length - b.length).slice(0, 6).map((t) => JSON.stringify(t)).join(", ");
+  console.log(`RED  ${kind} (${with_.length} texts), as ${shortest}: ${what.slice(0, 400)}`);
 }
-for (const [kind, { count, line }] of kinds) console.log(`RED  ${kind} (${count} texts), as ${line.slice(0, 600)}`);
-console.log(`${found.length === 0 ? "ok  " : "RED "} ${all.length} texts, each in every place of a server's page: ${found.length} faults of ${kinds.size} kinds`);
-process.exit(found.length === 0 ? 0 : 1);
+console.log(`${faults === 0 ? "ok  " : "RED "} ${all.length} texts, each in every place of a server's page: ${faults} faults of ${kinds.size} kinds`);
+process.exit(faults === 0 ? 0 : 1);

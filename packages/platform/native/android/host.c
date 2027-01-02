@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include "../host.h"
@@ -20,8 +21,10 @@ static jmethodID woken;
 static int bell = -1; // an eventfd: rung on any thread, heard by the first one's looper
 static ANativeWindow *held;
 static int over; // VUI_WANTS_END was said: nothing more is called
+static int traced; // fingers are written into the log
 
 void vui_host_fault(const char *line) { __android_log_write(ANDROID_LOG_ERROR, "velvet", line); }
+void vui_host_failed(void) { abort(); }
 
 // The next turn in whole milliseconds, never earlier than wanted.
 static jlong packed(vui_next n) {
@@ -75,6 +78,7 @@ static void wake(void *context) {
   uint64_t one = 1;
   while (write(bell, &one, sizeof one) < 0 && errno == EINTR) {}
 }
+void vui_java_wake(void) { wake(NULL); }
 static int rung(int fd, int events, void *data) {
   (void)events; (void)data;
   uint64_t times;
@@ -91,8 +95,18 @@ static void host_variant(JNIEnv *e, jclass c, jstring name) {
   vui_host_variant(n);
   free(n);
 }
+// packages/files' word, a weak one: an app without that package has none, and links and runs.
+__attribute__((weak)) void vfiles_packed_in(const char *path);
+static void host_packed(JNIEnv *e, jclass c, jstring path) {
+  (void)c;
+  char *p = vui_utf8_of(e, path);
+  if (vfiles_packed_in) vfiles_packed_in(p);
+  free(p);
+}
 static jlong host_begin(JNIEnv *e, jclass c) {
   (void)c;
+  char trace[PROP_VALUE_MAX];
+  traced = __system_property_get("debug.velvet.trace", trace) > 0 && trace[0] == '1';
   vui_system_begin(e);
   bell = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (bell < 0) __android_log_assert("eventfd", "velvet", "no eventfd: %d", errno);
@@ -134,6 +148,11 @@ static jlong host_fingers(JNIEnv *e, jclass c, jint window, jdoubleArray all, ji
     out[i] = (vui_finger){(int64_t)f[0], (int32_t)f[1], f[2], f[3], f[4], f[5]};
   }
   vui_next n = vui_host_fingers(window, out, count, mods);
+  // For a trial by a cable (`adb shell setprop debug.velvet.trace 1`, before the app starts): whether fingers arrive, and whether
+  // the app wants a picture after them, as it does when something on the page changed. Never what is typed.
+  if (traced && count > 0)
+    __android_log_print(ANDROID_LOG_INFO, "velvet", "trace: %d fingers, the first %d at %.0f %.0f: wants %d", (int)count,
+                        (int)out[0].what, out[0].x, out[0].y, (int)n.wants);
   if (in != few) {
     free(in);
     free(out);
@@ -166,7 +185,7 @@ static jlong host_delete(JNIEnv *e, jclass c, jint window, jint before, jint aft
   return packed(vui_host_delete(window, before, after, points));
 }
 // A text of ours for Java: UTF-8 that is right, as native/common gives it.
-static jstring java_text(JNIEnv *e, const char *text) {
+jstring vui_java_text(JNIEnv *e, const char *text) {
   size_t n = strlen(text), count = 0;
   jchar *units = malloc((n + 1) * sizeof *units);
   if (!units) abort();
@@ -188,7 +207,18 @@ static jstring host_field(JNIEnv *e, jclass c, jint window, jintArray numbers) {
   if (!f) return NULL;
   const jint all[FIELD_NUMBERS] = {(jint)f->start, (jint)f->from, (jint)f->to, f->kind, f->flags};
   (*e)->SetIntArrayRegion(e, numbers, 0, FIELD_NUMBERS, all);
-  return java_text(e, f->text);
+  return vui_java_text(e, f->text);
+}
+static jlong host_heard(JNIEnv *e, jclass c, jint window, jboolean on) {
+  (void)e; (void)c;
+  return packed(vui_host_heard(window, on));
+}
+static jlong host_ask(JNIEnv *e, jclass c, jint window, jlong id, jint ask, jint which, jdouble x, jdouble y, jstring text) {
+  (void)c;
+  char *t = text ? vui_utf8_of(e, text) : NULL;
+  vui_next n = vui_host_ask(window, id, ask, which, x, y, t);
+  free(t);
+  return packed(n);
 }
 static jlong host_keyboard(JNIEnv *e, jclass c, jint window, jdouble height, jdouble seconds) {
   (void)e; (void)c;
@@ -221,6 +251,7 @@ static jlong host_wishes(JNIEnv *e, jclass c) {
 // By a table and not by their names: so a wrong one is found as the library is loaded, and no name has to be seen from outside.
 static const JNINativeMethod calls[] = {
     {"variant", "(Ljava/lang/String;)V", (void *)host_variant},
+    {"packed", "(Ljava/lang/String;)V", (void *)host_packed},
     {"begin", "()J", (void *)host_begin},
     {"turn", "()J", (void *)host_turn},
     {"surface", "(ILandroid/view/Surface;DDDDDDD)J", (void *)host_surface},
@@ -231,6 +262,8 @@ static const JNINativeMethod calls[] = {
     {"edit", "(II)J", (void *)host_edit},
     {"delete", "(IIII)J", (void *)host_delete},
     {"field", "(I[I)Ljava/lang/String;", (void *)host_field},
+    {"heard", "(IZ)J", (void *)host_heard},
+    {"ask", "(IJIIDDLjava/lang/String;)J", (void *)host_ask},
     {"keyboard", "(IDD)J", (void *)host_keyboard},
     {"front", "(II)J", (void *)host_front},
     {"back", "(IIDI)J", (void *)host_back},
@@ -249,6 +282,6 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
   native_class = (*e)->NewGlobalRef(e, c);
   woken = (*e)->GetStaticMethodID(e, native_class, "woken", "(J)V");
   if (!woken || (*e)->RegisterNatives(e, native_class, calls, sizeof calls / sizeof *calls) != JNI_OK) return JNI_ERR;
-  if (!vui_system_load(e)) return JNI_ERR;
+  if (!vui_system_load(e) || !vui_heard_load(e, native_class) || !vui_sound_load(e, native_class)) return JNI_ERR;
   return JNI_VERSION_1_6;
 }

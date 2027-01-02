@@ -29,6 +29,12 @@ final class Asks {
     return (speed == 0 ? 1L << 32 : 0) | (night == Configuration.UI_MODE_NIGHT_YES ? 1L << 33 : 0) | colour;
   }
 
+  // How many times larger than usual the user wants text. (From Android 14 on it is the factor for running text alone: larger text
+  // grows less there, which is the program's matter.)
+  static float textScale() {
+    return app.getResources().getConfiguration().fontScale;
+  }
+
   static boolean open(String url) {
     try {
       app.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));

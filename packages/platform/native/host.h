@@ -141,7 +141,7 @@ typedef struct {
   // shows while empty; how its value is said ("3 of 5").
   const char *name, *description, *value, *placeholder, *said;
   // The program's own words, in the user's language, for the states that a system has no sign of its own for (required, invalid,
-  // busy, read only, mixed). "": none, and always so until the program's side sends them: a view never makes up words of its own.
+  // busy, read only, mixed). "": the program says none: a view never makes up words of its own.
   const char *states_said;
   int32_t children, actions;     // how many of each: `vui_host_heard_child`, `vui_host_heard_action`
   double now, least, most, step; // a number and its range; NAN: not said
@@ -199,6 +199,15 @@ vui_next vui_host_wishes(void);
 // The system's own, not ours: writes a line into its log, as a phone has no terminal. On any thread, also right before the process ends by a
 // fault. Nothing that a user typed, nor a link, is ever in it.
 void vui_host_fault(const char *line);
+// The system's own too: ends the process at once, as one that failed, so that the system knows it for a crash and says so in its
+// own way. After a fault of the app's that `vui_host_fault` wrote down; on any thread. It doesn't come back.
+void vui_host_failed(void);
+
+// The app's sound is not this package's, and Android's view says three words of packages/sound's `sound.h` itself, as weak ones, so
+// that an app without sound links and runs: `vsnd_rest(why, on)` while the system wants silence (the app is behind another, a call
+// or another app has the sound, headphones were pulled out), and `vsnd_wanted()` with `vsnd_wanted_by(tell)`: only while the app
+// has an output does the view ask the system for the sound. Nothing of it passes through `phone/host.c`.
+// On iOS the sound hears the system itself, and the view only tells a finger on the app, by the notification `velvet.person.back`.
 
 // What `vui_window_surface` gives on a phone: one that stays while the surfaces come and go. Its `surface` is the one there is, NULL:
 // none; `number` is another with each. packages/gpu, which draws on it, has this struct too, sets `going` and `of`, and makes its own

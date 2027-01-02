@@ -16,7 +16,7 @@ gives it a window like any other system. So there is no new package for an app t
 | | |
 |---|---|
 | `velvet`, `velvet/router`, `velvet/rpc`, `velvet/session` | unchanged, as on every target |
-| `velvet/native`, `velvet/kit`, `velvet/scene3d` | unchanged names; they learn about edges, fingers and a keyboard on the screen |
+| `velvet/native`, `velvet/kit`, `velvet/3d` | unchanged names; they learn about edges, fingers and a keyboard on the screen |
 | `velvet/platform` | `native/ios` and `native/android` beside `mac`, `win`, `linux`; its header changes for all systems at once |
 | `velvet/gpu`, `/text`, `/sound`, `/media` | on iOS mostly the Mac's folders, on Android mostly Linux's |
 
@@ -86,8 +86,10 @@ a small thing in Velt's linking, and the same for our own build of the graphics 
 |---|---|
 | One window that fills the screen, or that the user resizes (iPad, and [Android's large screens, where an app made for Android 16 is resized unless it opts out](https://developer.android.com/about/versions/16/behavior-changes-16)). We don't opt out. Turning is a resize. Edges are covered: camera, rounded corners, the bar at the bottom | `platform`: the covered edges and the keyboard's height as numbers of the window; `native`: padding that follows them |
 | The keyboard on the screen comes with the focus and covers half the page; the field must stay in sight. Text input itself (`UITextInput`, `InputConnection`: correction, dictation, composing, handles) is the largest piece of all | `platform`; `native`'s scrolling and fields |
+| What one types into is not always a field: a date's parts, a code's boxes | `inputMode` and `enterKeyHint` stand on anything one types into, as on the web: a `<view>` that takes the focus and hears `onText` gets the keyboard with these keys, typed text by `onText`, and that keyboard's delete and return as Backspace and Enter by `onKey`. The system is told that there is no text (`bare`): no suggestion, no correction, no word held back. Only where one types on the screen (`vui_types_on_screen`, which a phone's host says): on a desktop text input stays off for it, its keys come as they are, and no input method composes a date's digits unseen |
 | Fingers only: nothing hovers, targets of a finger's size, long press for a menu, handles to choose text, a swipe that goes on by itself as the system's do | `native` has touch as pointers, by reading alone and never on a real screen; `kit` for the sizes |
 | The app is stopped when another comes to the front, and may be ended without a word | `platform`: paused, resumed, short of memory; settings are written by then; a game and its sound stop |
+| The system gives the sound to one app at a time: a call takes it, another app's music does, and with headphones pulled out nothing may blare from the loudspeaker | `sound` rests at the view's word (`vsnd_rest` in `sound.h`, a weak word for a host without sound): no device, and the mixer's time stands. The view asks the system for the sound only while the app has an output (`vsnd_wanted`), so an app that plays nothing never stops the person's music |
 | Behind another app nothing may be given to the graphics card, or iOS ends the app. On Android the surface itself is gone, and comes back as another | `Surface.acquire()` is null then, as for a hidden window; compute passes rest too, before "paused" returns |
 | A battery, and heat | pictures only when something changes (as today); the rate the screen asks for; the graphics settings (E29) begin low and watch the heat |
 | Little memory: a phone ends an app that takes too much | caches let go at "short of memory"; a limit for textures; the size of a program |

@@ -1,0 +1,166 @@
+// app: what a Mac is told of an app: the text of its `Info.plist`, written from the plan alone. What the app's own fields say
+// (title, id, build, lowest system, category, scheme) is written from them, and `mac.plist` adds what has no field.
+
+import { Program, Written } from "./command";
+import { Data, FLAG, LIST, NUMBER, RECORD } from "./data";
+import { appleCategory } from "./kinds";
+import { MAC_SENTENCES, macSentenceKeys } from "./mac-rights";
+import { IN } from "./requests";
+import { Plan } from "./resolve";
+import { Entry } from "./settings";
+
+/** The keys that are written from the app's own fields: `mac.plist` may not say them a second way. */
+const OWN: readonly string[] = [
+  "CFBundleName",
+  "CFBundleExecutable",
+  "CFBundleIdentifier",
+  "CFBundleIconFile",
+  "CFBundlePackageType",
+  "CFBundleShortVersionString",
+  "CFBundleVersion",
+  "LSMinimumSystemVersion",
+  "LSApplicationCategoryType",
+  "NSHighResolutionCapable",
+  "CFBundleURLTypes",
+];
+
+/** A text inside an element. */
+export function xml(text: string): string {
+  // (Also >: "]]>" in a text is no XML.)
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+export const key = (name: string): string => `<key>${xml(name)}</key>`;
+export const entry = (
+  name: string,
+  text: string,
+): string => `${key(name)}<string>${xml(text)}</string>`;
+
+/** A value of the file as a property list has it. */
+function valueOf(value: Data): string {
+  if (value.kind === FLAG) {
+    return value.flag ? "<true/>" : "<false/>";
+  }
+  if (value.kind === NUMBER) {
+    const whole = value.number === Math.floor(value.number);
+    return whole ? `<integer>${value.number}</integer>` : `<real>${value.number}</real>`;
+  }
+  if (value.kind === LIST) {
+    return `<array>${value.items.map(valueOf).join("")}</array>`;
+  }
+  if (value.kind === RECORD) {
+    return `<dict>${value.names.map((name, i) => key(name) + valueOf(value.values[i])).join("")}</dict>`;
+  }
+  return `<string>${xml(value.text)}</string>`;
+}
+
+/** The settings below `at`, which the plan keeps a value each, as the one dictionary they were written as. */
+function dictOf(entries: readonly Entry[], at: i64): string {
+  const names: string[] = [];
+  for (const one of entries) {
+    if (!names.includes(one.path[at])) {
+      names.push(one.path[at]);
+    }
+  }
+  return names
+    .map((name) => {
+      const under = entries.filter((one) => one.path[at] === name);
+      const leaf = under.length === 1 && under[0].path.length === at + 1;
+      return key(name) + (leaf ? valueOf(under[0].value) : `<dict>${dictOf(under, at + 1)}</dict>`);
+    })
+    .join("");
+}
+
+/**
+ * What the `plist` of `system`'s part adds, a line for each of its keys, each behind `indent`; and what is wrong with it, or "".
+ * `own`: the keys that are written from the app's own fields or are the host's, which it may not say a second way.
+ */
+export function added(
+  plan: Plan,
+  system: string,
+  own: readonly string[],
+  file: string,
+  lines: string[],
+  indent: string = "",
+): string {
+  const more = plan.settings.under([system, "plist"]);
+  const twice = more.find((one) => own.includes(one.path[2]));
+  if (twice !== undefined) {
+    return `${file} ${twice.origin} says ${twice.path[2]}, which the app's own fields or the host say: take it out of plist`;
+  }
+  const names: string[] = [];
+  for (const one of more) {
+    if (!names.includes(one.path[2])) {
+      names.push(one.path[2]);
+      lines.push(indent + dictOf(more.filter((other) => other.path[2] === one.path[2]), 2));
+    }
+  }
+  return "";
+}
+
+/** The sentence of each permission that is in, under its keys; one that macOS asks for without a sentence here is noted. */
+function sentences(plan: Plan, notes: string[]): string[] {
+  const lines: string[] = [];
+  for (const one of plan.asked.filter((asked) => asked.state === IN)) {
+    const keys = macSentenceKeys(one.name);
+    lines.push(...keys.map((name) => entry(name, one.sentence)));
+    if (keys.length === 0) {
+      notes.push(
+        `${one.name} has no sentence in a Mac's Info.plist: the app says why before it asks`,
+      );
+    }
+  }
+  return lines;
+}
+
+/**
+ * The `Info.plist` of the app that `plan` is for. `file`: the app's file, as it is said. The files an app opens are not in it:
+ * macOS tells a program of such a file by an event that the platform doesn't take yet. Nor are its titles in other languages.
+ * The Mac's plan says both.
+ */
+export function infoPlist(plan: Plan, program: Program, file: string): Written {
+  const settings = plan.settings;
+  const notes: string[] = [];
+  const kind = appleCategory(settings.text(["category"]) ?? "utility");
+  const lines = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    entry("CFBundleName", settings.text(["title"]) ?? ""),
+    entry("CFBundleExecutable", program.name),
+    entry("CFBundleIdentifier", settings.text(["id"]) ?? ""),
+    entry("CFBundleIconFile", "icon"),
+    entry("CFBundlePackageType", "APPL"),
+    entry("CFBundleShortVersionString", program.version),
+    entry("CFBundleVersion", `${settings.at(["build"])?.value.number ?? 1.0}`),
+    entry("LSMinimumSystemVersion", settings.text(["mac", "minimum"]) ?? ""),
+    // (None for a category that the Mac's list has no word for: the plan says so.)
+    ...(kind === "" ? [] : [entry("LSApplicationCategoryType", kind)]),
+    "<key>NSHighResolutionCapable</key><true/>",
+    ...sentences(plan, notes),
+  ];
+  const scheme = settings.text(["scheme"]);
+  if (scheme !== null) {
+    lines.push(
+      `${key("CFBundleURLTypes")}<array><dict>${entry("CFBundleURLName", settings.text(["id"]) ?? "")}` +
+        `${key("CFBundleURLSchemes")}<array><string>${xml(scheme)}</string></array></dict></array>`,
+    );
+  }
+  // (A sentence has one place, where the plan reckons who asks for what; and only from there comes the right that goes with it.)
+  const sentence = settings
+    .under(["mac", "plist"])
+    .find((one) => MAC_SENTENCES.includes(one.path[2]));
+  if (sentence !== undefined) {
+    return new Written(
+      "",
+      [],
+      `${file} ${sentence.origin} is a permission's sentence: say it in permissions`,
+    );
+  }
+  const wrong = added(plan, "mac", OWN, file, lines);
+  if (wrong !== "") {
+    return new Written("", [], wrong);
+  }
+  lines.push("</dict></plist>");
+  return new Written(lines.join("\n") + "\n", notes);
+}

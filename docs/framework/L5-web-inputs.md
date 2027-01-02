@@ -15,9 +15,9 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
 
 ## What to do
 
-1. **All kinds** (there; the common app `kinds`, and `browser/tests/kinds.test.tsx`): `select multiple`, `date`, `time`, `range`, `color`; `file` and
+1. **All kinds** (there; the common app `kinds`, and `browser/tests/kinds.page.tsx`): `select multiple`, `date`, `time`, `range`, `color`; `file` and
    `contenteditable` left alone.
-2. **Views of a value:** `trimmed`, `numeric` and one's own (`view`) are in the core's types. Later (there, `browser/tests/writing.test.tsx`):
+2. **Views of a value:** `trimmed`, `numeric` and one's own (`view`) are in the core's types. Later (there, `browser/tests/writing.page.tsx`):
    `whenLeft(name)`, when the field is left or at Enter, and `debounce(query, 300)`, so long after the last key, at once when the field is left, and
    when it goes. (Not `lazy`: pages that are loaded when visited want that word.) A view carries the mark (`wait`), a view of it or on it hands it on,
    and the field keeps the time. While typed text waits, the field is its writer's: what the program writes meanwhile is shown only if it is still the
@@ -26,31 +26,33 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    What was typed into such a field before the script came waits there too, and is taken when the field is left. The common app `later` has
    `whenLeft` on every way; `debounce` is the page's own tests' alone, as the steps have no clock.
 3. **A form** is `velvet/use`'s `useForm` (L17), one for every target; it has what is wrong and since when it is said (touched, tried), the whole
-   form's state, sending once, and what a server answers beside each field. A page's part (there, `browser/tests/form.test.tsx`): a field of
+   form's state, sending once, and what a server answers beside each field. A page's part (there, `browser/tests/form.page.tsx`): a field of
    `{...form.field("age")}` is bound by its `model` and marks itself touched by the `onBlur` that comes with it; a number's field tells the form's model
-   (`unread`) what stands in it when that is no number, in the browser's words where it has some, and once when it is one again; `focusWrong(form)` of
+   (`unread`) what stands in it when that is no number, in the browser's words where it has some, and once when it is one again; at the takeover a field whose text or tick in the document is another than the
+   model's tells the model `wasAt()`, also through a view, after it took the value (or let it wait, for one that writes later): nobody saw that field
+   left, and the form would take it for untouched; `focusWrong(form)` of
    `velvet/web` puts the focus into the first field whose name has an issue (`wrong.ts`; false on a server). The common app `fields` (there) is a form of `useForm` with a field of every
    kind, on every way: what is typed and ticked before the script is there is the form's, and the server says what it took of each field. Its button
    stands first: what a field says when it is left comes into the page on the very press that leaves it, and a button that it moved would not be pressed.
-4. **Portal** as a component (there, `portal.ts`, `browser/tests/portal.test.tsx` and the common app `portal`): `<Portal to="#layer">`, a selector, and
+4. **Portal** as a component (there, `portal.ts`, `browser/tests/portal.page.tsx` and the common app `portal`): `<Portal to="#layer">`, a selector, and
    without one the end of the body. A place that the same render brings is found when the render is done; one that is nowhere is an error in a
    development build, and the body otherwise. In what is made before it is shown (a router's next page) the content comes when that is shown, and never
    when it is given up. The place is looked for once and has to outlive what is put there; two portals to one place stand in the order in which they
-   were made. On a server it writes nothing. **Dialog** (there, `dialog.ts`, `browser/tests/dialog.test.tsx` and the common app
+   were made. On a server it writes nothing. **Dialog** (there, `dialog.ts`, `browser/tests/dialog.page.tsx` and the common app
    `dialog`): `<dialog modal open={asks.value} onClose={…}>`. Beside `modal`, `open` is the browser's own `showModal()`: above all else, the focus goes
    in, stays in, and comes back when it closes or goes. One that a server wrote open becomes modal when the script has it, and whoever was in one of
    its fields is there still. Another value that is as true as the last leaves an open one alone. Somebody may close it
    (Esc): `onClose` has to tell the state, or it can't be opened again. `modal` and `open` are written on the tag itself: out of a spread `open` is HTML's attribute. `modal` is the bare word: the tag is modal
    whatever value stands beside it. A row that another order moves keeps its open dialog above the page where the browser can move an element
    (`moveBefore`); elsewhere it falls out of the top layer, as such a row loses its focus ([L4](L4-web.md), traps).
-5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.test.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
+5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.page.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
    tag itself, one out of a spread isn't taken). The common app `focus` has it on every way. Focus on the first field that is wrong: step 3.
 6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too (there: `nodes.ts` and the common app `icon`, fresh and takeover).
 
 **Common apps:** `form`, `fields`, `model`, `kinds`, `later`, `portal`, `focus`, `dialog`; `icon` for SVG. A step the runners can't do yet goes into
 `common/page/look.js` and `common/run/target.velt` together.
 
-**Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.test.tsx`: no other field is written, and one text changes.
+**Budget:** a key in a form of 10 inputs renders only what shows it (`browser/tests/keys.page.tsx`: no other field is written, and one text changes.
 What shows a field is what renders: a form that shows `{form.name}` itself beside `model={() => form.name}` renders at each key, rightly, and none of
 the components in it does); the script may grow by 1 KB with gzip, and by nothing for a page that has no form.
 
@@ -84,7 +86,7 @@ the components in it does); the script may grow by 1 KB with gzip, and by nothin
 
 The places: `packages/web-html/src/trusted.velt` (the type), `packages/web-ssr/src/raw.velt` and `out.velt` (`attribute`, `finish`),
 `packages/web/browser/trusted.ts`, `transform.mjs` (kind 16) and `style.ts` (a spread). Tests: `packages/web-ssr/tests/trusted.test.velt`,
-`packages/web/browser/tests/trusted.test.tsx` and `trusted.dev.tsx`, the common apps `raw` and `rawlate` (in a place that waits for late data:
+`packages/web/browser/tests/trusted.page.tsx` and `trusted.dev.tsx`, the common apps `raw` and `rawlate` (in a place that waits for late data:
 what came late with a server's page is taken over as it stands).
 
 ## Traps

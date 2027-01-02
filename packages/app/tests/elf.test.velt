@@ -1,0 +1,197 @@
+// app: what a Linux program asks of a system, read from made-up programs: each refusal of the packer has its case here, and none needs
+// a compiler or another system.
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { askedBy, glibcOf, newer, unfitFor } from "../src/tools/pack/elf";
+import { low, program } from "./made-program";
+
+const HELLO = program(
+  ["libgcc_s.so.1", "libc.so.6"],
+  [
+    ["GCC_3.0", "GCC_3.3"],
+    ["GLIBC_2.2.5", "GLIBC_2.34", "GLIBC_2.17", "GLIBC_PRIVATE"],
+  ],
+);
+
+describe("what a Linux program asks for", () => {
+  it(
+    "is read from the program: its libraries in their order, and each version it names of them, once",
+    () => {
+      const asked = askedBy(HELLO);
+      expect(asked.libraries.join()).toBe("libgcc_s.so.1,libc.so.6");
+      expect(asked.versions.join()).toBe(
+        "GCC_3.0,GCC_3.3,GLIBC_2.2.5,GLIBC_2.34,GLIBC_2.17,GLIBC_PRIVATE",
+      );
+      expect(glibcOf(asked)).toBe("2.34");
+    },
+  );
+
+  it(
+    "is nothing for a program that needs no library, and no glibc for one that names no version",
+    () => {
+      const alone = askedBy(program([], []));
+      expect([alone.libraries.length, alone.versions.length, glibcOf(alone)].join()).toBe("0,0,");
+      expect(glibcOf(askedBy(program(["libc.so.6"], [])))).toBe("");
+    },
+  );
+
+  it(
+    "compares versions part by part as numbers: 2.4 is older than 2.35, and 2.2.5 than 2.17",
+    () => {
+      expect(newer("2.35", "2.4")).toBe(true);
+      expect(newer("2.4", "2.35")).toBe(false);
+      expect(newer("2.17", "2.2.5")).toBe(true);
+      expect(newer("2.35", "2.35")).toBe(false);
+      expect(newer("2.35.1", "2.35")).toBe(true);
+      expect(newer("3", "2.99")).toBe(true);
+      expect(newer("2.4.9", "2.35.1")).toBe(false);
+      // (One more than 64 bits hold: counted on, it would be 1.)
+      expect(newer("2.18446744073709551617", "2.35")).toBe(true);
+      expect(newer("2.35", "2.18446744073709551617")).toBe(false);
+      expect(newer("2.999999999", "2.999999998")).toBe(true);
+    },
+  );
+
+  it("refuses a file that is no program for this system, each with its sentence", () => {
+    expect(() => askedBy(utf8Encode("#!/bin/sh\necho hi\n"))).toThrow(
+      "it is no program for Linux with 64 bits",
+    );
+    expect(() => askedBy([])).toThrow();
+    expect(() => askedBy(program(["libc.so.6"], [], 183))).toThrow(
+      "for another processor than x86-64",
+    );
+  });
+
+  it("reads nothing past the end of a file that is cut off or points out of itself", () => {
+    for (const keep of [20, 70, HELLO.length - 40, HELLO.length - 200]) {
+      expect(() => askedBy(HELLO.slice(0, keep))).toThrow();
+    }
+    // (The table of names is said to lie where no part of the program is.)
+    const astray = [...HELLO];
+    // (Seven rows of 16 bytes end the file; the third is the names', its value the second half.)
+    const at = HELLO.length - 5 * 16 + 8;
+    astray[at + 3] = 127;
+    expect(() => askedBy(astray)).toThrow("names a place that no part of it holds");
+  });
+});
+
+describe("a version that two libraries have", () => {
+  it("is named once", () => {
+    const twice = askedBy(
+      program(["liba.so.1", "libc.so.6"], [["GLIBC_2.4"], ["GLIBC_2.4", "GLIBC_2.5"]]),
+    );
+    expect(twice.versions.join()).toBe("GLIBC_2.4,GLIBC_2.5");
+  });
+});
+
+describe("a program whose tables are none", () => {
+  const LIBC = program(["libc.so.6"], []);
+
+  it(
+    "is refused for a table of parts with rows too short or more rows than any program has",
+    () => {
+      const short = [...LIBC];
+      short[54] = 8;
+      expect(() => askedBy(short)).toThrow("the program's table of parts is none");
+      const many = [...LIBC];
+      many[56] = 255;
+      many[57] = 255;
+      expect(() => askedBy(many)).toThrow("the program's table of parts is none");
+    },
+  );
+
+  it("is refused when a name runs to the end of the file", () => {
+    // (The library's name is said to begin at the file's last byte, which is made a letter.)
+    const open = [...LIBC];
+    open[LIBC.length - 1] = 65;
+    open[LIBC.length - 4 * 16 + 8] = (LIBC.length - 1 - (64 + 2 * 56)) as u8;
+    expect(() => askedBy(open)).toThrow("the program ends inside one of its names");
+  });
+
+  it(
+    "is refused when a name's place is below zero or behind the file, before anything is walked",
+    () => {
+      // (The first of the four last rows is the library's: its value says where its name begins among the names, at 176.)
+      const value = (LIBC.length as i64) - 4 * 16 + 8;
+      const placed = (bytes: u8[]): u8[] => {
+        const all = [...LIBC];
+        bytes.forEach((byte, i) => {
+          all[value + (i as i64)] = byte;
+        });
+        return all;
+      };
+      const outside = "the program names a text outside itself";
+      // (-181: five bytes before the file begins.)
+      expect(() => askedBy(placed([75, 255, 255, 255, 255, 255, 255, 255]))).toThrow(outside);
+      // (The lowest number there is.)
+      expect(() => askedBy(placed([0, 0, 0, 0, 0, 0, 0, 128]))).toThrow(outside);
+      expect(() => askedBy(placed([255, 255, 255, 127, 0, 0, 0, 0]))).toThrow(outside);
+      // (The last byte of the file is a place in it: made a letter, it is a name that doesn't end.)
+      const last = placed(low((LIBC.length as i64) - 1 - 176, 8));
+      last[LIBC.length - 1] = 65;
+      expect(() => askedBy(last)).toThrow("the program ends inside one of its names");
+    },
+  );
+
+  it("is refused when a table's place is so large that its end runs over", () => {
+    const over = [...LIBC];
+    for (let i: i64 = 32; i < 39; i += 1) {
+      over[i] = 255;
+    }
+    over[39] = 127;
+    expect(() => askedBy(over)).toThrow("the program ends inside one of its tables");
+  });
+
+  it("is refused when it names a library and has no table of names", () => {
+    // (Four rows of 16 bytes end the file; the second says where the names are: its tag is made another.)
+    const nameless = [...LIBC];
+    nameless[LIBC.length - 48] = 4;
+    expect(() => askedBy(nameless)).toThrow("names libraries and has no table of names");
+  });
+});
+
+describe("a program for a system of a promised age", () => {
+  it("is taken when it asks for no newer glibc and only for what every desktop has", () => {
+    expect(unfitFor(askedBy(HELLO), "2.35", "hello").length).toBe(0);
+    expect(unfitFor(askedBy(HELLO), "2.34", "hello").length).toBe(0);
+  });
+
+  it("is refused with the glibc it needs when that is newer", () => {
+    expect(unfitFor(askedBy(HELLO), "2.31", "hello").join()).toBe(
+      "hello needs glibc 2.34, more than 2.31",
+    );
+    const newest = askedBy(program(["libc.so.6"], [["GLIBC_2.38", "GLIBC_2.4"]]));
+    expect(unfitFor(newest, "2.35", "hello").join()).toBe("hello needs glibc 2.38, more than 2.35");
+  });
+
+  it("is refused with each library that a system may not have", () => {
+    const strange = askedBy(
+      program(
+        [
+          "libc.so.6",
+          "libwayland-client.so.0",
+          "libm.so.6",
+          "libfoo.so",
+          "libc.so.x",
+          "libc.so.1x2",
+        ],
+        [],
+      ),
+    );
+    expect(unfitFor(strange, "2.35", "hello").join()).toBe(
+      "hello needs libraries that a system may not have: libwayland-client.so.0, libfoo.so, libc.so.x, libc.so.1x2",
+    );
+    const every = [
+      "libc",
+      "libm",
+      "libdl",
+      "libpthread",
+      "librt",
+      "libutil",
+      "ld-linux-x86-64",
+      "libgcc_s",
+    ];
+    const plain = askedBy(program(every.map((name) => `${name}.so.1`), []));
+    expect(unfitFor(plain, "2.35", "hello").length).toBe(0);
+  });
+});

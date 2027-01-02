@@ -1,16 +1,21 @@
 // native (internal): a stage in a stage. An element of another package may show one (`Custom.stage`): what the keyboard, the wheel
-// and fingers do to that element is for the stage in it.
+// and fingers do to that element is for the stage in it. And one may take the fingers that come down on it for itself (`Custom.touched`),
+// as the picture of a game does: the stage makes nothing of those.
 
 import { TouchPhase } from "velvet/platform";
 import { Clip } from "velvet/scene";
 import { NONE } from "velvet/layout";
 import { isOff } from "./dispatch";
 import { elements, Place } from "./element";
+import { UiEvent } from "./event";
+import { Focus } from "./focus";
+import { hiddenIn, Layers } from "./layers";
 import { Box } from "./ref";
 import { seenBox } from "./scaled";
 import { Wheel } from "./scroll";
 import { Stage } from "./stage";
 import { TextInput } from "./text-client";
+import { Touches } from "./touch";
 
 struct Spot {
   readonly x: f64;
@@ -27,6 +32,34 @@ export function stageIn(id: i32): Stage | null {
 /** The first of `on` that shows a stage, and can be used. */
 export function nestedAt(on: Place[]): Place | null {
   return on.find((p) => stageIn(p.id) !== null && !isOff(p.id)) ?? null;
+}
+
+/**
+ * The user goes back in the stage of `root`: what is open in the stages in it counts as in it, unless a layer of its own is in front of
+ * them. `asks`: only whether something closes.
+ */
+export function backIn(root: i32, layers: Layers, asks: bool): bool {
+  const front = layers.front;
+  // (By number and no copy: a window asks this at the end of each turn.)
+  for (let i: i64 = elements.customs.length - 1; i >= 0; i--) {
+    const c = elements.customs[i];
+    const stage = c.stage();
+    const at = c.place.id;
+    if (stage !== null && elements.alive(c.place) && isIn(at, front === NONE ? root : front)) {
+      if (!hiddenIn(at) && stage.back(asks)) {
+        return true;
+      }
+    }
+  }
+  return asks ? front !== NONE : layers.back();
+}
+
+function isIn(id: i32, around: i32): bool {
+  let n = id;
+  while (n !== NONE && n !== around) {
+    n = elements.tree.parent[n];
+  }
+  return n !== NONE;
 }
 
 /** Where a place in this window is in the stage that `p` shows, which may be shown smaller than it is. */
@@ -82,12 +115,38 @@ export function inputIn(id: i32, stage: Stage): TextInput | null {
   return { ...input, rect };
 }
 
+/** A finger that an element has, and where it was last. */
+type Passed = {
+  finger: i32;
+  on: Place;
+  own: bool;
+  over: bool;
+  x: f64;
+  y: f64;
+  /** Where it came down. */
+  x0: f64;
+  y0: f64;
+  /** The stage in there makes nothing of it, and neither does this one: one around this may have it. */
+  free: bool;
+  /** An element has it, in the stage that it came down on or in this one. */
+  held: bool;
+};
+
 /**
  * The fingers that came down on a stage in this one, and the wheel's gesture that a stage in it took: they are that one's until they
  * are up, or over, wherever they go.
  */
 export class Passing {
-  #down: { finger: i32; on: Place }[] = [];
+  /** `own`: the element takes it itself (`Custom.touched`), else the stage in it. `over`: it was told "cancel", and hears no more of it. */
+  #down: Passed[] = [];
+  /** The stage's own, which say what a press closes and who has the focus. */
+  #layers: Layers | null = null;
+  #focus: Focus | null = null;
+  #touches: Touches | null = null;
+
+  by(layers: Layers, focus: Focus, touches: Touches): void {
+    [this.#layers, this.#focus, this.#touches] = [layers, focus, touches];
+  }
   #wheeled: Place | null = null;
 
   /** The wheel over `on`. True when a stage there takes it: it scrolls, or keeps what it hears of it. */
@@ -106,23 +165,168 @@ export class Passing {
     return took;
   }
 
-  begin(finger: i32, on: Place): void {
-    this.#down.push({ finger, on });
+  /**
+   * A finger came down on `on` (from the inside out). True: nothing more is to be done with this event. The innermost may take its fingers
+   * itself, also while the stage is `busy` with another one; else, while it isn't, the first that shows a stage gets it (the caller tells it).
+   */
+  came(finger: i32, on: Place[], x: f64, y: f64, mods: i32, time: f64, busy: bool): bool {
+    const [layers, focus] = [this.#layers, this.#focus];
+    if (layers === null || focus === null) {
+      return false;
+    }
+    // A finger whose end never came: who had it is told that it is gone.
+    const old = this.#down.find((d) => d.finger === finger);
+    if (old !== undefined) {
+      this.#down = this.#down.filter((d) => d !== old);
+      if (!old.over) {
+        const _ = this.#give(old.on, old.own, finger, "cancel", old.x, old.y, mods, time);
+      }
+    }
+    const press = new UiEvent();
+    [press.x, press.y, press.mods] = [x, y, mods];
+    if (on.length > 0 && this.lands(finger, on[0], x, y, mods, time)) {
+      // (It closes a layer that it is outside of. Under one that takes every press nothing is found, so that is none of its fingers.)
+      const _ = layers.pressed(press);
+      focus.click(on[0].id);
+      return true;
+    }
+    // (What glides fast here is stopped by it, and it does no more: as on a list's own rows.)
+    const nested = busy || (this.#touches?.rushing ?? false) ? null : nestedAt(on);
+    if (nested === null) {
+      return false;
+    }
+    // What glides slowly stops under it too, and the stage in there has the finger.
+    const _ = this.#touches?.halt();
+    if (layers.pressed(press)) {
+      return true;
+    }
+    focus.click(nested.id);
+    this.#down.push({
+      finger,
+      on: nested,
+      own: false,
+      over: false,
+      x,
+      y,
+      x0: x,
+      y0: y,
+      free: false,
+      held: false,
+    });
+    return false;
+  }
+
+  /**
+   * A finger came down at `x`, `y` on `p`, the innermost element there. True: `p` takes its fingers itself, and has this one until it is up.
+   */
+  lands(finger: i32, p: Place, x: f64, y: f64, mods: i32, time: f64): bool {
+    const custom = elements.custom[p.id];
+    if (custom === null || isOff(p.id)) {
+      return false;
+    }
+    const [left, top] = elements.within(p.id, x, y);
+    if (!custom.touched(finger, "begin", left, top, mods, time)) {
+      return false;
+    }
+    this.#down.push({
+      finger,
+      on: p,
+      own: true,
+      over: false,
+      x,
+      y,
+      x0: x,
+      y0: y,
+      free: false,
+      held: true,
+    });
+    return true;
+  }
+
+  /** A finger on this stage, or on one in it, went too far for a press, and nothing here takes it: a stage around this one may. */
+  get free(): bool {
+    return (this.#touches?.free ?? false) || this.#down.some((d) => d.free);
+  }
+
+  /** An element has that finger, in the stage that it came down on or in this one: it is nothing that another may still take. */
+  holds(finger: i32): bool {
+    return this.#down.find((d) => d.finger === finger)?.held ?? false;
+  }
+
+  /** Any finger is down that an element or a stage in this one has. */
+  get any(): bool {
+    return this.#down.length > 0;
+  }
+
+  /**
+   * The stage takes what the fingers do for itself, as a swipe from the edge does: each of them is told "cancel" where it
+   * was last, and hears no more until it is up.
+   */
+  cancel(time: f64): void {
+    for (const d of this.#down) {
+      if (!d.over) {
+        d.over = true;
+        const _ = this.#give(d.on, d.own, d.finger, "cancel", d.x, d.y, 0, time);
+      }
+    }
+  }
+
+  #give(
+    on: Place,
+    own: bool,
+    finger: i32,
+    phase: TouchPhase,
+    x: f64,
+    y: f64,
+    mods: i32,
+    time: f64,
+  ): bool {
+    if (!elements.alive(on)) {
+      return false;
+    }
+    if (own) {
+      const [left, top] = elements.within(on.id, x, y);
+      const _ = elements.custom[on.id]?.touched(finger, phase, left, top, mods, time);
+      return true;
+    }
+    const stage = stageIn(on.id);
+    if (stage !== null) {
+      const at = spotIn(on, stage, x, y);
+      return stage.touch(finger, phase, at.x, at.y, mods, time);
+    }
+    return false;
   }
 
   /** False: it is none of them. */
-  tell(finger: i32, phase: TouchPhase, x: f64, y: f64, mods: i32, time: f64): bool {
+  tell(finger: i32, phase: TouchPhase, x: f64, y: f64, mods: i32, time: f64, now: f64): bool {
     const f = this.#down.find((d) => d.finger === finger);
     if (f === undefined) {
       return false;
     }
-    if (phase === "end" || phase === "cancel") {
+    const ends = phase === "end" || phase === "cancel";
+    if (ends) {
       this.#down = this.#down.filter((d) => d.finger !== finger);
     }
-    const stage = elements.alive(f.on) ? stageIn(f.on.id) : null;
-    if (stage !== null) {
-      const at = spotIn(f.on, stage, x, y);
-      stage.touch(finger, phase, at.x, at.y, mods, time);
+    f.x = x;
+    f.y = y;
+    if (f.over) {
+      return true;
+    }
+    if (f.own && !ends && elements.alive(f.on) && isOff(f.on.id)) {
+      // Put out of use under the finger: that is its end there.
+      f.over = true;
+      const _ = this.#give(f.on, true, finger, "cancel", x, y, mods, time);
+      return true;
+    }
+    f.held = this.#give(f.on, f.own, finger, phase, x, y, mods, time);
+    if (!ends && !f.own && !f.free && (stageIn(f.on.id)?.passing.free ?? false)) {
+      // It went too far for a press in there, and nothing there scrolls that way or is dragged. So it scrolls here, if it can.
+      if (this.#touches?.takesOver(finger, f.x0, f.y0, x, y, time, now) ?? false) {
+        this.#down = this.#down.filter((d) => d !== f);
+        const _ = this.#give(f.on, false, finger, "cancel", x, y, mods, time);
+      } else {
+        f.free = true;
+      }
     }
     return true;
   }

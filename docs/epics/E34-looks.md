@@ -2,7 +2,7 @@
 
 **Goal:** someone with a good card sees the valley (E28) and doesn't think of its age. Five steps, the one that shows most for least first.
 
-**Status:** a plan; nothing is built, and no figure here was measured for it. **Folders:** `packages/plants`, `scene3d`, `water`, `materials`, `gpu`; the
+**Status:** a plan; nothing is built, and no figure here was measured for it. **Folders:** `packages/plants`, `velvet/3d`, `water`, `materials`, `gpu`; the
 valley is the first user. **Beside it:** E29 (graphics settings) decides how much of this a card is given; its pieces 8 to 10 are smoothing over time.
 
 ## What was looked at, and what wasn't
@@ -182,7 +182,7 @@ samples alone were 7 to 9 ms on an M4 (E29), which smoothing over time may give 
 *What one sees:* grass in tufts that bends in the wind, thick in clearings and at the water, thin under spruces; twigs, cones and small stones; a path with an edge; no bare straight edge where the land has a step; and below it needles, moss
 and earth that differ in structure, not only in colour. Steep rock without the smear.
 
-*How:* `Grass` in `velvet/scene3d/plants` beside the fern (built: a meadow around the eye whose blades the card puts on the ground). The method is that of Eric Wohllaib's talk [Procedural Grass in Ghost of Tsushima](https://gdcvault.com/play/1027033/Advanced-Graphics-Summit-Procedural-Grass) (GDC 2021): each blade stands by itself as real triangles, in clumps, with simpler forms farther away; there a compute step makes the blades, here patches with fewer and fewer of them are chosen by the processor. As planned: blades as geometry, not cut-out cards (so nothing new flickers), few forms, instances by cell around the eye, three forms by distance. Each blade takes the ground's colour at its foot and
+*How:* `Grass` in `velvet/3d/plants` beside the fern (built: a meadow around the eye whose blades the card puts on the ground). The method is that of Eric Wohllaib's talk [Procedural Grass in Ghost of Tsushima](https://gdcvault.com/play/1027033/Advanced-Graphics-Summit-Procedural-Grass) (GDC 2021): each blade stands by itself as real triangles, in clumps, with simpler forms farther away; there a compute step makes the blades, here patches with fewer and fewer of them are chosen by the processor. As planned: blades as geometry, not cut-out cards (so nothing new flickers), few forms, instances by cell around the eye, three forms by distance. Each blade takes the ground's colour at its foot and
 the ground's normal for its light, so that its end isn't seen. Places by `sow`, from the same rules as `earth.velt`. The ground gets four materials in an array, made by code first, then scanned ones in the same places.
 
 *Cost elsewhere:* placing 100,000 objects and more by rules took [about 0.25 ms](https://www.guerrilla-games.com/media/News/Files/GDC2017_VanMuijden_GPUBasedProceduralPlacementInHorizonZeroDawn.pdf) of a PlayStation 4's card. For drawing grass one finds
@@ -269,4 +269,4 @@ The same four views of the valley are drawn before and after each step from the 
 ## Open
 
 - At dusk: pictures.
-- Whether the grid of step 3 is the valley's own or `scene3d`'s. (By E28's second rule: a second game would need it, so `scene3d`'s, but not until the valley has proved it.)
+- Whether the grid of step 3 is the valley's own or `velvet/3d`'s. (By E28's second rule: a second game would need it, so `velvet/3d`'s, but not until the valley has proved it.)

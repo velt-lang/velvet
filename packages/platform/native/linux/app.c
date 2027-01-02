@@ -12,6 +12,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "../built_for.h"
 #include "bus.h"
 #include "linux.h"
 #include "memory.h"
@@ -89,6 +90,8 @@ void vui_run(vui_turn turn, void *context) {
   vui_turn_begin(NULL, NULL);
 }
 void vui_stop(void) { stopped = 1; }
+int32_t vui_leads_back(void) { return 0; }
+int32_t vui_os_built_for(void) { return VUI_FOR_LINUX; }
 
 void vui_wake(void *context) {
   (void)context;

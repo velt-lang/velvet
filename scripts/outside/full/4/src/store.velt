@@ -1,0 +1,118 @@
+import { randomBytes } from "velt/crypto";
+import { hexEncode } from "velt/encoding";
+import { defineInjectable } from "velvet/core";
+import type { Book } from "./books";
+
+export type Person = { name: string };
+
+class Rows {
+  // Books: each a number that no other book gets after it, and the name of who added it.
+  ids: number[] = [];
+  titles: string[] = [];
+  years: number[] = [];
+  owners: string[] = [];
+  next: number = 1;
+  // People: a name, and what is kept of its password. Sessions: an id of chance, and whose it is.
+  names: string[] = [];
+  passwords: string[] = [];
+  sessions: string[] = [];
+  signed: string[] = [];
+}
+
+/** What the app keeps. Nothing here knows of a request: plain calls, which a test makes as the answers do. */
+export class Store {
+  // Requests come on several threads: what they share lies behind a lock. (Under it only plain lists and loops.)
+  readonly #rows: shared<Mutex<Rows>> = shared(new Mutex<Rows>(new Rows()));
+
+  /** The new book's number. */
+  add(title: string, year: number, owner: string): number {
+    return this.#rows.with((rows): number => {
+      const id = rows.next;
+      rows.next = id + 1;
+      rows.ids.push(id);
+      rows.titles.push(title);
+      rows.years.push(year);
+      rows.owners.push(owner);
+      return id;
+    });
+  }
+  all(): Book[] {
+    const [ids, titles, years, owners] = this.#rows.with(
+      (rows): [number[], string[], number[], string[]] => [
+        [...rows.ids],
+        [...rows.titles],
+        [...rows.years],
+        [...rows.owners],
+      ],
+    );
+    return ids.map((id, at) => ({ id, title: titles[at], year: years[at], owner: owners[at] }));
+  }
+  /** false: there is no such book. */
+  remove(id: number): boolean {
+    return this.#rows.with((rows): boolean => {
+      const at = rows.ids.indexOf(id);
+      if (at < 0) {
+        return false;
+      }
+      rows.ids.splice(at, 1);
+      rows.titles.splice(at, 1);
+      rows.years.splice(at, 1);
+      rows.owners.splice(at, 1);
+      return true;
+    });
+  }
+  one(id: number): Book | null {
+    return this.all().find((book) => book.id === id) ?? null;
+  }
+
+  /** `password`: what `hashPassword` made of it, never the password. false: somebody has the name already. */
+  addPerson(name: string, password: string): boolean {
+    return this.#rows.with((rows): boolean => {
+      if (rows.names.indexOf(name) >= 0) {
+        return false;
+      }
+      rows.names.push(name);
+      rows.passwords.push(password);
+      return true;
+    });
+  }
+  /** What is kept of this name's password; null: nobody has the name. */
+  passwordOf(name: string): string | null {
+    return this.#rows.with((rows): string | null => {
+      const at = rows.names.indexOf(name);
+      return at < 0 ? null : rows.passwords[at];
+    });
+  }
+  /** A new session for somebody: its id, which is chance and what the cookie holds. */
+  begin(name: string): string {
+    const id = hexEncode(randomBytes(16));
+    this.#rows.with((rows) => {
+      rows.sessions.push(id);
+      rows.signed.push(name);
+    });
+    return id;
+  }
+  /** Whose session it is; null: it has ended, or never was. */
+  who(session: string): Person | null {
+    const name = this.#rows.with((rows): string | null => {
+      const at = rows.sessions.indexOf(session);
+      return at < 0 ? null : rows.signed[at];
+    });
+    return name === null ? null : { name };
+  }
+  end(session: string): void {
+    this.#rows.with((rows) => {
+      const at = rows.sessions.indexOf(session);
+      if (at >= 0) {
+        rows.sessions.splice(at, 1);
+        rows.signed.splice(at, 1);
+      }
+    });
+  }
+}
+
+/** The program's one. */
+export const KEPT = new Store();
+
+/** As a request's functions find it: the program's own, or the one that a test gives in its place. */
+export const store = defineInjectable<Store>("store", (): Store => KEPT);

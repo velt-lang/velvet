@@ -1,5 +1,6 @@
 // What the user wants of all programs: less motion, dark colours, a colour for what is chosen. Each window is
 // told when one of them changes.
+#include "../built_for.h"
 #import "mac.h"
 
 // `played`: as a test has it (REALLY: as the user does). `told`: as the windows know it.
@@ -66,6 +67,9 @@ static int32_t now(int i) {
 }
 @end
 
+// The size of text, as a test plays it (0: it doesn't), and as the windows know it.
+static double text_played, text_told = 1;
+
 void vui_wishes_begin(void) {
   static VuiWishes *watch;
   NSApp.appearance = nil;
@@ -73,6 +77,7 @@ void vui_wishes_begin(void) {
     wishes[i].played = REALLY;
     wishes[i].told = now(i);
   }
+  text_played = 0, text_told = 1;
   if (watch) return;
   watch = [[VuiWishes alloc] init];
   [NSWorkspace.sharedWorkspace.notificationCenter
@@ -87,9 +92,28 @@ void vui_wishes_begin(void) {
   [NSApp addObserver:watch forKeyPath:@"effectiveAppearance" options:0 context:NULL];
 }
 
+int32_t vui_os_built_for(void) { return VUI_FOR_MAC; }
+
 int32_t vui_less_motion(void) { return now(0); }
 int32_t vui_dark(void) { return now(1); }
 int32_t vui_accent(void) { return now(2); }
+
+// The size of text: macOS has no setting for all programs that another program may read, so it is 1 unless a test plays one.
+double vui_text_scale(void) { return text_played > 0 ? fmin(fmax(text_played, 0.5), 3.5) : 1; }
+void vui_test_text_scale(double times) {
+  text_played = times > 0 ? times : 0;
+  double is = vui_text_scale();
+  if (is == text_told) return;
+  text_told = is;
+  for (NSWindow *w in NSApp.windows) {
+    if ([w.delegate isKindOfClass:[VuiWindowDelegate class]]) {
+      vui_event e = vui_event_of(((VuiWindowDelegate *)w.delegate)->w, VUI_TEXT_SCALE);
+      e.x = is;
+      vui_push(e);
+    }
+  }
+  vui_wake(NULL);
+}
 
 // Tests go the system's own way: by its notifications, and by an appearance that the app has really.
 void vui_test_less_motion(int32_t on) {

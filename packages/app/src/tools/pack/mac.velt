@@ -1,0 +1,163 @@
+// app (internal): a packed app on a Mac: what is in its `.app`, and the steps that make the disk image of it. Everything that goes in is
+// named here and checked as it is laid out. What a Mac alone can do is done by its own programs: `strip`, `codesign` and `hdiutil`.
+
+import { utf8Encode } from "velt/encoding";
+import { PackedFile } from "../../command";
+import { RIGHTS_FILE } from "../../mac-rights";
+import { VARIANT_FILE } from "../../variant";
+import { heldInIcns, icnsOf } from "./icns";
+import { onePart } from "./linux";
+import { Machine } from "./machine";
+import { askedOfMac, unfitForMac } from "./macho";
+import { machinePath, Place } from "./paths-inside";
+import { Entry, unfit } from "./tar";
+
+/**
+ * What goes into the app. `program`: stripped already; `files`: what the plan wrote; `assets`: the app's own files and its
+ * packages', each with its path from `assets/` or `package-assets/` on.
+ */
+export type MacParts = {
+  name: string;
+  title: string;
+  program: u8[];
+  icon: u8[];
+  files: readonly PackedFile[];
+  assets: readonly Entry[];
+  licences: string;
+};
+
+/** The oldest macOS a packed program must start with: the first one for Apple's chips. */
+export const MACOS: i64 = 11;
+
+/** The image's name before its `.dmg`. */
+export function macFolder(title: string, version: string): string {
+  return `${onePart(title)}-${onePart(version)}-macos-arm64`;
+}
+
+/** The app's folder, called as the app is. */
+export const bundleOf = (title: string): string => `${onePart(title)}.app`;
+
+/** What is laid out, or each reason why nothing is, a sentence each. */
+export class Bundle {
+  readonly entries: Entry[] = [];
+  readonly wrong: string[] = [];
+}
+
+/**
+ * The files of the app, from its `.app` on: the program must start on a Mac of the promised age, no file may name one of `places`, and
+ * every path must be one. Nothing is given when anything is wrong.
+ */
+export function macBundle(parts: MacParts, places: readonly Place[]): Bundle {
+  const made = new Bundle();
+  const own = ["Contents/Info.plist", `Contents/Resources/${VARIANT_FILE}`];
+  const files = own.map((path) => parts.files.find((one) => one.path === path));
+  const entries: Entry[] = [];
+  own.forEach((path, i) => {
+    const file = files[i];
+    if (file === undefined) {
+      made.wrong.push(`the plan wrote no ${path}: nothing is packed`);
+    } else {
+      entries.push({ path, starts: false, bytes: utf8Encode(file.text) });
+    }
+  });
+  try {
+    made.wrong.push(...unfitForMac(askedOfMac(parts.program), MACOS, parts.name));
+  } catch (e) {
+    made.wrong.push(`${parts.name}: ${(e as Error).message.replace("app: ", "")}`);
+  }
+  try {
+    const icon = icnsOf(parts.icon);
+    const _ = heldInIcns(icon);
+    entries.push({ path: "Contents/Resources/icon.icns", starts: false, bytes: icon });
+  } catch (e) {
+    made.wrong.push((e as Error).message.replace("app: ", ""));
+  }
+  entries.push(
+    { path: `Contents/MacOS/${parts.name}`, starts: true, bytes: parts.program },
+    { path: "Contents/Resources/LICENCES.txt", starts: false, bytes: utf8Encode(parts.licences) },
+  );
+  for (const one of parts.assets) {
+    entries.push({ path: `Contents/Resources/${one.path}`, starts: false, bytes: one.bytes });
+  }
+  for (const entry of entries) {
+    const why = [machinePath(entry.path, entry.bytes, places), unfit(entry.path)];
+    made.wrong.push(...why.filter((one) => one !== ""));
+  }
+  if (made.wrong.length === 0) {
+    const bundle = bundleOf(parts.title);
+    made.entries.push(...entries.map((one): Entry => ({ ...one, path: `${bundle}/${one.path}` })));
+  }
+  return made;
+}
+
+/** A program without the names of its own functions, which nobody needs who only starts it. "" or why there is none. */
+export function stripped(machine: Machine, built: string, to: string): string {
+  return machine.run(["strip", "-x", "-o", to, built]);
+}
+
+/**
+ * Lays `entries` out in `stage`, signs the app and makes the image `image` of it, with a way to the Applications beside the app.
+ * `identity`: whose signature, as the keychain names it; "" signs for no one, which macOS asks about once when it was downloaded. `rights`: the
+ * text of what it is signed with (mac-rights.velt), "" for none; it is laid beside `stage`, for it is no file of the app's. Gives
+ * "" or which step stopped and why. `image` is there only when all went well.
+ */
+export function macImage(
+  machine: Machine,
+  title: string,
+  entries: readonly Entry[],
+  stage: string,
+  image: string,
+  identity: string,
+  rights: string,
+): string {
+  const app = `${stage}/${bundleOf(title)}`;
+  const laid = machine.lay(stage, entries);
+  if (laid !== "") {
+    return `Cannot lay the app out: ${laid}`;
+  }
+  const linked = machine.link(`${stage}/Applications`, "/Applications");
+  if (linked !== "") {
+    return `Cannot lay the app out: ${linked}`;
+  }
+  const sign = ["codesign", "--force", "-s", identity === "" ? "-" : identity];
+  if (identity !== "") {
+    // (As Apple's notarization wants it, which is asked for by hand.)
+    sign.push("--options", "runtime", "--timestamp");
+  }
+  if (rights !== "") {
+    const folder = `${stage}-rights`;
+    const why = machine.lay(folder, [
+      { path: RIGHTS_FILE, starts: false, bytes: utf8Encode(rights) },
+    ]);
+    if (why !== "") {
+      return `Cannot write the app's rights: ${why}`;
+    }
+    sign.push("--entitlements", `${folder}/${RIGHTS_FILE}`);
+  }
+  const steps: string[][] = [
+    ["plutil", "-lint", "-s", `${app}/Contents/Info.plist`],
+    [...sign, app],
+    ["codesign", "--verify", "--deep", "--strict", app],
+    [
+      "hdiutil",
+      "create",
+      "-quiet",
+      "-ov",
+      "-volname",
+      title,
+      "-srcfolder",
+      stage,
+      "-format",
+      "UDZO",
+      image,
+    ],
+    ["hdiutil", "verify", "-quiet", image],
+  ];
+  for (const step of steps) {
+    const why = machine.run(step);
+    if (why !== "") {
+      return `${step[0]} ${step[1]} stopped: ${why}`;
+    }
+  }
+  return "";
+}

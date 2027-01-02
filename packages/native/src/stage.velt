@@ -28,7 +28,7 @@ import { CALM, Look } from "./look";
 import { measure } from "./measure";
 import { meter, Part } from "./meter";
 import { motions } from "./motions";
-import { bring, nestedAt, Passing, stageIn } from "./nested";
+import { backIn, bring, Passing, stageIn } from "./nested";
 import { groupOf, hasBox, paintBox } from "./paint";
 import { Pointer } from "./pointer";
 import { renderer } from "./render";
@@ -65,7 +65,7 @@ export class Stage {
   readonly #customs: Customs;
   #touches: Touches;
   readonly #dropping: Dropping;
-  readonly #passing: Passing = new Passing();
+  readonly passing: Passing = new Passing();
   #later: Later = clocks.join();
   readonly #solid: Solid = new Solid();
   /** `elements.pressables` when it was looked at. */
@@ -130,6 +130,7 @@ export class Stage {
     this.#customs = new Customs(this.root);
     this.#dropping = new Dropping(this.#layers);
     this.#touches = new Touches(this.#pointer, this.#scrolling, this.#layers);
+    this.passing.by(this.#layers, this.#focus, this.#touches);
     const [mounts, later, editing] = [this.#mounts, this.#later, this.#editing];
     const [layers, focus, attention] = [this.#layers, this.#focus, this.#attention];
     this.#ears = new Ears(layers, focus, this.#scrolling, window, attention, later);
@@ -314,7 +315,7 @@ export class Stage {
       const opacity = fadedAround(id);
       if (layer.modal) {
         // It comes and goes as the layer does.
-        const color = fade(layer.backdrop, (elements.look[id]?.opacity ?? 1.0) * opacity);
+        const color = layer.dimmed((elements.look[id]?.opacity ?? 1.0) * opacity);
         this.scene.rect(0.0, 0.0, this.#width, this.#height, color);
       }
       if (opacity < 1.0) {
@@ -683,8 +684,7 @@ export class Stage {
 
   /**
    * For a window of its own shape, after `frame`: the parts that take the pointer, `x`, `y`, `width` and `height` of
-   * each, one after the other, in a list that stays the stage's. Null: they are as they were when it was last asked;
-   * `anew` gives them also then.
+   * each, one after the other, in a list that stays the stage's. Null: as when it was last asked; `anew` gives them also then.
    */
   solid(anew: bool = false): f64[] | null {
     if (!this.#scope.active) {
@@ -779,7 +779,7 @@ export class Stage {
       this.#pointer.moved(e.x, e.y, e.mods);
     }
     const on = this.#pointer.at(e.x, e.y);
-    if (!this.#scrolling.keeps(on, e) && this.#passing.wheel(on, e)) {
+    if (!this.#scrolling.keeps(on, e) && this.passing.wheel(on, e)) {
       this.#scrolling.yields();
       return true;
     }
@@ -801,7 +801,7 @@ export class Stage {
     return kept || this.#scrolling.owner !== null;
   }
 
-  /** `clicks`: 2 for the second of a double click, as the OS counts. */
+  /** `clicks`: 2 for the second of a double click, as the OS counts. False: a press of which nobody made anything. */
   pointerButton(
     down: bool,
     x: f64,
@@ -810,9 +810,9 @@ export class Stage {
     button: i32 = PointerButton.Main,
     clicks: i32 = 1,
     time: f64 = this.clock(),
-  ): void {
-    if (this.#touches.busy) {
-      return;
+  ): bool {
+    if (this.#touches.keeps(down, x, y, time)) {
+      return true;
     }
     if (down) {
       const _ = this.#touches.halt();
@@ -823,19 +823,19 @@ export class Stage {
       const press = new UiEvent();
       [press.x, press.y, press.mods, press.button] = [x, y, mods, button];
       if (this.#layers.pressed(press)) {
-        return;
+        return true;
       }
     }
     if (button === PointerButton.Main) {
       const on = this.#pointer.at(x, y);
       if (this.#scrolling.button(down, on, x, y, mods, now)) {
-        return;
+        return true;
       }
       if (down) {
         this.#scrolling.clicked(on);
       }
     }
-    this.#pointer.button(down, x, y, mods, button, clicks, now);
+    return this.#pointer.button(down, x, y, mods, button, clicks, now);
   }
 
   /** Something in it takes files that are let go on it (`onDrop`), so the window does. */
@@ -855,28 +855,26 @@ export class Stage {
   }
 
   /**
-   * A finger on a touch screen. `finger`: which, while it is down; `time`: when it was there, in `clock`'s seconds.
+   * A finger on a touch screen. `finger`: which, while it is down; `time`: when it was there, in `clock`'s seconds. True: an element has it, or it did something.
    * The mouse and fingers don't mix: whichever came first has the stage until it is up.
    */
-  touch(finger: i32, phase: TouchPhase, x: f64, y: f64, mods: i32, time: f64 = this.clock()): void {
+  touch(finger: i32, phase: TouchPhase, x: f64, y: f64, mods: i32, time: f64 = this.clock()): bool {
     const now = this.#now();
     motions.tell(time);
-    const nested =
-      phase === "begin" && !this.#touches.busy ? nestedAt(this.#pointer.at(x, y)) : null;
-    if (nested !== null) {
-      const press = new UiEvent();
-      [press.x, press.y, press.mods] = [x, y, mods];
-      if (this.#layers.pressed(press)) {
-        return;
-      }
-      this.#focus.click(nested.id);
-      this.#passing.begin(finger, nested);
-    }
-    if (this.#passing.tell(finger, phase, x, y, mods, time)) {
-      return;
+    const on = phase === "begin" ? this.#pointer.at(x, y) : null;
+    const passed =
+      on !== null && this.passing.came(finger, on, x, y, mods, time, this.#touches.busy);
+    if (passed || this.passing.tell(finger, phase, x, y, mods, time, now)) {
+      return passed || this.passing.holds(finger);
     }
     this.#touches.tell(finger, phase, x, y, mods, time, now);
     this.#rest();
+    return this.#touches.done || this.#pointer.held !== NONE;
+  }
+
+  /** The stage takes the gesture for itself, as a swipe from the edge does: the fingers that elements have (`Custom.touched`) are told "cancel". */
+  takeFingers(time: f64 = this.clock()): void {
+    this.passing.cancel(time);
   }
 
   /** Whether a finger is at something else than the fields' menu, which would be in its way. */
@@ -892,8 +890,7 @@ export class Stage {
    * `out`: Tab doesn't go round, but out at the end.
    */
   keyDown(key: i32, repeat: bool, mods: i32, alone: i32 = 0, shifted: i32 = 0, out = false): bool {
-    const over = !this.#scope.active;
-    if (over) {
+    if (!this.#scope.active) {
       return false;
     }
     const now = this.#now();
@@ -921,7 +918,7 @@ export class Stage {
 
   /** The user goes back: whether a layer closes for that. `asks`: only whether one would. */
   back(asks: bool): bool {
-    return asks ? this.#layers.closes : this.#layers.back();
+    return backIn(this.root, this.#layers, asks);
   }
 
   /** And came back, by neither Tab nor a press: to where it was. */
@@ -958,8 +955,7 @@ export class Stage {
 
   /** What the last key means to an editor. */
   edit(command: EditCommand): void {
-    const _ = this.#now();
-    this.#keyboard.edit(command);
+    this.#keyboard.edit(command, this.#app, this.#now());
   }
 
   /** The clipboard's text, for the field that asked for it; null: it has none. */
@@ -977,6 +973,7 @@ export class Stage {
     this.#active = on;
     this.#attention.active.value = on;
     if (!on) {
+      this.#pointer.end();
       this.#layers.away();
     }
     clientIn(this.#focus.id)?.wake(on);
@@ -1059,6 +1056,7 @@ export class Stage {
       // Who gave it may have this stage, and be in what it gave.
       this.wanted = null;
       clocks.leave(this.#later);
+      this.#pointer.end();
     }
     if (failed !== null) {
       throw failed;

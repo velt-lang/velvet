@@ -4,6 +4,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "../built_for.h"
 #include "../common/common.h"
 #include "../host.h"
 #include "../link.h"
@@ -11,7 +12,7 @@
 #include "java.h"
 
 static jclass asks; // for as long as the process
-static jmethodID folder, wishes, open_url, copy, paste;
+static jmethodID folder, wishes, text_scale, open_url, copy, paste;
 static char *settings;
 
 int vui_system_load(JNIEnv *e) {
@@ -20,6 +21,7 @@ int vui_system_load(JNIEnv *e) {
   asks = (*e)->NewGlobalRef(e, c);
   return (folder = (*e)->GetStaticMethodID(e, asks, "folder", "()Ljava/lang/String;")) &&
          (wishes = (*e)->GetStaticMethodID(e, asks, "wishes", "()J")) &&
+         (text_scale = (*e)->GetStaticMethodID(e, asks, "textScale", "()F")) &&
          (open_url = (*e)->GetStaticMethodID(e, asks, "open", "(Ljava/lang/String;)Z")) &&
          (copy = (*e)->GetStaticMethodID(e, asks, "copy", "(Ljava/lang/String;)V")) &&
          (paste = (*e)->GetStaticMethodID(e, asks, "paste", "()Ljava/lang/String;"));
@@ -78,9 +80,15 @@ static int64_t wished(void) {
   int64_t all = e ? (*e)->CallStaticLongMethod(e, asks, wishes) : 0xFFFFFFFF;
   return e && threw(e) ? 0xFFFFFFFF : all;
 }
+int32_t vui_os_built_for(void) { return VUI_FOR_ANDROID; }
 int32_t vui_os_less_motion(void) { return wished() >> 32 & 1; }
 int32_t vui_os_dark(void) { return wished() >> 33 & 1; }
 int32_t vui_os_accent(void) { return (int32_t)(uint32_t)wished(); }
+double vui_os_text_scale(void) {
+  JNIEnv *e = vui_java();
+  double times = e ? (*e)->CallStaticFloatMethod(e, asks, text_scale) : 1;
+  return e && threw(e) ? 1 : times;
+}
 
 static void set_clipboard(const char *text) {
   JNIEnv *e = vui_java();
