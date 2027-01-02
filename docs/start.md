@@ -489,7 +489,8 @@ export const pkg: Package = {
 ```
 
 `velt install`. A window's sizes are numbers with a point (`24.0`): Velt tells whole numbers from
-others. The first build also makes the graphics library, which takes Rust and some minutes, once (`docs/wgpu-native.md`).
+others. The graphics library comes ready built with Velvet's packages from Velt's registry. Where the packages are published from a checkout, as the trial does,
+the first build makes it here, which takes Rust and some minutes, once (`docs/wgpu-native.md`).
 `velt run src/window.velt` opens the window; `velt run src/server.velt` is the page, as before. One folder, two programs, and the counter written once.
 [An app in a window](window.md) goes on from here: pages, a form, a server, a test, and the app packed.
 
