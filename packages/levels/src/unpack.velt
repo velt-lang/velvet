@@ -1,11 +1,12 @@
 // levels (internal): `Unpacking`, which puts what has come of a cell into its plot, a part in each slice: it is the game's thread that does it, and
 // a full cell would hold a picture up.
 
-import { Quat } from "velvet/math";
+import { Quat, Vec3 } from "velvet/math";
 import { BytesError } from "./bytes";
 import { Arrived, Plot, Ways } from "./cell-work";
 import { Spread } from "./crop";
 import { Line, SOW } from "./line";
+import { Hold, Owners } from "./owners";
 import { Sower } from "./placing";
 import { From, PieceLine, PieceRound, PieceRows, PieceSown } from "./ship-form";
 import { Thrown } from "./sow";
@@ -24,13 +25,13 @@ export type Shelf<G> = {
   readonly file: string;
   readonly ways: Ways<G>;
   /** Which cell each thing is in, of all that are in memory. */
-  readonly owners: Map<string, Plot>;
+  readonly owners: Owners;
   /** From where a line sows. */
   readonly sowers: ReadonlyMap<string, Sower>;
 };
 
-/** So many lines go in at once: each is some entries in tables. */
-const LINES: i64 = 200;
+/** So many lines go in at once, each some entries in tables; and so many names, and places of what is sown. */
+const [LINES, NAMES, PLACES]: [i64, i64, i64] = [200, 500, 1000];
 
 /** What a line says until it is made: `Ways.full` reads it then. */
 const NOTHING: JsonValue = JSON.parseValue("{}");
@@ -38,25 +39,22 @@ const NOTHING: JsonValue = JSON.parseValue("{}");
 export class Unpacking<G> implements Arrived {
   readonly #content: Content;
   readonly #shelf: Shelf<G>;
-  #begun: bool = false;
+  /** Null: no name is taken yet. */
+  #hold: Hold | null = null;
+  #named: bool = false;
   #depth: i64 = 0;
   /** The next line of the round, and then what is sown. */
   #line: i64 = 0;
   #sown: i64 = 0;
+  #laying: Laying | null = null;
 
   constructor(content: Content, shelf: Shelf<G>) {
     [this.#content, this.#shelf] = [content, shelf];
   }
 
   slice(plot: Plot): bool {
-    try {
-      if (!this.#begun) {
-        this.#begin(plot);
-        return false;
-      }
-    } catch (e) {
-      failed(plot, this.#shelf, e);
-      return true;
+    if (!this.#named) {
+      return this.#name(plot);
     }
     const { rounds } = this.#content;
     if (this.#depth >= rounds.length) {
@@ -70,35 +68,40 @@ export class Unpacking<G> implements Arrived {
       this.#line = to;
     } else if (this.#sown < sown.length) {
       this.#sow(plot, sown[this.#sown]);
-      this.#sown++;
     } else {
       [this.#depth, this.#line, this.#sown] = [this.#depth + 1, 0, 0];
     }
     return false;
   }
 
-  /** Throws when another cell has one of its things: then none of them may come. */
-  #begin(plot: Plot): void {
-    this.#begun = true;
+  /**
+   * Takes some of the names of its things, all of them before any thing goes in. When another cell has one of them none may come: that is told, and it
+   * says true.
+   */
+  #name(plot: Plot): bool {
     const { owners } = this.#shelf;
-    for (const { lines } of this.#content.rounds) {
-      for (const { from } of lines) {
-        const other = owners.get(from.id);
-        if (other != null && other !== plot) {
-          throw new BytesError(`${from.id} is in two cells`);
-        }
+    const hold = this.#hold ?? new Hold(plot, owners);
+    [this.#hold, plot.hold] = [hold, hold];
+    const { rounds } = this.#content;
+    const lines = this.#depth < rounds.length ? rounds[this.#depth].lines : [];
+    const to = Math.min((this.#line + NAMES) as f64, lines.length as f64) as i64;
+    for (let n = this.#line; n < to; n++) {
+      const { id } = lines[n].from;
+      if (!owners.take(hold, id)) {
+        hold.leave();
+        plot.hold = null;
+        failed(plot, this.#shelf, new BytesError(`${id} is in two cells`));
+        return true;
       }
     }
-    this.#content.rounds.forEach((r) => r.lines.forEach((l) => owners.set(l.from.id, plot)));
-  }
-
-  drop(plot: Plot): void {
-    const { owners } = this.#shelf;
-    for (const { from } of this.#content.rounds.flatMap((r) => r.lines)) {
-      if (owners.get(from.id) === plot) {
-        const _ = owners.delete(from.id);
-      }
+    this.#line = to;
+    if (to >= lines.length) {
+      [this.#depth, this.#line] = [this.#depth + 1, 0];
     }
+    if (this.#depth >= rounds.length) {
+      [this.#named, this.#depth] = [true, 0];
+    }
+    return false;
   }
 
   #take(plot: Plot, l: PieceLine): void {
@@ -112,18 +115,17 @@ export class Unpacking<G> implements Arrived {
     }
   }
 
+  /** Lays some of what a line has sown, and puts it into `plot` once that is all. */
   #sow(plot: Plot, { from, rows }: PieceSown): void {
-    const line = this.#lineOf(from, SOW, false);
-    // (All kinds of the line in one, as from the text: so a name means the same.)
-    const at = new Map<string, i64[]>();
-    let first: i64 = 0;
-    for (const r of rows) {
-      const from = first;
-      at.set(this.#content.kinds[r.kind], r.x.map((_, i) => from + (i as i64)));
-      first += r.x.length;
-    }
     const base = this.#shelf.sowers.get(from.id) ?? NOWHERE;
-    plot.sown.push({ line, spread: spreadOf(rows, base), depth: this.#depth, at });
+    const laying = this.#laying ?? new Laying(base);
+    this.#laying = laying;
+    if (laying.slice(rows, this.#content.kinds)) {
+      const line = this.#lineOf(from, SOW, false);
+      plot.sown.push({ line, spread: laying.spread(), depth: this.#depth, at: laying.at });
+      this.#laying = null;
+      this.#sown++;
+    }
   }
 
   #lineOf(from: From, kind: string, land: bool): Line {
@@ -167,37 +169,85 @@ const NOWHERE: Sower = {
   lift: 0.0,
 };
 
-function spreadOf(rows: readonly PieceRows[], base: Sower): Spread {
-  const r = {
-    x: rows.flatMap((r) => r.x),
-    y: rows.flatMap((r) => r.y),
-    z: rows.flatMap((r) => r.z),
-    rotations: rows.flatMap((r) => r.rotations),
-    scales: rows.flatMap((r) => r.scales),
-  };
-  // (Where they are as their line sees them, for their names. That may lean, and they stand on the ground: so by what one metre along its x
-  // and its z is over the ground. A line that stands upright like a wall has nothing there: then no name means any of them.)
-  const [along, across] = [
-    base.rotation.rotate({ x: base.scale, y: 0.0, z: 0.0 }),
-    base.rotation.rotate({ x: 0.0, y: 0.0, z: base.scale }),
-  ];
-  const whole = along.x * across.z - across.x * along.z;
-  const local = r.x.map((x, i): [f64, f64] => {
-    const [dx, dz] = [x - base.at.x, r.z[i] - base.at.z];
-    return [(dx * across.z - across.x * dz) / whole, (along.x * dz - dx * along.z) / whole];
-  });
-  const all: Thrown = {
-    kinds: [],
-    which: [],
-    x: local.map(([x]) => x),
-    z: local.map(([_, z]) => z),
-    turns: [],
-    sizes: [],
-    seeds: rows.flatMap((r) => r.seeds),
-    keys: [],
-    chosen: true,
-    steep: Infinity,
-    room: 100.0,
-  };
-  return new Spread(all, base, null, r);
+/** What a line has sown in a cell, all kinds of it in one, as from the text: so a name means the same. */
+class Laying {
+  readonly #base: Sower;
+  /**
+   * What one metre along the line's x and its z is over the ground. Names go by places as their line sees them, and that may lean, and they stand on the
+   * ground. (A line that stands upright like a wall has nothing there: then no name means any of them.)
+   */
+  readonly #along: Vec3;
+  readonly #across: Vec3;
+  readonly #x: f64[] = [];
+  readonly #y: f64[] = [];
+  readonly #z: f64[] = [];
+  readonly #rotations: Quat[] = [];
+  readonly #scales: f64[] = [];
+  readonly #localX: f64[] = [];
+  readonly #localZ: f64[] = [];
+  readonly #seeds: i64[] = [];
+  readonly at: Map<string, i64[]> = new Map();
+  /** The next kind, and the next of it. */
+  #row: i64 = 0;
+  #next: i64 = 0;
+
+  constructor(base: Sower) {
+    this.#base = base;
+    this.#along = base.rotation.rotate({ x: base.scale, y: 0.0, z: 0.0 });
+    this.#across = base.rotation.rotate({ x: 0.0, y: 0.0, z: base.scale });
+  }
+
+  /** Lays some more of them; true when that is all. */
+  slice(rows: readonly PieceRows[], kinds: readonly string[]): bool {
+    if (this.#row >= rows.length) {
+      return true;
+    }
+    const r = rows[this.#row];
+    const name = kinds[r.kind];
+    const its = this.at.get(name) ?? [];
+    this.at.set(name, its);
+    const [along, across, { at }] = [this.#along, this.#across, this.#base];
+    const whole = along.x * across.z - across.x * along.z;
+    const to = Math.min((this.#next + PLACES) as f64, r.x.length as f64) as i64;
+    for (let i = this.#next; i < to; i++) {
+      its.push(this.#x.length as i64);
+      this.#x.push(r.x[i]);
+      this.#y.push(r.y[i]);
+      this.#z.push(r.z[i]);
+      this.#rotations.push(r.rotations[i]);
+      this.#scales.push(r.scales[i]);
+      this.#seeds.push(r.seeds[i]);
+      const [dx, dz] = [r.x[i] - at.x, r.z[i] - at.z];
+      this.#localX.push((dx * across.z - across.x * dz) / whole);
+      this.#localZ.push((along.x * dz - dx * along.z) / whole);
+    }
+    this.#next = to;
+    if (to >= r.x.length) {
+      [this.#row, this.#next] = [this.#row + 1, 0];
+    }
+    return this.#row >= rows.length;
+  }
+
+  spread(): Spread {
+    const all: Thrown = {
+      kinds: [],
+      which: [],
+      x: this.#localX,
+      z: this.#localZ,
+      turns: [],
+      sizes: [],
+      seeds: this.#seeds,
+      keys: [],
+      chosen: true,
+      steep: Infinity,
+      room: 100.0,
+    };
+    return new Spread(all, this.#base, null, {
+      x: this.#x,
+      y: this.#y,
+      z: this.#z,
+      rotations: this.#rotations,
+      scales: this.#scales,
+    });
+  }
 }

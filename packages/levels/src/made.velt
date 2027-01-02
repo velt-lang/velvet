@@ -8,6 +8,7 @@ import { isId } from "./file-parts";
 import { Kind, withUnseen } from "./kind";
 import { LIMITS } from "./limits";
 import { Ask, MadeThings } from "./made-cell";
+import { Owners } from "./owners";
 import { Ground } from "./placing";
 import { namesOf } from "./plan";
 import { Squares } from "./squares";
@@ -52,7 +53,10 @@ export type MadeOptions<G> = Supply & {
   readonly ground?: Ground;
 };
 
-/** So many squares are under way at once where other threads make them; and on the one that draws, in a picture and behind a curtain. */
+/**
+ * So many squares are under way at most, also those that nobody wants any more since somebody jumped: where other threads make them; and on the one
+ * that draws, in a picture and behind a curtain.
+ */
 const [ASIDE, HERE, CURTAIN]: [i64, i64, i64] = [32, 1, 32];
 
 /** A picture that gives more than this for making is none that anybody waits for, in milliseconds. */
@@ -60,6 +64,9 @@ const PICTURE: f64 = 8.0;
 
 /** The farthest that a layer may be seen, in squares: some 50,000 of them are near then. */
 const SQUARES: f64 = 128.0;
+
+/** So many squares of land may be under one of another layer. */
+const UNDER: f64 = 1024.0;
 
 /** The rules of a world: `version` is theirs, and goes up when the same seed gives other things. Throws a `LevelError` for layers that can't be. */
 export function madeWorld(
@@ -88,8 +95,21 @@ export function madeWorld(
       wrong(`has things that stick out ${reach ?? 0.0} m: a square at most`);
     }
   }
-  if (layers.length === 0 || !isId(name) || version < 1) {
-    throw new LevelError(`"${short(name)}" needs a name, a version from 1 on and a layer`);
+  for (const l of layers) {
+    for (const land of layers.filter(
+      (o) => (o.land ?? false) && !(l.land ?? false) && o.far >= l.far,
+    )) {
+      // (All of these come before it, and are there from when it is looked at.)
+      const wide = (l.side + 2.0 * ((l.reach ?? 0.0) + (land.reach ?? 0.0))) / land.side + 2.0;
+      if (wide * wide > UNDER) {
+        throw new LevelError(
+          `the layer "${short(l.name)}" of "${short(name)}" has squares over ${wide * wide} of its land "${short(land.name)}": ${UNDER} may be`,
+        );
+      }
+    }
+  }
+  if (layers.length === 0 || !isId(name) || version < 1 || version > SEEDS) {
+    throw new LevelError(`"${short(name)}" needs a name, a version from 1 to 2^53 and a layer`);
   }
   return { name, version, layers };
 }
@@ -111,7 +131,7 @@ function gridOf(side: f64, least: f64): i64 {
 export function openMade<G>(world: MadeWorld, options: MadeOptions<G>): WorldLevel<G> {
   const { game, kinds, seed, book } = options;
   const _ = namesOf(kinds);
-  if (Math.abs(seed as f64) > SEEDS) {
+  if (seed > SEEDS || seed < -SEEDS) {
     throw new LevelError(`"${short(world.name)}" has the seed ${seed}: up to 2^53 may be`);
   }
   const least = world.layers.reduce((least, l) => Math.min(least, l.side), Infinity);
@@ -127,16 +147,24 @@ export function openMade<G>(world: MadeWorld, options: MadeOptions<G>): WorldLev
       }),
     ),
   );
-  const owners = new Map<string, Plot>();
+  const owners = new Owners();
   const needs = new Set<string>(kinds.flatMap((k) => k.needs()));
+  const under = { way: 0 as i64 };
   const fetch = (plot: Plot, ways: Ways<G>): void => {
-    plot.owners = owners;
+    under.way++;
     const layer = world.layers[plot.layer];
     const { i, k, land } = plot.cell;
     const { name, side } = layer;
     const [x, z] = [(i as f64) * side, (k as f64) * side];
     const ask: Ask = { seed, version, layer: name, land, i, k, side, x, z };
-    const _ = makeUp(plot, layer, ask, { file: world.name, ways, owners, sowers: new Map() });
+    const _ = makeUp(plot, layer, ask, {
+      file: world.name,
+      ways,
+      owners,
+      sowers: new Map(),
+    }).finally(() => {
+      under.way--;
+    });
   };
   const alone = workerCount() === 1;
   return new WorldLevel<G>(
@@ -154,7 +182,12 @@ export function openMade<G>(world: MadeWorld, options: MadeOptions<G>): WorldLev
     options.leave ?? null,
     book ?? null,
     options.clock ?? null,
-    { fetch, squares, owners, most: (make) => (!alone ? ASIDE : make > PICTURE ? CURTAIN : HERE) },
+    {
+      fetch,
+      squares,
+      owners,
+      takes: (make, _) => under.way < (!alone ? ASIDE : make > PICTURE ? CURTAIN : HERE),
+    },
   );
 }
 

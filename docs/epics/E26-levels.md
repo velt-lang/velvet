@@ -636,11 +636,11 @@ First shown by a city without an end, another one for each seed, at 60 pictures 
 const city = madeWorld("city", {
   version: 1,
   layers: [
-    { side: 64, far: 320, land: true, aside: (ask, worker) => spawn(street(ask), { worker }) },
-    { side: 256, far: 2000, aside: (ask, worker) => spawn(houses(ask), { worker }) },
+    { name: "street", side: 64, far: 320, land: true, aside: (ask, worker) => spawn(street(ask), { worker }) },
+    { name: "houses", side: 256, far: 2000, aside: (ask, worker) => spawn(houses(ask), { worker }) },
   ],
 });
-const level = openMade(city, { seed: 7, game, kinds, hand: null });     // a WorldLevel, as openShipped gives one
+const level = openMade(city, { seed: 7, game, kinds });     // a WorldLevel, as openShipped gives one
 async function street(ask: Ask): Promise<MadeThings> { … }             // ask: seed, version, i, k, side, x, z. Only values
 ```
 
@@ -651,14 +651,15 @@ async function street(ask: Ask): Promise<MadeThings> { … }             // ask:
    is no longer in the list. What looks at all cells (`ready`, `missing`, `holds`) asks the source too: where a cell isn't made yet
    `holds` is **false**, not true as for a place without land.
 2. **The game's line has the `spawn`,** the package chooses the thread. So no function crosses to another thread, and no rule reads what lies
-   on the game's side: tables go in as values or are made in the task. At most one cell fewer than there are threads is under way, and a cell
+   on the game's side: tables go in as values or are made in the task. At most 32 squares are under way, also
+   those that nobody wants any more since somebody jumped, and one where there is one thread. A cell
    nobody wants any more is thrown away when it comes. A function that throws is a cell that can't be read: told once, and `retry`.
 3. **Taken over within the budget.** Today a cell that was read is unpacked between two pictures, outside of any budget, which was the dearest
    picture of the flight above (5.8 ms). It becomes a slice of `make`, for files too.
 4. **Layers in place of far forms.** Each layer has its own size of square and its own distance: houses as plain blocks to 2 km, what is small in the street to 320 m.
    So nothing changes its form before one's eyes, and nothing pops at a layer's end: the haze closes before the houses end, and what is small grows in over its last metres. A layer is one of the grids that there are (64 m, 128, 256, …). Bodies come with the near layer alone.
    What is seen farther than the ground doesn't wait for it, or the ground would be made as far out as the farthest house.
-5. **Loaded and made in one world.** `hand` is a shipped level, and **what is made by hand wins**: `ask.taken` lists its areas that meet the
+5. **Loaded and made in one world** (step d). `hand`, one more option, is a shipped level, and **what is made by hand wins**: `ask.taken` lists its areas that meet the
    square, and the package leaves out what is made with its middle in one, land as well if it lies wholly inside. The land at the edge: the hand-made part ends at the
    heights that the rules give there, and the tool that ships it says where it doesn't, by more than 1 cm.
 6. **The ground is a layer's land.** A height is a function of the seed and the place alone, never of the cell, and corners on an edge are
