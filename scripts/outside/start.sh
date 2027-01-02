@@ -126,11 +126,30 @@ window_step() {
   if [ -f app.config.velt ] && [ "$(uname -s)" = Linux ]; then bash "$root/scripts/outside/pack-window.sh" "$root" "$top" "$n" || bad=1; fi
   return "$bad"
 }
+# <n> <port>: the step's app as it goes onto a server: its own files built for release, in a folder with what the page says goes along and nothing else. And once more
+# with the shelf's brake, as the second part says it: that alone asks from where a call comes.
+on_a_server() {
+  local n=$1 port=$2 from=$top/braked$1 to=$top/server$1 bad=0
+  mkdir "$from" "$to" "$top/brake-server$n" "$top/keys$n"
+  step "$n-release" build --release src/server.velt && cp target/velt/server "$to/books" && cp -R public page.js "$to/" || return 1
+  cp -R package.velt velt.lock.json src "$from/"
+  cp "$root/apps/shelf/src/server/brake.velt" "$root/apps/shelf/src/server/place.velt" "$from/src/"
+  (cd "$from" && perl -0pi -e 's/^(  known: KNOWN,\n)/$1  middleware: [brakeOn("people\/sign-in", new Brake(), () => false)],\n/m; s/^(import \{ App \} from "\.\/app";\n)/$1import { Brake, brakeOn } from ".\/brake";\n/m' src/server.velt && grep -c 'brake' src/server.velt | grep -qx 2 &&
+    step "$n-braked" build src/server.velt && cp target/velt/server "$top/brake-server$n/books") && cp -R public "$top/brake-server$n/" || { echo "FAIL start: step $n with the brake" >&2; return 1; }
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -keyout "$top/keys$n/key.pem" -out "$top/keys$n/cert.pem" 2> /dev/null || { echo "FAIL start: no certificate" >&2; return 1; }
+  for way in written braked; do
+    local folder=$to said=$top/said/$n-server-$way.txt
+    [ "$way" = written ] || folder=$top/brake-server$n
+    if "$root/scripts/limit.pl" 180 node "$root/scripts/outside/full-server.mjs" "$folder" "$port" "$top/keys$n" "$way" "$top/step$n/deploy" > "$said" 2>&1; then echo "ok   start: $n-server-$way.txt"; grep '^start: ' "$said"
+    else echo "FAIL start: $said" >&2; tail -n 20 "$said" | cut -c1-3000 >&2; bad=1; fi
+  done
+  return "$bad"
+}
 # Each step of the page is an app by itself, in a folder of its own: installed by version, every file checked, and run.
 one_step() {
   local n=$1 bad=0 file port
   trap ends EXIT; trap 'exit 143' TERM
-  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests tools app.config.velt icon.png
+  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests tools deploy app.config.velt icon.png
   cd "$top/step$n"
   if grep -Eq 'registry:|path: |"workspace"' package.velt; then echo "start: step $n must use the registry alone"; exit 2; fi
   step "$n-install" install
@@ -156,6 +175,7 @@ one_step() {
   else
     echo "FAIL start: $top/said/$n-page.txt" >&2; grep -v '^    at ' "$top/said/$n-page.txt" | tail -n 20 | cut -c1-3000 >&2; bad=1
   fi
+  if [ "$bad" = 0 ] && [ -d deploy ]; then on_a_server "$n" "$port" || bad=1; fi
   exit "$bad"
 }
 # The steps know nothing of each other, so they run side by side, as many as limit.pl has places; what each said is shown in the page's order.
