@@ -162,8 +162,8 @@ static int allows_told;
 const char *vui_app_allows(void) { return allows_told ? allows : NULL; }
 void vui_told_allows(const char *names) {
   size_t n = strlen(names);
-  if (allows_told || n > VUI_ALLOWS_MOST || strchr(names, '*')) {
-    fprintf(stderr, "velvet: what the packed app said yes to was %s\n", allows_told ? "told twice: the first holds" : "too long or no list: it counts as nothing");
+  if (allows_told || n > VUI_ALLOWS_MOST) {
+    fprintf(stderr, "velvet: what the packed app said yes to was %s\n", allows_told ? "told twice: the first holds" : "too long: it counts as nothing");
     allows_told = 1;
     return;
   }
@@ -171,11 +171,7 @@ void vui_told_allows(const char *names) {
   memcpy(allows, names, n + 1);
 }
 
-void vui_told_no_allows(void) {
-  if (allows_told) return;
-  allows_told = 1;
-  if (!strcmp(variant, "dev")) memcpy(allows, "*", 2);
-}
+void vui_told_no_allows(void) { allows_told = 1; }
 
 // What came before there was a window.
 enum { KEPT = 16 };

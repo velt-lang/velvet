@@ -277,8 +277,8 @@ const char *vui_app_variant(void);
 int32_t vui_app_variant_wrong(void);
 // What the app said yes to in its settings, where the system's view was given that with the packed app, as on a phone: names as "camera microphone",
 // at most VUI_ALLOWS_MOST bytes. NULL: this system has no view that says so, as a desktop, whose app reads it from the file beside the program.
-// "": nothing; also where a phone's view or a page was given nothing, as nobody may be asked then. "*": all, where such a view was given no list, and the
-// name "dev". Who reads the list takes all of it or, where one name in it is none, nothing. Lives as long as the process.
+// "": nothing; also where a phone's view or a page was given nothing, as nobody may be asked then. "*": all, which no packer writes: only what starts an
+// app for who works on it says so, as the page of `velt dev`. Who reads the list takes all of it or, where one name in it is none, nothing. Lives as long as the process.
 enum { VUI_ALLOWS_MOST = 255 };
 const char *vui_app_allows(void);
 // 1: on this system one types on the screen, by a keyboard that comes up while text input is on, as on a phone; 0: by keys, as on a
