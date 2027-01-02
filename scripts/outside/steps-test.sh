@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/outside/steps-test.sh: what steps.pl notices in a guide, and that it says so when it couldn't compare.
+# scripts/outside/steps-test.sh: what steps.pl notices in a guide, and that it says so when it couldn't compare; and that parts.pl misses no block.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 work=$(mktemp -d) && [ -n "$work" ] || { echo "steps-test: no new folder" >&2; exit 2; }
@@ -28,4 +28,18 @@ for it in find diff; do
   PATH="$work/bin:$PATH" is "a $it that fails is told of" 2 "ended with 2, so nothing is known" docs/start.md scripts/outside/start
   rm "$work/bin/$it"
 done
+# parts.pl, over the pages and a file for their blocks: one block more, one less.
+parts() { # <what> <exit code> <a part of what is said>
+  local said code; said=$(perl scripts/outside/parts.pl "$work/out" "$work/root" 2>&1); code=$?
+  if [ $code = "$2" ] && [[ $said == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: exit $code, \"${said:0:300}\""; bad=1; fi
+}
+mkdir -p "$work/root/packages/one" "$work/root/docs/framework" "$work/root/scripts/outside/parts"
+printf '%s\n' '```ts' 'first' '```' '```sh' 'velt run' '```' '```tsx' 'second' '```' > "$work/root/packages/one/README.md"
+printf '%s\n' 'before' '//= packages/one/README.md 2' 'after' > "$work/root/scripts/outside/parts/one.velt"
+parts "a block stands in its program" 0 "2 blocks of code, each in a program"
+[ "$(tr '\n' ' ' < "$work/out/one.velt")" = "before second after " ] || { echo "FAIL the program is another: $(cat "$work/out/one.velt")"; bad=1; }
+printf '%s\n' '```velt' 'third' '```' >> "$work/root/packages/one/README.md"
+parts "a block that no program has is named" 1 "packages/one/README.md 3: no file of scripts/outside/parts has this block"
+printf '%s\n' '```ts' 'first' '```' > "$work/root/packages/one/README.md"
+parts "a block that isn't there any more is named" 1 "one.velt: there is no block packages/one/README.md 2"
 exit $bad

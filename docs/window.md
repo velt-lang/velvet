@@ -4,7 +4,8 @@ From an empty folder to an app that one starts by itself: a window, pages with a
 step is an app by itself that runs. Every piece of code here is a file of `scripts/outside/window/<step>`; `scripts/outside-test.sh --window` installs
 each step by version from a registry in a folder of its own, checks it and runs its tests, and fails when this page and those files differ.
 
-You need Velt (https://github.com/velt-lang/velt says how it is installed) and an empty folder. [The first hour](start.md) is the same for a page in a browser.
+You need Velt (https://github.com/velt-lang/velt says how it is installed) and an empty folder; on Linux also a Vulkan driver, which most desktops have. Without one
+the app ends with "no GPU adapter": `mesa-vulkan-drivers` is Ubuntu's package, and draws without a card too. [The first hour](start.md) is the same for a page in a browser.
 What it says of its steps holds here too:
 
 - **Where a file goes.** A block's heading names the file in this repository. In your folder it is what follows the step's number.

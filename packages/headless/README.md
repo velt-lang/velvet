@@ -223,10 +223,12 @@ window a layer that is modal.
     <dialog modal open={d.open} aria-labelledby="ask"
       onCancel={(e) => { if (!d.escape()) e.preventDefault(); }}
       onClose={() => d.close("escape")}
-      onClick={(e) => { if (e.target === e.currentTarget) d.outside(); }}>
-      <h2 id="ask">Empty the basket?</h2>
-      <button onClick={() => { mine.empty(); d.close(); }}>Empty it</button>
-      <button onClick={() => d.close()}>Keep it</button>
+      onClick={() => { d.outside(); }}>
+      <div onClick={(e) => e.stopPropagation()}>
+        <h2 id="ask">Empty the basket?</h2>
+        <button onClick={() => { mine.empty(); d.close(); }}>Empty it</button>
+        <button onClick={() => d.close()}>Keep it</button>
+      </div>
     </dialog>
   ),
 }} />
@@ -347,14 +349,14 @@ list beside its button, closing it at a press elsewhere and putting the focus wh
   onChoose={(id) => act(id)} onClose={(why) => { if (why !== "tab") button.focus(); }} slots={{
   button: (m) => (
     <button id="more" aria-haspopup="menu" aria-expanded={m.open} aria-controls="more-menu"
-      onClick={() => m.toggle()} onKeyDown={(e) => m.pressButton(e.key) && e.preventDefault()}>More</button>
+      onClick={() => m.toggle()} onKeyDown={(e) => { if (m.pressButton(e.key)) e.preventDefault(); }}>More</button>
   ),
   list: (f) => (
-    <ul id="more-menu" role="menu" aria-labelledby="more" tabIndex={-1}
-      onKeyDown={(e) => { if (f.menu.press(e.key, e.timeStamp / 1000)) { e.preventDefault(); e.stopPropagation(); } }}>{f.items}</ul>
+    <ul id="more-menu" role="menu" aria-labelledby="more" tabindex={-1}
+      onKeyDown={(e) => { if (f.menu.press(e.key, performance.now() / 1000)) { e.preventDefault(); e.stopPropagation(); } }}>{f.items}</ul>
   ),
   item: (i) => (
-    <li role="menuitem" tabIndex={i.active ? 0 : -1} aria-disabled={i.off}
+    <li role="menuitem" tabindex={i.active ? 0 : -1} aria-disabled={i.off}
       onClick={() => i.choose()} onPointerEnter={() => i.point()}>{NAMES[i.id]}</li>
   ),
 }} />
@@ -420,13 +422,20 @@ list beside its button, closing it at a press elsewhere and putting the focus wh
 It stands in the slot `item`, where its button is the item:
 
 ```tsx
-item: (i) => i.id === "share" ? (
-  <Menu of={i} ids={["mail", "post"]} model={shares} onChoose={(id) => act(id)} onClose={(why) => { if (why === "back") share.focus(); }} slots={{
-    button: (m) => <div id="share" role="menuitem" aria-haspopup="menu" aria-expanded={m.open} tabIndex={i.active ? 0 : -1} onClick={() => i.choose()}>Share</div>,
-    list: …, item: …,
-  }} />
-) : …
+<Menu ids={["rename", "share"]} model={open} onChoose={(id) => act(id)} slots={{
+  button: (m) => <button onClick={() => m.toggle()}>More</button>,
+  list: (f) => <ul role="menu">{f.items}</ul>,
+  item: (i) => i.id === "share" ? (
+    <Menu of={i} ids={["mail", "post"]} model={shares} onChoose={(id) => act(id)} onClose={(why) => { if (why === "back") share.current?.focus(); }} slots={{
+      button: (m) => <div ref={share} role="menuitem" aria-haspopup="menu" aria-expanded={m.open} tabindex={i.active ? 0 : -1} onClick={() => i.choose()}>Share</div>,
+      list: (f) => <ul role="menu">{f.items}</ul>,
+      item: (j) => <Line item={j} id={j.id} />,
+    }} />
+  ) : <Line item={i} id={i.id} />,
+}} />
 ```
+
+(`share` is a `ref<UiElement>()`, and `Line` is below. The keys are left out: each `<ul>` hands them on as above.)
 
 - **The keys:** the arrow right, Enter and a space on its item open it with the keys on its first item; the arrow left and Escape close it
   alone, and the keys are on its item again. `press` does all of this; a window calls `inward()` for the arrow right.
@@ -444,10 +453,11 @@ item: (i) => i.id === "share" ? (
 
 ```tsx
 const Line = component<{ item: MenuItem; id: string }>(({ props, onMounted, watch }) => {
-  const take = (active: boolean): void => { if (active) document.getElementById(props.id)?.focus(); };
+  const line = ref<UiElement>();
+  const take = (active: boolean): void => { if (active) line.current?.focus(); };
   onMounted(() => take(props.item.active));
   watch(() => props.item.active, (active) => take(active));
-  return () => <div id={props.id} role="menuitem" tabIndex={props.item.active ? 0 : -1} onClick={() => props.item.choose()}>…</div>;
+  return () => <div ref={line} role="menuitem" tabindex={props.item.active ? 0 : -1} onClick={() => props.item.choose()}>{props.id}</div>;
 });
 ```
 
@@ -484,14 +494,16 @@ const Words = component<{ tip: TooltipState; id: string; says: string }>(({ prop
   );
 });
 
-<Tooltip slots={{
-  trigger: (t) => (
-    <button aria-describedby={t.open ? "save-tip" : undefined}
-      onPointerEnter={(e) => t.enter(e.pointerType)} onPointerLeave={() => t.leave()} onPointerDown={() => t.pressed()}
-      onFocus={(e) => t.focus((e.currentTarget as HTMLElement).matches(":focus-visible"))} onBlur={() => t.blur()}>Save</button>
-  ),
-  content: (t) => t.open && <Words tip={t} id="save-tip" says="Keeps the file" />,
-}} />
+const Save = component(() => () => (
+  <Tooltip slots={{
+    trigger: (t) => (
+      <button aria-describedby={t.open ? "save-tip" : undefined}
+        onPointerEnter={(e) => t.enter(e.pointerType)} onPointerLeave={() => t.leave()} onPointerDown={() => t.pressed()}
+        onFocus={(e) => t.focus((e.currentTarget as HTMLElement).matches(":focus-visible"))} onBlur={() => t.blur()}>Save</button>
+    ),
+    content: (t) => t.open && <Words tip={t} id="save-tip" says="Keeps the file" />,
+  }} />
+));
 ```
 
 A server sends the button alone (`apps/shop/tests/tooltip.test.velt`): nothing is open before there is a pointer or a key.

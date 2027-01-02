@@ -2,13 +2,14 @@
 # scripts/outside-test.sh --packages [new folder]: the separate trial with a local directory registry.
 # scripts/outside-test.sh --start | --full | --window [new folder]: each step of docs/start.md, docs/full-stack.md or docs/window.md, as scripts/outside/start.sh says.
 # scripts/outside-test.sh [folder that isn't there yet, to keep it]: Velvet as somebody uses it who has no checkout to work in, in a new
-# folder outside this one, in two parts:
+# folder outside this one, in three parts:
 # - the app that README.md begins with, made as its part "Your own app" says it: its files and its commands are taken from there, word by
 #   word but for where the clone lies, and `velt run`, for which it is checked, built, and drawn off the screen;
 # - our apps that name Velvet by version (velvet-version.pl finds them), their files as Git knows them and one package.local.velt above
 #   them that leads to packages/. Each is installed and checked with its tests. One is built too, another one with each commit, and one file of its
 #   tests is run and one of its tools or benches checked, by turns as well: all tests of the largest take ten minutes. With $APP (its
 #   folder's name) it is that one, with all of them. An import by a path out of it is to be refused.
+# - the blocks of code in the packages' pages and in docs/framework that are only a part of something, each in a program (outside/parts.pl).
 # With $WEB=1 hello is also built for a browser and opened there.
 # Nothing of scripts/env.sh is there but the compiler; only tests with pictures get its fonts, as the pictures kept were made with them.
 # A minute or two; the first time more, for our C and the graphics library, which takes Rust.
@@ -121,6 +122,7 @@ import type { LocalPackage } from "velt/package";
 export const local: LocalPackage = { dependencies: { "velvet/native": { path: "$root/packages/native" } } };
 P
 for a in "${apps[@]}"; do (cd apps && git ls-files -z -- "$a" | tar --null -T - -cf - | tar -C "$top/apps" -xf -); done
+perl "$root/scripts/outside/parts.pl" "$top/apps/parts" "$root" || { echo "FAIL outside: the docs' blocks"; exit 1; }
 # (Of a file of Velt the compiler says that it takes something out of the app's folder; of its other scripts nobody would.)
 for a in "${apps[@]}"; do perl "$root/scripts/outside/reaches.pl" "$top/apps/$a" || { echo "FAIL outside: $a takes something out of its folder"; exit 1; }; done
 # (What an app is built from that it makes itself, as tune does of the gallery beside it: its tools/copies.velt.)
@@ -130,7 +132,14 @@ of() {
   step "$1, check" velt check
 }
 # (All at once: limit.pl lets as many begin as there are places.)
+# (Each file by itself: in one program they would be a page, a window and a game at once.)
+blocks() {
+  local f bad=0; cd "$top/apps/parts" || return; step "the docs' blocks, install" velt install || return
+  for f in $(find src -name '*.velt' | sort); do step "the docs' blocks, $f" velt check "$f" || bad=1; done
+  step "the docs' blocks, a test" velt test && return $bad
+}
 at=(); for a in "${apps[@]}"; do (of "$a") & at+=($!); done
+blocks & at+=($!)
 bad=0; for p in "${at[@]}"; do wait "$p" || bad=1; done
 [ $bad = 0 ] || exit 1
 cd "$top/apps/$one"
