@@ -67,7 +67,8 @@ async function main() {
 }
 ```
 
-`velt install`, then `velt run`. The first build makes the graphics library too. That takes Rust and some minutes, once ([why](wgpu-native.md)).
+`velt install`, then `velt run`. The graphics library comes ready built with Velvet's packages from Velt's registry. Where the packages are published from a
+checkout, as the trial does, the first build makes it here. That takes Rust and some minutes, once ([why](wgpu-native.md)).
 
 ![The window of step 1](images/window-1.png)
 
