@@ -126,11 +126,24 @@ window_step() {
   if [ -f app.config.velt ] && [ "$(uname -s)" = Linux ]; then bash "$root/scripts/outside/pack-window.sh" "$root" "$top" "$n" || bad=1; fi
   return "$bad"
 }
+# <n>: the step's app as it goes onto a server, built for release, with what the page says goes along and nothing else, and the shelf's brake as the second part says it.
+on_a_server() {
+  local n=$1 port=$2 from=$top/braked$1 to=$top/server$1 said=$top/said/$1-server.txt
+  mkdir "$from" "$to" "$top/keys$n"
+  cp -R package.velt velt.lock.json src "$from/"
+  cp "$root/apps/shelf/src/server/brake.velt" "$root/apps/shelf/src/server/place.velt" "$from/src/"
+  (cd "$from" && perl -0pi -e 's/^(  known: KNOWN,\n)/$1  middleware: [brakeOn("people\/sign-in", new Brake(), () => false)],\n/m; s/^(import \{ App \} from "\.\/app";\n)/$1import { Brake, brakeOn } from ".\/brake";\n/m' src/server.velt && grep -c 'brake' src/server.velt | grep -qx 2 &&
+    step "$n-release" build --release src/server.velt -o "$to/books") || { echo "FAIL start: the release build of step $n" >&2; return 1; }
+  cp -R public page.js "$to/"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -keyout "$top/keys$n/key.pem" -out "$top/keys$n/cert.pem" 2> /dev/null || { echo "FAIL start: no certificate" >&2; return 1; }
+  if "$root/scripts/limit.pl" 120 node "$root/scripts/outside/full-server.mjs" "$to" "$port" "$top/keys$n" > "$said" 2>&1; then echo "ok   start: $n-server.txt"; grep '^start: ' "$said"
+  else echo "FAIL start: $said" >&2; tail -n 20 "$said" | cut -c1-3000 >&2; return 1; fi
+}
 # Each step of the page is an app by itself, in a folder of its own: installed by version, every file checked, and run.
 one_step() {
   local n=$1 bad=0 file port
   trap ends EXIT; trap 'exit 143' TERM
-  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests tools app.config.velt icon.png
+  copy_inputs "$root/scripts/outside/$guide/$n" "$top/step$n" package.velt src public tests tools deploy app.config.velt icon.png
   cd "$top/step$n"
   if grep -Eq 'registry:|path: |"workspace"' package.velt; then echo "start: step $n must use the registry alone"; exit 2; fi
   step "$n-install" install
@@ -156,6 +169,7 @@ one_step() {
   else
     echo "FAIL start: $top/said/$n-page.txt" >&2; grep -v '^    at ' "$top/said/$n-page.txt" | tail -n 20 | cut -c1-3000 >&2; bad=1
   fi
+  if [ "$bad" = 0 ] && [ -d deploy ]; then on_a_server "$n" "$port" || bad=1; fi
   exit "$bad"
 }
 # The steps know nothing of each other, so they run side by side, as many as limit.pl has places; what each said is shown in the page's order.
