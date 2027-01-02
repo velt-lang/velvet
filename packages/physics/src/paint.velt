@@ -25,8 +25,9 @@ export class Paint {
   readonly lane: i32[] = [];
   readonly row: i32[] = [];
   readonly #blocks: Blocks = new Blocks();
-  readonly #load: i64[] = new Array<i64>(BLOCKS).fill(0);
-  readonly #owner: i32[] = new Array<i32>(BLOCKS).fill(NONE);
+  readonly #load: i64[];
+  readonly #owner: i32[];
+  readonly #count: i32;
   readonly #contact: i32[] = [];
   readonly #block: i32[] = [];
   readonly #first: i32[] = [];
@@ -37,9 +38,12 @@ export class Paint {
   workers: i64 = 1;
   phases: i64 = 0;
 
-  constructor(bodies: i64, workers: i64) {
+  constructor(bodies: i64, workers: i64, blocks: i32 = BLOCKS) {
     this.capacity = bodies;
-    this.#board = shared(new Board(bodies));
+    this.#count = blocks;
+    this.#load = new Array<i64>(blocks).fill(0);
+    this.#owner = new Array<i32>(blocks).fill(NONE);
+    this.#board = shared(new Board(workers === 1 ? 0 : bodies));
     for (let i: i64 = 0; i < workers; i++) {
       const lane = new Lane();
       lane.id = i;
@@ -49,7 +53,7 @@ export class Paint {
   }
 
   begin(s: Store, own: Rows, groups?: Groups, root: i32 = NONE): void {
-    this.#blocks.cut(s, BLOCKS, groups, root);
+    this.#blocks.cut(s, this.#count, groups, root);
     this.#load.fill(0);
     this.#owner.fill(NONE);
     this.#contact.length = 0;
@@ -57,6 +61,9 @@ export class Paint {
     this.#first.length = 0;
     this.lane.length = 0;
     this.row.length = 0;
+    if (this.all.length === 1) {
+      return;
+    }
     for (const lane of this.all) {
       lane.cost = 0;
       lane.rows.clear();
@@ -75,7 +82,7 @@ export class Paint {
     for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
       this.lane.push(0);
       this.row.push(0);
-      if (block !== NONE) {
+      if (block !== NONE && this.all.length > 1) {
         this.#load[block] += 2 + (contacts.points[p] as i64);
       }
     }
@@ -84,9 +91,9 @@ export class Paint {
   /** Largest first. Moving a whole block to another lane cannot change
    * which pushes a body sees, even when only one thread is available. */
   #assign(): void {
-    for (let left = BLOCKS; left > 0; left--) {
+    for (let left = this.#count; left > 0; left--) {
       let next = NONE;
-      for (let b: i32 = 0; b < BLOCKS; b++) {
+      for (let b: i32 = 0; b < this.#count; b++) {
         if (this.#owner[b] === NONE && (next === NONE || this.#load[b] > this.#load[next])) {
           next = b;
         }
@@ -103,7 +110,10 @@ export class Paint {
   }
 
   prepare(s: Store, contacts: Contacts, own: Rows, softs: Softs, scale: f64): void {
-    this.#assign();
+    const alone = this.all.length === 1;
+    if (!alone) {
+      this.#assign();
+    }
     const lead = this.all[0].stripe!;
     for (const border of [false, true]) {
       for (let i: i64 = 0; i < (this.#contact.length as i64); i++) {
@@ -111,14 +121,17 @@ export class Paint {
         if ((block === NONE) !== border) {
           continue;
         }
-        const at: i32 = border ? 0 : this.#owner[block];
+        const at: i32 = alone || border ? 0 : this.#owner[block];
         const lane = this.all[at];
         const k = this.#contact[i];
-        const a = slotOf(lane, own, s.slot[s.body[contacts.a[k]]] + 1);
-        const b = slotOf(lane, own, s.slot[s.body[contacts.b[k]]] + 1);
-        const from = lane.rows.rows.length as i32;
-        lane.rows.touch(s, contacts, k, a, b, softs, scale);
-        for (let j = from; j < (lane.rows.rows.length as i32); j++) {
+        const x = s.slot[s.body[contacts.a[k]]] + 1;
+        const y = s.slot[s.body[contacts.b[k]]] + 1;
+        const a = alone ? x : slotOf(lane, own, x);
+        const b = alone ? y : slotOf(lane, own, y);
+        const rows = alone ? own : lane.rows;
+        const from = rows.rows.length as i32;
+        rows.touch(s, contacts, k, a, b, softs, scale);
+        for (let j = from; j < (rows.rows.length as i32); j++) {
           const index = this.#first[i] + j - from;
           this.lane[index] = lane.id as i32;
           this.row[index] = j;
@@ -133,6 +146,9 @@ export class Paint {
 
     // Only the lead can hold a second writable copy. Lay the exchanges
     // side by side, with a contiguous slice for each helper.
+    if (alone) {
+      return;
+    }
     for (let i: i32 = 1; i < (own.light.length as i32); i++) {
       const block = this.#blocks.block[i];
       const at = block === NONE ? 0 : this.#owner[block];
@@ -158,7 +174,8 @@ export class Paint {
     const all = this.all;
     if (all.length === 1) {
       this.phases = 0;
-      all[0].rows.run(h, steps);
+      own.run(h, steps);
+      return;
     } else {
       this.#parallel(helpers, h, steps);
     }
