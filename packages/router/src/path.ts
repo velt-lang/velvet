@@ -7,18 +7,29 @@ import { DEV } from "velvet/core/target";
  * `text`: what stands there, or the param's name. "rest": all that is left, one part at least. `written`: what is fixed as an address has it, with its "/", encoded once as
  * it never changes; "" for a param.
  */
-export type Part = {
+export class Part {
   readonly kind: "fixed" | "one" | "rest";
   readonly text: string;
   readonly written: string;
-};
+  readonly next: Part | null;
+
+  constructor(kind: "fixed" | "one" | "rest", text: string, written: string, next: Part | null) {
+    this.kind = kind;
+    this.text = text;
+    this.written = written;
+    this.next = next;
+  }
+}
 
 const PARAM = /^:([A-Za-z_][A-Za-z0-9_]*)(\*?)$/;
 
 /** A route's path. It is made once, when the program starts, and never changes. */
 export class Form {
   readonly path: string;
-  readonly parts: readonly Part[];
+  readonly parts: Part | null;
+  readonly count: number;
+  /** Whether the last takes all the rest. */
+  readonly rest: boolean;
   /**
    * The order of a table: in the same place what is fixed comes before a param, and a param before the rest. Two with the same one have the same
    * addresses.
@@ -41,7 +52,7 @@ export class Form {
             : "has to begin with one \"/\"",
       );
     }
-    const parts: Part[] = [];
+    const parts: { kind: "fixed" | "one" | "rest"; text: string; written: string }[] = [];
     for (const part of path === "/" ? [] : path.slice(1).split("/")) {
       if (part === "") {
         throw why(DEV ? "has an empty part, or a \"/\" at its end" : "2");
@@ -69,7 +80,13 @@ export class Form {
       }
       parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name, written: "" });
     }
-    this.parts = parts;
+    let first: Part | null = null;
+    for (let i: number = parts.length - 1; i >= 0; i--) {
+      first = new Part(parts[i].kind, parts[i].text, parts[i].written, first);
+    }
+    this.parts = first;
+    this.count = parts.length;
+    this.rest = parts.at(-1)?.kind === "rest";
     this.#shape = parts.map(({ kind, text }) => `${kind}${text}/`).join("");
     this.order = parts
       .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
@@ -86,19 +103,21 @@ export class Form {
    * some after it.
    */
   read(of: readonly string[], more: boolean): Record<string, string> | null {
-    const { parts } = this;
-    if (!more && of.length > parts.length && parts.at(-1)?.kind !== "rest") {
+    if (!more && of.length > this.count && !this.rest) {
       return null;
     }
     // (A loop of its own, without an object: a server asks many lines of the table that don't fit.)
-    for (let i: number = 0; i < parts.length; i++) {
-      if (i >= of.length || parts[i].kind === "fixed" && parts[i].text !== of[i]) {
+    let i: number = 0;
+    for (let part = this.parts; part !== null; part = part.next) {
+      if (i >= of.length || part.kind === "fixed" && part.text !== of[i]) {
         return null;
       }
+      i += 1;
     }
     const found: Record<string, string> = {};
-    for (let i: number = 0; i < parts.length; i++) {
-      const { kind, text } = parts[i];
+    i = 0;
+    for (let part = this.parts; part !== null; part = part.next) {
+      const { kind, text } = part;
       if (kind !== "fixed") {
         const value = kind === "rest" ? of.slice(i).join("/") : of[i];
         if (piecesOf(kind, value) === null) {
@@ -106,6 +125,7 @@ export class Form {
         }
         found[text] = value;
       }
+      i += 1;
     }
     return found;
   }
@@ -113,7 +133,8 @@ export class Form {
   /** The path for these params, encoded. Throws where another address, or none, would come of it. */
   write(params: any): string {
     let path = "";
-    for (const { kind, text, written: fixed } of this.parts) {
+    for (let part = this.parts; part !== null; part = part.next) {
+      const { kind, text, written: fixed } = part;
       if (fixed !== "") {
         path += fixed;
       } else {
