@@ -33,7 +33,8 @@ export async function look(page, given, shape, run, policy) {
     /** An address is as given, or left out when a browser would run it; `data`: those are left out too. */
     const address = (id, name, data) => {
       // (A page is given the text as it is: there a sign 0 at the beginning is taken away, and what follows is the scheme.)
-      const now = attr(id, name), runs = [put, T].some((a) => RUN.includes(scheme(a)) || (data && scheme(a) === "data:"));
+      // (Firefox takes no `data:` with a line's end in it for one. The others do, so it is left out.)
+      const now = attr(id, name), runs = [put, T].some((a) => RUN.includes(scheme(a)) || (data && [a, a.replace(/[\t\n\r]/g, "")].some((b) => scheme(b) === "data:")));
       is(`${id}: ${name} is ${JSON.stringify(now)}`, now === (runs ? null : put));
     };
     is("head: title", one(doc, "title")?.textContent === put);
