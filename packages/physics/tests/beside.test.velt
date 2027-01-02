@@ -1,6 +1,8 @@
 // physics (internal): a heap that sleeps in parts: who wakes beside what moves, and who sleeps on.
 
+import { workerCount } from "velt/task";
 import { describe, expect, it } from "velt/test";
+import { Quat } from "velvet/math";
 import { Body, ContactEvent, Shape, vec3, World } from "../src/lib";
 import { checkpoint, restore } from "./checkpoint";
 import { DT, Faults, floor, run } from "./help";
@@ -150,23 +152,24 @@ describe("beside what moves", () => {
   it(
     "what lies on something that goes away wakes and falls: slowly, only past its middle, or within a step",
     () => {
-      for (const [speed, until] of [
-        [0.15, 2.0],
-        [0.15, 0.6],
-        [400.0, 1000.0],
-      ]) {
+      for (const [speed, until, plankFirst] of [
+        [0.15, 2.0, true],
+        [0.15, 2.0, false],
+        [0.15, 0.6, true],
+        [400.0, 1000.0, true],
+        [400.0, 1000.0, false],
+      ] as [f64, f64, bool][]) {
         const w = new World({ threads: 1 });
         floor(w, 0.0);
-        const plank = w.add({
-          shape: Shape.box(1.0, 0.5, 1.0),
-          position: vec3(0.0, 0.25, 0.0),
+        const add = (plank: bool): Body => w.add({
+          shape: plank ? Shape.box(1.0, 0.5, 1.0) : Shape.box(0.4, 0.4, 0.4),
+          position: vec3(0.0, plank ? 0.25 : 0.7, 0.0),
           friction: 0.0,
         });
-        const crate = w.add({
-          shape: Shape.box(0.4, 0.4, 0.4),
-          position: vec3(0.0, 0.7, 0.0),
-          friction: 0.0,
-        });
+        // (Whichever was there first.)
+        const first = add(plankFirst);
+        const second = add(!plankFirst);
+        const [plank, crate] = plankFirst ? [first, second] : [second, first];
         rests(w);
         // As a hit from inside a heap would: the plank alone wakes, and slides. (Nothing rubs: the crate is left where it is.)
         alone(w, plank);
@@ -371,9 +374,11 @@ describe("beside what moves", () => {
           expect(same ? "" : `step ${i}, stone ${k}`).toBe("");
         }
       }
-      expect(shared > 20 && asleep === 150 ? "" : `shared ${shared}, with sleepers ${asleep}`).toBe(
-        "",
-      );
+      // (On one or two processors nothing is shared.)
+      const few = workerCount() < 3;
+      expect(
+        (few || shared > 20) && asleep === 150 ? "" : `shared ${shared}, with sleepers ${asleep}`,
+      ).toBe("");
     },
   );
 
@@ -411,4 +416,272 @@ describe("beside what moves", () => {
     w.applyImpulse(all[0], vec3(1.0, 0.0, 0.0));
     expect(w.awake).toBe(6);
   });
+
+  it(
+    "what moves on for ever and carries nobody keeps none of those awake that it touches, unless it is heavy",
+    () => {
+      const asleep = [20.0, 20000.0].map((mass) => {
+        const w = new World({ threads: 1 });
+        floor(w);
+        const heap = [-1.5, 1.5].map(
+          (x) => w.add({ shape: Shape.box(1.0, 1.0, 4.0), position: vec3(x, 0.5, 0.0) }),
+        );
+        heap.push(w.add({ shape: Shape.box(4.0, 0.5, 4.0), position: vec3(0.0, 1.25, 0.0) }));
+        const ball = w.add({ shape: Shape.sphere(0.2), mass, position: vec3(1.0, 1.7, 0.0) });
+        for (let i = 0; i < 240; i++) {
+          // Around and around.
+          const a = i * 0.01;
+          w.setVelocity(
+            ball,
+            vec3(-0.6 * Math.sin(a), Math.min(w.velocity(ball).y, 0.0), 0.6 * Math.cos(a)),
+          );
+          w.step(DT);
+        }
+        expect(w.isAwake(ball)).toBe(true);
+        return heap.filter((b) => !w.isAwake(b)).length;
+      });
+      expect(asleep).toEqual([3, 0]);
+    },
+  );
+
+  it("what three hold up that slowly go away falls, little as each of them carries", () => {
+    const w = new World({ threads: 1 });
+    floor(w, 0.0);
+    const slab = w.add({
+      shape: Shape.box(2.0, 0.1, 2.0),
+      mass: 1000.0,
+      position: vec3(0.0, 1.05, 0.0),
+      friction: 0.0,
+    });
+    const feet = [0.0, 1.0, 2.0].map((i) => {
+      const a = i * Math.PI * 2.0 / 3.0;
+      return w.add({
+        shape: Shape.box(0.5, 1.0, 0.5),
+        mass: 1000.0,
+        position: vec3(Math.cos(a) * 0.7, 0.5, Math.sin(a) * 0.7),
+        friction: 0.0,
+      });
+    });
+    let slept = false;
+    for (let i = 0; i < 900; i++) {
+      for (const [n, b] of feet.entries()) {
+        const a = n * Math.PI * 2.0 / 3.0;
+        w.setVelocity(b, vec3(Math.cos(a) * 0.1, 0.0, Math.sin(a) * 0.1));
+      }
+      w.step(DT);
+      slept = slept || i < 180 && !w.isAwake(slab);
+    }
+    expect(w.position(slab).y).toBeLessThan(0.2);
+    // (Else it lay asleep on what goes away under it.)
+    expect(slept).toBe(false);
+  });
+
+  it(
+    "what carries a load and moves on keeps awake what it passes, and by itself it doesn't",
+    () => {
+      for (const loaded of [true, false]) {
+        const w = new World({ threads: 1 });
+        floor(w, 0.0);
+        const quiet = w.add({
+          shape: Shape.box(1.0, 1.0, 8.0),
+          position: vec3(0.0, 0.5, 0.0),
+          friction: 0.0,
+          mass: 1000.0,
+        });
+        const mover = w.add({
+          shape: Shape.box(1.0, 1.0, 1.0),
+          position: vec3(1.0, 0.5, -3.0),
+          friction: 0.0,
+          mass: 1000.0,
+        });
+        if (loaded) {
+          w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: vec3(1.0, 1.5, -3.0), mass: 1000.0 });
+        }
+        let slept = false;
+        for (let t = 0; t < 120; t++) {
+          w.setVelocity(mover, vec3(-0.02, 0.0, 0.5));
+          w.step(DT);
+          slept = slept || !w.isAwake(quiet);
+        }
+        expect(slept).toBe(!loaded);
+      }
+    },
+  );
+
+  /** Before each step it is given a speed along x, as if what it touches did that: nobody is woken by it. */
+  function shaken(w: World, b: Body, speed: f64): void {
+    w.store.velocity[w.row(b)] = vec3(speed, w.store.velocity[w.row(b)].y, 0.0);
+  }
+
+  it("what trembles on the spot falls asleep, what creeps as slowly to one side doesn't", () => {
+    for (const [there, back, sleeps] of [
+      [0.15, -0.15, true],
+      [0.6, -0.6, false],
+      [0.06, 0.06, false],
+    ] as [f64, f64, bool][]) {
+      const w = new World({ threads: 1 });
+      floor(w, 0.0);
+      const b = w.add({
+        shape: Shape.box(1.0, 1.0, 1.0),
+        position: vec3(0.0, 0.5, 0.0),
+        friction: 0.0,
+      });
+      let t = 0;
+      for (; t < 300 && w.isAwake(b); t++) {
+        shaken(w, b, t % 4 < 2 ? there : back);
+        w.step(DT);
+      }
+      expect(t < 300).toBe(sleeps);
+    }
+  });
+
+  it("two that tremble and creep don't have to do it in time for their heap to sleep", () => {
+    const w = new World({ threads: 1 });
+    floor(w);
+    w.add({ shape: Shape.box(8.0, 0.5, 2.0), position: vec3(0.0, 0.25, 0.0), friction: 0.0 });
+    // (Heavy, so that what bears them waits for them.)
+    const two = [-3.0, 2.0].map(
+      (x) => w.add({
+        shape: Shape.box(1.0, 1.0, 1.0),
+        position: vec3(x, 1.0, 0.0),
+        density: 20000.0,
+        friction: 0.0,
+      }),
+    );
+    for (let t = 0; t < 600 && w.awake > 0; t++) {
+      for (const [n, b] of two.entries()) {
+        // (Each leaves its place after 1.6 s, the second one 0.8 s after the first.)
+        shaken(w, b, (n === 1 && t < 48 ? 0.0312 : 0.0156) + (t % 2 === 0 ? 0.08 : -0.08));
+      }
+      w.step(DT);
+    }
+    expect(w.awake).toBe(0);
+  });
+
+  it("a tower that slowly begins to fall falls, though all around it has come to rest", () => {
+    const w = new World({ threads: 1 });
+    floor(w);
+    w.add({ shape: Shape.box(20.0, 0.5, 20.0), position: vec3(0.0, 0.25, 0.0) });
+    for (let i = 0; i < 60; i++) {
+      w.add({
+        shape: Shape.box(0.5, 0.5, 0.5),
+        position: vec3(-8.0 + i % 10, 0.75, -8.0 + Math.floor(i / 10.0)),
+      });
+    }
+    // It stands on its edge, and its middle is just past that.
+    const lean = Math.atan2(0.2, 2.5) + 0.016;
+    const middle = vec3(
+      0.2 * Math.cos(lean) * -1.0 + 2.5 * Math.sin(lean),
+      0.2 * Math.sin(lean) + 2.5 * Math.cos(lean) + 0.5,
+      5.0,
+    );
+    const tower = w.add({
+      shape: Shape.box(0.4, 5.0, 0.4),
+      position: middle,
+      rotation: Quat.fromAxisAngle(vec3(0.0, 0.0, 1.0), -lean),
+    });
+    for (let t = 0; t < 1200 && w.awake > 0; t++) {
+      w.step(DT);
+    }
+    expect(w.awake).toBe(0);
+    expect(w.position(tower).y).toBeLessThan(1.0);
+  });
+
+  it(
+    "what trembles in the air, or in a trigger, stays awake: only what touches something may sleep by it",
+    () => {
+      for (const inside of [false, true]) {
+        const w = new World({ threads: 1, gravity: vec3(0.0, 0.0, 0.0) });
+        if (inside) {
+          w.add({
+            type: "fixed",
+            shape: Shape.box(9.0, 9.0, 9.0),
+            position: vec3(0.0, 0.0, 0.0),
+            trigger: true,
+          });
+        }
+        const b = w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: vec3(0.0, 0.0, 0.0) });
+        for (let t = 0; t < 180; t++) {
+          shaken(w, b, t % 4 < 2 ? 0.15 : -0.15);
+          w.step(DT);
+          expect(w.isAwake(b)).toBe(true);
+        }
+      }
+    },
+  );
+
+  it(
+    "a hit ends the calm at once, a slow one too, also while nothing else keeps it awake any more",
+    () => {
+      // (Also just short of its second, and as slow as just isn't still.)
+      for (const [steps, speed] of [
+        [120, 0.06],
+        [120, 0.12],
+        [58, 0.12],
+        [59, 0.12],
+        [59, 0.06],
+        [120, 0.28],
+        [120, 6.0],
+      ]) {
+        const w = new World({ threads: 1 });
+        // A belt that goes to and fro under it, by hand, keeps it awake; it has no grip on it.
+        const belt = w.add({
+          type: "kinematic",
+          shape: Shape.box(20.0, 0.5, 2.0),
+          position: vec3(0.0, -0.25, 0.0),
+          friction: 0.0,
+        });
+        const crate = w.add({
+          shape: Shape.box(1.0, 1.0, 1.0),
+          position: vec3(0.0, 0.5, 0.0),
+          friction: 0.0,
+        });
+        for (let t = 0; t < steps; t++) {
+          w.moveTo(belt, vec3((t % 2) * 0.01, -0.25, 0.0));
+          w.step(DT);
+          expect(w.isAwake(crate)).toBe(true);
+        }
+        w.store.velocity[w.row(crate)] = vec3(speed, 0.0, 0.0);
+        for (let t = 0; t < 60; t++) {
+          w.step(DT);
+        }
+        expect(w.position(crate).x).toBeGreaterThan(speed * 0.9);
+      }
+    },
+  );
+
+  it(
+    "a world put back just short of its second sleeps in the same step and place, and wakes the same",
+    () => {
+      const make = (): World => {
+        const w = new World({ threads: 1 });
+        floor(w, 0.0);
+        w.add({ shape: Shape.box(1.0, 1.0, 1.0), position: vec3(0.0, 0.5, 0.0), friction: 0.0 });
+        return w;
+      };
+      const play = (w: World, from: i64, to: i64): string => {
+        const b = w.awake > 0 ? w.store.awake[0] : 1 as i32;
+        let told = "";
+        for (let t = from; t < to; t++) {
+          if (t === 150) {
+            w.contacts.wake(w.store, b);
+            w.store.velocity[b] = vec3(0.4, 0.0, 0.0);
+          } else if (w.awake > 0 && t < 150) {
+            w.store.velocity[b] = vec3(t % 4 < 2 ? 0.15 : -0.15, w.store.velocity[b].y, 0.0);
+          }
+          w.step(DT);
+          told += `${w.awake} `;
+        }
+        const p = w.store.place[b];
+        return `${told} ${p.x} ${p.y} ${p.z}`;
+      };
+      const first = make();
+      const _ = play(first, 0, 55);
+      expect(first.awake).toBe(1);
+      const saved = checkpoint(first);
+      const goes = play(first, 55, 240);
+      expect(goes.includes(" 0 ")).toBe(true);
+      expect(play(restore(saved), 55, 240)).toBe(goes);
+    },
+  );
 });
