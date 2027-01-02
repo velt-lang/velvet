@@ -6,6 +6,7 @@
 import { Contacts, TRIGGER } from "./contacts";
 import { tangents } from "./found";
 import { Vec3, ZERO } from "velvet/math";
+import { fraction } from "./pressed";
 import { Soft } from "./soft";
 import { NONE, Store } from "./store";
 import { Sym3 } from "./sym3";
@@ -89,8 +90,6 @@ export struct Patch {
   readonly back: f64;
   readonly rub: Vec3;
   readonly twist: f64;
-  /** One of them only naps. It gives way like what moves: held up harder for three steps and softer in the fourth a heap would never be still. */
-  readonly naps: bool;
 
   static of(s: Store, c: Contacts, k: i32, p: i32, a: i32, b: i32): Patch {
     return {
@@ -106,8 +105,27 @@ export struct Patch {
       back: c.restitution[k],
       rub: c.rub[p],
       twist: c.twist[p],
-      naps: s.naps && (s.nap[s.body[c.a[k]]] || s.nap[s.body[c.b[k]]]),
     };
+  }
+}
+
+/**
+ * How light one is that naps (naps.velt), as it would be worked out. A contact beside it is as soft as if it gave way, though it doesn't: harder for two
+ * steps and softer in the third, what lies against it would be pushed out and sink in again, and a heap would creep.
+ */
+export struct Held {
+  readonly light: f64;
+  readonly easy: Sym3;
+
+  /** The one of contact `k` that naps; null: none does. */
+  static of(s: Store, c: Contacts, k: i32): Held | null {
+    const [x, y] = [s.body[c.a[k]], s.body[c.b[k]]];
+    if (!s.nap[x] && !s.nap[y]) {
+      return null;
+    }
+    const b = s.nap[x] ? x : y;
+    const less = fraction(s.pressed[b], s.light[b]);
+    return { light: s.light[b] * less, easy: s.easyWorld[b] * less };
   }
 }
 
@@ -190,7 +208,37 @@ export class Rows {
         softs,
         scale,
       );
+      if (s.naps) {
+        const held = Held.of(s, contacts, k);
+        if (held !== null) {
+          this.soften((this.rows.length as i64) - 1, held, softs.moving);
+        }
+      }
     }
+  }
+
+  /** Row `i` is beside `held`, which was left out when it was made. */
+  soften(i: i64, held: Held, soft: Soft): void {
+    const r = this.rows[i];
+    const other = r.lightA === 0.0;
+    for (let q = r.from; q < r.to; q++) {
+      const p = this.points[q];
+      const arm = other ? p.armA : p.armB;
+      this.points[q] = {
+        ...p,
+        mass: 1.0 / (1.0 / p.mass + held.light + held.easy.times(arm).dot(arm)),
+      };
+    }
+    const to = other ? r.toA : r.toB;
+    const [u, v] = [to.cross(r.u), to.cross(r.v)];
+    const before = 1.0 / Math.max(r.uu * r.vv - r.uv * r.uv, 1.0e-300);
+    const [byU, byV] = [held.easy.times(u), held.easy.times(v)];
+    const kuu = r.vv * before + held.light + byU.dot(u);
+    const kvv = r.uu * before + held.light + byV.dot(v);
+    const kuv = -r.uv * before + byU.dot(v);
+    const det = 1.0 / Math.max(kuu * kvv - kuv * kuv, 1.0e-300);
+    const twist = r.twist > 0.0 ? 1.0 / (1.0 / r.twist + held.easy.times(r.n).dot(r.n)) : 0.0;
+    this.rows[i] = { ...r, soft, uu: kvv * det, uv: -kuv * det, vv: kuu * det, twist };
   }
 
   /** The same arithmetic on the caller's contact table or a worker's packed points. */
@@ -251,7 +299,7 @@ export class Rows {
       b,
       from,
       to: from + count,
-      soft: fixed && !patch.naps ? softs.fixed : softs.moving,
+      soft: fixed ? softs.fixed : softs.moving,
       lightA: mA,
       lightB: mB,
       n,
