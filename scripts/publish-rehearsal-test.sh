@@ -252,7 +252,17 @@ until_ --packages && bad "silent on a sentence that goes on in the next line"
 grep -q '^packages/use/README.md:2: ' "$tmp/said" || bad "another place than the one: $(cat "$tmp/said")"
 echo 'Runs here.' > "$tmp/texts/packages/use/README.md"; echo 'The command comes with a coming Velt.' > "$tmp/texts/docs/start.md"
 until_ --packages || bad "told of a guide before the day"
+echo 'Runs here.' > "$tmp/texts/README.md"; mkdir "$tmp/texts/docs/framework"; echo 'Runs here.' > "$tmp/texts/docs/framework/README.md"
 until_ && bad "silent on a guide"
+[ "$(cat "$tmp/said")" = 'docs/start.md:1: "a coming Velt"' ] || bad "another place than the guide's: $(cat "$tmp/said")"
+echo 'Runs here.' > "$tmp/texts/docs/start.md"; printf '# Velvet\n\n| Pages | yes, its script made in a checkout of this repository so far |\n' > "$tmp/texts/README.md"
+until_ --packages || bad "told of the repository's README.md before the day"
+until_ && bad "silent on the repository's README.md"
+[ "$(cat "$tmp/said")" = 'README.md:3: "checkout of this repository"' ] || bad "another place than README.md's: $(cat "$tmp/said")"
+echo 'Runs here.' > "$tmp/texts/README.md"; until_ || bad "told of texts that are right: $(cat "$tmp/said")"
+# What can't be looked at is no clean answer, and no sentence either.
+rm "${tmp:?}/texts/packages/use/README.md"; until_ --packages 2> /dev/null; [ $? = 2 ] || bad "a README.md that isn't there is no fault"
+perl "$here/publish/until.pl" "$tmp/nowhere" > /dev/null 2>&1; [ $? = 2 ] || bad "a folder that isn't there is no fault"
 
 # 4. A lock where one stayed.
 lock() { echo "{\"packages\":{\"velvet/use\":{\"version\":\"$1\"},\"velvet/two\":{\"version\":\"0.7.1\"}}}" > "$tmp/lock.json"; }

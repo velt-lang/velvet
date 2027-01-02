@@ -167,7 +167,9 @@ first_app() {
 if first_app; then echo "ok   README.md's first app, by version"
 else echo "FAIL README.md's first app" >&2; bad=1; fi
 # (A README.md goes out with its package and is never changed again.)
-if ! perl "$root/scripts/publish/until.pl" --packages "$root" > "$top/said/until.txt"; then
+code=0; perl "$root/scripts/publish/until.pl" --packages "$root" > "$top/said/until.txt" || code=$?
+if [ $code -gt 1 ]; then echo "FAIL the packages' README.md couldn't be looked at" >&2; bad=1
+elif [ $code = 1 ]; then
   if [ -n "${DAY:-}" ]; then word=FAIL bad=1; else word=OPEN; fi
   sed "s/^/$word true only before the day: /" "$top/said/until.txt"
 fi
