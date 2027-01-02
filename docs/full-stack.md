@@ -661,8 +661,8 @@ BOOKS_KNOWN=https://books.example.org
 BOOKS_PROXIES=1
 # What the cookies are signed with: openssl rand -hex 32
 BOOKS_KEY=
-# For trying it alone: these passwords stand here to be read.
-BOOKS_PEOPLE=ann:a-password-for-trying
+# For trying it alone, name:password, as the passwords stand here to be read. Nobody, until you say who.
+BOOKS_PEOPLE=
 ```
 
 **`scripts/outside/full/6/src/known.velt`**
@@ -800,7 +800,7 @@ The first time, and only then, as it would put the empty settings in the place o
 
 ```sh
 sudo install -m 600 deploy/books.env /etc/books.env
-sudo nano /etc/books.env                # your address, and a key
+sudo nano /etc/books.env                # your address, a key, and somebody to try it with
 sudo systemctl enable --now books
 journalctl -u books                     # what it said
 ```

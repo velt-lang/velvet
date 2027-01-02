@@ -58,6 +58,7 @@ async function halfSetUp(right) {
     must(code === 1 && says.includes(name), `${what}: it started, or didn't say why not: ${code} ${says}`);
   };
   await refused("the settings as they come", { ...service, ...settings }, "BOOKS_KEY isn't said");
+  must(settings.BOOKS_PEOPLE === "", `the settings as they come let somebody in: ${settings.BOOKS_PEOPLE}`);
   await refused("no settings at all", service, "BOOKS_KNOWN is");
   for (const name of ["BOOKS_KNOWN", "BOOKS_KEY", "BOOKS_PROXIES"]) {
     const { [name]: _, ...others } = right;
