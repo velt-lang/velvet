@@ -33,7 +33,8 @@ publish() { # <name> <folder it comes from>
   local to=$top/publish/$1; mkdir "$to"
   (cd "$2" && git ls-files -z -- package.velt src native 'LICEN*' 'NOTICE*' 'COPYING*' | tar --null -T - -cf -) | tar -xf - -C "$to"
   ls "$to"/LICEN* > /dev/null 2>&1 || cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$to/"
-  sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e "s/^    targets: \[.*\],$/    targets: [\"$host\"],/" "$to/package.velt"
+  # (Ready-made libraries are of a release, which this one isn't: the C is built here, as in packages.sh.)
+  sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e '/^    prebuilt: {$/,/^    },$/d' -e "s/^    targets: \[.*\],$/    targets: [\"$host\"],/" "$to/package.velt"
   (cd "$to"; step "install-$1" velt install; step "publish-$1" velt publish)
 }
 publish app "$root/packages/app"; publish platform "$root/packages/platform"; publish microphones "$root/scripts/outside/microphones"
