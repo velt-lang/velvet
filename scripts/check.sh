@@ -31,6 +31,7 @@ step "no folder of its own, no further" scripts/new-folder.pl
 step "a script that goes on is told of" scripts/new-folder-test.sh
 step "one wgpu-native for C and Rust" scripts/same-headers.sh
 step "other headers are told of" scripts/same-headers-test.sh
+step "one compiler for both programs of the castle's page" scripts/web/castle-page-test.sh
 step "packages in their layers" scripts/layers.pl
 step "layers are checked" scripts/layers-test.sh
 step "no cast to a function type in the framework" scripts/function-casts.pl
