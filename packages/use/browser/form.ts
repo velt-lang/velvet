@@ -76,7 +76,7 @@ const hear = () => {
   );
 };
 
-/** For velvet/rpc's page half: `counts` says whether the answer still does, no more once the form was begun again. */
+/** With an `over`: `counts` says whether the answer still does, no more once the form was begun again. (In src/form.velt that is the `over`'s `sends`.) */
 type Sends = (values: unknown, counts: () => boolean) => Promise<unknown>;
 
 const NO_FIELDS = "useForm: no `first` values";
@@ -162,7 +162,8 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
     }
     pending.value = true;
     try {
-      const got = await (options.send as Sends)(sent, () => mine === round);
+      // (An app's own `send` is handed the values alone: what it has for a second parameter is its own.)
+      const got = await (over ? (options.send as Sends)(sent, () => mine === round) : options.send(sent));
       if (mine !== round) return;
       result.value = [got];
       done.value = true;

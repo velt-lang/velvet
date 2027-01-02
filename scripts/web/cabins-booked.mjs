@@ -16,6 +16,16 @@ async function another(at, cabin, ahead) {
 /** Types into a field as the page's script hears it. */
 const typed = (tab, name, value) => tab.evaluate(`(() => { const field = document.querySelector(${text(`.steps [name=${name}]`)}); field.focus(); field.value = ${text(value)}; for (const type of ["input", "change"]) field.dispatchEvent(new Event(type, { bubbles: true })); })()`);
 
+/** Two writes that a browser sends at once after its first page, before either is answered: both are there on the next page. */
+export async function atOnce(tab, { go, count, is }, check) {
+  await tab.send("Network.clearBrowserCookies");
+  await go("/cabins");
+  await tab.evaluate("for (const heart of [...document.querySelectorAll('.card .heart')].slice(0, 2)) heart.click()");
+  await is("both answers", "performance.getEntriesByType('resource').filter((one) => one.name.includes('hearts/set') && one.responseEnd > 0).length === 2");
+  await go("/trips");
+  check("two hearts at the same moment, the first that a browser gives: both are kept", (await count(".cards .card")) === 2, `${await count(".cards .card")}`);
+}
+
 export async function bookedPlain(tab, at, { documents, next, go, shown, count, path, click }, check) {
   await go(`/book/heron-point?who=1&guests=9`);
   check("booking without days or with too many guests: the first step, with what is wrong beside it", (await shown("h1")) === "Your stay" && (await shown("#days-wrong")).startsWith("Choose the day") && (await shown("#guests-wrong")).includes("sleeps"));
@@ -105,4 +115,5 @@ export async function bookedScripted(tab, at, { documents, go, shown, count, pat
   check("signed out: a new document, with nothing of hers", (await is("the front page", "location.pathname === '/' && document.querySelector('.first') !== null")) && (await tab.evaluate("window.mark")) === undefined);
   await go("/trips");
   check("  nor among the trips", (await count(".trips li")) === 0 && (await count(".cards .card")) === 0);
+  await atOnce(tab, { go, count, is }, check);
 }
