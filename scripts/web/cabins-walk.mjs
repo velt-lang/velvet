@@ -145,6 +145,13 @@ async function scripted(tab, at) {
   await click(".look");
   const look = await tab.evaluate("document.documentElement.dataset.look");
   check("no document was loaded in all that", documents.length === pages && (await tab.evaluate("window.mark")) === "still here", `${documents.length - pages}`);
+  await go("/cabins?q=heron&guests=2&sauna=1&most=150");
+  const fields = "[...document.querySelectorAll('.filters [name]')].filter((one) => one.type !== 'date').map((one) => `${one.name}=${one.type === 'checkbox' ? one.checked : one.value}`).join(' ')";
+  check("the filters stand as the address says", (await tab.evaluate(fields)) === "q=heron place= most=150 guests=2 beds=0 lake=false sauna=true dogs=false sort=ours", await tab.evaluate(fields));
+  await click(".bar a[href='/cabins']");
+  check("  and follow it: a link to all cabins empties them", (await is("all cards", "document.querySelectorAll('.card').length === 24")) && (await tab.evaluate(fields)) === "q= place= most=200 guests=0 beds=0 lake=false sauna=false dogs=false sort=ours" && (await path()) === "/cabins", `${await path()} ${await tab.evaluate(fields)}`);
+  await tab.evaluate("history.back()");
+  check("  and back fills them again", (await is("one card", "document.querySelectorAll('.card').length === 1")) && (await tab.evaluate(fields)).startsWith("q=heron place= most=150 guests=2"), await tab.evaluate(fields));
   await go(`/cabins/birch-hollow?${stay(200, 4)}`);
   check("a link for more than fit: the page says how many can come", (await tab.evaluate("document.querySelector('.ask input[name=guests]').value")) === "2");
   await click(".ask .press");

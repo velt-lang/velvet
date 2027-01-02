@@ -1,5 +1,6 @@
 // cabins: the filters beside the list. What is typed, dragged or ticked follows at once and stands in the address; without a script they are a form.
 
+import { replace } from "velvet/core";
 import { router } from "velvet/router";
 import type { PageProps } from "velvet/router";
 import { component } from "velvet/web";
@@ -11,22 +12,51 @@ import { When } from "./when";
 /** Above the dearest night: any price. */
 const MOST = 200;
 
+/** What the fields hold, out of an address. (A select's is a text.) */
+function filled(query: PageProps<typeof all>["query"]) {
+  const [from, to] = daysOf(query.from, query.to);
+  const { q, place, lake, sauna, dogs, sort } = query;
+  const most = query.most > 0 ? Math.min(query.most, MOST) : MOST;
+  return {
+    q,
+    place,
+    from,
+    to,
+    most,
+    guests: `${query.guests}`,
+    beds: `${query.beds}`,
+    lake,
+    sauna,
+    dogs,
+    sort,
+  };
+}
+
 export const Filters = component<{ query: PageProps<typeof all>["query"] }>((
   { props, signal, watch, inject },
 ) => {
   const here = inject(router);
-  const wanted = signal({
-    ...props.query,
-    from: daysOf(props.query.from, props.query.to)[0],
-    to: daysOf(props.query.from, props.query.to)[1],
-    most: props.query.most > 0 ? props.query.most : MOST,
+  const wanted = signal(filled(props.query));
+  const place = () => all.to({
+    ...wanted,
+    most: wanted.most >= MOST ? 0 : wanted.most,
+    guests: Number(wanted.guests),
+    beds: Number(wanted.beds),
   });
-  const place = () => all.to({ ...wanted, most: wanted.most >= MOST ? 0 : wanted.most });
   watch(
     () => place().href,
     () => {
       // (In the place of the one before: back leads to the page one came from, and not through each step of a slider.)
       here.replace(place());
+    },
+  );
+  // (And the other way round: a link to all cabins, or back to other filters, leads to this same page.)
+  watch(
+    () => all.to({ ...props.query }).href,
+    (now) => {
+      if (now !== place().href) {
+        replace(wanted, filled(props.query));
+      }
     },
   );
   const tick = (name: "lake" | "sauna" | "dogs", says: string) => (
@@ -82,14 +112,9 @@ export const Filters = component<{ query: PageProps<typeof all>["query"] }>((
         <legend>Room for</legend>
         <label class="named">
           Guests
-          <select
-            name="guests"
-            onChange={(e) => {
-              wanted.guests = Number(e.currentTarget.value);
-            }}
-          >
+          <select name="guests" model={() => wanted.guests}>
             {[...Array(9).keys()].map((n) => (
-              <option key={`${n}`} value={`${n}`} selected={n === wanted.guests}>
+              <option key={`${n}`} value={`${n}`}>
                 {n === 0 ? "Any" : `${n} or more`}
               </option>
             ))}
@@ -97,14 +122,9 @@ export const Filters = component<{ query: PageProps<typeof all>["query"] }>((
         </label>
         <label class="named">
           Beds
-          <select
-            name="beds"
-            onChange={(e) => {
-              wanted.beds = Number(e.currentTarget.value);
-            }}
-          >
+          <select name="beds" model={() => wanted.beds}>
             {[...Array(6).keys()].map((n) => (
-              <option key={`${n}`} value={`${n}`} selected={n === wanted.beds}>
+              <option key={`${n}`} value={`${n}`}>
                 {n === 0 ? "Any" : `${n} or more`}
               </option>
             ))}
