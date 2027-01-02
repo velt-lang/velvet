@@ -11,8 +11,8 @@ export default async function real(hand) {
   const awake = () => tab.evaluate("globalThis.awake ?? -1");
   await tab.send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: 1, mobile: false });
   // (When each step comes while the ball alone moves: the line in the corner says it too seldom.)
-  await hand.open(`globalThis.came = []; const Ordinary = Worker; globalThis.Worker = class extends Ordinary {
-    constructor(...all) { super(...all); this.addEventListener("message", ({ data }) => data.threads ? void (globalThis.threads = data.threads) : (globalThis.awake = data.awake, globalThis.most = Math.max(globalThis.most ?? 0, data.awake), data.awake === 1 && came.push(performance.now()))); }
+  await hand.open(`globalThis.came = []; globalThis.steps = 0; Object.defineProperty(document, "hidden", { get: () => globalThis.away ?? false }); const Ordinary = Worker; globalThis.Worker = class extends Ordinary {
+    constructor(...all) { super(...all); this.addEventListener("message", ({ data }) => data.threads ? void (globalThis.threads = data.threads) : (steps += 1, globalThis.awake = data.awake, globalThis.most = Math.max(globalThis.most ?? 0, data.awake), data.awake === 1 && came.push(performance.now()))); }
     postMessage(order) { super.postMessage(order); globalThis.pace = order[0] === 3 ? order[1] : globalThis.pace; } };`);
   await until("the castle", async () => (await hand.look(0, 0, 0, 0)).colours > 1000, LIMIT);
   // (VELVET_WEB_THREADS=1: the server sends the headers without which a browser shares no memory among workers.)
@@ -44,7 +44,39 @@ export default async function real(hand) {
   await hand.press(...aim);
   await until("stones that fly once more, as the castle stands again", async () => (await awake()) > 300, LIMIT);
   await hand.keep("real-again");
+  // While nobody looks no step is done: each says only what it moved, so the page would have to keep them all.
+  const look = (is) => tab.evaluate(`globalThis.away = ${!is}; document.dispatchEvent(new Event("visibilitychange")); 0`);
+  const steps = () => tab.evaluate("globalThis.steps");
+  await look(false);
+  await new Promise((done) => setTimeout(done, 500));
+  const before = await steps();
+  await new Promise((done) => setTimeout(done, 2000));
+  hand.check(`none of its steps while the page is hidden: ${(await steps()) - before}`, (await steps()) === before && (await awake()) > 0);
+  await look(true);
+  await until("steps again", async () => (await steps()) > before + 5, LIMIT);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
+
+  // A ball that is thrown before the castle is whole again, with a program that answers only when it is told to.
+  await tab.send("Page.navigate", { url: "about:blank" });
+  await hand.open(`globalThis.orders = []; globalThis.Worker = class extends EventTarget {
+    constructor() { super(); globalThis.tell = (data) => this.onmessage({ data: { moved: new Uint8Array(0), balls: [], ms: 1, rest: 0, awake: 0, ...data } }); setTimeout(() => this.onmessage({ data: { threads: 1 } })); }
+    postMessage(order) { orders.push(order[0]); } };`);
+  await until("the castle with no ball", async () => (await line()).startsWith("resting"), LIMIT * 4);
+  /** How bright the middle of the picture is in the mean. */
+  const middle = () => tab.evaluate(`(() => { const c = document.querySelector("#app"); const { data } = c.getContext("2d").getImageData(c.width * 0.47, c.height * 0.45, 24, 24);
+    return data.reduce((n, v, i) => n + (i % 4 < 3 ? v : 0), 0) / (24 * 24 * 3); })()`);
+  const whole = await middle();
+  await tab.evaluate("document.querySelector('button').click()");
+  await until("the order to build", () => tab.evaluate("orders.includes(2)"), LIMIT);
+  await hand.press(...aim);
+  await until("the order for a ball", () => tab.evaluate("orders.includes(1)"), LIMIT);
+  await tab.evaluate("tell({ again: 1, taken: 1 }); 0");
+  // (Some pictures later, and nobody touches anything.)
+  await new Promise((done) => setTimeout(done, 4000));
+  await tab.evaluate("tell({ again: 0, taken: 2, balls: [11.5, 41.5, 29.3, 0] }); 0");
+  await until("the ball in the picture", async () => Math.abs((await middle()) - whole) > 8, LIMIT);
+  await hand.keep("real-ball-late");
+  hand.check(`a ball thrown before the castle was whole is seen (${whole.toFixed(0)}, then ${(await middle()).toFixed(0)})`, true);
 
   // With `#laid` the ways are reckoned, and no second program is started. (Another address first: the same one with another ending isn't loaded anew.)
   await tab.send("Page.navigate", { url: "about:blank" });
