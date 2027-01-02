@@ -48,38 +48,39 @@ let waiting: (() => void)[] = [];
 let hearing = false;
 const over = () => {
   pressing = false;
-  const all = waiting;
-  waiting = [];
-  for (const run of all) run();
+  for (const run of waiting.splice(0)) run();
 };
-type Hears = { addEventListener(name: string, heard: (event: { button?: number }) => void, first: boolean): void };
+type Hears = { addEventListener?(name: string, heard: (event: { button?: number }) => void, first: boolean): void };
+/**
+ * What a page is heard for: a press that begins, one that ends, and what ends one whose release the page never hears (a dialog took it, another window came
+ * forward), or a field left by the keyboard afterwards would say nothing.
+ * (A finger's tap is over as a pointer before the focus moves: the mouse's events that follow it are the press then.)
+ */
+const HEARD = ["pointerdown", "mousedown", "pointerup", "mouseup", "pointercancel", "keydown", "blur"];
 /** Once for all forms of a page, at the first one. Never taken away: a setup's context says nothing of a form that has gone. */
 const hear = () => {
-  const page = (globalThis as { document?: Hears }).document;
-  if (hearing || !page) return;
+  if (hearing) return;
   hearing = true;
-  // (The main button alone: another one's release may go to a menu, and is never heard.)
-  const begun = (event: { button?: number }) => {
-    if (event?.button) return;
-    over();
-    pressing = true;
-  };
-  // (One task later: the click that belongs to the release has been handed out by then.)
-  const ended = () => {
-    if (pressing) setTimeout(over);
-  };
-  // A finger's tap is over as a pointer before the focus moves: the mouse's events that follow it are the press then.
-  for (const name of ["pointerdown", "mousedown"]) page.addEventListener(name, begun, true);
-  for (const name of ["pointerup", "mouseup", "click"]) page.addEventListener(name, ended, true);
-  // A press whose release the page never hears (a dialog took it, another window came forward) is over with the next key, and when the window
-  // loses the focus: or a field left by the keyboard afterwards would say nothing.
-  for (const name of ["pointercancel", "keydown"]) page.addEventListener(name, over, true);
-  (globalThis as Partial<Hears>).addEventListener?.("blur", over, false);
+  HEARD.forEach((name, i) =>
+    (globalThis as Hears).addEventListener?.(name, (event) => {
+      if (i > 3) over();
+      // (One task later: the click that belongs to the release has been handed out by then.)
+      else if (i > 1) pressing && setTimeout(over);
+      // (The main button alone: another one's release may go to a menu, and is never heard.)
+      else if (!event.button) {
+        over();
+        pressing = true;
+      }
+      // (A blur is the window's own alone: what an element hears of one doesn't come by here.)
+    }, i < 6)
+  );
 };
 
-const NO_FIELDS = "useForm: no `first` values, so no fields";
+const NO_FIELDS = "useForm: no `first` values";
 
 const at = <T extends { field: string }>(all: T[], name: string) => all.find((i) => i.field === name);
+/** All but that one's. */
+const but = <T extends { field: string }>(all: T[], name: string) => all.filter((i) => i.field !== name);
 /** What is wrong with the form as a whole, each as an error. */
 const wholes = (all: Issue[]) => all.filter((i) => i.field === "").map((i) => new Error(i.says));
 
@@ -92,9 +93,9 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
   const touched = signal<string[]>([]);
   hear();
   const unread = (name: string, text: string | null, says: string) => {
-    const others = typed.value.filter((t) => t.field !== name);
-    if (text !== null) typed.value = [...others, { field: name, text, says }];
-    else if (others.length !== typed.value.length) typed.value = others;
+    const others = but(typed.value, name);
+    if (text !== null) others.push({ field: name, text, says });
+    if (text !== null || others.length !== typed.value.length) typed.value = others;
   };
   const tried = signal(!!over?.issues || over?.error != null);
   const dirty = signal(false);
@@ -137,7 +138,7 @@ export const useForm = ({ signal }: Context, options: Options, over: Over | null
       if (Object.is(all()[name], next)) return;
       values.value = [{ ...all(), [name]: next }];
       dirty.value = true;
-      if (at(told.value, name)) told.value = told.value.filter((i) => i.field !== name);
+      if (at(told.value, name)) told.value = but(told.value, name);
     },
     peek: () => all()[name],
     unread: (text: string | null, says = "it isn't what this field takes") => unread(name, text, says),
