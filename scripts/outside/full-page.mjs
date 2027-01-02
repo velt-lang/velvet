@@ -23,7 +23,8 @@ const must = (ok, what) => { if (!ok) throw new Error(`full: step ${step}: ${wha
 class Plain {
   cookies = new Map();
   async ask(path, form = null, from = "/") {
-    const headers = { cookie: [...this.cookies].map(([name, value]) => `${name}=${value}`).join("; ") };
+    // (A browser of its own, at an address of its own: what it misses holds nobody else. Step 6 is told who asks by a server before it.)
+    const headers = { "x-forwarded-for": "192.0.2.9", cookie: [...this.cookies].map(([name, value]) => `${name}=${value}`).join("; ") };
     if (form !== null) Object.assign(headers, { "content-type": "application/x-www-form-urlencoded", origin: at, "sec-fetch-site": "same-origin", referer: `${at}${from}` });
     const answer = await fetch(`${at}${path}`, { method: form === null ? "GET" : "POST", headers, body: form === null ? undefined : new URLSearchParams(form).toString(), redirect: "manual" });
     for (const given of answer.headers.getSetCookie()) {
@@ -65,7 +66,7 @@ async function signingIn(plain, said) {
     must(wrong.text.includes(`value="${name}"`) && !wrong.text.includes("a guess") && plain.cookies.size === 0, `the page after a wrong password has the password or a cookie: ${wrong.text}`);
   }
   const right = await plain.ask("/rpc/people/sign-in?from=%2Fsign-in", { name: "ann", password: PASSWORD }, "/sign-in");
-  must(right.status === 303 && right.to === "/" && plain.cookies.size === 1, `signing in: ${right.status} to ${right.to}, ${plain.cookies.size} cookies`);
+  must(right.status === 303 && right.to === "/" && plain.cookies.size === 1 + known, `signing in: ${right.status} to ${right.to}, ${plain.cookies.size} cookies`);
   must(/; HttpOnly/i.test(right.cookie) && /; SameSite=(Lax|Strict)/i.test(right.cookie) && !right.cookie.includes("ann"), `the cookie: ${right.cookie}`);
   const hers = await plain.ask("/");
   must(hers.text.includes('<span id="who">ann</span>') && hers.text.includes('id="add"'), `ann's page: ${hers.text}`);
@@ -79,7 +80,7 @@ async function signingOut(plain, said) {
   for (const [name, value] of plain.cookies) copy.cookies.set(name, value);
   must((await copy.ask("/")).text.includes('<span id="who">ann</span>'), "a second browser with the same cookie isn't ann");
   const out = await plain.ask("/rpc/people/sign-out", {});
-  must(out.status === 303 && plain.cookies.size === 0, `signing out: ${out.status}, ${plain.cookies.size} cookies left`);
+  must(out.status === 303 && plain.cookies.size === known, `signing out: ${out.status}, ${plain.cookies.size} cookies left`);
   must(!(await copy.ask("/")).text.includes('id="who"'), "a kept copy of the cookie is still ann after she signed out");
   said.push("signed out, and a kept copy of the cookie opens nothing");
 }
@@ -133,8 +134,10 @@ async function searching(tab, said) {
 
 const BROWSER = { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] };
 const PASSWORD = "correct-horse-battery", BENS = "bens-own-words";
+/** From step 6 on a browser keeps one cookie more, by which the brake knows it; it opens nothing. */
+const known = step >= 6 ? 1 : 0;
 const said = [];
-const server = spawn(program, [], { cwd: app, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, BOOKS_PEOPLE: `ann:${PASSWORD} ben:${BENS}` } });
+const server = spawn(program, [], { cwd: app, stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, ...(step >= 6 ? { BOOKS_PROXIES: "1" } : {}), BOOKS_PEOPLE: `ann:${PASSWORD} ben:${BENS}` } });
 try {
   await new Promise((done, failed) => {
     createInterface({ input: server.stdout }).once("line", done);

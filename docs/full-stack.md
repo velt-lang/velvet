@@ -644,11 +644,11 @@ More: what a load does with another key, an error and an answer that comes late,
 
 *After this step the app runs on a machine of yours, under its own name, over https, and starts again by itself.*
 
-**In your folder:** [`src/known.velt`](../scripts/outside/full/6/src/known.velt), [`src/server.velt`](../scripts/outside/full/6/src/server.velt), [`deploy/Caddyfile`](../scripts/outside/full/6/deploy/Caddyfile), [`deploy/books.env`](../scripts/outside/full/6/deploy/books.env), [`deploy/books.service`](../scripts/outside/full/6/deploy/books.service).
+**In your folder:** [`src/known.velt`](../scripts/outside/full/6/src/known.velt), [`src/users.velt`](../scripts/outside/full/6/src/users.velt), [`src/answers.velt`](../scripts/outside/full/6/src/answers.velt), [`src/server.velt`](../scripts/outside/full/6/src/server.velt), [`deploy/Caddyfile`](../scripts/outside/full/6/deploy/Caddyfile), [`deploy/books.env`](../scripts/outside/full/6/deploy/books.env), [`deploy/books.service`](../scripts/outside/full/6/deploy/books.service).
 
-**For yourself and people who try it with you, not yet for strangers.** Nothing slows somebody down who guesses at passwords: that is step 7, in
-[the second part](full-stack-more.md). And what is kept is in memory: **every restart empties it**: the books, who is signed in, and from step 7 on
-whom the brake holds. A key that stays the same changes nothing in that. Before people rely on it, `src/store.velt` has to keep things in a database. It is the only file that changes for it.
+**For yourself and people who try it with you, not yet for strangers.** What is kept is in memory: **every restart empties it**, the books, who is signed
+in and whom the brake below holds. A key that stays the same changes nothing in that. Before people rely on it, `src/store.velt` has to keep things in a
+database; it is the only file that changes for it. What else is missing is in [the second part](full-stack-more.md).
 
 It is one program and a few files. What is otherwise on a server than on your machine comes from its surroundings, so the same program runs in both
 places, and nothing secret is in the source. These are all of them, each with what it is for:
@@ -748,6 +748,27 @@ books.example.org {
 }
 ```
 
+**Whoever finds it will guess at passwords**, a thousand in a minute if nothing slows them. `defineSignInBrake` does, as one call around the
+comparison. Three misses are free, then each doubles a wait, by where somebody calls from and by the name they try, so `from` has to be the one who
+asks and not the server before this one. A browser in which ann signed in before isn't held by what strangers miss in her name:
+
+**`scripts/outside/full/6/src/users.velt`**
+```tsx
+/** The brake on guessing passwords: three misses are free, then each doubles a wait, by where somebody calls from and by the name that they try. */
+export const signIns = defineSignInBrake({ keys: () => [KEY], at: () => KNOWN });
+```
+
+**`scripts/outside/full/6/src/answers.velt`**
+```tsx
+      const right = await signIns.check(
+        { name: input.name, kept: password, from, request, response },
+        () => verifyPassword(input.password, password ?? NOBODY),
+      );
+      if (!right) {
+        throw new ServerFnError(403, NOT_RIGHT);
+      }
+```
+
 **The program** is built for release, on a machine with the same system as the server's: the same kind of processor, and a Linux that isn't newer.
 
 ```sh
@@ -800,7 +821,7 @@ The first time, and only then, as it would put the empty settings in the place o
 
 ```sh
 sudo install -m 600 deploy/books.env /etc/books.env
-sudo nano /etc/books.env                # your address, a key, and somebody to try it with
+sudo nano /etc/books.env                # your address, and a key
 sudo systemctl enable --now books
 journalctl -u books                     # what it said
 ```
@@ -812,8 +833,8 @@ A newer version: build it, put the program and its files in the place of the old
 moment is cut off, and what was kept is gone.
 
 The trial of this step builds these very files, puts the folder together as said, with a script and without one, and starts the program behind a server
-with a certificate: with each setting missing or wrong, then right, and signs in from outside. Whose address counts is tried with the brake of step 7
-in the program, as nothing else here asks for it.
+with a certificate: with each setting missing or wrong, then right, and signs in from outside. Then somebody
+guesses from one place, and writes other addresses into what they send: they have to wait, and somebody elsewhere doesn't.
 
 ## What you can do now
 
