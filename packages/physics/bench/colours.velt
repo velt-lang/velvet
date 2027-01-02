@@ -1,0 +1,111 @@
+// From the root: velt run --release --backend cranelift packages/physics/bench/colours.velt
+// One snapshot of the heap from bench/parts. Time just the assignment of its patches,
+// not the fall, the walk over the contacts or any parallel work.
+import { Colours, SERIAL } from "../src/colours";
+import { Groups } from "../src/groups";
+import { Shape, vec3, World } from "../src/lib";
+import { pushes } from "../src/rows";
+import { DYNAMIC } from "../src/store";
+import { Random } from "../tests/help";
+
+const COUNT: i64 = 10000;
+const STEPS: i64 = 4;
+
+function heap(): World {
+  const w = new World({ threads: 1, substeps: STEPS });
+  w.reserve(COUNT + 1, COUNT + 1);
+  w.add({ type: "fixed", shape: Shape.box(900.0, 2.0, 900.0), position: vec3(0.0, -1.0, 0.0) });
+  const r = new Random(4);
+  const box = Shape.box(0.5, 0.5, 0.5);
+  const row = Math.ceil(Math.cbrt((COUNT as f64) * 4.0)) as i64;
+  for (let i: i64 = 0; i < COUNT; i++) {
+    const [x, z] = [((i % row) as f64) * 0.62, ((i / row % row) as f64) * 0.62];
+    const at = vec3(x, 0.5 + ((i / (row * row)) as f64) * 0.62, z) + r.vector(0.05);
+    w.add({ shape: box, position: at, rotation: r.turn(), canSleep: false });
+  }
+  for (let tick = 0; tick < 90; tick++) {
+    w.step(1.0 / 60.0);
+  }
+  return w;
+}
+
+function main() {
+  const w = heap();
+  const [s, contacts] = [w.store, w.contacts];
+  const bodies = s.awake.length as i64;
+  const groups = new Groups();
+  groups.begin(bodies + 1);
+  const a: i32[] = [];
+  const b: i32[] = [];
+  const points: i32[] = [];
+  const slot = (body: i32): i32 => s.kind[body] === DYNAMIC ? s.slot[body] + 1 : 0;
+  for (const k of contacts.active) {
+    if (!pushes(contacts, k)) {
+      continue;
+    }
+    const x = slot(s.body[contacts.a[k]]);
+    const y = slot(s.body[contacts.b[k]]);
+    if (x === 0 && y === 0) {
+      continue;
+    }
+    if (x !== 0 && y !== 0) {
+      groups.join(x, y);
+    }
+    for (let p = contacts.patch[k]; p >= 0; p = contacts.nextPatch[p]) {
+      a.push(x);
+      b.push(y);
+      points.push(contacts.points[p] as i32);
+    }
+  }
+  const sizes = new Array<i32>(bodies + 1).fill(0);
+  let largest: i32 = 0;
+  for (let i: i32 = 1; i <= (bodies as i32); i++) {
+    const group = groups.top(i);
+    sizes[group] += 1;
+    if (sizes[group] > largest) {
+      largest = sizes[group];
+    }
+  }
+  const c = new Colours();
+  const times: f64[] = [];
+  for (let i = 0; i < 45; i++) {
+    const start = performance.now();
+    c.begin(bodies);
+    for (let j: i64 = 0; j < (a.length as i64); j++) {
+      c.add(a[j], b[j]);
+    }
+    c.finish();
+    if (i >= 5) {
+      times.push(performance.now() - start);
+    }
+  }
+  times.sort((x, y) => x - y);
+  console.log(`${COUNT} stones, largest group ${largest}, ${a.length} patches`);
+  console.log(
+    `colouring ms: best ${times[0].toFixed(3)}, median ${((times[19] + times[20]) / 2.0).toFixed(3)}`,
+  );
+  let colours: i64 = 0;
+  let serial: i64 = 0;
+  for (let k: i32 = 0; k <= SERIAL; k++) {
+    const count = c.start[k + 1] - c.start[k];
+    if (count === 0 && k !== SERIAL) {
+      continue;
+    }
+    if (k === SERIAL) {
+      serial = count > 0 ? 1 : 0;
+    } else {
+      colours += 1;
+    }
+    let weight: i64 = 0;
+    for (let j = c.start[k]; j < c.start[k + 1]; j++) {
+      weight += points[c.order[j]] as i64;
+    }
+    const name = k === SERIAL ? "serial" : k.toString();
+    console.log(`${name}: ${count} patches, ${weight} points`);
+  }
+  // Body work twice, three patch sweeps per substep, then one bounce sweep.
+  const phases = (colours + serial) * (3 * STEPS + 1) + 2 * STEPS;
+  console.log(
+    `${colours} colours, up to ${phases} solver phases at ${STEPS} substeps (including serial tails)`,
+  );
+}

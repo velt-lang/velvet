@@ -13,6 +13,7 @@
 //     drawn()             called for the first picture that is handed over: the page's own words go then
 //     full()              the card has as many pictures as it may (gpu's gpu.mjs; not there in a program without it): the program is asked for none
 //     free()              called when it has room again
+//     fault()             what the page says when the program has ended by an error, where a module knows better than the page (gpu's gpu.mjs)
 //
 // A program may run where there is no document, in a worker. So a module that needs the document has two halves. `make.page(page, program)`
 // is the other one, made first, on the page; what it gives is how things stand at the start, and `make(host, page, start)` gets that. The two only
@@ -23,6 +24,8 @@
 //     listen              what the user does on it (input.mjs)
 //     typing              what the user types by way of a field of the page (typing.mjs)
 //     hears               asks for what screen readers hear (heard.mjs)
+//     hold                whether the pointer is held, and how it moves then (hold.mjs)
+//     has                 whether the program has the keyboard (input.mjs)
 //     around, linkMenu    what the canvas stands in, and that the pointer is on a link that has the browser's own menu (velvet/native/router's way.mjs)
 //
 // The window is the page's canvas, one at a time. What happens is queued, and the program is called for it at once, in the browser's own
@@ -41,6 +44,7 @@ const MOST = 64 << 20;
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
 /** What the app said yes to (native/vui.h: vui_app_allows). */
 const NAMES = /^[A-Za-z ]{1,255}$/;
+const ALL = "*";
 /** (Coarse: what one points with first here is a finger, as on a tablet; with a mouse at it some browsers say it is fine.) */
 const [DARKER, STILLER, COARSE] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce", "pointer: coarse"];
 /** (A browser that doesn't know the first says no. Colours that the user chose for every page, as Windows' contrast themes, count as contrast.) */
@@ -212,7 +216,8 @@ export default function platformHost(host, page, start) {
     cannot,
     variant_wrong: () => (variant !== null && !NAME.test(variant) ? 1 : 0),
     variant_text: () => (variant !== null && NAME.test(variant) ? put(1, variant) : 0),
-    allows_text: () => (NAMES.test(allows) ? put(100, allows) : 0),
+    // (A page always says something: where it says nothing that is a no. Only who works on the app has all, by the page's own word.)
+    allows_text: () => put(100, allows === null ? (variant === "dev" ? ALL : "") : NAMES.test(allows) ? allows : ""),
     now: () => performance.now() / 1000,
     less_motion: () => still,
     less_transparency: () => plain,
@@ -358,6 +363,6 @@ platformHost.page = (page, program) => {
   };
   // Which copy of the app this is, as the packer wrote it into the page.
   const variant = document.querySelector('meta[name="velvet.variant"]')?.content ?? null;
-  const allows = document.querySelector('meta[name="velvet.allows"]')?.content ?? "";
+  const allows = document.querySelector('meta[name="velvet.allows"]')?.content ?? null;
   return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), plain: wish(PLAINER), strong: wish(STRONGER), touched: wish(COARSE), times, variant, allows };
 };
