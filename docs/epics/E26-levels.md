@@ -615,6 +615,100 @@ step is a pull request.
   first `many` of a package. One can stop after 3, for games of Lamplight's size.
 - **A game without levels pays nothing:** it doesn't import the package. A test looks for its name in `hello`, as E20's does.
 
+## 11. Worlds that are made while one walks (a plan, nothing of it is built)
+
+**Goal:** the next part of a world comes from a file, or a function of the game makes it up from a seed, and nobody in the game can tell which.
+First shown by a city without an end, another one for each seed, at 60 pictures a second at least: standing, walking, flying at 50 m/s.
+
+### How others do it
+
+| | What they do | We |
+|---|---|---|
+| Minecraft | A square is made in [twelve stages](https://docs.neoforged.net/docs/worldgen/chunkgeneration), each of which says how far around it may read; one of them also writes into the eight squares around | take that what is asked of neighbours is said beforehand; nobody writes into another's square: a thing is made by the cell its middle is in |
+| LayerProcGen | [Layers](https://runevision.github.io/LayerProcGen/md_ContextualGeneration.html), coarse ones first; what goes in and what comes out are kept apart, so the order of the squares changes nothing | take the layers and that rule |
+| No Man's Sky | Planets made [without a stop while one is there](https://gdcvault.com/play/1024265/Continuous-World-Generation-in-No), in a row of steps from the ground to what lives on it | take the order, ground first; and we store nothing that was made |
+| Unity | Scenes [cut in sections and read aside](https://docs.unity3d.com/Packages/com.unity.entities@1.3/manual/streaming-scenes.html) | have that in section 4 |
+| Godot | Says [how far 32 bits carry](https://docs.godotengine.org/en/stable/tutorials/physics/large_world_coordinates.html): for somebody on foot 8 x 8 km; farther by 64 bits or by moving the middle | move the middle: our places are 64 bits everywhere but on the card |
+
+### What is proposed
+
+```ts
+const city = madeWorld("city", {
+  version: 1,
+  layers: [
+    { side: 64, far: 320, land: true, aside: (ask, worker) => spawn(street(ask), { worker }) },
+    { side: 256, far: 2000, aside: (ask, worker) => spawn(houses(ask), { worker }) },
+  ],
+});
+const level = openMade(city, { seed: 7, game, kinds, hand: null });     // a WorldLevel, as openShipped gives one
+async function street(ask: Ask): Promise<MadeCell> { … }               // ask: seed, version, i, k, side, taken. Only values
+```
+
+1. **A source of cells.** `WorldLevel` has one way in already: `fetch`, which fills a `Plot` that is wanted. A made cell comes in there, with
+   the same rounds and columns (`PieceRound`) that `pieceAside` gives; budget, land first, `swap`, the book and letting go stay as they are.
+   *In the way:* the head lists all cells, and who walks is asked about each. So `CellList` gets a source with two questions: which cells are
+   within so far of here, and fill this one. A shipped level answers from its head; a made one counts squares, and a cell that nobody is near
+   is no longer in the list. What looks at all cells (`ready`, `missing`, `holds`) asks the source too: where a cell isn't made yet
+   `holds` is **false**, not true as for a place without land.
+2. **The game's line has the `spawn`,** the package chooses the thread. So no function crosses to another thread, and no rule reads what lies
+   on the game's side: tables go in as values or are made in the task. At most one cell fewer than there are threads is under way, and a cell
+   nobody wants any more is thrown away when it comes. A function that throws is a cell that can't be read: told once, and `retry`.
+3. **Taken over within the budget.** Today a cell that was read is unpacked between two pictures, outside of any budget, which was the dearest
+   picture of the flight above (5.8 ms). It becomes a slice of `make`, for files too.
+4. **Layers in place of far forms.** Each layer has its own size of square and its own distance: houses as plain blocks to 2 km, what is small in the street to 320 m.
+   So nothing changes its form before one's eyes. A layer is one of the grids that there are (64 m, 128, 256, …). Bodies come with the near layer alone.
+5. **Loaded and made in one world.** `hand` is a shipped level, and **what is made by hand wins**: `ask.taken` lists its areas that meet the
+   square, and the package leaves out what is made with its middle in one, land as well if it lies wholly inside. The land at the edge: the hand-made part ends at the
+   heights that the rules give there, and the tool that ships it says where it doesn't, by more than 1 cm.
+6. **The ground is a layer's land.** A height is a function of the seed and the place alone, never of the cell, and corners on an edge are
+   worked out from whole numbers, `(i * n + c) * step`: so both neighbours have the same bits, whoever comes first. A test compares them.
+7. **What crosses cells** comes from a coarser square, 1 km say, by a function that each cell calls for itself and the squares around it:
+   main roads, districts, hills. It is worked out again by each cell, and no cell waits for another. *Left out at first:* rivers that run downhill over
+   any distance, and all else that has to know more than the eight coarse squares around.
+8. **The same seed, the same world** on all systems: whole numbers for chance (`part`, `branch`, which the package exports then), sums,
+   products, roots, and Velt's own sine and cosine, as for `sow`. Not `pow`, `exp` or `log`, until a test on three systems says that they agree. A test
+   holds the sum over the shipped bytes of 64 cells against one in the source, in the browser as well.
+9. **Names.** What is many is called by layer and place, `trees@1240,-715`, as what is sown is today; a thing with values of its own by its
+   square and a short word of the rules, `s12,-7.door2`. The same in each run, so a felled tree stays felled and an opened door open by the book as it is.
+10. **The book** says in its head of which world it is: `"made": { "seed": 7, "version": 1 }`. An older program keeps that word. A book of another seed is refused, in words.
+11. **A new version of the rules:** `ask.version` is the one that the saved game began with. Recommended: a game keeps its old rules for as long as it reads
+    old saves. One that doesn't says so, and gets the new world: what has no thing of its name any more is forgotten, and nobody else is hit.
+    Seams between old and new land (Minecraft [blends them](https://www.minecraft.net/en-us/article/minecraft-1-18-pre-release-1)) are left out.
+12. **Choices of the player** that the rules look at: *not in the first form.* Later a few numbers for each coarse square, written into the book when it is first
+    made and never changed: a street that one has seen stays as it was.
+13. **Several worlds.** Two `WorldLevel`s at once share nothing, so they should work today; a test is to hold it. A picture's budget goes to the one one is in, and
+    what is left of it to the next. A door calls `around` of the next world from 100 m on, and opens when `ready` says so. A book is one
+    world's, so each has its own; they are saved one after the other. One file for both waits until a game needs it.
+14. **Large.** On the card places are 1 mm apart at 16 km. Beyond 8 km from the middle it moves, by whole 4,096 m, in one picture: all that stands hangs
+    on one object of the game. What that costs is measured first. `physics` and the book count with 64 bits, up to a million km.
+15. **In a browser there may be one thread,** the one that draws. So a cell's function may take 1 ms there, one cell is made a picture, and
+    a rule that needs longer takes smaller squares.
+
+### Goals
+
+Mac (M4), 1920 x 1200 and its full size, and a real browser; median and dearest of five minutes each. No picture over 16.7 ms, ever.
+
+| | Walking, 1.5 m/s | Flying, 50 m/s |
+|---|---|---|
+| The game's thread for what comes and goes, dearest picture | 1 ms | 2 ms: make 1, release 0.5, all else 0.5 |
+| Cells a second (street, houses) | 0.3, 0.1 | 9, 3 |
+| Aside for a cell: median, dearest | 1 ms, 4 ms; in a browser 0.5 and 1 | the same |
+| Something within 90 % of a layer's distance that isn't there | never | never |
+| The card | 10 ms | 10 ms |
+| Memory of the world | 60 MB | the same within 5 % after 10 km there and back |
+| From the start to all that is seen | 0.5 s | |
+
+### Steps
+
+| | What | Tests, each with its break |
+|---|---|---|
+| a | The source in `CellList`, `madeWorld`, `openMade`, taking over within the budget | The same cell twice, in another order and on another thread: the same bytes. Edges meet. Each walk by chance: as if all had been made at once. Shipped levels as before |
+| b | `apps/endless`: streets and houses as blocks with lit windows, flying and walking, a seed at the start | Nothing missing at 50 m/s; memory there and back; saved, closed, opened |
+| c | Measured on the Mac and in a browser. Only when it holds 60: looks | |
+| d | `hand`, the middle that moves, a second world behind a door | A place by hand keeps every thing; nothing jumps when the middle moves |
+
+*Not in it:* a new file format, a second way for cells into the game, a picture that waits for a cell.
+
 ## Risks
 
 - **Everything becomes a kind with twenty values,** and the level a bad programming language. What has conditions stays code: the file
