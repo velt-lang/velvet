@@ -1,0 +1,185 @@
+// physics (internal): one worker's blocks of a large heap. Each has private
+// rows. Only the six velocity components of a body also on the border travel.
+import type { Contacts } from "./contacts";
+import { Patch, Rows, Softs } from "./rows";
+import { Soft } from "./soft";
+import { NONE, Store } from "./store";
+import { Vec3 } from "velvet/math";
+import { Backoff } from "velt/sync";
+
+/** One per world, grown between steps. 'done' counts completed worker phases.
+ * 'go' releases the next phase. Only the lead waits for the count, and only for
+ * workers which have actually taken a lane. A fault releases both sides. */
+export class Board {
+  readonly done: Atomic<i64> = new Atomic<i64>(0);
+  readonly go: Atomic<i64> = new Atomic<i64>(0);
+  readonly failed: Atomic<bool> = new Atomic<bool>(false);
+  readonly values: Atomic<f64>[];
+
+  constructor(bodies: i64) {
+    this.values = Array.from({ length: bodies * 6 }, () => new Atomic<f64>(0.0));
+  }
+}
+
+/** The barrier orders these accesses. No two lanes touch a word in the same
+ * phase unless they both read it. */
+function read(board: shared<Board>, k: i64): Vec3 {
+  return {
+    x: board.values[k].load("relaxed"),
+    y: board.values[k + 1].load("relaxed"),
+    z: board.values[k + 2].load("relaxed"),
+  };
+}
+
+function write(board: shared<Board>, k: i64, v: Vec3): void {
+  board.values[k].store(v.x, "relaxed");
+  board.values[k + 1].store(v.y, "relaxed");
+  board.values[k + 2].store(v.z, "relaxed");
+}
+
+export class Stripe {
+  /** Body number in this lane, by body number in the step. */
+  readonly local: i32[] = [];
+  readonly board: shared<Board>;
+  /** A helper exchanges these rows with the lead. On the lead this is
+   * the concatenation of all the helpers' lists in its own numbering. */
+  readonly cross: i32[] = [];
+  offset: i64 = 0;
+  /** End of the interior rows. On the lead the border follows them. */
+  end: i64 = 0;
+  /** Private, in solve order. No worker reads the contact table or another lane. */
+  readonly #patches: Patch[] = [];
+  readonly #places: Vec3[] = [];
+  readonly #gaps: f64[] = [];
+  readonly #pushes: f64[] = [];
+  softs: Softs = { moving: Soft.stiff, fixed: Soft.stiff };
+  scale: f64 = 1.0;
+  readonly #rests: Backoff = Backoff.create();
+
+  constructor(board: shared<Board>) {
+    this.board = board.clone();
+  }
+
+  begin(bodies: i64): void {
+    this.local.length = 0;
+    for (let i: i64 = 0; i < bodies; i++) {
+      this.local.push(-1);
+    }
+    this.cross.length = 0;
+    this.offset = 0;
+    this.#patches.length = 0;
+    this.#places.length = 0;
+    this.#gaps.length = 0;
+    this.#pushes.length = 0;
+  }
+
+  get count(): i32 {
+    return this.#patches.length as i32;
+  }
+
+  /** Copy only the live points. Their impulses are from the preceding step. */
+  add(s: Store, c: Contacts, k: i32, a: i32, b: i32): void {
+    for (let p = c.patch[k]; p !== NONE; p = c.nextPatch[p]) {
+      this.#patches.push(Patch.of(s, c, k, p, a, b));
+      for (let q = p * 4; q < p * 4 + c.points[p]; q++) {
+        this.#places.push(c.place[q]);
+        this.#gaps.push(c.gap[q]);
+        this.#pushes.push(c.push[q]);
+      }
+    }
+  }
+
+  /** After dispatch, on whichever thread takes the lane. */
+  prepare(rows: Rows): void {
+    let first: i32 = 0;
+    for (const patch of this.#patches) {
+      rows.fill(patch, this.#places, this.#gaps, this.#pushes, first, this.softs, this.scale);
+      first += patch.count;
+    }
+  }
+
+  /** One rendezvous per sweep, including the final bounce. */
+  phases(steps: i64): i64 {
+    return 3 * steps + 1;
+  }
+
+  receive(rows: Rows): void {
+    const [speed, board] = [rows.speed, this.board];
+    let k = this.offset;
+    for (const i of this.cross) {
+      speed[2 * i] = read(board, k);
+      speed[2 * i + 1] = read(board, k + 3);
+      k += 6;
+    }
+  }
+
+  #send(rows: Rows): void {
+    const [speed, board] = [rows.speed, this.board];
+    let k = this.offset;
+    for (const i of this.cross) {
+      write(board, k, speed[2 * i]);
+      write(board, k + 3, speed[2 * i + 1]);
+      k += 6;
+    }
+  }
+
+  inside(rows: Rows, h: f64, steps: i64, sweep: i64, lead: bool): void {
+    if (sweep === 0) {
+      this.prepare(rows);
+    }
+    // Restore before moving. Both copies integrate the very same speed.
+    if (!lead && sweep > 0) {
+      this.receive(rows);
+    }
+    if (sweep < 3 * steps) {
+      if (sweep % 3 === 0) {
+        rows.accelerate();
+      } else if (sweep % 3 === 2) {
+        rows.move(h);
+      }
+    }
+    push(rows, h, steps, sweep, 0, this.end);
+    if (!lead) {
+      this.#send(rows);
+    }
+  }
+
+  /** Only the caller, after the last worker has finished its interior. */
+  border(rows: Rows, h: f64, steps: i64, sweep: i64): void {
+    this.receive(rows);
+    push(rows, h, steps, sweep, this.end, rows.rows.length as i64);
+    this.#send(rows);
+  }
+
+  /** A helper keeps its rows for the step. It never waits for a task to start. */
+  help(rows: Rows, h: f64, steps: i64): void {
+    const board = this.board;
+    const end = this.phases(steps);
+    for (let turn: i64 = 0; turn < end; turn++) {
+      let spins = 0;
+      while (board.go.load("acquire") < turn) {
+        if (board.failed.load()) {
+          return;
+        }
+        spins += 1;
+        if (spins < 256) {
+          Atomic.spinHint();
+        } else {
+          this.#rests.snooze();
+        }
+      }
+      this.inside(rows, h, steps, turn, false);
+      board.done.add(1);
+    }
+  }
+}
+
+function push(rows: Rows, h: f64, steps: i64, sweep: i64, from: i64, to: i64): void {
+  if (sweep === 3 * steps) {
+    rows.bounce(from, to);
+  } else if (sweep % 3 === 0) {
+    rows.warm(from, to);
+  } else {
+    rows.solve(h, sweep % 3 === 1, null, from, to);
+  }
+}
