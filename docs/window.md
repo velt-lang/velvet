@@ -545,7 +545,7 @@ what is kept when the server ends, is in [A whole app](full-stack.md): its serve
 ## 5. A test
 
 A test needs no screen and no network. It makes the window, and does what a person would: it presses what is called `New`, and writes into what is called
-`Title`. What it reads is what a screen reader would say. So a test that finds the button also says that a blind person finds it.
+`Title`. What it reads is what a screen reader is told. So a button without a name isn't found by the test either.
 
 `TestAsker` runs the server's functions right here, with everything that a call goes through.
 
@@ -614,7 +614,7 @@ What is tried of that, and what isn't:
 |---|---|
 | Linux, x86-64 | **The trial of this page does it:** the app of step 6, which knows nothing of this repository, is packed, unpacked in another folder, and starts there. |
 | Windows, `velt pack windows`; a Mac, `velt pack mac` | Written, and tried in parts with made-up programs. Nobody has packed an app from outside there yet, and nothing is signed. |
-| `velt pack` itself | The command comes with a coming Velt. Until then the packer in `velvet/app` is built and run from its file, as `scripts/outside/pack-window.sh` does it. |
+| `velt pack` itself | The command comes with a coming Velt. Until then the packer in `velvet/app` is built and run from its file, as `scripts/outside/pack-window.sh` does it. It asks for a Velt that links for older systems, as a release does; `scripts/outside/link-kit.sh` makes one from source. |
 
 The server goes its own way: [`velt pack web`](start.md#to-another-machine) packs one. In `src/main.velt` the window then needs its address: `BOOKS`, or
 what you write there.

@@ -54,7 +54,7 @@ for name in $names; do
 done
 # Velt's server, which is in no registry before Velt 0.7.0: into the trial's own, as the app will find it then.
 mkdir "$top/publish/http-server"
-cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src" "$top/publish/http-server/"
+cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src" "$VELT_PACKAGES"/../LICENSE-* "$top/publish/http-server/"
 (cd "$top/publish/http-server" && step install-http-server install && step publish-http-server publish)
 
 [ "$guide" = window ] || (bash "$root/scripts/quick.sh" tools) > "$top/said/page-tools.txt" 2>&1 || { echo "FAIL start: the page's tools" >&2; tail -n 20 "$top/said/page-tools.txt" >&2; exit 1; }

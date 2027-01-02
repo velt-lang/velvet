@@ -11,7 +11,10 @@ packer=$(find "$VELT_HOME" -path '*/src/tools/pack.velt' | head -n 1)
 [ -n "$packer" ] || { : > "$said"; fail "velvet/app was installed without its packer"; }
 "$root/scripts/limit.pl" "${LIMIT:-900}" velt build "$packer" -o "$top/pack$n" > "$said" 2>&1 || fail "the packer isn't built"
 node "$root/scripts/outside/told.mjs" "$PWD" "$top/told$n.json"
-VELT_TOOL_INFO="$top/told$n.json" "$root/scripts/limit.pl" "${LIMIT:-1800}" "$top/pack$n" linux > "$said" 2>&1 || fail "the app isn't packed"
+VELT_TOOL_INFO="$top/told$n.json" "$root/scripts/limit.pl" "${LIMIT:-1800}" "$top/pack$n" linux > "$said" 2>&1 || {
+  ! grep -q "no link kit for" "$said" || echo "pack-window: this Velt can't link for other Linux systems; scripts/outside/link-kit.sh makes one that can" >&2
+  fail "the app isn't packed"
+}
 archive=$(sed -n 's/^Made //p' "$said")
 [ -f "$archive" ] || fail "the packer named no archive"
 mkdir "$top/unpacked"; tar -xzf "$archive" -C "$top/unpacked"
