@@ -1,10 +1,8 @@
 // valley golf: one release at a time. Neither pictures nor time spent aiming step the throw.
 import { Vec3 } from "velvet/math";
 import { Body, World } from "velvet/3d/physics";
-import { windAt } from "./air";
 import { Basket } from "./basket";
-import { Disc } from "./disc";
-import { fly, launch, Release } from "./flight";
+import { Field, Throw, Toss } from "./toss";
 
 export type Fairway = {
   readonly title: string;
@@ -14,18 +12,13 @@ export type Fairway = {
   readonly pin: Vec3;
 };
 
-export type Course = {
+export type Course = Field & {
   readonly holes: readonly Fairway[];
   readonly practice: Vec3;
-  readonly wind: Vec3;
-  readonly floorAt: (x: f64, z: f64) => f64;
   readonly stand: (at: Vec3) => Vec3 | null;
-  readonly shelter: (x: f64, z: f64) => f64;
   readonly lost: (at: Vec3) => bool;
   readonly fill: (world: World) => void;
 };
-
-export type Throw = { readonly disc: Disc; readonly release: Release };
 
 export class Green {
   readonly world: World = new World({ threads: 1, substeps: 2 });
@@ -61,14 +54,12 @@ export class Hole {
   throws: i64 = 0;
   penalties: i64 = 0;
   last: Throw | null = null;
-  disc: Body | null = null;
+  #toss: Toss | null = null;
   ready: bool = false;
   result: Result = "playing";
   #from: Vec3;
-  #flying: bool = true;
   #before: i64 = 0;
   #queued: Throw | null = null;
-  #dry: i64 = 0;
   #left: i64 = 0;
   impulse: f64 = 0.0;
 
@@ -78,6 +69,11 @@ export class Hole {
     this.lie = course.holes[0].tee;
     this.#from = this.lie;
     this.green = new Green(course);
+  }
+
+  /** The disc that was thrown from this lie, also once it lies. */
+  get disc(): Body | null {
+    return this.#toss?.body ?? null;
   }
 
   get current(): Fairway {
@@ -98,7 +94,7 @@ export class Hole {
   }
 
   get moving(): bool {
-    return this.disc !== null && this.result === "playing";
+    return this.#toss !== null && this.result === "playing";
   }
 
   get waiting(): bool {
@@ -122,7 +118,7 @@ export class Hole {
     this.lie = at;
     this.green = new Green(this.course);
     this.ready = false;
-    this.disc = null;
+    this.#toss = null;
     this.#queued = null;
     this.result = "playing";
   }
@@ -156,11 +152,9 @@ export class Hole {
     }
     this.#from = this.lie;
     this.last = shot;
-    this.disc = launch(this.green.world, shot.disc, shot.release);
-    this.#flying = true;
+    this.#toss = new Toss(this.green.world, this.course, shot);
     this.#before = this.penalties;
     this.#left = 16 * 60;
-    this.#dry = 0;
     this.throws++;
   }
 
@@ -175,10 +169,11 @@ export class Hole {
       }
       return;
     }
-    const body = this.disc;
-    if (body === null || !this.moving) {
+    const toss = this.#toss;
+    if (toss === null || !this.moving) {
       return;
     }
+    const body = toss.body;
     this.#left--;
     const { world, pins, practice } = this.green;
     // Use the putt trial's clock at either basket, even when only one can score.
@@ -191,30 +186,16 @@ export class Hole {
     const steps: i64 = near ? 8 : 2;
     const dt = 1.0 / (60.0 * (steps as f64));
     for (let i: i64 = 0; i < steps; i++) {
-      if (this.#flying) {
-        const p = world.position(body);
-        const above = p.y - this.course.floorAt(p.x, p.z);
-        const wind = windAt(this.course.wind, above, this.course.shelter(p.x, p.z));
-        fly(world, body, this.last!.disc, wind);
-      }
-      world.step(dt);
+      toss.step(dt);
       if (world.events.length > 0) {
         this.impulse += practice.strike(body);
         for (const pin of pins) {
           this.impulse += pin.strike(body);
         }
       }
-      for (const e of world.events) {
-        if (e.begin && (e.a === body || e.b === body)) {
-          this.#flying = false;
-          this.#dry = 0;
-        }
-      }
     }
+    toss.lift();
     const p = world.position(body);
-    if (!this.#flying) {
-      this.#afterImpact(body, p);
-    }
     if (this.course.lost(p) || p.y < this.course.floorAt(p.x, p.z) - 2.0) {
       this.penalties++;
       this.result = "penalty";
@@ -224,27 +205,9 @@ export class Hole {
       this.result = target.supports(body, this.#left === 0) ? "in" : "landed";
       // The land may be a whole house below the disc. Keep the last lie if
       // there is no room, or if the clock ran out with the disc still aloft.
-      if (this.result === "landed" && !this.#flying) {
+      if (this.result === "landed" && !toss.flying) {
         this.lie = this.course.stand(p) ?? this.#from;
       }
-    }
-  }
-
-  #afterImpact(body: Body, p: Vec3): void {
-    const w = this.green.world;
-    if (!w.isAwake(body)) {
-      return;
-    }
-    // A skip or a deflection can send it back into free flight. Do not wake a resting disc with lift.
-    let clear = true;
-    w.eachContact((c) => {
-      if (c.a === body || c.b === body) {
-        clear = false;
-      }
-    });
-    this.#dry = clear ? this.#dry + 1 : 0;
-    if (this.#dry >= 2 && p.y > this.course.floorAt(p.x, p.z) + 0.12) {
-      this.#flying = true;
     }
   }
 }

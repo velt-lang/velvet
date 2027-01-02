@@ -1,0 +1,194 @@
+// Looks for a round that a hand can play: for each lie the disc, the aim and the pull, in steps of the mouse, that end nearest to the
+// pin. A putt is taken from the middle of all that stay in. What it prints is what tests/golf_player.velt plays.
+// From the app's folder: velt run --release --backend cranelift tools/drives.velt [hole, from 1; all]
+import { vec3, Vec3 } from "velvet/math";
+import { World } from "velvet/3d/physics";
+import { Basket } from "../src/golf/basket";
+import { Course, Hole } from "../src/golf/hole";
+import { readCourse, sites } from "../src/golf/layout";
+import { Pull } from "../src/golf/pull";
+import { shore } from "../src/golf/shore";
+import { Toss } from "../src/golf/toss";
+import { Land } from "../src/land";
+import { looksOf } from "../src/looks";
+import { Rest } from "../src/rest";
+import { Scene } from "../src/scene";
+import { Walk } from "../src/walk";
+
+struct Hand {
+  readonly disc: i64;
+  readonly x: f64;
+  readonly y: f64;
+  readonly tilt: f64;
+  readonly pull: f64;
+}
+
+struct End {
+  readonly in: bool;
+  readonly lost: bool;
+  readonly far: f64;
+}
+
+function taken(pull: Pull, hand: Hand, lie: Vec3, pin: Vec3): void {
+  pull.face(lie, pin);
+  pull.choice = hand.disc;
+  pull.aim(hand.x * 0.0022, hand.y * 0.0016, false);
+  pull.aim(hand.tilt * 0.0022, 0.0, true);
+  pull.begin();
+  pull.drag(0.0, hand.pull);
+}
+
+/** A world of its own for the trials, with one basket: no throw is counted. */
+class Range {
+  readonly #course: Course;
+  readonly #world: World = new World({ threads: 1, substeps: 2 });
+  readonly #pin: Vec3;
+  readonly #basket: Basket;
+  tried: i64 = 0;
+
+  constructor(course: Course, pin: Vec3) {
+    this.#course = course;
+    this.#pin = pin;
+    course.fill(this.#world);
+    this.#basket = new Basket(this.#world, pin);
+    this.#calm();
+  }
+
+  #calm(): void {
+    for (let i: i64 = 0; i < 480 && this.#world.awake > 0; i++) {
+      this.#world.step(1.0 / 60.0);
+    }
+  }
+
+  end(hand: Hand, lie: Vec3): End {
+    this.tried++;
+    const pull = new Pull();
+    taken(pull, hand, lie, this.#pin);
+    const world = this.#world;
+    const toss = new Toss(world, this.#course, pull.letGo(lie)!);
+    const body = toss.body;
+    let lost = false;
+    for (let i: i64 = 0; i < 16 * 60 && world.isAwake(body) && !lost; i++) {
+      const near = this.#basket.near(world.position(body), world.velocity(body));
+      const steps: i64 = near ? 8 : 2;
+      for (let k: i64 = 0; k < steps; k++) {
+        toss.step(1.0 / (60.0 * (steps as f64)));
+      }
+      toss.lift();
+      lost = this.#course.lost(world.position(body));
+    }
+    const p = world.position(body);
+    const held = this.#basket.supports(body, true);
+    world.remove(body);
+    this.#calm();
+    return { in: held && !lost, lost, far: Math.hypot(p.x - this.#pin.x, p.z - this.#pin.z) };
+  }
+}
+
+/** The worst of a throw and of its neighbours: a hand is never exact to the last step of the mouse. */
+function near(range: Range, h: Hand, lie: Vec3): f64 {
+  let worst = 0.0;
+  for (const [x, y, pull] of [[0.0, 0.0, 0.0], [6.0, 0.0, 0.0], [-6.0, 0.0, 0.0], [0.0, 6.0, 4.0], [0.0, -6.0, -4.0]]) {
+    const e = range.end({ ...h, x: h.x + x, y: h.y + y, pull: h.pull + pull }, lie);
+    worst = Math.max(worst, e.lost ? 200.0 : e.far);
+  }
+  return worst;
+}
+
+function drive(range: Range, lie: Vec3, metres: f64): Hand {
+  let best: Hand = { disc: 0, x: 0.0, y: 0.0, tilt: 0.0, pull: 100.0 };
+  let least = Infinity;
+  const tried: { hand: Hand; far: f64 }[] = [];
+  for (const disc of metres > 55.0 ? [2, 1] : [1, 2]) {
+    for (let x = -280.0; x <= 280.0; x += 40.0) {
+      for (let y = -140.0; y <= 60.0; y += 40.0) {
+        for (let tilt = -200.0; tilt <= 200.0; tilt += 100.0) {
+          for (const pull of [150.0, 190.0, 225.0, 260.0]) {
+            const hand: Hand = { disc: disc as i64, x, y, tilt, pull };
+            const e = range.end(hand, lie);
+            if (!e.lost) {
+              tried.push({ hand, far: e.far });
+            }
+          }
+        }
+      }
+    }
+  }
+  tried.sort((a, b) => a.far - b.far);
+  for (const t of tried.slice(0, 40)) {
+    const worst = near(range, t.hand, lie);
+    if (worst < least) {
+      least = worst;
+      best = t.hand;
+    }
+  }
+  console.log(`  ${tried.length} of ${range.tried} dry, nearest ${tried[0].far.toFixed(1)} m, taken: ${least.toFixed(1)} m at worst`);
+  return best;
+}
+
+/** All lifts and pulls at the pin's line: the middle of the largest square in which every putt stays in. */
+function putt(range: Range, lie: Vec3): Hand {
+  const [ys, pulls] = [24, 32];
+  const held: i64[] = [];
+  let [most, at] = [0 as i64, 0 as i64];
+  for (let i: i64 = 0; i < ys; i++) {
+    for (let k: i64 = 0; k < pulls; k++) {
+      const hand: Hand = { disc: 0, x: 0.0, y: (i as f64) * 10.0 - 140.0, tilt: 0.0, pull: 20.0 + (k as f64) * 7.5 };
+      const in = range.end(hand, lie).in;
+      const size: i64 = !in ? 0 : i === 0 || k === 0 ? 1 : 1 + Math.min(held[(i - 1) * pulls + k - 1], Math.min(held[(i - 1) * pulls + k], held[i * pulls + k - 1]));
+      held.push(size);
+      if (size > most) {
+        most = size;
+        at = i * pulls + k;
+      }
+    }
+  }
+  const share = held.filter((n) => n > 0).length as i64;
+  console.log(`  ${share} of ${held.length} putts in, a square of ${most} steps`);
+  const back = (most - 1) as f64 * 0.5;
+  return {
+    disc: 0,
+    x: 0.0,
+    y: Math.round((((at / pulls) as f64) - back) * 10.0 - 140.0),
+    tilt: 0.0,
+    pull: Math.round(20.0 + (((at % pulls) as f64) - back) * 7.5),
+  };
+}
+
+async function main() {
+  const only = parseInt(process.argv[2] ?? "0") as i64;
+  const route = await readCourse();
+  const scene = await Scene.made(new Land(), false, new Rest(), looksOf("quick"), sites(route));
+  const walk = new Walk(scene.land, scene.stones, scene.wood, scene.built);
+  const course = shore(scene, walk, route);
+  for (const [i, row] of course.holes.entries()) {
+    if (only > 0 && i + 1 !== only) {
+      continue;
+    }
+    const hole = new Hole({ ...course, holes: [row] });
+    const range = new Range(course, row.pin);
+    console.log(`${row.title}: ${row.tee.distanceTo(row.pin).toFixed(1)} m, par ${row.par}`);
+    for (let n: i64 = 0; n < 8 && hole.result !== "in"; n++) {
+      if (hole.disc !== null) {
+        hole.next();
+      }
+      const metres = hole.lie.distanceTo(hole.target);
+      const hand = metres > 9.0 ? drive(range, hole.lie, metres) : putt(range, hole.lie);
+      for (let k: i64 = 0; k < 300 && !hole.ready; k++) {
+        hole.step();
+      }
+      const pull = new Pull();
+      taken(pull, hand, hole.lie, row.pin);
+      const from = hole.lie;
+      hole.release(pull.letGo(from)!);
+      let ticks: i64 = 0;
+      while (hole.moving) {
+        hole.step();
+        ticks++;
+      }
+      const p = hole.green.world.position(hole.disc!);
+      console.log(`{ disc: ${hand.disc}, x: ${hand.x}, y: ${hand.y}, tilt: ${hand.tilt}, pull: ${hand.pull} } from ${metres.toFixed(1)} m: ${hole.result}, ${(Math.hypot(p.x - row.pin.x, p.z - row.pin.z)).toFixed(2)} m from the pin, ${ticks} ticks, score ${hole.score}`);
+    }
+  }
+  scene.dispose();
+}
