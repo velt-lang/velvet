@@ -18,7 +18,8 @@ and what is left.
 
 **The fall** (`castle-fall`). Steps of a sixtieth of a second with eight small ones: with the usual four the towers tremble. Up to four threads share a step,
 where the browser lets workers share memory, and each stone goes the same way to the last bit on one thread or on four. Steps that come late are made up where they are
-cheap. Where thousands fall a step can take longer than it lasts: then the castle falls slower than in life, and the pictures go on. While nobody looks no
+cheap. While more than some three thousand are awake, those that are nearly still are worked out in each third step only (`WorldOptions.naps`): most of what
+is awake beside a blow stands, and waits for the last of them to rest. Where a step takes longer than it lasts all the same: then the castle falls slower than in life, and the pictures go on. While nobody looks no
 step is done.
 
 **The ball** (`aim.velt`) sets out right before the eye, at that one of five heights from which it gets nearest to what was pressed.
