@@ -121,9 +121,14 @@ import type { LocalPackage } from "velt/package";
 export const local: LocalPackage = { dependencies: { "velvet/native": { path: "$root/packages/native" } } };
 P
 for a in "${apps[@]}"; do (cd apps && git ls-files -z -- "$a" | tar --null -T - -cf - | tar -C "$top/apps" -xf -); done
-of() { (cd "$top/apps/$1" && step "$1, install" velt install && step "$1, check" velt check); }
+# (What an app is built from that it makes itself, as tune does of the gallery beside it: its tools/copies.velt.)
+of() {
+  cd "$top/apps/$1" || return; step "$1, install" velt install || return
+  [ ! -e tools/copies.velt ] || step "$1, its copies" velt run tools/copies.velt || return
+  step "$1, check" velt check
+}
 # (All at once: limit.pl lets as many begin as there are places.)
-at=(); for a in "${apps[@]}"; do of "$a" & at+=($!); done
+at=(); for a in "${apps[@]}"; do (of "$a") & at+=($!); done
 bad=0; for p in "${at[@]}"; do wait "$p" || bad=1; done
 [ $bad = 0 ] || exit 1
 cd "$top/apps/$one"
