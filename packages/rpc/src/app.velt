@@ -11,6 +11,7 @@ import { callerOf, fromWhere, misnamed, OURS, SIGN } from "./from";
 import type { Handled } from "./handle";
 import { FUNCTIONS, Here, HERE } from "./here";
 import type { FormFault } from "./here";
+import { Settled } from "./options";
 import type { AnswerOptions, ServerAppOptions } from "./options";
 import { BARE, MistakeOfOurs, otherVersion, runCall } from "./run";
 import type { Ended } from "./run";
@@ -55,9 +56,9 @@ const AT = FUNCTIONS;
  *     await serve({ port: 3000 }, async (request) => await app.answer(request, { page }) ?? await page(request));
  */
 export class ServerApp {
-  readonly options: ServerAppOptions;
+  readonly #settled: Settled;
   /** Filled here and never after: all requests read it. */
-  readonly #functions: Map<string, Handled> = new Map<string, Handled>();
+  readonly #functions: readonly Handled[];
   /** Whether the log has been told of `known`. */
   readonly #told: shared<Mutex<Told>> = shared(new Mutex<Told>(new Told()));
 
@@ -72,14 +73,16 @@ export class ServerApp {
         `createServerApp: proxies can't be ${proxies}: say how many servers, 0 or more`,
       );
     }
+    const functions: Handled[] = [];
     for (const handled of options.functions) {
       const { name } = handled.route;
-      if (this.#functions.has(name)) {
+      if (functions.some((other) => other.route.name === name)) {
         throw new Error(`createServerApp: "${name}" is answered twice`);
       }
-      this.#functions.set(name, handled);
+      functions.push(handled);
     }
-    this.options = options;
+    this.#functions = functions;
+    this.#settled = new Settled(options);
     SERVER.with((now) => {
       now.serves = true;
     });
@@ -88,6 +91,24 @@ export class ServerApp {
         "createServerApp: say `known`, the address by which this server is known outside; without it every name that leads here is taken for the app's own",
       );
     }
+  }
+  /** What it was told at the start, in lists of the asker's own. */
+  get options(): ServerAppOptions {
+    const { known, origins, patience, version, proxies, middleware, onError } = this.#settled;
+    return {
+      functions: [...this.#functions],
+      origins: origins.list(),
+      known,
+      patience,
+      version,
+      proxies,
+      middleware: [...middleware],
+      onError,
+    };
+  }
+  /** (This package only.) */
+  settled(): Settled {
+    return this.#settled;
   }
   /** The answer to a call; null when it is no address of ours (`/rpc/…`). */
   async answer(request: Request, options?: AnswerOptions): Promise<Response | null> {
@@ -102,19 +123,19 @@ export class ServerApp {
     ) {
       return backTo(request);
     }
-    const from = fromWhere(headers, this.options.known ?? origin, this.options.origins ?? []);
+    const from = fromWhere(headers, this.#settled.known ?? origin, this.#settled.origins);
     const site = from === "bare" ? headers.get("origin") : null;
     if (site !== null && method === "OPTIONS") {
       return new Response(null, { status: 204, headers: asked(site) });
     }
     if (from === "nobody") {
-      this.misnamed(headers, this.options.known ?? origin);
+      this.misnamed(headers, this.#settled.known ?? origin);
       return refused(new ServerFnError(403, "This site may not call here."), site);
     }
     const version = headers.get(OURS);
     const handled = method === "POST" ? this.find(pathname.slice(AT.length)) : null;
     if (handled === null) {
-      const old = otherVersion(this.options, version);
+      const old = otherVersion(this.#settled, version);
       return refused(
         old ? new OutOfDate() : new ServerFnError(404, "There is no such function."),
         site,
@@ -152,11 +173,11 @@ export class ServerApp {
     const ended = await HERE.run(
       new Place(this, asker, null),
       () => runCall(
-        this.options,
+        this.#settled,
         {
           handled,
           asker,
-          from: callerOf(headers, options?.from ?? "", this.options.proxies ?? 0),
+          from: callerOf(headers, options?.from ?? "", this.#settled.proxies),
           version,
           response,
           sent: form ? fields : whole,
@@ -167,14 +188,14 @@ export class ServerApp {
       ),
     );
     if (form) {
-      const back = cameFrom(request, this.options.known ?? origin);
+      const back = cameFrom(request, this.#settled.known ?? origin);
       const { error } = ended;
       if (error === null) {
-        return onwards(this.options, handled, ended, response.headers, back);
+        return onwards(this.#settled, handled, ended, response.headers, back);
       }
       const fault = faultOf(handled, error, kept.with((now): string | null => now.body));
       const page = options?.page ?? null;
-      return await again(this.options, handled, request, error, back, page, (write, asked) => {
+      return await again(this.#settled, handled, request, error, back, page, (write, asked) => {
         const written: Asker = { request: asked, last: new Last(null), gone: asker.gone };
         return HERE.run(new Place(this, written, new Wrong(fault)), () => write(asked)).finally(
           () => written.last.end(),
@@ -187,7 +208,7 @@ export class ServerApp {
     }
     // (A form that a script sent: where it leads goes with the answer, and the page's half goes there.)
     const led: Led =
-      handled.route.form ? ledTo(this.options, handled, ended) : { to: null, error: null };
+      handled.route.form ? ledTo(this.#settled, handled, ended) : { to: null, error: null };
     return led.error !== null
       ? refused(led.error, site)
       : new Response(BARE.includes(ended.status) ? null : withKeys(ended, led.to), {
@@ -221,7 +242,7 @@ export class ServerApp {
   }
   /** (This package only.) */
   find(name: string): Handled | null {
-    return this.#functions.get(name) ?? null;
+    return this.#functions.find((handled) => handled.route.name === name) ?? null;
   }
 }
 
@@ -268,7 +289,7 @@ export class Place extends Here {
     const stop = new AbortController();
     const all = signal === null ? [gone, stop.signal] : [gone, stop.signal, signal];
     const ended = await runCall(
-      this.#app.options,
+      this.#app.settled(),
       {
         handled,
         asker: { request, last, gone: AbortSignal.any(all) },

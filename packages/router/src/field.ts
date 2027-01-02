@@ -54,10 +54,33 @@ export function texts(): Field<readonly string[]> {
   return new Field<readonly string[]>([], (all) => all, (value) => [...value]);
 }
 
+/** One of the texts that a field may be, and those after it. */
+class Choice<T extends string> {
+  readonly value: T;
+  readonly next: Choice<T> | null;
+
+  constructor(value: T, next: Choice<T> | null) {
+    this.value = value;
+    this.next = next;
+  }
+}
+
 /** One of these; the first is the usual one: `oneOf<"title" | "year">("title", "year")`. (Velt doesn't find the type from two literals by itself yet.) */
 export function oneOf<const T extends string>(usual: T, ...others: T[]): Field<T> {
-  const all: readonly T[] = [usual, ...others];
-  return new Field<T>(usual, ([first]) => all.find((x) => x === first), (value) => [value]);
+  let all: Choice<T> | null = null;
+  for (const other of others) {
+    all = new Choice<T>(other, all);
+  }
+  const first = new Choice<T>(usual, all);
+  const read = (given: readonly string[]): T | undefined => {
+    for (let one: Choice<T> | null = first; one !== null; one = one.next) {
+      if (one.value === given[0]) {
+        return one.value;
+      }
+    }
+    return undefined;
+  };
+  return new Field<T>(usual, read, (value) => [value]);
 }
 
 /** All values of the query, for a page. */
