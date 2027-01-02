@@ -4,7 +4,9 @@
 const day = (ahead) => new Date(Date.now() + ahead * 86400000).toISOString().slice(0, 10);
 const text = (value) => JSON.stringify(value);
 /** (Further ahead than the stays that the site begins with.) */
-const stay = (ahead) => `from=${day(ahead)}&to=${day(ahead + 4)}&guests=2`;
+export const stay = (ahead, guests = 2) => `from=${day(ahead)}&to=${day(ahead + 4)}&guests=${guests}`;
+/** Whether the server has answered so many calls of this name since the page came. (What a button shows is there before that.) */
+export const answered = (name, many = 1) => `performance.getEntriesByType("resource").filter((one) => one.name.endsWith(${text(name)}) && one.responseEnd > 0).length >= ${many}`;
 
 /** Somebody else books by the server's function, from no page of ours. */
 async function another(at, cabin, ahead) {
@@ -21,9 +23,9 @@ export async function atOnce(tab, { go, count, is }, check) {
   await tab.send("Network.clearBrowserCookies");
   await go("/cabins");
   await tab.evaluate("for (const heart of [...document.querySelectorAll('.card .heart')].slice(0, 2)) heart.click()");
-  await is("both answers", "performance.getEntriesByType('resource').filter((one) => one.name.includes('hearts/set') && one.responseEnd > 0).length === 2");
+  check("two hearts at the same moment are both answered", await is("both answers", answered("/hearts/set", 2)));
   await go("/trips");
-  check("two hearts at the same moment, the first that a browser gives: both are kept", (await count(".cards .card")) === 2, `${await count(".cards .card")}`);
+  check("  and both are kept, though they are the first that a browser gives", (await count(".cards .card")) === 2, `${await count(".cards .card")}`);
 }
 
 export async function bookedPlain(tab, at, { documents, next, go, shown, count, path, click }, check) {

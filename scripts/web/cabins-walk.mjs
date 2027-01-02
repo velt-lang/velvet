@@ -5,7 +5,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { until, withBrowser } from "./browser.mjs";
-import { bookedPlain, bookedScripted } from "./cabins-booked.mjs";
+import { answered, bookedPlain, bookedScripted, stay } from "./cabins-booked.mjs";
 
 const [program, files, way] = process.argv.slice(2);
 const said = [];
@@ -58,11 +58,11 @@ async function plain(tab, at) {
   await next(() => click(".card h3 a"));
   check("a cabin has its words, and says that it is kept", (await count(".about p")) === 2 && (await shown(".keep")) === "Kept");
   await tab.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
-  await go("/cabins/heron-point?from=2027-06-08&to=2027-06-11");
+  await go(`/cabins/heron-point?${stay(200)}`);
   const box = await tab.evaluate("(() => { const { width, height } = document.querySelector('.ask .press').getBoundingClientRect(); return [width, height]; })()");
   check("on a phone the way to book is there without a script too", box[0] > 100 && box[1] > 40 && (await tab.evaluate("document.querySelector('.stay').getBoundingClientRect().height")) === 0, box.join(" x "));
   await next(() => click(".ask .press"));
-  check("  and leads to booking those days", (await path()).startsWith("/book/heron-point?from=2027-06-08&to=2027-06-11"), await path());
+  check("  and leads to booking those days", (await path()).startsWith(`/book/heron-point?${stay(200)}`), await path());
   await tab.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await go("/cabins/no-such-cabin");
   check("a cabin that isn't there: 404, in our own words", documents.at(-1) === 404 && (await shown("h1")) === "There is only forest here");
@@ -145,15 +145,15 @@ async function scripted(tab, at) {
   await click(".look");
   const look = await tab.evaluate("document.documentElement.dataset.look");
   check("no document was loaded in all that", documents.length === pages && (await tab.evaluate("window.mark")) === "still here", `${documents.length - pages}`);
-  await go("/cabins/birch-hollow?from=2027-06-08&to=2027-06-11&guests=4");
+  await go(`/cabins/birch-hollow?${stay(200, 4)}`);
   check("a link for more than fit: the page says how many can come", (await tab.evaluate("document.querySelector('.ask input[name=guests]').value")) === "2");
   await click(".ask .press");
-  check("  and books for as many", (await is("booking", "location.pathname.startsWith('/book/')")) && /guests=2|^[^&]*&[^&]*$/.test(await path()) && !(await path()).includes("guests=4"), await path());
+  check("  and books for as many", (await is("booking", "document.querySelector('.steps input[name=guests]') !== null")) && (await tab.evaluate("document.querySelector('.steps input[name=guests]').value")) === "2", await path());
   await go("/cabins");
   check("light or dark, as chosen, is written by the server into the next page", (await tab.evaluate("document.documentElement.dataset.look")) === look && look !== undefined);
   // (For who joins later: it goes along.)
   await click(".card .heart");
-  await is("a heart", "document.querySelector('.card .heart').getAttribute('aria-pressed') === 'true'");
+  check("a heart is kept, and the server has said so", (await is("the list after it", answered("/hearts/all"))) && (await tab.evaluate("document.querySelector('.card .heart').getAttribute('aria-pressed')")) === "true");
   await bookedScripted(tab, at, hands, check);
   check("nothing was thrown", faults.length === 0, faults.join("\n"));
 }
