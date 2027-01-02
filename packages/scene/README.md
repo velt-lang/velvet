@@ -3,7 +3,7 @@
 What a picture shows, as a list in painting order, and what draws it on the graphics card: boxes, shadows, gradients, text, pictures, glass. `velvet/native` paints
 with it; by itself it is for whoever draws something of their own.
 
-**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new and tested in Chromium alone.
+**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new ([which browsers were tried](https://github.com/velt-lang/velvet/blob/main/docs/framework/browsers.md)).
 
 ```sh
 velt add velvet/gpu
