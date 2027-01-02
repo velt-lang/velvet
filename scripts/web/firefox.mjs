@@ -1,0 +1,96 @@
+// web: Firefox without a window, by WebDriver BiDi (https://w3c.github.io/webdriver-bidi/), which it speaks itself. For other-browsers.mjs.
+// $FIREFOX: where it is, when `firefox` isn't it. (Ubuntu's package `firefox` only fetches another: Mozilla's own is at https://www.mozilla.org/firefox/.)
+
+import { spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+/** It asks nobody in the net for anything, its user wants light colours and motion, and a page may write its history as often as it likes. */
+const WANTS = { "browser.shell.checkDefaultBrowser": false, "datareporting.policy.dataSubmissionEnabled": false, "toolkit.telemetry.reportingpolicy.firstRun": false, "app.update.disabledForTesting": true,
+  "network.captive-portal-service.enabled": false, "network.connectivity-service.enabled": false, "browser.safebrowsing.malware.enabled": false, "browser.safebrowsing.phishing.enabled": false,
+  "extensions.systemAddon.update.enabled": false, "extensions.update.enabled": false, "services.settings.server": "data:,", "browser.newtabpage.enabled": false, "browser.startup.homepage": "about:blank",
+  "ui.systemUsesDarkTheme": 0, "ui.prefersReducedMotion": 0, "dom.w3c_touch_events.enabled": 1, "dom.navigation.navigationRateLimit.count": 0, "media.volume_scale": "0.0" };
+
+/** What BiDi says of a value, as the value. */
+function valueOf(one) {
+  switch (one?.type) {
+    case "undefined": return undefined;
+    case "null": return null;
+    case "number": return typeof one.value === "string" ? Number(one.value) : one.value;
+    case "array": return (one.value ?? []).map(valueOf);
+    case "object": return Object.fromEntries((one.value ?? []).map(([key, value]) => [key, valueOf(value)]));
+    case "error": return "an error";
+    default: return one?.value;
+  }
+}
+
+/** Starts it with its own folder `profile`; `limit`: ms for each answer. */
+export async function firefox(profile, limit, until) {
+  writeFileSync(join(profile, "user.js"), Object.entries(WANTS).map(([name, value]) => `user_pref(${JSON.stringify(name)}, ${JSON.stringify(value)});\n`).join(""));
+  const child = spawn(process.env.FIREFOX || "firefox", ["--headless", "--no-remote", "--remote-debugging-port=0", "--profile", profile, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  let failed = null, heard = "", address = null;
+  child.on("error", (error) => { failed = error; });
+  child.stderr.on("data", (some) => { if (address === null) address = /WebDriver BiDi listening on (ws:\S+)/.exec(heard += some)?.[1] ?? null; });
+  const pending = new Map(), driver = { child, tell: () => {} };
+  let next = 0, socket, context;
+  try {
+    await until("Firefox's port", () => { if (failed) throw failed; return address; }, 60000);
+    socket = new WebSocket(`${address}/session`);
+    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error("web-test: Firefox's socket")); });
+  } catch (error) { child.kill(); throw failed ?? error; }
+  const ask = (method, params = {}) => new Promise((resolve, reject) => {
+    if (socket.readyState !== WebSocket.OPEN) return void reject(new Error(`web-test: Firefox has gone: ${method}`));
+    const id = ++next, late = setTimeout(() => { pending.delete(id); reject(new Error(`web-test: deadline waiting for Firefox's answer to ${method}`)); }, limit);
+    pending.set(id, (answer) => {
+      clearTimeout(late);
+      if (answer?.type === "success") resolve(answer.result);
+      else reject(new Error(`web-test: Firefox: ${method}: ${answer?.message ?? "it has gone"}`));
+    });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  socket.onclose = () => { for (const answer of pending.values()) answer(null); };
+  const KINDS = { document: "Document", style: "Stylesheet", script: "Script" };
+  const events = {
+    "browsingContext.load": (e) => e.context === context && driver.tell("load"),
+    "browsingContext.navigationCommitted": (e) => e.context === context && committed(),
+    "log.entryAdded": (e) => (e.type === "javascript" ? driver.tell("threw", e.text) : driver.tell("said", { type: e.method === "warn" ? "warning" : e.method, args: e.args.map((one) => (one.type === "error" ? e.text : valueOf(one))) })),
+    "network.beforeRequestSent": (e) => driver.tell("asked", { method: e.request.method, url: e.request.url }),
+    "network.responseCompleted": ({ request, response }) => driver.tell("answered", { type: KINDS[request.destination || (request.initiatorType ?? "document")] ?? "Other",
+      response: { status: response.status, mimeType: response.mimeType.split(";")[0], url: response.url } }),
+  };
+  let committed = () => {};
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.type === "event") return void events[message.method]?.(message.params);
+    pending.get(message.id)?.(message);
+    pending.delete(message.id);
+  };
+  await ask("session.new", { capabilities: {} });
+  await ask("session.subscribe", { events: Object.keys(events) });
+  context = (await ask("browsingContext.getTree")).contexts[0].context;
+  return Object.assign(driver, {
+    async evaluate(expression) {
+      const { type, result, exceptionDetails } = await ask("script.evaluate", { expression, target: { context }, awaitPromise: true, userActivation: true });
+      return type === "success" ? { value: valueOf(result) } : { error: exceptionDetails.text };
+    },
+    /** As in Chromium it is over when the new page is there, and not when all of it came. */
+    async navigate(url) {
+      const there = new Promise((resolve) => { committed = resolve; });
+      if (url === null) await ask("browsingContext.reload", { context, wait: "none" });
+      else await ask("browsingContext.navigate", { context, url, wait: "none" });
+      let late;
+      await Promise.race([there, new Promise((_, reject) => { late = setTimeout(() => reject(new Error(`web-test: deadline waiting for Firefox to be at ${url}`)), limit); })]).finally(() => clearTimeout(late));
+    },
+    actions: (actions) => ask("input.performActions", { context, actions }),
+    size: (width, height) => ask("browsingContext.setViewport", { context, viewport: { width, height } }),
+    async cookies() {
+      const SITE = { strict: "Strict", lax: "Lax", none: "None" };
+      return (await ask("storage.getCookies")).cookies.map((one) => ({ name: one.name, httpOnly: one.httpOnly, secure: one.secure, sameSite: SITE[one.sameSite] }));
+    },
+    picture: async () => (await ask("browsingContext.captureScreenshot", { context })).data,
+    scripts(on) {
+      if (!on) throw new Error("web-test: Firefox can't be told to run no scripts once it runs");
+    },
+    close: () => ask("browser.close").catch(() => {}),
+  });
+}
