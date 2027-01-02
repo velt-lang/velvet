@@ -564,11 +564,12 @@ each letter. With it what was found stays, and `all.state` is `"refreshing"`, un
   );
 ```
 
-What stays is also there after an error, and it is no answer to the new words. So the page asks `all.error` before it says how many were found:
+When the question for the new words fails, what was found for the old ones is gone with it: it would pass for an answer. So there is an error and no
+value, and the page says the error in place of a count:
 
 **`scripts/outside/full/5/src/pages.velt`**
 ```tsx
-  // After an error `value` may still be what was found for the words before: it is no answer to these.
+  // An error is said in place of a count. (`value` may stand beside it: what these very words had found before they were asked for again.)
   const found = () => (all.error === null ? all.value ?? [] : []);
   const says = () =>
     all.error?.message ?? (all.value === undefined ? "Looking" : `${found().length} found`);
