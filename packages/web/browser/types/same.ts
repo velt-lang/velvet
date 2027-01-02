@@ -2,7 +2,7 @@
 
 import type * as said from "../index";
 import * as code from "../lib";
-import type { Bound } from "../props";
+import type { Bound } from "velvet/core/page/props";
 
 /** `Define` is for types alone. How a `Computed` and an `Injectable` are made isn't told to apps, who ask their context and `defineInjectable` for them. */
 export const page: Omit<typeof said, "Define" | "Computed" | "Injectable"> = code;

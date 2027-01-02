@@ -1,8 +1,8 @@
 // Stores and provided values: `inject` and `provide` of a context.
 
 import { Context } from "./cx";
-import type { Owner } from "./owner";
-import { unread } from "./signal";
+import type { Owner } from "velvet/reactive/page/owner";
+import { unread } from "velvet/reactive/page/signal";
 
 /** Names something that components find through those around them. `make`: the value when none around provides one, made once for the app. */
 export class Injectable<T> {
