@@ -6,7 +6,7 @@
 import { createRequire } from "node:module";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { until, withBrowser } from "../../../scripts/web/browser.mjs";
+import { Cannot, until, withBrowser } from "../../../scripts/web/browser.mjs";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const { buildSync } = createRequire(`${process.env.COMMON_NODE}/`)("esbuild");
@@ -33,6 +33,7 @@ writeFileSync(`${folder}/index.html`, `<!doctype html><meta name="viewport" cont
 
 const must = (ok, what) => { if (!ok) throw new Error(`press: ${what}`); };
 
+let fingers = "by finger";
 await withBrowser(folder, { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
   const open = async (query) => {
     await tab.send("Page.navigate", { url: `${tab.origin}/index.html${query}` });
@@ -69,9 +70,14 @@ await withBrowser(folder, { path: process.env.BROWSER, flags: process.platform =
   await tab.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 1 });
   await tab.send("Emulation.setEmitTouchEventsForMouse", { enabled: false });
   await open("");
-  await finger();
-  await said();
-  must((await state()).submits === 1, `a finger's tap on the button under the field reached it ${(await state()).submits} times, not once`);
+  try {
+    await finger();
+    await said();
+    must((await state()).submits === 1, `a finger's tap on the button under the field reached it ${(await state()).submits} times, not once`);
+  } catch (error) {
+    if (!(error instanceof Cannot)) throw error;
+    fingers = `not by finger: ${error.message}`;
+  }
   await tab.send("Emulation.setTouchEmulationEnabled", { enabled: false });
 
   // The page as it was: the message comes with the blur, the button is gone from under the mouse, and the press misses.
@@ -80,4 +86,4 @@ await withBrowser(folder, { path: process.env.BROWSER, flags: process.platform =
   await said();
   must((await state()).submits === 0, "with the message at the blur the press still reached the button: this test can't see the fault");
 });
-console.log("press: one press reaches a button under a field's long message, by mouse and by finger; by the keyboard the field speaks at once");
+console.log(`press: one press reaches a button under a field's long message, by mouse and ${fingers}; by the keyboard the field speaks at once`);
