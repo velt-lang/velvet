@@ -8,6 +8,7 @@
 //
 // The loops are in rows.velt; what touches and hangs together may go through them on another thread than the rest (lanes.velt).
 
+import { wakeBeside } from "./beside";
 import { Fields } from "./fields";
 import { Contacts, LEFT } from "./contacts";
 import { Frame, Quat, Vec3, ZERO } from "velvet/math";
@@ -31,6 +32,12 @@ const TUMBLES: i32 = 4;
 /** Nothing is pressed by more than this times what it hangs together with: that much when all of it falls on it. */
 const HEAPED: f64 = 4.0;
 
+/**
+ * And what touches one that sleeps, which gives way to nobody, by no more than this times itself. Crushed between that and something heavy it
+ * would count as ever heavier, and fly out with more than it was given.
+ */
+const WEDGED: f64 = 20.0;
+
 /** Above this fraction of the friction limit, assume no grip remains for lending sideways speed. */
 const HOLDS: f64 = 0.999;
 
@@ -48,6 +55,8 @@ export class Solver {
   /** What pushed each row's body in the last small step: all together, and what was left of it. */
   #sum: f64[] = [];
   #net: Vec3[] = [];
+  /** The part of `#sum` that came from what sleeps: that doesn't give way, and is no load. */
+  #wedged: f64[] = [];
   /** How much faster what pushed it was, each as much as it pushed. */
   #lent: Vec3[] = [];
   /** Of the contact at hand: whether it pushed, how fast its points came together at most, and how hard it was. */
@@ -88,6 +97,7 @@ export class Solver {
     joints.finish(dt);
     this.#store(s, contacts, joints, gravity, h);
     this.#unload(s, dt);
+    wakeBeside(s, contacts, gravity, h);
   }
 
   #prepare(s: Store, contacts: Contacts, h: f64, scale: f64): void {
@@ -157,9 +167,11 @@ export class Solver {
     lent.length = 0;
     sum.length = 0;
     net.length = 0;
+    this.#wedged.length = 0;
     for (let i: i64 = 0; i <= (s.awake.length as i64); i++) {
       sum.push(0.0);
       net.push(ZERO);
+      this.#wedged.push(0.0);
       lent.push(ZERO);
     }
     this.#did = false;
@@ -208,6 +220,13 @@ export class Solver {
       const [sum, net, lent] = [this.#sum, this.#net, this.#lent];
       sum[x] += whole;
       sum[y] += whole;
+      if (x === 0 || y === 0) {
+        const k = rows.contact[i];
+        const o = s.body[x === 0 ? contacts.a[k] : contacts.b[k]];
+        if (s.kind[o] === DYNAMIC) {
+          this.#wedged[x === 0 ? y : x] += whole;
+        }
+      }
       lent[x] = lent[x] + by;
       lent[y] = lent[y] - by;
       net[x] = net[x] - r.n * whole;
@@ -255,12 +274,20 @@ export class Solver {
     for (let i: i64 = 0; i < (s.awake.length as i64); i++) {
       const share = 1.0 / Math.max(this.#sum[i + 1], 1.0e-300);
       s.lent[s.awake[i]] = this.#lent[i + 1] * share;
-      const force = (this.#sum[i + 1] - this.#net[i + 1].length()) * 0.5 / h;
+      const total = this.#sum[i + 1];
+      const force =
+        Math.min((total - this.#net[i + 1].length()) * 0.5, total - this.#wedged[i + 1]) / h;
       const all = mass[groups.top((i + 1) as i32)];
       // What hangs on joints is left alone: they hold it well enough, and heaps of them would build up.
       const free = gravity > 0.0 && s.joint[s.awake[i]] === NONE;
       const b = s.awake[i];
-      s.pressed[b] = free ? Math.min(force / gravity, all * HEAPED) : 0.0;
+      s.pressed[b] =
+        free
+          ? Math.min(
+            force / gravity,
+            this.#wedged[i + 1] > 0.0 ? WEDGED / s.light[b] : all * HEAPED,
+          )
+          : 0.0;
       const real = s.light[b];
       if (light[i + 1] < real && real * fraction(s.pressed[b], real) > light[i + 1]) {
         this.#lighter.push((i + 1) as i32);
