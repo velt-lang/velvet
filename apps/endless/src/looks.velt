@@ -2,7 +2,7 @@
 // are worked out in the shader, so a house two kilometres away costs what its pixels cost.
 
 import { Geometry, Material, rgb, Shader } from "velvet/3d";
-import { AVENUE, LAMP_HIGH, LAMP_IN, LAMPS_APART, PAVEMENT, STREET } from "./plan";
+import { AVENUE, BLOCK, LAMP_HIGH, LAMP_IN, LAMPS_APART, PAVEMENT, RING, STREET } from "./plan";
 import { HOUSES_TO, LAMPS_TO, LIGHTS_TO, QUARTER } from "./rules";
 
 /** How bright a lamp on the street is, and how far its light reaches, in metres: the real ones, and those that are painted. */
@@ -48,7 +48,7 @@ fn left(distance: f32) -> f32 {
 // The city lights its own haze: warm and low, thickest over the districts between here and where all is lost in it.
 fn glow(at: vec3f, distance: f32) -> vec3f {
   let much = smoothstep(120.0, ${f(HOUSES_TO * 0.5)}, distance) * left(distance);
-  return vec3f(0.060, 0.030, 0.021) * much * (0.25 + exp(-max(at.y, 0.0) / 55.0));
+  return vec3f(0.036, 0.021, 0.012) * much * (0.25 + exp(-max(at.y, 0.0) / 55.0));
 }
 fn painted(distance: f32) -> f32 {
   return smoothstep(${f(FADES)}, ${f(FADED)}, distance);
@@ -61,7 +61,8 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
   let bits = u32(p.object.x + 0.5);
   let size = vec3f(f32(bits & 63u), f32((bits >> 12u) & 127u) * 3.0, f32((bits >> 6u) & 63u));
   let low = f32((bits >> 19u) & 31u) * 12.0;
-  let own = p.object.y;
+  let style = floor(p.object.y / 4096.0);
+  let own = p.object.y - style * 4096.0;
   let seed = own * 0.731;
   let onX = abs(p.normal.x) > 0.5;
   let long = select(size.x, size.z, onX);
@@ -84,7 +85,8 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
     return to;
   }
   let soft = max(pixel, vec2f(0.02));
-  let kind = hash(vec3f(own, 3.0, 7.0));
+  // (Old houses have single windows, towers mostly bands and glass.)
+  let kind = clamp(hash(vec3f(own, 3.0, 7.0)) + (style - 1.0) * 0.38, 0.0, 1.0);
   // Three sorts of fronts: single windows, bands, and glass from floor to floor.
   let edge = select(select(vec2f(0.20, 0.26), vec2f(0.02, 0.30), kind > 0.45), vec2f(0.06, 0.08), kind > 0.75);
   let open = smoothstep(edge - soft * 0.5, edge + soft * 0.5, within) *
@@ -105,7 +107,10 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
   let each = tint * bright * lit * pane;
   let all = warm * 1.25 * busy * share * (0.75 + 0.5 * storey);
   var light = mix(each, all, far) * my.windows;
-  let wall = mix(vec3f(0.10, 0.10, 0.12), vec3f(0.17, 0.13, 0.11), hash(vec3f(own, 9.0, 4.0)));
+  // Brick, plaster or stone; and concrete.
+  let shade = hash(vec3f(own, 9.0, 4.0));
+  let old = mix(vec3f(0.20, 0.075, 0.050), vec3f(0.24, 0.19, 0.13), step(0.55, shade)) * (0.7 + 0.6 * shade);
+  let wall = mix(old, mix(vec3f(0.10, 0.10, 0.12), vec3f(0.17, 0.13, 0.11), shade), min(style, 1.0));
   to.color = vec4f(mix(wall, vec3f(0.02, 0.025, 0.035), pane * (1.0 - far)), 1.0);
   to.roughness = mix(0.85, 0.25, pane * (1.0 - far));
   // Shops along the street.
@@ -141,29 +146,57 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
 }`;
 
 const GROUND = `
+// A row of houses as still water has it: lamps before them, and lit windows as high as each house goes. \`at\`: along the row, and up.
+fn on_bank(at: vec2f, row: f32) -> vec3f {
+  let x = at.x - 256.0 * floor(at.x / 256.0);
+  let house = floor(x / 21.34);
+  let high = 9.0 + 60.0 * pow(hash(vec3f(house, 5.0, 1.0)), 2.0);
+  let room = vec2f(floor(x / 2.8), floor(at.y / 3.0));
+  let lit = step(0.66, hash(vec3f(room, house))) * step(3.0, at.y) * (1.0 - smoothstep(high - 3.0, high, at.y));
+  let hue = mix(vec3f(1.0, 0.62, 0.30), vec3f(0.62, 0.82, 1.0), step(0.6, hash(vec3f(house, 2.0, 3.0))));
+  let lamp = exp(-pow(along(x) / 0.9, 2.0) - pow((at.y - ${f(LAMP_HIGH)}) / 1.4, 2.0));
+  let shops = step(at.y, 3.2) * 0.5;
+  return hue * (lit * 1.1 + shops) + WARM * lamp * 9.0;
+}
+fn bit(bits: f32, block: vec2f) -> f32 {
+  return f32((u32(bits + 0.5) >> u32(clamp(block.y, 0.0, 3.0) * 4.0 + clamp(block.x, 0.0, 3.0))) & 1u);
+}
 fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
   var to = s;
   let at = (p.local.xz + 0.5 * ${f(QUARTER)});
   let x = street(at.x);
   let z = street(at.y);
   let pixel = max(fwidth(at.x), fwidth(at.y));
+  // What the blocks here are: a bit each, water in one number and parks in the other. A street between two of the same is none, but for avenues.
+  let block = clamp(floor(at / 64.0), vec2f(0.0), vec2f(3.0));
+  let water = bit(p.object.x, block);
+  let park = bit(p.object.y, block);
   let soft = max(pixel, 0.03);
   // How far beyond the kerb: below 0 on a road.
-  let off = min(x.x - x.y, z.x - z.y);
+  let inner = vec2f(round(at.x / 64.0), round(at.y / 64.0));
+  let other = vec2f(2.0 * inner.x - 1.0 - block.x, 2.0 * inner.y - 1.0 - block.y);
+  let open = water + park;
+  let goneX = open * step(0.5, inner.x) * step(inner.x, 3.5) *
+    max(water * bit(p.object.x, vec2f(other.x, block.y)), park * bit(p.object.y, vec2f(other.x, block.y)));
+  let goneZ = open * step(0.5, inner.y) * step(inner.y, 3.5) *
+    max(water * bit(p.object.x, vec2f(block.x, other.y)), park * bit(p.object.y, vec2f(block.x, other.y)));
+  let offX = x.x - x.y + goneX * 64.0;
+  let offZ = z.x - z.y + goneZ * 64.0;
+  let off = min(offX, offZ);
   let road = 1.0 - smoothstep(-soft, soft, off);
   let pavement = (1.0 - road) * (1.0 - smoothstep(${f(PAVEMENT)}, ${f(PAVEMENT)} + soft * 2.0, off));
   let grain = hash(vec3f(floor(at * 2.0), 1.0)) * (1.0 - smoothstep(0.1, 0.6, pixel));
   var color = mix(vec3f(0.07), vec3f(0.045, 0.046, 0.05), road) + pavement * 0.10;
   color += grain * 0.012;
   // Lines along the middle, and stripes to cross by.
-  let crossing = x.x < x.y && z.x < z.y;
+  let crossing = offX < 0.0 && offZ < 0.0;
   let clear = 1.0 - smoothstep(0.25, 1.2, pixel);
-  let middle = select(z.x, x.x, x.x - x.y < z.x - z.y);
-  let run = select(at.x, at.y, x.x - x.y < z.x - z.y);
+  let middle = select(z.x, x.x, offX < offZ);
+  let run = select(at.x, at.y, offX < offZ);
   if (!crossing && off < 0.0) {
-    let other = select(x.x - x.y, z.x - z.y, x.x - x.y < z.x - z.y);
-    let dash = step(middle, 0.1) * step(fract(run / 6.0), 0.45) * step(5.0, other);
-    let bars = step(1.0, other) * step(other, 4.0) * step(fract(middle / 1.2), 0.5);
+    let beyond = select(offX, offZ, offX < offZ);
+    let dash = step(middle, 0.1) * step(fract(run / 6.0), 0.45) * step(5.0, beyond);
+    let bars = step(1.0, beyond) * step(beyond, 4.0) * step(fract(middle / 1.2), 0.5);
     color += (dash + bars) * 0.30 * clear;
   }
   // Rain has been here: some of it shines.
@@ -171,15 +204,36 @@ fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
   to.roughness = mix(0.8, 0.24, wet * road);
   color *= 1.0 - 0.45 * wet * road;
   // The lamps' light, where there are no real ones.
+  // Grass and its ways; and water, which is dark and shines.
+  let lies = (1.0 - road) * (1.0 - pavement);
+  let leaves = lies * park;
+  let wave = cloud(at + vec2f(time * 0.9, time * 0.4), 4.0, 6.0) * 0.6 + cloud(at - vec2f(time * 0.5, 0.0), 2.0, 7.0) * 0.4;
+  let path = 1.0 - smoothstep(1.4, 1.4 + soft, abs(length(at - vec2f(128.0)) - ${f(RING)}));
+  color = mix(color, mix(vec3f(0.022, 0.045, 0.014) * (0.7 + 0.6 * cloud(at, 4.0, 3.0)), vec3f(0.12, 0.10, 0.08), path), leaves);
+  let wets = lies * water;
+  color = mix(color, vec3f(0.006, 0.010, 0.013), wets);
+  to.roughness = mix(to.roughness, 0.10 + 0.25 * wave, wets);
+  to.normal = normalize(to.normal + wets * (1.0 - smoothstep(0.3, 2.0, pixel)) * vec3f(wave - 0.5, 0.0, 0.5 - wave) * 0.10);
+  // What stands on the banks, in the water: the ray that the eye sees goes up from here to the row of houses there.
+  let up = normalize(vec3f((wave - 0.5) * 0.16, 1.0, (0.5 - wave) * 0.10));
+  let ray = reflect(-p.toEye, up);
+  let bank = select(${f(BLOCK - PAVEMENT)} - at.y, ${f(BLOCK * 3.0 + PAVEMENT)} - at.y, ray.z > 0.0);
+  let long = bank / select(min(ray.z, -0.02), max(ray.z, 0.02), ray.z > 0.0);
+  let shown = on_bank(vec2f(at.x + ray.x * long, max(ray.y, 0.0) * long), p.object.x) * exp(-long / 260.0);
+  let much = 0.03 + 0.97 * pow(1.0 - clamp(dot(p.toEye, up), 0.0, 1.0), 5.0);
   let a = vec3f(x.x - x.y - ${f(LAMP_IN)}, along(at.y), ${f(LAMP_HIGH)});
   let b = vec3f(z.x - z.y - ${f(LAMP_IN)}, along(at.x), ${f(LAMP_HIGH)});
+  let round_it = atan2(at.y - 128.0, at.x - 128.0) / 0.785398;
+  let near = (floor(round_it) + 0.5) * 0.785398;
+  let d = vec3f(at - vec2f(128.0) - ${f(RING + 3.0)} * vec2f(cos(near), sin(near)), ${f(LAMP_HIGH)});
+  let ld = ${f(LAMP_HIGH)} / (dot(d, d) * length(d)) * leaves;
   let la = ${f(LAMP_HIGH)} / (dot(a, a) * length(a));
   let lb = ${f(LAMP_HIGH)} / (dot(b, b) * length(b));
   to.color = vec4f(color, 1.0);
-  to.emissive = color * WARM * (la + lb) * my.lamps * painted(p.distance);
+  to.emissive = color * WARM * (la * (1.0 - goneX) + lb * (1.0 - goneZ) + ld) * my.lamps * painted(p.distance) * (1.0 - wets) + wets * shown * much;
   // Cars: their lights run along the avenues and streets, white to one side and red to the other.
   if (off < 0.0 && !crossing) {
-    let onX = x.x - x.y < z.x - z.y;
+    let onX = offX < offZ;
     let side = select(at.y - round(at.y / 64.0) * 64.0, at.x - round(at.x / 64.0) * 64.0, onX);
     let lane = abs(abs(side) - select(2.6, 4.2, select(z.y, x.y, onX) > 8.0));
     let way = sign(side);
@@ -228,6 +282,18 @@ export class Looks {
       // (As the lights of velvet/3d have it: what comes back of a dull surface is the light over π.)
       values: { lamps: BRIGHT / Math.PI },
     }),
+  });
+  /** A tank on a roof, and a tree's crown: few corners do. */
+  readonly tank: Geometry = Geometry.cylinder(0.5, 1.0, 10);
+  readonly ball: Geometry = Geometry.sphere(1.0, 8);
+  readonly metal: Material = new Material({ color: rgb(0x3a3c42), roughness: 0.7 });
+  readonly stone: Material = new Material({ color: rgb(0x6a6058), roughness: 0.9 });
+  readonly leaves: Material = new Material({ color: rgb(0x2c4a22), roughness: 0.9 });
+  /** What planes are to see. */
+  readonly warning: Material = new Material({
+    color: rgb(0x000000),
+    emissive: rgb(0xff2010),
+    emissiveIntensity: 8.0,
   });
   readonly post: Material = new Material({ color: rgb(0x202024), roughness: 0.6 });
   readonly head: Material = new Material({

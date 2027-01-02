@@ -1,0 +1,98 @@
+// endless (bench): what each pass takes of the card, and what it takes without one thing after the other, from a few places where the eye stands still. So
+// one run says what is dear. In the app's folder:
+//   velt build --release --backend cranelift bench/passes.velt -o <file> && <file> [width] [height] [pictures]
+
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet/gpu";
+import { Material, Renderer, rgb, vec3, Vec3 } from "velvet/3d";
+import { City } from "../src/city";
+import { lens } from "../src/eye";
+
+const PLACES: readonly { name: string; from: Vec3; to: Vec3 }[] = [
+  { name: "street", from: vec3(2.0, 1.7, 30.0), to: vec3(0.0, 6.0, -60.0) },
+  { name: "low", from: vec3(0.0, 9.0, 0.0), to: vec3(0.0, 8.0, -100.0) },
+  { name: "avenue", from: vec3(0.0, 60.0, 0.0), to: vec3(0.0, 30.0, -100.0) },
+  { name: "above", from: vec3(-60.0, 260.0, 120.0), to: vec3(200.0, 40.0, -500.0) },
+];
+
+/** What is left out. */
+const WITHOUT =
+  [
+    "nothing",
+    "lamps",
+    "bloom",
+    "haze",
+    "4 samples",
+    "the houses' shader",
+    "the ground's shader",
+  ] as const;
+
+const [WIDTH, HEIGHT, COUNT] = [2, 3, 4].map((n) => Number(process.argv[n] ?? "0"));
+
+function middle(times: readonly f64[]): f64 {
+  const t = times.toSorted((a, b) => a - b);
+  return t.length === 0 ? 0.0 : t[Math.floor(t.length * 0.5) as i64];
+}
+
+async function main() {
+  const [width, height, count] = [
+    WIDTH > 0.0 ? WIDTH : 1920.0,
+    HEIGHT > 0.0 ? HEIGHT : 1200.0,
+    COUNT > 0.0 ? COUNT : 60.0,
+  ];
+  const target = Texture.create(width as i32, height as i32, Format.Bgra8, TextureUse.Target);
+  console.log(
+    `${width} x ${height}: ms of the card in the middle picture, best behind it; then pass by pass`,
+  );
+  const timed = timeGpu(true);
+  for (const without of WITHOUT) {
+    const city = new City(7, without !== "lamps");
+    const renderer = new Renderer({ samples: without === "4 samples" ? 1 : 4 });
+    const camera = lens();
+    if (without === "bloom") {
+      camera.bloom = null;
+    } else if (without === "haze") {
+      city.world.fog = null;
+    } else if (without === "the houses' shader") {
+      city.looks.house.set({ shader: undefined, color: rgb(0x30303a) });
+    } else if (without === "the ground's shader") {
+      city.looks.ground.set({ shader: undefined, color: rgb(0x30303a) });
+    }
+    for (const { name, from, to } of PLACES) {
+      while (!city.raise(from)) {
+        await new Promise<void>((go) => setTimeout(async () => go(), 0));
+      }
+      camera.position = from;
+      camera.lookAt(to);
+      const all: f64[] = [];
+      const passes = new Map<string, f64[]>();
+      for (let n = 0.0; n < count + 5.0; n += 1.0) {
+        city.world.time += 0.016;
+        const start = performance.now();
+        renderer.render(city.world, camera, target);
+        waitForGpu();
+        const took = performance.now() - start;
+        const sums = new Map<string, f64>();
+        for (const p of takeGpuTimes()) {
+          sums.set(p.name, (sums.get(p.name) ?? 0.0) + p.ms);
+        }
+        if (n >= 5.0) {
+          all.push(timed ? [...sums.values()].reduce((a, b) => a + b, 0.0) : took);
+          for (const [pass, ms] of sums) {
+            const have = passes.get(pass) ?? [];
+            have.push(ms);
+            passes.set(pass, have);
+          }
+        }
+      }
+      const parts = [...passes].map(([pass, ms]) => `${pass} ${middle(ms).toFixed(2)}`).join(", ");
+      const best = all.reduce((a, b) => Math.min(a, b), Infinity);
+      console.log(
+        `without ${without}, ${name}: ${middle(all).toFixed(2)} (${best.toFixed(2)}); ${parts}`,
+      );
+    }
+    renderer.dispose();
+    city.dispose();
+  }
+}
+
+await main();

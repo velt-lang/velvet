@@ -1,13 +1,20 @@
 // endless (internal): the kinds of things in the city: each puts its own into the picture's world when it comes, and takes it out when it goes.
 
 import { Vec3, vec3 } from "velvet/math";
-import { Light, Object3D, rgb, World } from "velvet/3d";
+import { Light, Material, Object3D, rgb, World } from "velvet/3d";
 import { Kind, many, Placed, Things } from "velvet/3d/levels";
+import { fittingsOf, Form, storeysOf } from "./forms";
 import { BRIGHT, FADED, FADES, Looks, REACH } from "./looks";
-import { FLOOR, LAMP_HIGH, storeysOf } from "./plan";
+import { AVENUE, BLOCK, FLOOR, LAMP_HIGH } from "./plan";
 
 /** What the city's things work with. */
-export type Stage = { readonly world: World; readonly looks: Looks; readonly lights: Lights };
+export type Stage = {
+  readonly world: World;
+  readonly looks: Looks;
+  readonly lights: Lights;
+  /** Whether the lamps near the eye shine: false to measure what they take. */
+  readonly shines: bool;
+};
 
 /** What is made of the `i`th of some things. */
 type Making<V> = (stage: Stage, all: Things<V>, i: i64) => Object3D[];
@@ -66,58 +73,116 @@ function standing<V>(name: string, defaults: V, make: Making<V>): Kind<Stage> {
 }
 
 type Plain = { seed: i64 };
-type House = { wide: i64; deep: i64; floors: i64; look: i64 };
 
 const PLAIN: Plain = { seed: 1 };
-const HOUSE: House = { wide: 10, deep: 10, floors: 4, look: 0 };
+const HOUSE: Form = { wide: 10, deep: 10, floors: 4, look: 0, style: 0 };
 
-function house({ world, looks }: Stage, all: Things<House>, i: i64): Object3D[] {
-  const { wide, deep, floors, look } = all.values;
-  const [x, z] = [all.x[i], all.z[i]];
-  const its = { wide: wide[i], deep: deep[i], floors: floors[i], look: look[i] };
-  return storeysOf(its).map((s) => {
-    const high = (s.floors as f64) * FLOOR;
-    const o = world.add({
-      geometry: looks.box,
-      material: looks.house,
-      position: vec3(x, (s.low as f64) * FLOOR + high * 0.5, z),
-      scale: vec3(s.wide as f64, high, s.deep as f64),
-      castsShadow: false,
-    });
+/** Puts a box there by its foot, as wide, high and deep as that, and gives it. */
+function box(world: World, looks: Looks, material: Material, foot: Vec3, size: Vec3): Object3D {
+  const position = foot + vec3(0.0, size.y * 0.5, 0.0);
+  return world.add({ geometry: looks.box, material, position, scale: size, castsShadow: false });
+}
+
+function house({ world, looks }: Stage, all: Things<Form>, i: i64): Object3D[] {
+  const { wide, deep, floors, look, style } = all.values;
+  const at = vec3(all.x[i], 0.0, all.z[i]);
+  const form: Form = {
+    wide: wide[i],
+    deep: deep[i],
+    floors: floors[i],
+    look: look[i],
+    style: style[i],
+  };
+  const out = storeysOf(form).map((s) => {
+    const foot = at + vec3(s.x, (s.low as f64) * FLOOR, s.z);
+    const size = vec3(s.wide as f64, (s.floors as f64) * FLOOR, s.deep as f64);
+    const o = box(world, looks, looks.house, foot, size);
     // (As looks.velt takes it apart.)
     const bits = s.wide | (s.deep << 6) | (s.floors << 12) | ((s.low / 4) << 19);
-    world.setCustom(o, bits as f64, its.look as f64);
+    world.setCustom(o, bits as f64, (form.look + form.style * 4096) as f64);
     return o;
   });
+  for (const f of fittingsOf(form)) {
+    const [foot, size] = [at + vec3(f.x, f.y, f.z), vec3(f.wide, f.high, f.deep)];
+    if (f.what === "tank") {
+      const position = foot + vec3(0.0, f.high * 0.5, 0.0);
+      const [geometry, material] = [looks.tank, looks.metal];
+      out.push(world.add({ geometry, material, position, scale: size, castsShadow: false }));
+    } else {
+      out.push(box(world, looks, looks.metal, foot, size));
+    }
+    if (f.what === "mast") {
+      out.push(
+        box(world, looks, looks.warning, foot + vec3(0.0, f.high, 0.0), vec3(0.9, 0.9, 0.9)),
+      );
+    }
+  }
+  return out;
 }
 
 function ground({ world, looks }: Stage, all: Things<Plain>, i: i64): Object3D[] {
   const { sheet: geometry, ground: material } = looks;
-  return [world.add({ geometry, material, position: all.at(i), castsShadow: false })];
+  const o = world.add({ geometry, material, position: all.at(i), castsShadow: false });
+  const uses = all.values.seed[i];
+  world.setCustom(o, (uses & 0xffff) as f64, (uses >> 16) as f64);
+  return [o];
 }
 
-function lamp({ world, looks }: Stage, all: Things<Plain>, i: i64): Object3D[] {
-  const { box: geometry, post, head } = looks;
+/** An avenue's bridge, from south to north: a wall at each side, two gates, and lights that hang between them. */
+function bridge({ world, looks }: Stage, all: Things<Plain>, i: i64): Object3D[] {
   const at = all.at(i);
+  const out: Object3D[] = [];
+  const [side, long, gate, high] = [AVENUE + 2.6, BLOCK * 2.0 - 12.0, 30.0, 21.0];
+  for (const s of [-1.0, 1.0]) {
+    const x = s * side;
+    out.push(box(world, looks, looks.stone, at + vec3(x, 0.0, 0.0), vec3(0.6, 1.1, long)));
+    for (const g of [-gate, gate]) {
+      out.push(box(world, looks, looks.stone, at + vec3(x, 0.0, g), vec3(1.8, high, 2.4)));
+    }
+    for (let n = -7.0; n <= 7.0; n += 1.0) {
+      // (They hang in a bow between the gates, and go down to the banks beyond.)
+      const z = n * 7.5;
+      const t = Math.abs(z) < gate ? z / gate : (long * 0.5 - Math.abs(z)) / (long * 0.5 - gate);
+      const y = Math.abs(z) < gate ? 7.0 + 12.0 * t * t : 2.0 + 17.0 * t * t;
+      out.push(box(world, looks, looks.head, at + vec3(x, y, z), vec3(0.3, 0.3, 0.3)));
+    }
+  }
+  for (const g of [-gate, gate]) {
+    out.push(
+      box(world, looks, looks.stone, at + vec3(0.0, high - 3.0, g), vec3(side * 2.0, 1.6, 1.6)),
+    );
+  }
+  return out;
+}
+
+function tree({ world, looks }: Stage, all: Things<Plain>, i: i64): Object3D[] {
+  const { position, scale } = { position: all.at(i), scale: all.scales[i] };
+  const crown = position + vec3(0.0, 5.4 * scale, 0.0);
   return [
+    box(world, looks, looks.post, position, vec3(0.4, 3.4, 0.4) * scale),
     world.add({
-      geometry,
-      material: post,
-      position: vec3(at.x, LAMP_HIGH * 0.5, at.z),
-      scale: vec3(0.14, LAMP_HIGH, 0.14),
-      castsShadow: false,
-    }),
-    world.add({
-      geometry,
-      material: head,
-      position: at,
-      scale: vec3(0.5, 0.16, 0.5),
+      geometry: looks.ball,
+      material: looks.leaves,
+      position: crown,
+      scale: vec3(2.6, 3.1, 2.6) * scale,
       castsShadow: false,
     }),
   ];
 }
 
-function light({ world, lights }: Stage, all: Things<Plain>, i: i64): Object3D[] {
+function lamp({ world, looks }: Stage, all: Things<Plain>, i: i64): Object3D[] {
+  const { post, head } = looks;
+  const at = all.at(i);
+  return [
+    box(world, looks, post, vec3(at.x, 0.0, at.z), vec3(0.14, LAMP_HIGH, 0.14)),
+    box(world, looks, head, at, vec3(0.5, 0.16, 0.5)),
+  ];
+}
+
+function light({ world, lights, shines: on }: Stage, all: Things<Plain>, i: i64): Object3D[] {
+  if (!on) {
+    return [];
+  }
   // (Dark until the next picture says how near it is.)
   const shines = Light.point({ color: rgb(0xffb46a), intensity: 0.0, range: REACH });
   const at = all.at(i) - vec3(0.0, 0.2, 0.0);
@@ -129,6 +194,8 @@ function light({ world, lights }: Stage, all: Things<Plain>, i: i64): Object3D[]
 export const KINDS: readonly Kind<Stage>[] = [
   standing("ground", PLAIN, ground),
   standing("house", HOUSE, house),
+  standing("bridge", PLAIN, bridge),
+  standing("tree", PLAIN, tree),
   standing("lamp", PLAIN, lamp),
   standing("light", PLAIN, light),
 ];
