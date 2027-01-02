@@ -1,0 +1,193 @@
+// castle-light: what a stone looks like from near, by one stone alone that is looked at from before: worn on all four sides, the brighter on the side where
+// the light comes from, the same wherever it lies, with moss by where it was; and from afar one colour.
+
+import { Around } from "castle-around";
+import { describe, expect, it } from "velt/test";
+import { Format, GpuArray, hasGpu, Texture, TextureUse } from "velvet/gpu";
+import { Look } from "../src/drawn";
+import { Shown } from "../src/shown";
+
+const SIZE: i64 = 128;
+/** Half of the stone's sides: its front is 80 by 40 cm. */
+const HALVES: f32[] = [0.4, 0.2, 0.3];
+
+type Given = {
+  /** From how far the front is looked at: so wide and high is what is seen. */
+  far?: f32;
+  /** Where the stone's middle is, and where it was. */
+  at?: f32[];
+  was?: f32[];
+  /** The light in the front's middle, and how much more there is a metre to the right. */
+  light?: f32;
+  more?: f32;
+};
+
+const shown = new Shown(Format.Rgba8);
+
+/** Its front: red, green and blue of each pixel; pixels beside the stone are black. */
+async function front({ far, at, was, light, more }: Given): Promise<f64[][]> {
+  const [d, here] = [far ?? 1.0, at ?? [0.0, 5.0, 0.0]];
+  const [x, y, z] = [here[0], here[1], here[2] + HALVES[2]];
+  const first = was ?? here;
+  const look = new Look(SIZE as i32, SIZE as i32);
+  const places: f32[] = [];
+  const lights: f32[] = [];
+  const ways: f32[] = [];
+  for (let b: i64 = 0; b < SIZE; b++) {
+    for (let a: i64 = 0; a < SIZE; a++) {
+      const u = ((a as f32 + 0.5) / (SIZE as f32) - 0.5) * d;
+      const v = (0.5 - (b as f32 + 0.5) / (SIZE as f32)) * d;
+      const on = Math.abs(u) < HALVES[0] && Math.abs(v) < HALVES[1];
+      places.push(x + u, y + v, z, on ? 1.0 : -1.0);
+      ways.push(0.0, 0.0, 1.0, on ? 1.0 : 0.0);
+      lights.push((light ?? 0.5) + (more ?? 0.0) * u, 0.0, 0.0, 0.0);
+    }
+  }
+  const all = SIZE as i32;
+  const lit = Texture.create(all, all, Format.Rgba32f, TextureUse.Sampled);
+  const mirror = Texture.create(8, 8, Format.Rgba32f, TextureUse.Sampled | TextureUse.Target);
+  const into = Texture.create(all, all, Format.Rgba8, TextureUse.Target | TextureUse.Read);
+  look.where.writeFloats(0, 0, all, all, places);
+  look.facing.writeFloats(0, 0, all, all, ways);
+  lit.writeFloats(0, 0, all, all, lights);
+  const pose = (p: f32[]): GpuArray<f32> => new GpuArray<f32>([
+    p[0],
+    p[1],
+    p[2],
+    1.0,
+    0.0,
+    0.0,
+    0.0,
+    1.0,
+  ]);
+  const eye = new GpuArray<f32>([
+    2.0,
+    0.0,
+    0.0,
+    -2.0 * x,
+    0.0,
+    2.0,
+    0.0,
+    -2.0 * y,
+    0.0,
+    0.0,
+    -1.0,
+    z + d,
+    x,
+    y,
+    z + d,
+    1.0,
+  ]);
+  // (No flame, and no eye that grass would stand before.)
+  const lamps = new GpuArray<f32>([0.0, 0.0, 0.0, 0.0]);
+  const around = new Around(1, [x, y, z, 1.0, 0.0, 0.0, 0.0, 1.0], Format.Rgba8);
+  around.plain = true;
+  around.found.set([0x80000000]);
+  around.before(look.where, lamps, eye, 1.0);
+  const seen = { light: lit, look, mirror, lamps, eye };
+  const [poses, rest] = [pose(here), pose(first)];
+  shown.draw(into, { ...seen, poses, rest, halves: new GpuArray<f32>(HALVES) }, around);
+  const got = await into.readAsync();
+  around.dispose();
+  look.dispose();
+  return Array.from({ length: SIZE * SIZE }, (_, i): f64[] => {
+    const k = (i as i64) * 4;
+    return places[k + 3] < 0.0
+      ? [0.0, 0.0, 0.0]
+      : [got[k] as f64, got[k + 1] as f64, got[k + 2] as f64];
+  });
+}
+
+/** The mean of channel `c` in the part of the front from (`u`, `v`) on, `w` by `h`: metres from its middle, with a picture a metre wide. */
+function mean(of: f64[][], c: i64, u: f64, v: f64, w: f64, h: f64): f64 {
+  let [sum, n] = [0.0, 0.0];
+  for (let i: i64 = 0; i < of.length; i++) {
+    const a = ((i % SIZE) as f64 + 0.5) / (SIZE as f64) - 0.5;
+    const b = 0.5 - ((i / SIZE) as f64 + 0.5) / (SIZE as f64);
+    if (a >= u && a < u + w && b >= v && b < v + h) {
+      [sum, n] = [sum + of[i][c], n + 1.0];
+    }
+  }
+  return sum / n;
+}
+
+describe("a stone near by", () => {
+  it("is darker along all four of its edges than within", async () => {
+    if (!hasGpu()) {
+      console.log("skipped (no GPU)");
+      return;
+    }
+    const of = await front({});
+    const within = mean(of, 0, -0.3, -0.1, 0.6, 0.2);
+    for (const [u, v, w, h] of [
+      [-0.4, -0.15, 0.012, 0.3],
+      [0.388, -0.15, 0.012, 0.3],
+      [-0.35, 0.188, 0.7, 0.012],
+      [-0.35, -0.2, 0.7, 0.012],
+    ] as f64[][]) {
+      expect(mean(of, 0, u, v, w, h) < within * 0.9).toBe(true);
+    }
+  });
+
+  it("is brighter at the edge towards the light", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    // (The same light at both edges' own places is taken out by looking from both sides.)
+    const [right, left] = [await front({ more: 0.6 }), await front({ more: -0.6 })];
+    const edge = (of: f64[][], u: f64): f64 =>
+      mean(of, 0, u, -0.15, 0.012, 0.3) / mean(of, 0, u > 0.0 ? 0.3 : -0.35, -0.15, 0.05, 0.3);
+    expect(edge(right, 0.376) > edge(left, 0.376) * 1.03).toBe(true);
+    expect(edge(left, -0.388) > edge(right, -0.388) * 1.03).toBe(true);
+  });
+
+  it("looks the same wherever it lies, with the moss that it had in the castle", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    // (In a torch's light moss shows by how little blue there is for its green.)
+    const green = (of: f64[][]): f64 =>
+      mean(of, 1, -0.3, -0.15, 0.6, 0.3) / mean(of, 2, -0.3, -0.15, 0.6, 0.3);
+    const [high, low] =
+      [
+        [9.5, 9.0, 12.0],
+        [9.5, 0.2, 12.0],
+      ] as f32[][];
+    const [dry, mossy] = [await front({ at: high }), await front({ at: low })];
+    const fallen = await front({ at: low, was: high });
+    const most = fallen.reduce((m, p, i) => Math.max(m, Math.abs(p[1] - dry[i][1])), 0.0);
+    // (A place is known to some hundredths of a millimetre, so a pixel here and there is a little another one.)
+    expect(green(mossy) > green(dry) * 1.15).toBe(true);
+    expect(most < 12.0).toBe(true);
+    expect(Math.abs(green(fallen) - green(dry)) < 0.005).toBe(true);
+  });
+
+  it("has its joint as far as a pixel is less than one wide, and paler there", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    /** How much darker its lowest row of pixels is than its middle. */
+    const darker = async (far: f32): Promise<f64> => {
+      const of = await front({ far, at: [9.5, 9.0, 12.0] });
+      const rows = Array.from({ length: SIZE }, (_, b) => of[(b as i64) * SIZE + SIZE / 2][0]);
+      const low = rows.findLastIndex((n) => n > 0.0) as i64;
+      return 1.0 - rows[low] / rows[SIZE / 2];
+    };
+    const [near, away] = [await darker(1.0), await darker(3.88)];
+    expect(near > 0.2).toBe(true);
+    // (And nothing else: within its front it is one colour there.)
+    const all = await front({ far: 3.88, at: [9.5, 9.0, 12.0] });
+    const row = all.slice(SIZE * (SIZE / 2) + SIZE / 2 - 6, SIZE * (SIZE / 2) + SIZE / 2 + 6);
+    expect(row.every((p) => p.every((n, c) => n === row[0][c]))).toBe(true);
+    expect(away > 0.02 && away < near * 0.5).toBe(true);
+  });
+
+  it("is one colour from afar", async () => {
+    if (!hasGpu()) {
+      return;
+    }
+    const of = (await front({ far: 10.1 })).filter((p) => p[0] > 0.0);
+    expect(of.length > 30).toBe(true);
+    expect(of.every((p) => p.every((n, c) => n === of[0][c]))).toBe(true);
+  });
+});
