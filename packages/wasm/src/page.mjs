@@ -59,6 +59,9 @@ function ends() {
   return [one, other];
 }
 
+/** What the program's modules share: see velvet/platform's platform.mjs. */
+let host = {};
+
 async function start() {
   let rt = null;
   // The page's words stay until there is something to see.
@@ -68,7 +71,7 @@ async function start() {
     host.drawn = () => {};
   };
   // (`velvetHost`: what a test wants to be otherwise.)
-  const host = { canvas, home, Deferred, memory: () => rt.memory, starts: [], surface: () => 0, drawn, ...globalThis.velvetHost };
+  host = { canvas, home, Deferred, memory: () => rt.memory, starts: [], surface: () => 0, drawn, ...globalThis.velvetHost };
   const code = fetch(`${home}program.wasm`).then((answer) => {
     if (!answer.ok) throw new Error(`program.wasm: HTTP ${answer.status}`);
     return compiled(answer);
@@ -90,10 +93,10 @@ async function start() {
 
 start().then(
   (rt) => rt.done.then(
-    (exit) => say(exit === 0 ? ENDED : FAULT),
+    (exit) => say(exit === 0 ? ENDED : host.fault?.() ?? FAULT),
     (error) => {
       console.error(error);
-      say(FAULT);
+      say(host.fault?.() ?? FAULT);
     },
   ),
   (error) => {

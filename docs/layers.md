@@ -67,7 +67,7 @@ each line with what takes it away. The list only gets shorter.
 
 - **`3d/figure` and `3d/water` need `3d/game`: stays.** Each is a `Part`, which a game takes in with one line and which then gets its turns, its pauses
   and its end. A skeleton alone is `3d/ragdoll` with `3d`, a row lower, and needs neither.
-- **`3d/game` needs `platform`: stays.** It turns keys and pads into actions and runs in a window. `Part` names only the type `Event`. A package of
+- **`3d/game` needs `platform` and `gpu`: stays.** It turns keys and pads into actions, runs in a window, and goes on with another graphics card where one went away. `Part` names only the type `Event`. A package of
   events alone below both would cut it, and `platform` could hand its names on, so nobody's code would change if it is ever wanted. Today it
   would win nothing: whoever shows a figure has a window.
 - **`devtools` stays one package.** Its three entries need different things: the overlay `native`, `/scene` also `3d/game`, `3d/physics` and

@@ -1,6 +1,6 @@
 // system.h on CoreFoundation: graphemes, words, places to break and to hyphenate, letters and directions. Compiled without
 // ARC: every Create and Copy has its CFRelease.
-#import <Cocoa/Cocoa.h>
+#include "system_fonts.h"
 
 #include "../system.h"
 
