@@ -1,0 +1,166 @@
+// castle: the colours of land, water and sky, as functions for a shader that has the picture's places.
+
+import { MIDDLE_X, MIDDLE_Z, SIDE, TIDE } from "./land";
+
+/** WGSL: `around_toned(light)`, a light as the screen shows it: the one way for the whole picture and all that lies over it. */
+export const AROUND_TONE: string = `
+fn around_toned(light: vec3f) -> vec3f {
+  var c = light;
+  // (What is very bright keeps most of its hue: right beside a flame a wall is golden, and the flame before it white, not the wall.)
+  let top = max(c.r, max(c.g, c.b));
+  c = mix(c / (c + 1.), c / (top + 1.), 0.75) * 1.3;
+  return pow(c, vec3f(1. / 2.2));
+}`;
+
+/**
+ * WGSL: `aroundColour(number, at, n, light, eye_at, way, now)`. `number`: 0 the land, -2 the water, -1 the sky, as `Ground` and an empty picture have it;
+ * `light`: of the lamps there; `eye_at` and `way`: where one looks from, and the way to the pixel, of length 1; `now`: what `Around.bound` has last. Whoever takes it names
+ * the land's map `around_map` and a sampler `around_even`, that is even between points.
+ */
+export const AROUND_COLOUR: string = `${AROUND_TONE}
+const AROUND_MIDDLE = vec2f(${MIDDLE_X}, ${MIDDLE_Z});
+const AROUND_HALF = ${SIDE * 0.5 - 1.0};
+const AROUND_DUSK = vec3f(0.05, 0.072, 0.125);
+fn around_chance(p: vec2f) -> f32 {
+  let q = vec2u(bitcast<u32>(i32(p.x)), bitcast<u32>(i32(p.y)));
+  var h = q.x * 0x9e3779b1u + q.y * 0x85ebca77u;
+  h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+  return f32((h ^ (h >> 12u)) >> 8u) * 0.000000059604645;
+}
+// Hills from 0 to 1, and how steep they are.
+fn around_hills(p: vec2f) -> vec3f {
+  let i = floor(p); let f = p - i;
+  let s = f * f * (3. - 2. * f); let d = 6. * f * (1. - f);
+  let a = around_chance(i); let b = around_chance(i + vec2f(1., 0.));
+  let c = around_chance(i + vec2f(0., 1.)); let e = around_chance(i + vec2f(1., 1.));
+  let k = a - b - c + e;
+  return vec3f(a + (b - a) * s.x + (c - a) * s.y + k * s.x * s.y, d * vec2f(b - a + k * s.y, c - a + k * s.x));
+}
+// The same, with the squares it is made of turned by an angle with this cosine and sine.
+fn around_turned(p: vec2f, by: vec2f) -> vec3f {
+  let h = around_hills(vec2f(p.x * by.x - p.y * by.y, p.x * by.y + p.y * by.x));
+  return vec3f(h.x, h.y * by.x + h.z * by.y, h.z * by.x - h.y * by.y);
+}
+// Plates of rock: how far it is to the crack between this one and the next, and a number of its own for each.
+fn around_plates(p: vec2f) -> vec2f {
+  let i = floor(p); let f = p - i;
+  var one = 9.; var two = 9.; var own = 0.;
+  for (var k = 0; k < 9; k++) {
+    let g = vec2f(f32(k % 3) - 1., f32(k / 3) - 1.);
+    let c = around_chance(i + g);
+    let to = g + vec2f(c, fract(c * 57.)) * 0.86 + 0.07 - f;
+    let d = dot(to, to);
+    if (d < one) { two = one; one = d; own = c; } else if (d < two) { two = d; }
+  }
+  return vec2f(sqrt(two) - sqrt(one), own);
+}
+fn around_sky(way: vec3f) -> vec3f {
+  let up = max(way.y, 0.);
+  // (Where the sun went down it is still a little light, low over the water.)
+  let west = max(dot(normalize(way.xz + vec2f(1e-5)), vec2f(-0.74, 0.67)), 0.);
+  return mix(vec3f(0.085, 0.118, 0.19), vec3f(0.026, 0.04, 0.085), 1. - exp(-up * 3.2)) + vec3f(0.17, 0.085, 0.045) * west * west * exp(-up * 9.);
+}
+// The far bank: low hills in the haze.
+fn around_far(way: vec3f) -> vec3f {
+  let turn = atan2(way.x, way.z);
+  let high = 0.012 + 0.05 * around_hills(vec2f(turn * 3. + 20., 1.)).x * around_hills(vec2f(turn * 9. + 60., 5.)).x + 0.008 * around_hills(vec2f(turn * 40. + 200., 9.)).x;
+  let sky = around_sky(way);
+  let bank = mix(sky, vec3f(0.033, 0.05, 0.088), 0.75);
+  return mix(sky, bank, smoothstep(0.0015, -0.0015, way.y - high));
+}
+fn around_hazed(c: vec3f, way: vec3f, far: f32) -> vec3f {
+  return mix(around_sky(vec3f(way.x, 0., way.z)) * 0.9, c, exp(-max(far - 45., 0.) * 0.0055));
+}
+fn around_map_at(at: vec2f) -> vec4f {
+  return textureSampleLevel(around_map, around_even, (at - vec2f(${MIDDLE_X}, ${MIDDLE_Z})) / ${SIDE} + 0.5, 0.);
+}
+fn around_water(at: vec3f, eye_at: vec3f, way: vec3f, now: f32) -> vec3f {
+  let far = distance(at, eye_at);
+  // (Small waves on larger ones; those that are smaller than a pixel only make it dull.)
+  let a = around_hills(at.xz * 0.55 + vec2f(now * 0.22, now * 0.13)).yz * 0.55;
+  let b = around_hills(at.zx * 1.7 + vec2f(now * 0.4, -now * 0.31)).zy * 1.7 * exp(-far * 0.01);
+  let c = around_hills(at.xz * 4.9 + vec2f(-now * 0.7, now * 0.6)).yz * 4.9 * exp(-far * 0.035);
+  let slope = (a * 0.07 + b * 0.035 + c * 0.012);
+  let n = normalize(vec3f(-slope.x, 1., -slope.y));
+  var to = reflect(way, n);
+  to.y = abs(to.y);
+  let shine = 0.02 + 0.98 * pow(1. - max(dot(-way, n), 0.), 5.);
+  let m = around_map_at(at.xz);
+  let inside = all(abs(at.xz - vec2f(${MIDDLE_X}, ${MIDDLE_Z})) < vec2f(${SIDE * 0.5}));
+  let deep = select(3., max(${TIDE} - m.x, 0.), inside);
+  let mud = vec3f(0.0075, 0.0082, 0.0088);
+  let under = mix(vec3f(0.004, 0.010, 0.017), mud, exp(-deep * 4.));
+  // (Seen from above it mirrors little: there a wave shows by the side that the last light comes from.)
+  let lit = clamp(1. + dot(slope, vec2f(8., -6.)), 0.3, 2.6) * vec3f(0.9, 1.02, 1.12);
+  // (Where it is only just covered, a pale seam.)
+  let seam = smoothstep(0.014, 0., abs(deep - 0.016 - 0.01 * sin(now * 0.7 + at.x * 0.6 + at.z * 0.4))) * 0.022;
+  return around_hazed(mix(under * lit, around_sky(normalize(to)), shine) + seam * vec3f(0.7, 0.85, 1.), way, far);
+}
+// How much the ground is trodden: in the court and along the way to the gate, from 0 to 1.
+fn around_worn(at: vec2f) -> f32 {
+  let court = max(abs(at.x + 0.5) - 17., abs(at.y) - 10.5);
+  let way = max(abs(at.x + 0.35) - 2.6, abs(at.y - 24.) - 13.);
+  return 1. - smoothstep(-2., 1.6, min(court, way) + around_hills(at * 0.6 + 21.).x * 2. - 1.);
+}
+// What the land is uneven by at a place, from the broadest to the finest, and how thick its tufts are there.
+struct Around_grown { broad: f32, tufts: f32, mid: vec3f, small: vec3f, fine: vec3f }
+fn around_grown(at: vec2f) -> Around_grown {
+  let mid = around_turned(at * 1.1 + 7., vec2f(0.8, 0.6));
+  // (Each layer lies another way and is bent by the one before: none shows the squares it is made of.)
+  let small = around_turned(at * 4.3 + mid.yz * 0.5, vec2f(0.454, 0.891));
+  let fine = around_turned(at * vec2f(17., 11.) + small.yz * 0.7, vec2f(0.94, -0.342));
+  return Around_grown(around_hills(at * 0.21).x, small.x * 0.6 + mid.x * 0.4, mid, small, fine);
+}
+// How much of a place is grass, where the map says so much.
+fn around_much(map: f32, g: Around_grown) -> f32 {
+  return smoothstep(0.34, 0.58, map + (g.tufts - 0.5) * 0.9 + (g.fine.x - 0.5) * 0.35);
+}
+fn around_grass(g: Around_grown) -> vec3f {
+  return mix(vec3f(0.10, 0.145, 0.055), vec3f(0.42, 0.38, 0.16), smoothstep(0.3, 0.8, g.broad * 0.5 + g.tufts * 0.5));
+}
+// blades: how far from the eye some stand, 0 where none do: near it less of the land is painted as grass.
+fn around_land(at: vec3f, facing: vec3f, light: f32, eye_at: vec3f, way: vec3f, blades: f32) -> vec3f {
+  let far = distance(at, eye_at);
+  let m = around_map_at(at.xz);
+  let near = exp(-far * 0.03);
+  let grown = around_grown(at.xz);
+  let broad = grown.broad;
+  let mid = grown.mid;
+  let small = grown.small;
+  let fine = grown.fine;
+  let tufts = grown.tufts;
+  // Rock: plates with cracks between them, paler where it is dry.
+  // (Plates of very different sizes, so few cracks are long and straight; between them the rock is whole. Where people walk it is worn smooth.)
+  let bent = at.xz + (around_hills(at.xz * 0.33 + 50.).yz * 1.1 + mid.yz * 0.22);
+  let large = around_plates(bent * vec2f(0.13, 0.19));
+  let cracked = smoothstep(0.45, 0.75, around_hills(at.xz * 0.15 + 80.).x);
+  let worn = around_worn(at.xz);
+  let split = smoothstep(0., 0.035 + far * 0.0004, large.x);
+  let fissure = mix(1., smoothstep(0., 0.05 + far * 0.001, abs(around_hills(bent * vec2f(0.75, 1.3) + 11.).x - 0.5)), cracked);
+  let crack = mix(split * mix(0.75, 1., fissure), 1., worn * 0.8);
+  let level = fract(large.y * 91.) * 0.45 + broad * 0.3 + small.x * 0.25;
+  var rock = mix(vec3f(0.17, 0.168, 0.16), vec3f(0.33, 0.315, 0.285), level) * mix(0.5, 1., crack);
+  // (In the court: trodden earth and gravel over it.)
+  rock = mix(rock, mix(vec3f(0.19, 0.17, 0.14), vec3f(0.29, 0.265, 0.22), mid.x * 0.5 + fine.x * 0.25 * near + small.x * 0.25), worn * 0.85);
+  let wet = smoothstep(${TIDE} + 0.75, ${TIDE} + 0.05, at.y);
+  rock = mix(rock, vec3f(0.07, 0.068, 0.058), wet * 0.85);
+  // Grass: tufts, some of them dry.
+  var grass = around_grass(grown);
+  grass *= mix(1., 0.55 + 0.9 * fine.x, near) * (0.55 + 0.9 * tufts);
+  rock *= 1. + (fine.x - 0.5) * 0.5 * near + (small.x - 0.5) * 0.3 * near;
+  var much = around_much(m.w, grown);
+  if (blades > 0.) { much *= 0.3 + 0.7 * smoothstep(blades * 0.25, blades * 0.75, far); }
+  let own = mix(rock, grass, much);
+  let bumps = (mid.yz * mix(0.10, 0.2, much) + small.yz * mix(0.25, 0.5, much) * (0.35 + 0.65 * near)) * 0.45;
+  let n = normalize(facing - vec3f(bumps.x, 0., bumps.y));
+  let moon = max(dot(n, vec3f(-0.62, 0.55, 0.56)), 0.);
+  var c = own * (light * vec3f(1., 0.55, 0.23) * 1.7 * (0.75 + 0.5 * n.y * n.y) + AROUND_DUSK * (0.45 + 0.35 * n.y + 1.1 * moon));
+  // (What is wet mirrors the sky a little.)
+  c += around_sky(reflect(way, n) * vec3f(1., 0., 1.) + vec3f(0., 0.4, 0.)) * wet * 0.16 * (1. - much);
+  return around_hazed(c, way, far);
+}
+fn aroundColour(number: f32, at: vec3f, n: vec3f, light: f32, eye_at: vec3f, way: vec3f, now: vec4f) -> vec3f {
+  if (number == 0.) { return around_land(at, n, light, eye_at, way, now.w); }
+  if (number == -2.) { return around_water(at, eye_at, way, now.x); }
+  return around_far(way);
+}`;

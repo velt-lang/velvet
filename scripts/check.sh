@@ -31,6 +31,7 @@ step "no folder of its own, no further" scripts/new-folder.pl
 step "a script that goes on is told of" scripts/new-folder-test.sh
 step "one wgpu-native for C and Rust" scripts/same-headers.sh
 step "other headers are told of" scripts/same-headers-test.sh
+step "one compiler for both programs of the castle's page" scripts/web/castle-page-test.sh
 step "packages in their layers" scripts/layers.pl
 step "layers are checked" scripts/layers-test.sh
 step "no cast to a function type in the framework" scripts/function-casts.pl
@@ -47,6 +48,7 @@ step "velvet/native's small modules are small" scripts/small-doors.pl
 step "a page has what is asked of it" scripts/web/host-modules.pl
 step "what it lacks is told of" scripts/web/host-modules-test.sh
 step "a page's mixer is made of our C" scripts/sound-web.sh --check
+step "a page's files as its server gives them" node --test --test-reporter=dot scripts/web/serve-test.mjs
 step "one number for Velvet" scripts/velvet-version.pl
 step "another number is told of" scripts/velvet-version-test.sh
 step "others' licences go along with a package" perl scripts/publish/notices.pl

@@ -214,6 +214,8 @@ export async function webkit(profile, limit, until, { scripts, keeps }) {
         .catch(async () => { throw new Cannot(`WebKitGTK's window gets to ${(await run("[innerWidth, innerHeight]")).value}, and not to ${[width, height]}`); });
     },
     cookies: () => call("GET", `${session}/cookie`),
+    /** (Those of the page that is open: there are no others in a browser that a test has begun.) */
+    noCookies: () => call("DELETE", `${session}/cookie`),
     picture: () => call("GET", `${session}/screenshot`),
     scripts(on) {
       if (on !== scripts) throw new Cannot("WebKit is told whether it runs scripts when it starts: withBrowser(…, { scripts: false })");

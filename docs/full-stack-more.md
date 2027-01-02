@@ -13,19 +13,12 @@ What it has, because the pieces have it:
   from a page of the address that `BOOKS_KNOWN` names.
 - **The cookie** is `HttpOnly`, `Secure` and `SameSite`, and signed. `keys` gives a list, the
   first signs and all are taken: a key is changed by putting the new one before the old.
+- **Who guesses at passwords waits,** since step 6; what that holds and what it doesn't is in
+  [the package's README](../packages/rpc/README.md#passwords-and-who-guesses-at-them).
 - **What somebody typed** goes back into a page as a text, never as markup; a password goes back nowhere.
 
 What it lacks, and where the shelf shows it:
 
-- **A brake.** Nothing slows somebody who tries a thousand passwords. The shelf has a brake that no package has, so copy it as you did `passwords.velt`, here two
-  files: [`brake.velt`](../apps/shelf/src/server/brake.velt) and [`place.velt`](../apps/shelf/src/server/place.velt), into `src`. In `src/server.velt` import `Brake` and `brakeOn` from
-  `./brake`, and give `createServerApp` one more line: `middleware: [brakeOn("people/sign-in", new Brake(), () => false)]`. The place is the `from` and the `proxies` of
-  step 6: without them everybody is one caller, and waits for what one of them missed. Some tries from one place are free. Then
-  it answers 429 and says how long to wait, twice as long each time, before anybody has looked at the password.
-  That counts places alone. Who tries one name from many places is told by the name: in the shelf that is the first line of `signIn`
-  (`enterName` in [`answers.velt`](../apps/shelf/src/server/answers.velt)). There a browser that has signed in before is known too, which is what `isKnown` stands for in place of `() => false`.
-- **Work.** A password costs a core for a moment: [`gate.velt`](../apps/shelf/src/server/gate.velt) compares a few at one time and tells the rest
-  to come again.
 - **An end for a session** that nobody signed out of, and a number of them for each person: [`store.velt`](../apps/shelf/src/server/store.velt).
 - **What a page says of itself**, `nosniff`, no frames: `guarded` in [`site.velt`](../apps/shelf/src/server/site.velt).
 - **How much.** Nothing bounds how many books one person adds.

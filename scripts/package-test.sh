@@ -27,7 +27,8 @@ echo "Made target/store/One-1.0.0-linux-x86_64.tar.gz"
 END
 # What an AppImage is made with: the start program is a word, and the image a list of what is in it.
 printf '#!/bin/sh\necho start\n' > "$work/tools/curl"
-printf '#!/bin/sh\n[ "$SUM" = right ]\n' > "$work/tools/sha256sum"
+# (It reads what it is told, as the real one does: one that is gone at once breaks the pipe of who tells it now and then.)
+printf '#!/bin/sh\ncat > /dev/null\n[ "$SUM" = right ]\n' > "$work/tools/sha256sum"
 printf '#!/bin/sh\n(cd "$1" && find . | sort && cat AppRun share/LICENCES.txt) > "$2"\n' > "$work/tools/mksquashfs"
 chmod 755 "$work/tools/"*
 

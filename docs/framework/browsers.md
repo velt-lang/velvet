@@ -30,6 +30,7 @@ not tried, and neither is any browser on Android.
 | The same by finger | works | works | left out |
 | Signing in by a cookie, lending and finding (`apps/shelf`), without scripts and with one | works | works | works, by https and by http |
 | The shop, without scripts (`apps/shop`) | works | works | works; the narrow screen left out |
+| Stillwater, a full site (`apps/cabins`): filters, a calendar, booking, trips, joining, without scripts and with one | works | works | works; the phone at 480 pixels and not at 390 |
 | A hostile text in every place of a server's page; a policy with a nonce | works | works | works |
 
 | A window in a page | Chromium | Firefox | WebKitGTK |

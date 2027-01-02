@@ -138,6 +138,12 @@ try {
     await tab.evaluate("new Promise((go) => { const b = document.querySelector('#b'), to = document.body.appendChild(document.createElement('div')); let n = 0; const all = new ResizeObserver(() => { to.style.width = `${++n}px`; b.style.width = `${100 + n}px`; if (n > 3) { all.disconnect(); setTimeout(go, 50); } }); all.observe(b); all.observe(to); })");
     await got();
     same("a size that changes while it is told is nobody's error", told, []);
+    await tried("a cookie is seen, and all are gone when they are cleared", async () => {
+      await tab.evaluate("document.cookie = 'kept=1; max-age=600'");
+      const { cookies } = await tab.send("Network.getCookies");
+      await tab.send("Network.clearBrowserCookies");
+      return [cookies.map((one) => one.name), (await tab.send("Network.getCookies")).cookies.length, await tab.evaluate("document.cookie")];
+    }, [["kept"], 0, ""]);
     await tried("a script before the page's own, until it is taken away", async () => {
       const { identifier } = await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: "window.before = 'something'" }), seen = [];
       for (const over of [false, true]) {
