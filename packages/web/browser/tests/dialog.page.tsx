@@ -139,11 +139,11 @@ test("another value that is as true as the last leaves an open dialog as it is, 
   const end = await shown(component(() => () => <dialog modal open={item.value as unknown as boolean}><input id="a" /><input id="b" /></dialog>), root);
   root.querySelector<HTMLElement>("#b")!.focus();
   // (Closed and opened again it would look the same in the end, and a screen reader would read it all once more.)
-  let moved = 0;
-  root.addEventListener("focusin", () => { moved++; });
+  let changes = 0;
+  new MutationObserver((all) => { changes += all.length; }).observe(root, { attributes: true, subtree: true });
   item.value = { id: 2 };
   await settled();
-  same([modal(root), active(), moved], [true, "b", 0]);
+  same([modal(root), active(), changes], [true, "b", 0]);
   // Two in one turn, before the page had the first.
   item.value = null;
   await settled();
