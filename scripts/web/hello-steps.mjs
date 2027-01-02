@@ -58,6 +58,8 @@ export default async function hello(hand) {
   await hand.open("Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined });");
   const without = await hand.says();
   hand.check(`without WebGPU the page says so: ${without}`, without.includes("draws with WebGPU, which this browser doesn't give"));
+  // (Apple's browser comes with the system there, and a new version of it with a new system.)
+  hand.check("  and what helps on an iPad", without.includes("iPad has it from version 26 of its system"));
   await hand.keep("hello-no-webgpu");
   await hand.open("const get = globalThis.fetch; globalThis.fetch = (what, ...more) => get(`${what}`.replace('program', 'nothing'), ...more);");
   const broken = await hand.says();

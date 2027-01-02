@@ -6,8 +6,6 @@ import { linesOf } from "./heard-lines.mjs";
 const [root, path, limitText = "60"] = process.argv.slice(2);
 const limit = Number(limitText) * 1000;
 const leaves = process.env.VELVET_WEB_LEAVE === "1";
-// (A page that is left is gone then, and not kept for Back.)
-const flags = leaves ? ["--disable-features=BackForwardCache"] : [];
 let failed = false;
 /** Servers that a page may meet, by a part of the file's name (files-browser.test.velt). Each asking is counted for the test. */
 const asked = [];
@@ -43,7 +41,7 @@ function odd(path, body, request, response) {
 }
 
 try {
-  await withBrowser(root, { path, flags, odd, limit }, async ({ origin, send, evaluate, on }) => {
+  await withBrowser(root, { path, keeps: !leaves, odd, limit }, async ({ origin, send, evaluate, on }) => {
     on("Runtime.exceptionThrown", ({ exceptionDetails }) => {
       failed = true;
       console.error(exceptionDetails.exception?.description ?? "uncaught browser exception");
