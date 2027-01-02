@@ -1,11 +1,20 @@
-// physics (internal): `wakeBeside`, who wakes beside what pushes for long. A heap sleeps in parts: beside one that is awake the others stand
-// like fixed bodies. A sleeper wakes by itself when something comes to it or leaves it (contacts.velt). And it wakes when it is pushed aside
-// for a while by more than it can hold: what pushes may be held by it alone, and then nothing would ever move.
+// physics (internal): `Beside`, who wakes beside what moves. A heap sleeps in parts: beside one that is awake the others stand like fixed
+// bodies. A sleeper wakes by itself when something comes to it or leaves it (contacts.velt). And it wakes when what holds it up has gone
+// aside under it, and when it is pushed aside for a while by more than it can hold: what pushes may be held by it alone, and then nothing would
+// ever move.
 
+import { Fields } from "./fields";
 import { Vec3, ZERO } from "velvet/math";
 import type { Contacts } from "./contacts";
 import { TOUCHING, TRIGGER } from "./contacts";
 import { DYNAMIC, NONE, Store } from "./store";
+import { roomFor } from "./tree";
+
+/** As far may what holds a sleeper up go aside from where it slept itself: metres. */
+const STRAYS: f64 = 0.02;
+
+/** What pushes this steeply upwards holds up: the cosine. */
+const HOLDS_UP: f64 = 0.7;
 
 /**
  * Pushed aside by more than this part of its weight, and of what presses it down and holds it up, for so many steps in a row, a sleeper
@@ -14,30 +23,97 @@ import { DYNAMIC, NONE, Store } from "./store";
 const LEANS: f64 = 0.5;
 const LONG: i32 = 10;
 
-/** After a step: tells `contacts` who sleeps and has to be awake in the next one. `h`: how long its small steps were. */
-export function wakeBeside(s: Store, contacts: Contacts, gravity: Vec3, h: f64): void {
-  const strength = gravity.length();
-  const up = strength > 0.0 ? gravity * (-1.0 / strength) : ZERO;
-  for (let i: i64 = 0; i < (contacts.active.length as i64); i++) {
-    const k = contacts.active[i];
-    if ((contacts.state[k] & (TOUCHING | TRIGGER)) !== TOUCHING) {
-      continue;
+export class Beside {
+  /** Counts the steps, so that one in which nothing touched a sleeper is a break. */
+  #step: i64 = 0;
+  /** For each body: in so many steps in a row it was pushed aside, and the last of them. */
+  readonly #leant: i32[] = [];
+  readonly #last: i64[] = [];
+  /** And who that was: a row may be another body by now. */
+  readonly #whose: i64[] = [];
+  /** Who sleeps and is touched by one that is awake, and all that pushes them aside in this step. */
+  readonly #who: i32[] = [];
+  readonly #aside: Vec3[] = [];
+  readonly #seen: i64[] = [];
+
+  /** Room for so many bodies in all, as `Store.reserve`. */
+  reserve(bodies: i64): void {
+    const more = roomFor(bodies + 1, this.#leant.length as i64);
+    this.#leant.reserve(more);
+    this.#last.reserve(more);
+    this.#whose.reserve(more);
+    this.#aside.reserve(more);
+    this.#seen.reserve(more);
+  }
+
+  /**
+   * After each step: tells `contacts` who sleeps and has to be awake in the next. `pushed`: one that is awake pushed one that sleeps, else there is
+   * nobody to look at. `h`: how long its small steps were.
+   */
+  run(s: Store, contacts: Contacts, gravity: Vec3, h: f64, pushed: bool): void {
+    this.#step += 1;
+    if (!pushed) {
+      return;
     }
-    const [x, y] = [s.body[contacts.a[k]], s.body[contacts.b[k]]];
-    const b = sleeps(s, x) ? x : y;
-    if (!sleeps(s, b)) {
-      continue;
+    // (Each by itself: a world that was put back has the first three, and not what is worked out within a step.)
+    while (this.#leant.length < s.kind.length) {
+      this.#leant.push(0);
+      this.#last.push(0);
+      this.#whose.push(0);
     }
-    const push = contacts.pushOf(k);
-    const aside = (push - up * push.dot(up)).length();
-    if (aside * s.light[b] > LEANS * strength * h && aside > LEANS * bears(s, contacts, b, up)) {
-      s.leant[b] += 1;
-    } else if (s.leant[b] > 0) {
-      s.leant[b] = 0;
+    while (this.#aside.length < s.kind.length) {
+      this.#aside.push(ZERO);
+      this.#seen.push(0);
     }
-    if (s.leant[b] >= LONG) {
-      contacts.wakeNext(b);
+    const strength = gravity.length();
+    const up = strength > 0.0 ? gravity * (-1.0 / strength) : ZERO;
+    const [who, aside] = [this.#who, this.#aside];
+    who.length = 0;
+    for (let i: i64 = 0; i < (contacts.active.length as i64); i++) {
+      const k = contacts.active[i];
+      if ((contacts.state[k] & (TOUCHING | TRIGGER)) !== TOUCHING) {
+        continue;
+      }
+      const [x, y] = [s.body[contacts.a[k]], s.body[contacts.b[k]]];
+      const first = sleeps(s, x);
+      if (!first && !sleeps(s, y)) {
+        continue;
+      }
+      const [b, other] = first ? [x, y] : [y, x];
+      if (this.#seen[b] !== this.#step) {
+        this.#seen[b] = this.#step;
+        aside[b] = ZERO;
+        who.push(b);
+      }
+      const push = contacts.pushOf(k) * (first ? -1.0 : 1.0);
+      aside[b] = aside[b] + push - up * push.dot(up);
+      const lifts = contacts.normal[contacts.patch[k]].dot(up) * (first ? -1.0 : 1.0);
+      if (lifts > HOLDS_UP && strayed(s, other, up)) {
+        contacts.wakeNext(b);
+      }
     }
+    for (const b of who) {
+      const by = aside[b].length();
+      if (!(by * s.light[b] > LEANS * strength * h && by > LEANS * bears(s, contacts, b, up))) {
+        continue;
+      }
+      const goes = this.#last[b] === this.#step - 1 && this.#whose[b] === s.stamp[b];
+      this.#leant[b] = goes ? this.#leant[b] + 1 : 1;
+      this.#whose[b] = s.stamp[b];
+      this.#last[b] = this.#step;
+      if (this.#leant[b] >= LONG) {
+        contacts.wakeNext(b);
+      }
+    }
+  }
+
+  // What is worked out within a step isn't kept.
+  restartFields(f: Fields): void {
+    f.table("beside");
+    this.#step = f.whole("step", this.#step);
+    f.indices("leant", this.#leant);
+    f.longs("last", this.#last);
+    f.longs("whose", this.#whose);
   }
 }
 
@@ -52,4 +128,11 @@ function bears(s: Store, contacts: Contacts, b: i32, up: Vec3): f64 {
 
 function sleeps(s: Store, b: i32): bool {
   return s.slot[b] === NONE && s.kind[b] === DYNAMIC;
+}
+
+/** Whether `b` has gone aside from where it lay when it woke: what only sinks goes on holding up what lies on it. */
+function strayed(s: Store, b: i32, up: Vec3): bool {
+  const way = s.place[b] - s.lay[b];
+  const aside = way - up * way.dot(up);
+  return s.kind[b] === DYNAMIC && aside.dot(aside) > STRAYS * STRAYS;
 }

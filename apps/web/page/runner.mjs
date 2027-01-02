@@ -85,7 +85,9 @@ import("./velt_web.mjs").then(async ({ loadVelt, Deferred }) => {
     const [toProgram, toPage] = ends();
     made[`velvet:${name}`] = make(host, toPage, make.page?.(page, toProgram));
   }
-  const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true, canvas });
+  const gpu = gpuModule === null ? null : gpuModule.gpuHost(await gpuModule.openDevice(), () => rt.memory, { copied: true, canvas, free: () => host.free?.() });
+  host.full = () => gpu?.full ?? false;
+  result.host = host;
   rt = await loadVelt(fetch("./program.wasm").then((response) => {
     if (!response.ok) throw new Error(`no wasm: HTTP ${response.status}`);
     return response;

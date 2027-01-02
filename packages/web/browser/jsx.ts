@@ -19,12 +19,12 @@
 
 export { block, template } from "./block";
 export { bindModel as model } from "./model";
-export { elementRef } from "./ref";
+export { elementRef } from "velvet/core/page/ref";
 export { modalDialog } from "./dialog";
 export { rawHtml } from "./trusted";
-export { child } from "./part";
+export { child } from "velvet/core/page/part";
 export { written } from "./list";
-export { spread } from "./props";
+export { spread } from "velvet/core/page/props";
 export { raw } from "./raw";
 export { setAll as attributes } from "./spread";
 export { setStyle as style } from "./style";
