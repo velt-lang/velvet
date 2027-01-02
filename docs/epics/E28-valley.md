@@ -56,7 +56,7 @@ No code asks for a system or a card.
 
 The renderer finds the size, for 60 pictures a second or as many as were chosen; words and figures over the picture stay sharp. What needs other shaders or
 another wood is made ready while pictures go on in the old looks (by the renderer, and in `src/sight.velt`). Half or a third of
-the screen's pictures are those that the window says are due, each second or third one (`Loop` of `velvet/3d/game` with `every`): nothing waits by a clock of its own.
+the screen's pictures are those that the window says are due, each second or third one (`Loop` of `velvet/3d/game` with `beat`): nothing waits by a clock of its own.
 
 ## Steps
 
