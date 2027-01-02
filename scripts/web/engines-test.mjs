@@ -2,7 +2,7 @@
 // could pass in an engine in which its press, its finger or its `scripts: false` never came. usage: BROWSER=firefox node engines-test.mjs
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Cannot, until, withBrowser } from "./browser.mjs";
@@ -69,14 +69,18 @@ async function ends() {
     same("one that has ended is left alone", ended(`${ours.pid}\n`), []);
   } finally { ours.kill("SIGKILL"); others.kill("SIGKILL"); }
 }
-/** A browser whose folder can't be written to. */
+/** A browser whose folder can't be written to starts nothing: a driver of ours, which comes before the true one, writes down each start. */
 async function unwritten() {
-  const nowhere = join(folder, "nowhere");
-  same("a folder that can't be written is an error", await webkit(nowhere, 5000, until, { scripts: true }).then(() => "it runs", (error) => error.code), "ENOENT");
-  const left = readdirSync("/proc").filter((pid) => /^[0-9]+$/.test(pid)).filter((pid) => {
-    try { return readFileSync(`/proc/${pid}/environ`, "utf8").includes(nowhere); } catch { return false; }
-  });
-  same("  and leaves nothing running", left, []);
+  const ours = join(folder, "drivers"), starts = join(folder, "starts"), { PATH } = process.env;
+  mkdirSync(ours);
+  writeFileSync(join(ours, "WebKitWebDriver"), `#!/bin/sh\necho start >> "${starts}"\n`, { mode: 0o755 });
+  const wait = async () => { await until("a start", () => existsSync(starts), 5000); throw new Error("started"); };
+  const run = (profile) => webkit(profile, 5000, wait, { scripts: true }).then(() => "it runs", (error) => error.code ?? error.message);
+  process.env.PATH = `${ours}:${PATH}`;
+  try {
+    same("a folder that can't be written is an error, and no driver starts", [await run(join(folder, "nowhere")), existsSync(starts)], ["ENOENT", false]);
+    same("  which would have been seen", [await run(folder), existsSync(starts)], ["started", true]);
+  } finally { process.env.PATH = PATH; }
 }
 
 try {
