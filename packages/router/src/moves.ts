@@ -31,6 +31,10 @@ export abstract class Half {
   told(): any {
     return null;
   }
+  /** Shows another page, or the same with another query: `show`, now or in a moment. One that is called when another change has come first does nothing. */
+  changes(show: () => void, move: Move): void {
+    show();
+  }
   /** The page one is at is about to change; what is on the screen is still the old one. */
   leaves(): void {}
   /**
@@ -49,8 +53,13 @@ export type Leaving = {
   readonly may: () => boolean | Promise<boolean>;
 };
 
-/** What is begun and waits for its data. `show`: once it has them. */
-type Under = { readonly seat: Seat; readonly begun: Started; readonly show: () => void };
+/** What is under way to be shown. `begun`: what waits for its data in `seat`; null: nothing is, as the levels are the same. `show`: once it has them. */
+type Under = {
+  readonly seat: Seat | null;
+  readonly begun: Started | null;
+  readonly move: Move;
+  readonly show: () => void;
+};
 
 export class Moves {
   readonly all: All;
@@ -75,6 +84,8 @@ export class Moves {
   isOpen: boolean = false;
   #turn: number = 0;
   #waits: Under | null = null;
+  /** The one of them that has its data, and is about to be shown. */
+  #comes: Under | null = null;
   /** Whom `afterEach` hasn't told yet. */
   #told: Move | null = null;
   /** For that move: the page stays scrolled as it is. */
@@ -166,8 +177,19 @@ export class Moves {
   /** What is begun has its data. */
   arrived(): void {
     const waits = this.#waits;
-    this.#waits = null;
-    waits?.show();
+    if (waits === null || waits === this.#comes) {
+      return;
+    }
+    this.#comes = waits;
+    const { half } = this;
+    const show = (): void => {
+      // (Another change may have come first: then this one is nobody's.)
+      if (waits === this.#waits) {
+        this.#waits = null;
+        waits.show();
+      }
+    };
+    half.changes(show, waits.move);
   }
 
   /** What is new stands in its place: `item`, where a level is. */
@@ -217,9 +239,9 @@ export class Moves {
   #drop(): void {
     const waits = this.#waits;
     this.#waits = null;
-    if (waits !== null) {
+    if (waits?.seat) {
       waits.seat.waits.value = null;
-      waits.begun.end();
+      waits.begun?.end();
     }
   }
 
@@ -382,17 +404,26 @@ export class Moves {
       same === to.levels.length
         ? null
         : same === 0 ? this.root : this.#items().at(same - 1)?.seat ?? null;
-    if (seat === null) {
-      this.#show(to, way, still);
-      // (Where no level is there that says when the change has been shown.)
-      if (this.#items().length < to.levels.length) {
-        this.tell();
-      }
-      return;
-    }
-    if (from === null) {
+    if (from === null && seat !== null) {
       // Nothing stands there yet that could stay meanwhile.
       this.#show(to, way, still, () => seat.first());
+      return;
+    }
+    const move: Move = { to: to.place, from: from?.place ?? null, way };
+    if (seat === null) {
+      const show = (): void => {
+        this.#show(to, way, still);
+        // (Where no level is there that says when the change has been shown.)
+        if (this.#items().length < to.levels.length) {
+          this.tell();
+        }
+      };
+      if (from === null) {
+        show();
+      } else {
+        this.#waits = { seat, begun: null, move, show };
+        this.arrived();
+      }
       return;
     }
     const item = seat.itemOf(to);
@@ -400,6 +431,7 @@ export class Moves {
     this.#waits = {
       seat,
       begun,
+      move,
       show: () => this.#show(to, way, still, () => seat.show(item, begun.shown)),
     };
     if (untrack(() => begun.ready())) {

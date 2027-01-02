@@ -30,8 +30,12 @@ class LevelPart extends ChildPart {
   }
 }
 
+/** What an app does around a change: web-router/src/provider.velt says it. */
+type Change = (show: () => void, move: Move) => void;
+
 class Half extends PageHalf {
   arrival: Arrival | null = null;
+  change: Change | undefined;
 
   constructor() {
     super(child as any);
@@ -44,6 +48,16 @@ class Half extends PageHalf {
   override told(): any {
     return this.arrival && taking && sent(ASKED)?.value;
   }
+  override changes(show: () => void, move: Move): void {
+    const { change } = this;
+    if (!change) return show();
+    try {
+      change(show, move);
+    } catch (e) {
+      show();
+      reportError(e);
+    }
+  }
   override leaves(): void {
     this.arrival?.leaves();
   }
@@ -53,7 +67,8 @@ class Half extends PageHalf {
 }
 
 /** `cx`: of the component that provides it, whose app's stores the guards are given, and with which the router ends. Nothing of the browser's is touched: for tests, and a page in a page. */
-export const createRouter = (cx: Context, { pages, history }: { pages: Pages; history: History }, half: Half = new Half()): Router => {
+export const createRouter = (cx: Context, { pages, history, change }: { pages: Pages; history: History; change?: Change }, half: Half = new Half()): Router => {
+  half.change = change;
   const moves = new Moves(pages as unknown as Tabled, history, half, cx);
   cx.onUnmounted(() => moves.end());
   return new Router(moves);
@@ -62,7 +77,7 @@ export const createRouter = (cx: Context, { pages, history }: { pages: Pages; hi
 const setup = (cx: Context) => {
   const { props, slots, effect, provide, onUnmounted } = cx;
   const history = new BrowserHistory(baseOf(props.base)), half = new Half();
-  const r = createRouter(cx, { pages: props.pages, history }, half), { moves } = r;
+  const r = createRouter(cx, { pages: props.pages, history, change: props.change }, half), { moves } = r;
   const arrival = (half.arrival = new Arrival(history, () => r.title));
   provide(router as any, r);
   effect(() => {
