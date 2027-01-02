@@ -42,7 +42,6 @@ async function handsOf(tab, at) {
 async function plain(tab, at) {
   const hands = await handsOf(tab, at);
   const { documents, next, go, shown, count, path, click } = hands;
-  await tab.send("Emulation.setScriptExecutionDisabled", { value: true });
   const set = (selector, value) => tab.evaluate(`document.querySelector(${text(selector)}).value = ${text(value)}`);
   await go("/");
   check("the front page is whole without a script: its words and three cabins", (await shown("h1")) === "Where the water holds still" && (await count(".chosen .card")) === 3);
@@ -124,7 +123,7 @@ const server = spawn(program, [], { stdio: ["ignore", "ignore", "inherit"], env:
 let failed = null;
 try {
   await until("the site to listen", () => fetch(at).then((answer) => answer.ok), 60000);
-  await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, (tab) => (way === "scripted" ? scripted : plain)(tab, at));
+  await withBrowser(".", { path: process.env.BROWSER, scripts: way !== "plain", flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, (tab) => (way === "scripted" ? scripted : plain)(tab, at));
 } catch (error) {
   failed = error;
 } finally {

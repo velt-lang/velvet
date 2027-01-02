@@ -19,7 +19,7 @@ export const Shown = component<{ of: Picture; sizes: string; first?: boolean; na
         alt={props.named === false ? "" : seen}
         loading={props.first === true ? "eager" : "lazy"}
         fetchpriority={props.first === true ? "high" : "auto"}
-        decoding="async"
+        decoding={props.first === true ? "sync" : "async"}
       />
     );
   },
