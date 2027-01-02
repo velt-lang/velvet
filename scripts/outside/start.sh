@@ -88,10 +88,13 @@ says() {
     sleep 0.1
   done
 }
-# The server of step <n>, until it listens.
+# <n> <a word>: the server of step n, until it listens. What it says is in a file of its own each time: an earlier one's word isn't taken for its.
 serves() {
-  "$top/step$1.server" > "$top/said/$1-serves.txt" 2>&1 & server=$!
-  says "$top/said/$1-serves.txt" "books: " "$server" "${READY:-60}"
+  local log="$top/said/$1-serves-$2.txt"
+  [ ! -e "$log" ] || { echo "FAIL start: $log is there already" >&2; return 1; }
+  # (3 is the way to the window that waits for a word: in here it would stay open.)
+  "$top/step$1.server" > "$log" 2>&1 3>&- & server=$!
+  says "$log" "books: " "$server" "${READY:-60}"
 }
 window_step() {
   local n=$1 port bad=0 said=$top/said/$1-walked.txt
@@ -101,15 +104,18 @@ window_step() {
     export BOOKS="http://127.0.0.1:$port"
     step "$n-server" build src/server.velt -o "$top/step$n.server" || return 1
     step "$n-walk" build tools/walk.velt -o "$top/step$n.walk" || return 1
-    serves "$n" || return 1
+    serves "$n" first || return 1
     "$root/scripts/limit.pl" 120 "$top/step$n.walk" > "$said" 2>&1 || bad=1
     ends
     # And once more without a server: it is started when the window has said that there is none, and the walk is told so by a line.
     mkfifo "$top/step$n.up"
     "$root/scripts/limit.pl" 120 "$top/step$n.walk" later < "$top/step$n.up" > "$said.later" 2>&1 & walk=$!
     exec 3> "$top/step$n.up"
-    says "$said.later" "window: nobody is there" "$walk" 900 && serves "$n" && echo "now" >&3 && wait "$walk" || bad=1
+    says "$said.later" "window: nobody is there" "$walk" 900 && serves "$n" later && echo "now" >&3 || bad=1
     exec 3>&-
+    # (Told or not, it ends: without the line it has nothing to wait for.)
+    wait "$walk" || bad=1
+    walk=''
     ends
     cat "$said.later" >> "$said"
     if [ "$bad" = 0 ]; then echo "ok   start: $n-walked.txt"; else echo "FAIL start: $said" >&2; tail -n 20 "$said" >&2; fi
@@ -153,14 +159,17 @@ one_step() {
 running=()
 # (Whoever stops the trial stops all that it started, before its folder goes.)
 stop_all() { local it; for it in $(pgrep -P "$1" 2> /dev/null); do stop_all "$it"; done; kill "$1" 2> /dev/null || true; }
-trap 'for one in "${running[@]}"; do stop_all "${one#*:}"; done; wait; exit 143' INT TERM
+trap 'for one in ${running[@]+"${running[@]}"}; do stop_all "${one#*:}"; done; wait; exit 143' INT TERM
 for n in $steps; do
   (one_step "$n") > "$top/said/step$n.txt" 2>&1 &
   running+=("$n:$!")
 done
 bad=0
-for one in "${running[@]}"; do
+while [ ${#running[@]} -gt 0 ]; do
+  one=${running[0]}
   wait "${one#*:}" || bad=1
+  # (Its number may be another program's from now on.)
+  running=("${running[@]:1}")
   cat "$top/said/step${one%%:*}.txt"
 done
 exit "$bad"
