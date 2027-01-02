@@ -119,16 +119,42 @@ export interface SignIn {
   password: string;
 }
 
+export interface Joining extends SignIn {
+  name: string;
+}
+
 export const people = {
   /** The name of whoever asks; "" for a stranger. */
   me: serverFn<void, string>("people/me"),
   signIn: serverForm<SignIn, void>("people/sign-in"),
-  join: serverForm<SignIn & { name: string }, void>("people/join"),
+  join: serverForm<Joining, void>("people/join"),
   signOut: serverForm<void, void>("people/sign-out"),
 };
 
 /** The longest stay that is taken. */
 export const LONGEST = 28;
+
+/** The shortest password that is taken. */
+export const SHORTEST = 8;
+
+/** Something, an @, something. Whether letters arrive there only a letter tells. */
+function isAddress(email: string): boolean {
+  const text = email.trim();
+  const at = text.indexOf("@");
+  return at > 0 && at < text.length - 1;
+}
+
+export const joinRules: Rules<Joining> = (who, issues) => {
+  if (who.name.trim() === "") {
+    issues.wrong("name", "What shall we call you?");
+  }
+  if (!isAddress(who.email)) {
+    issues.wrong("email", "An address, with an @ in it.");
+  }
+  if (who.password.length < SHORTEST) {
+    issues.wrong("password", `${SHORTEST} letters at least.`);
+  }
+};
 
 /** What the type can't say and needs nothing but what was typed. Whether the nights are free, and the cabin big enough, the server knows alone. */
 export const bookingRules: Rules<Booking> = (booking, issues) => {
@@ -138,8 +164,7 @@ export const bookingRules: Rules<Booking> = (booking, issues) => {
   if (booking.name.trim() === "") {
     issues.wrong("name", "Who shall we expect?");
   }
-  const at = booking.email.trim().indexOf("@");
-  if (at < 1 || at === booking.email.trim().length - 1) {
+  if (!isAddress(booking.email)) {
     issues.wrong("email", "An address that we can write to.");
   }
   if (!Number.isInteger(booking.guests) || booking.guests < 1) {

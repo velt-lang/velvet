@@ -23,8 +23,9 @@ const two = (n: number): string => (n < 10 ? `0${n}` : `${n}`);
 
 /** Days since 1970; NaN for a text that is no day. */
 export function countOf(day: Day): number {
-  const [year, month, date] = day.split("-").map((part) => Number(part));
-  const count = Date.UTC(year, month - 1, date) / LONG;
+  const parts = day.split("-").map((part) => Number(part));
+  // (It may be a text that anybody sent: "tomorrow" has one part and not three.)
+  const count = parts.length === 3 ? Date.UTC(parts[0], parts[1] - 1, parts[2]) / LONG : NaN;
   return dayOf(count) === day ? count : NaN;
 }
 

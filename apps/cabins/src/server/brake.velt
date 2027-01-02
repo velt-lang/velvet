@@ -1,0 +1,152 @@
+// cabins (its server alone): the brake on signing in and joining. Each password that is looked at costs the server a moment of a core, and somebody who tries
+// many may find one. So few are looked at at one time, and whoever misses waits, twice as long with each miss: by where they call from, and by the address that
+// is tried from there. Strangers who try one address from a thousand places are only slowed by the first of the two: a site with more to lose also counts by the
+// address alone, and lets a browser in that was there before (apps/shelf has that).
+
+import { ServerFnError } from "velvet/rpc";
+
+/** So many misses cost nothing. */
+export const FREE = 5;
+/** The first wait, in seconds, and the longest. */
+const FIRST = 2;
+const LONGEST_WAIT = 300;
+/** So many passwords are looked at at one time. */
+const AT_ONE_TIME = 3;
+/** So many lines are remembered. When all are held by such as wait, a new one waits too: a flood is what is braked, and not the memory of it. */
+const MOST = 20000;
+const HOUR = 3600000;
+
+class Line {
+  misses: number = 0;
+  /** Until when nothing is tried, in milliseconds. */
+  until: number = 0;
+  seen: number = 0;
+}
+
+class Lines {
+  all: Map<string, Line> = new Map<string, Line>();
+  busy: number = 0;
+}
+
+/** Takes out what nobody has seen for an hour, or else all that don't wait; false: there is none of either. */
+function room(lines: Lines, most: number, now: number): boolean {
+  if (lines.all.size < most) {
+    return true;
+  }
+  const old: string[] = [];
+  const free: string[] = [];
+  for (const name of lines.all.keys()) {
+    const it = lines.all.get(name);
+    if (it === undefined || it.seen + HOUR < now) {
+      old.push(name);
+    } else if (it.misses < FREE) {
+      free.push(name);
+    }
+  }
+  const go = old.length > 0 ? old : free;
+  for (const name of go) {
+    lines.all.delete(name);
+  }
+  return go.length > 0;
+}
+
+/** How long to wait, in milliseconds; 0: the try is counted as a miss, and made. */
+function counted(lines: Lines, name: string, most: number, now: number): number {
+  let it = lines.all.get(name) ?? null;
+  if (it !== null && it.seen + HOUR < now) {
+    it = null;
+  }
+  if (it === null) {
+    if (!room(lines, most, now)) {
+      return FIRST * 1000;
+    }
+    it = new Line();
+    lines.all.set(name, it);
+  }
+  it.seen = now;
+  if (now < it.until) {
+    return it.until - now;
+  }
+  it.misses += 1;
+  const over = it.misses - FREE;
+  it.until = over < 0 ? 0 : now + 1000 * Math.min(LONGEST_WAIT, FIRST * 2 ** over);
+  return 0;
+}
+
+/** One try less, and the wait that it began. */
+function takenBack(lines: Lines, name: string, now: number): void {
+  const it = lines.all.get(name);
+  if (it !== undefined) {
+    it.misses = Math.max(0, it.misses - 1);
+    it.until = Math.min(it.until, now);
+  }
+}
+
+/** An address of IPv6 counts by its first four groups: a household has all that follow them. (As the server writes it, in short or not: it is only counted by.) */
+export function placeOf(from: string): string {
+  const groups = from.split(":");
+  if (groups.length < 3 || from.includes(".")) {
+    return from;
+  }
+  const gap = groups.indexOf("");
+  return groups.slice(0, gap > 0 ? Math.min(gap, 4) : 4).join(":");
+}
+
+export class Brake {
+  /** (Requests come from several threads; a hundred at the same moment are counted one by one.) */
+  readonly #lines: shared<Mutex<Lines>> = shared(new Mutex<Lines>(new Lines()));
+  readonly #now: () => number;
+  readonly #most: number;
+
+  /** `now`: the time in milliseconds, and `most` lines: a test says its own. */
+  constructor(now: () => number = () => Date.now(), most: number = MOST) {
+    this.#now = now;
+    this.#most = most;
+  }
+
+  /**
+   * Counts a try BEFORE it is made, as a miss: of a hundred that come at the same moment only the free ones get through. Throws 429 with how long to wait, or 503
+   * when many are at it just now. Who got in says `leave`.
+   */
+  enter(from: string, email: string): void {
+    const [now, most, place] = [this.#now(), this.#most, placeOf(from)];
+    const wait = this.#lines.with((lines): number => {
+      if (lines.busy >= AT_ONE_TIME) {
+        return -1;
+      }
+      const first = counted(lines, place, most, now);
+      if (first > 0) {
+        return first;
+      }
+      const second = counted(lines, `${email}\n${place}`, most, now);
+      if (second > 0) {
+        takenBack(lines, place, now);
+        return second;
+      }
+      lines.busy += 1;
+      return 0;
+    });
+    if (wait < 0) {
+      throw new ServerFnError(503, "Many are signing in just now. Try again in a moment.", "busy");
+    }
+    if (wait > 0) {
+      const seconds = Math.ceil(wait / 1000);
+      throw new ServerFnError(
+        429,
+        `Too many tries. Wait ${seconds} seconds, then try again.`,
+        "wait",
+      );
+    }
+  }
+  /** `well`: the password was right, and that one try is taken back. What was missed before only ages. */
+  leave(from: string, email: string, well: boolean): void {
+    const [now, place] = [this.#now(), placeOf(from)];
+    this.#lines.with((lines) => {
+      lines.busy -= 1;
+      if (well) {
+        takenBack(lines, place, now);
+        takenBack(lines, `${email}\n${place}`, now);
+      }
+    });
+  }
+}

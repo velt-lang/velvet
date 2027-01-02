@@ -27,4 +27,7 @@ export const booking = route("/book/:slug", {
   query: { from: text(), to: text(), guests: number(2) },
 });
 export const trips = route("/trips");
+/** `thanks`: just booked. */
+export const trip = route("/trips/:id", { query: { thanks: flag() } });
 export const signIn = route("/sign-in");
+export const join = route("/join");

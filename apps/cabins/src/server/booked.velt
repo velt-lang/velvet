@@ -1,0 +1,119 @@
+// cabins (its server alone): the answers about stays: booking one, one's own, and giving one back. What the page said already is asked again here.
+
+import { InputError, ServerFnError } from "velvet/rpc";
+import { handle, handleForm, handlers } from "velvet/rpc/server";
+import type { Handled } from "velvet/rpc/server";
+import { everyone } from "velvet/session";
+import type { Issues } from "velvet/use";
+import { allCabins } from "../cabins";
+import { isDay, later, nightsOf, today } from "../days";
+import { bookingRules, LONGEST, trips } from "../lines";
+import type { Booking, Cabin, Trip } from "../lines";
+import { priceOf } from "../price";
+import { store } from "./store";
+import type { Kept } from "./store";
+import { ownerFor, ownerOf } from "./visitor";
+
+/** So far ahead a stay may begin, in days. */
+const AHEAD = 400;
+/** The longest name and address that are kept. */
+const LONGEST_TEXT = 200;
+
+function named(slug: string): Cabin | null {
+  return allCabins().find((one) => one.slug === slug) ?? null;
+}
+
+function shown(kept: Kept): Trip {
+  const one = named(kept.cabin);
+  return { ...kept, name: one?.name ?? "", place: one?.place ?? "" };
+}
+
+/** What needs the cabin to be known, and today. */
+function fits(booking: Booking, issues: Issues<Booking>): void {
+  const one = named(booking.cabin);
+  if (one === null) {
+    issues.whole("There is no cabin of that name.");
+    return;
+  }
+  const { from, to, guests, dog } = booking;
+  if (!isDay(from) || !isDay(to)) {
+    issues.wrong("from", "Those aren't two days.");
+  } else if (from < today() || from > later(today(), AHEAD)) {
+    issues.wrong("from", "We take bookings from today on, for a year ahead.");
+  } else if (nightsOf(from, to) > LONGEST) {
+    issues.wrong("to", `${LONGEST} nights at most.`);
+  } else if (nightsOf(from, to) < one.fewest) {
+    issues.wrong("to", `${one.fewest} nights at least, here.`);
+  }
+  if (guests > one.guests) {
+    issues.wrong("guests", `${one.name} sleeps ${one.guests}.`);
+  }
+  if (dog && !one.dogs) {
+    issues.wrong("dog", "No dogs here, sorry: the next guest may be allergic.");
+  }
+}
+
+export function tripAnswers(): Handled[] {
+  return handlers(trips, {
+    book: handleForm(trips.book, {
+      authorize: everyone,
+      check: (booking, issues) => {
+        bookingRules(booking, issues);
+        if (booking.name.length > LONGEST_TEXT) {
+          issues.wrong("name", "A shorter one, please.");
+        }
+        if (booking.email.length > LONGEST_TEXT) {
+          issues.wrong("email", "A shorter one, please.");
+        }
+        fits(booking, issues);
+      },
+      handler: async ({ input, request, response, inject }) => {
+        const kept = inject(store);
+        const { euros } = priceOf(named(input.cabin)!, input.from, input.to);
+        const owner = ownerFor(request, response.headers, kept);
+        const id = kept.book(input, owner, euros);
+        if (id === null) {
+          throw new InputError([
+            {
+              field: "from",
+              says: "Somebody was faster: one of these nights is taken now. Choose others.",
+            },
+          ]);
+        }
+        return shown(kept.trip(owner, id)!);
+      },
+      invalidates: (input) => ["trips", ["taken", input.cabin]],
+      next: (made) => `/trips/${made.id}?thanks=1`,
+      refill: ["cabin", "from", "to", "guests", "dog", "name", "email", "note"],
+    }),
+    all: handle(trips.all, {
+      authorize: everyone,
+      handler: async ({ request, inject }) => {
+        const owner = ownerOf(request, inject(store));
+        return owner === null ? [] : inject(store).trips(owner).map((one): Trip => shown(one));
+      },
+    }),
+    one: handle(trips.one, {
+      authorize: everyone,
+      handler: async ({ input, request, inject }) => {
+        const owner = ownerOf(request, inject(store));
+        const found = owner === null ? null : inject(store).trip(owner, input);
+        if (found === null) {
+          // (One sentence, whether there is none or it is somebody else's.)
+          throw new ServerFnError(404, "You have no trip of that number.");
+        }
+        return shown(found);
+      },
+    }),
+    cancel: handleForm(trips.cancel, {
+      authorize: everyone,
+      handler: async ({ input, request, inject }) => {
+        const owner = ownerOf(request, inject(store));
+        if (owner === null || !inject(store).cancel(owner, input.trip, today())) {
+          throw new ServerFnError(409, "That trip can't be cancelled any more.", "late");
+        }
+      },
+      invalidates: () => ["trips", "trip", "taken"],
+    }),
+  });
+}

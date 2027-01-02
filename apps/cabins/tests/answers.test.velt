@@ -1,0 +1,264 @@
+// cabins: its server's functions, as anybody on the network may call them: with days that are none, as a stranger, as somebody else, and two at the same moment.
+// (The program's one store is asked, which has stays for some months already: each test has a cabin and days of its own, far ahead.)
+
+import { describe, expect, it } from "velt/test";
+import { createServerApp, ServerApp } from "velvet/rpc/server";
+import { allCabins } from "../src/cabins";
+import { later, today } from "../src/days";
+import type { Booking, Cabin } from "../src/lines";
+import { priceOf } from "../src/price";
+import { cabinAnswers } from "../src/server/answers";
+import { tripAnswers } from "../src/server/booked";
+import { Brake, FREE } from "../src/server/brake";
+import { peopleAnswers } from "../src/server/people";
+
+const HOME = "https://stillwater.example";
+
+class Clock {
+  now: number = 1000000;
+}
+
+/** A browser: it keeps the cookies that it is given. */
+class Browser {
+  readonly app: ServerApp;
+  readonly from: string;
+  jar: Map<string, string> = new Map<string, string>();
+
+  constructor(app: ServerApp, from: string = "203.0.113.1") {
+    this.app = app;
+    this.from = from;
+  }
+  /** The status, and what was said. `value`: JSON. */
+  async call(name: string, value: string): Promise<[number, string]> {
+    const headers = new Headers({
+      "content-type": "application/json",
+      origin: HOME,
+      "sec-fetch-site": "same-origin",
+    });
+    const pairs: string[] = [];
+    for (const cookie of this.jar.keys()) {
+      pairs.push(`${cookie}=${this.jar.get(cookie)}`);
+    }
+    if (pairs.length > 0) {
+      headers.set("cookie", pairs.join("; "));
+    }
+    const request = new Request(`${HOME}/rpc/${name}`, {
+      method: "POST",
+      headers,
+      body: `{"v":${value}}`,
+    });
+    const answer = (await this.app.answer(request, { from: this.from }))!;
+    for (const cookie of answer.headers.getSetCookie()) {
+      const pair = cookie.split(";")[0];
+      const at = pair.indexOf("=");
+      if (at === pair.length - 1) {
+        this.jar.delete(pair.slice(0, at));
+      } else {
+        this.jar.set(pair.slice(0, at), pair.slice(at + 1));
+      }
+    }
+    return [answer.status, await answer.text()];
+  }
+  book(booking: Booking): Promise<[number, string]> {
+    return this.call("trips/book", JSON.stringify(booking));
+  }
+  join(email: string, password: string = "a long secret"): Promise<[number, string]> {
+    return this.call("people/join", JSON.stringify({ email, password, name: "Ann" }));
+  }
+  signIn(email: string, password: string = "a long secret"): Promise<[number, string]> {
+    return this.call("people/sign-in", JSON.stringify({ email, password }));
+  }
+}
+
+/** The server's app, with few rounds for a password. */
+function app(clock: Clock = new Clock()): ServerApp {
+  return createServerApp({
+    functions: [
+      ...cabinAnswers(),
+      ...tripAnswers(),
+      ...peopleAnswers(new Brake(() => clock.now), 10),
+    ],
+    known: HOME,
+    onError: (_, _name, _id) => {},
+  });
+}
+
+function dogs(yes: boolean, at: i64): Cabin {
+  return allCabins().filter((one) => one.dogs === yes)[at];
+}
+
+/** Four nights, so many days ahead. */
+function stay(one: Cabin, ahead: number): Booking {
+  const from = later(today(), ahead);
+  return {
+    cabin: one.slug,
+    from,
+    to: later(from, 4),
+    guests: 1,
+    dog: false,
+    name: "Ann",
+    email: "ann@x.example",
+    note: "",
+  };
+}
+
+describe("booking", () => {
+  it("is for anybody, costs what the page said, and is seen by who booked alone", async () => {
+    const all = app();
+    const [ann, ben] = [new Browser(all), new Browser(all)];
+    const one = dogs(true, 0);
+    const wanted = { ...stay(one, 300), dog: true };
+    const [status, said] = await ann.book(wanted);
+    expect(status).toBe(200);
+    expect(said.includes(`"euros":${priceOf(one, wanted.from, wanted.to).euros}`)).toBe(true);
+    expect(said.includes(one.name)).toBe(true);
+    const id = said.split("\"id\":")[1].split(",")[0];
+    expect((await ann.call("trips/all", "null"))[1].includes(wanted.from)).toBe(true);
+    expect((await ann.call("trips/one", id))[0]).toBe(200);
+    expect((await ben.call("trips/all", "null"))[1].includes(wanted.from)).toBe(false);
+    expect((await ben.call("trips/one", id))[0]).toBe(404);
+    expect((await ben.call("trips/cancel", `{"trip":${id}}`))[0]).toBe(409);
+    const taken = async (): Promise<boolean> => (await ben.call(
+      "cabins/taken",
+      `"${one.slug}"`,
+    ))[1].includes(wanted.from);
+    expect(await taken()).toBe(true);
+    expect((await ann.call("trips/cancel", `{"trip":${id}}`))[0]).toBe(200);
+    expect(await taken()).toBe(false);
+  });
+
+  it("of the same nights goes to the first, and the other hears it at the days", async () => {
+    const all = app();
+    const [ann, ben] = [new Browser(all), new Browser(all)];
+    const wanted = stay(dogs(true, 1), 300);
+    const went = await Promise.all([ann.book(wanted), ben.book(wanted)]);
+    expect(went.map(([status, _]) => status).sort().join()).toBe("200,400");
+    const late = went[0][0] === 200 ? went[1] : went[0];
+    expect(late[1].includes("Somebody was faster")).toBe(true);
+    expect(late[1].includes("\"from\"")).toBe(true);
+  });
+
+  it("is refused for what the page would not have sent", async () => {
+    const ann = new Browser(app());
+    const one = dogs(false, 0);
+    const good = stay(one, 300);
+    const cases: [string, Booking][] = [
+      ["There is no cabin", { ...good, cabin: "the-moon" }],
+      ["Those aren't two days", { ...good, from: "2027-02-30" }],
+      ["Those aren't two days", { ...good, from: "a", to: "tomorrow" }],
+      ["from today on", stay(one, -1)],
+      ["from today on", stay(one, 401)],
+      ["nights at most", { ...good, to: later(good.from, 29) }],
+      ["Choose the day", { ...good, to: good.from }],
+      ["sleeps", { ...good, guests: one.guests + 1 }],
+      ["One guest", { ...good, guests: 0.5 }],
+      ["No dogs", { ...good, dog: true }],
+      ["Who shall we expect", { ...good, name: " " }],
+      ["A shorter one", { ...good, name: "a".repeat(201) }],
+      ["can write to", { ...good, email: "ann@" }],
+      ["A thousand", { ...good, note: "a".repeat(1001) }],
+    ];
+    for (const [says, booking] of cases) {
+      const [status, said] = await ann.book(booking);
+      expect(`${says} ${status} ${said.includes(says)}`).toBe(`${says} 400 true`);
+    }
+    const long = allCabins().filter((cabin) => cabin.fewest > 1)[0];
+    const short = stay(long, 300);
+    const [status, said] = await ann.book({ ...short, to: later(short.from, 1) });
+    expect(`${status} ${said.includes("nights at least")}`).toBe("400 true");
+  });
+});
+
+describe("the free cabins", () => {
+  it("are asked with two days, and no other text ends anything", async () => {
+    const ann = new Browser(app());
+    const ask = async (from: string, to: string): Promise<number> =>
+      (await ann.call("cabins/free", JSON.stringify({ from, to })))[0];
+    expect(await ask("", "")).toBe(200);
+    expect(await ask("2027-05-14", "2027-05-17")).toBe(200);
+    for (const [from, to] of [
+      ["tomorrow", "later"],
+      ["2027-05-17", "2027-05-14"],
+      ["", "2027-05-14"],
+      ["--", "---"],
+    ]) {
+      expect(`${from} ${await ask(from, to)}`).toBe(`${from} 400`);
+    }
+  });
+});
+
+describe("signing in", () => {
+  it("takes along what the browser kept and booked, and out leaves nothing of it", async () => {
+    const all = app();
+    const ann = new Browser(all);
+    const one = dogs(true, 2);
+    await ann.call("hearts/set", `{"cabin":"${one.slug}","on":true}`);
+    await ann.book(stay(one, 300));
+    expect((await ann.join("along@x.example"))[0]).toBe(200);
+    expect((await ann.call("people/me", "null"))[1].includes("Ann")).toBe(true);
+    expect((await ann.call("hearts/all", "null"))[1].includes(one.slug)).toBe(true);
+    expect((await ann.call("trips/all", "null"))[1].includes(one.slug)).toBe(true);
+    const copy = new Browser(all);
+    copy.jar = new Map<string, string>([...ann.jar.entries()]);
+    expect((await ann.call("people/sign-out", "null"))[0]).toBe(200);
+    for (const browser of [ann, copy]) {
+      expect((await browser.call("people/me", "null"))[1].includes("Ann")).toBe(false);
+      expect((await browser.call("hearts/all", "null"))[1].includes(one.slug)).toBe(false);
+      expect((await browser.call("trips/all", "null"))[1].includes(one.slug)).toBe(false);
+    }
+    // Another browser, later: all of it is there.
+    const other = new Browser(all, "203.0.113.2");
+    expect((await other.signIn(" Along@X.example "))[0]).toBe(200);
+    expect((await other.call("trips/all", "null"))[1].includes(one.slug)).toBe(true);
+  });
+
+  it("says one sentence for a wrong password and an unknown address", async () => {
+    const all = app();
+    await new Browser(all).join("one@x.example");
+    const ann = new Browser(all, "203.0.113.2");
+    const wrong = await ann.signIn("one@x.example", "another");
+    const unknown = await ann.signIn("none@x.example");
+    expect(`${wrong[0]} ${unknown[0]}`).toBe("403 403");
+    expect(wrong[1].includes("The address or the password isn't right.")).toBe(true);
+    expect(unknown[1].includes("The address or the password isn't right.")).toBe(true);
+    expect(ann.jar.size).toBe(0);
+  });
+
+  it("with an address that somebody has, or a short password, is no joining", async () => {
+    const all = app();
+    await new Browser(all).join("two@x.example");
+    const ann = new Browser(all, "203.0.113.2");
+    const again = await ann.join("Two@x.example");
+    expect(`${again[0]} ${again[1].includes("Somebody has joined")}`).toBe("400 true");
+    const short = await ann.join("three@x.example", "seven77");
+    expect(`${short[0]} ${short[1].includes("8 letters")}`).toBe("400 true");
+    expect(ann.jar.size).toBe(0);
+  });
+
+  it(
+    "is slowed for who misses, by where they call from, and a good one costs nothing",
+    async () => {
+      const clock = new Clock();
+      const all = app(clock);
+      await new Browser(all).join("four@x.example");
+      const ann = new Browser(all, "203.0.113.2");
+      for (let i = 0; i < 3 * FREE; i++) {
+        expect((await ann.signIn("four@x.example"))[0]).toBe(200);
+      }
+      const eve = new Browser(all, "203.0.113.3");
+      for (let i = 0; i < FREE; i++) {
+        expect((await eve.signIn("four@x.example", `guess ${i}`))[0]).toBe(403);
+      }
+      const braked = await eve.signIn("four@x.example");
+      expect(`${braked[0]} ${braked[1].includes("Wait 2 seconds")}`).toBe("429 true");
+      // Another address from there is no way round it; somebody elsewhere isn't kept out.
+      expect((await eve.signIn("one@x.example"))[0]).toBe(429);
+      expect((await ann.signIn("four@x.example"))[0]).toBe(200);
+      clock.now += 2000;
+      expect((await eve.signIn("four@x.example", "guess"))[0]).toBe(403);
+      expect((await eve.signIn("four@x.example"))[1].includes("Wait 4 seconds")).toBe(true);
+      clock.now += 4000;
+      expect((await eve.signIn("four@x.example"))[0]).toBe(200);
+    },
+  );
+});
