@@ -406,7 +406,8 @@ same file, ends the session in the store and takes the cookie back.
 
 The page for signing in is one more `route` and one more `page`, with a form written as the one for a book
 ([`pages.velt`](../scripts/outside/full/3/src/pages.velt)). When it went well the browser is led to
-`next` as a whole new page, with the script and without: nothing that the page held of a stranger is kept for who is signed in now.
+`next` as a whole new page, with the script and without: nothing that the page held of a stranger is kept for who is signed in now. Keep it so for signing in and
+out. Another form that leads somewhere, a booking say, may go on within the page: `useForm`'s `onNext` is handed the path, for the router.
 
 The server's program is given both lists of answers, `[...bookAnswers, ...peopleAnswers]`, and says who is there at the start; for that `store.velt`
 exports `KEPT` now:
