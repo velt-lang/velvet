@@ -1,0 +1,144 @@
+// physics (internal): `bearLoads`, what presses those that are laid down asleep. A heap that came to rest knows how hard its bodies push each
+// other. One that is laid asleep doesn't, and would give way whole where it is first hit. So that is worked out once: from the topmost down, each
+// hands on to what it lies on what it bears and its own weight, shared out so that it doesn't tip.
+
+import { Vec3 } from "velvet/math";
+import type { Contacts } from "./contacts";
+import { Groups } from "./groups";
+import { fraction } from "./pressed";
+import { HEAPED } from "./solver";
+import { DYNAMIC, NONE, Store } from "./store";
+
+/** A contact holds up or presses down when it is no steeper than this: the cosine. */
+const LEVEL: f64 = 0.7;
+
+/** So often points that would have to pull are left out, and the rest shared out anew. */
+const ROUNDS: i64 = 4;
+
+/** Where a body is held up: the point, and from its middle to there along the two level axes. */
+struct Foot {
+  readonly point: i32;
+  readonly x: f64;
+  readonly y: f64;
+}
+
+/** `fresh`: contacts that were just found between bodies that stand or sleep. `h`: how long a small step is. */
+export function bearLoads(s: Store, contacts: Contacts, fresh: i32[], gravity: Vec3, h: f64): void {
+  const strength = gravity.length();
+  if (strength === 0.0) {
+    return;
+  }
+  const up = gravity * (-1.0 / strength);
+  const [all, slot] = [[] as i32[], new Map<i32, i32>()];
+  for (const k of fresh) {
+    for (const b of [s.body[contacts.a[k]], s.body[contacts.b[k]]]) {
+      if (s.kind[b] === DYNAMIC && s.slot[b] === NONE && s.pressed[b] === 0.0 && !slot.has(b)) {
+        slot.set(b, all.length as i32);
+        all.push(b);
+      }
+    }
+  }
+  if (all.length === 0) {
+    return;
+  }
+  const mass = heaps(s, contacts, fresh, all, slot, up);
+  const order = all.map((b, i) => ({ b, most: mass[i], high: s.place[b].dot(up) }));
+  order.sort((p, q) => p.high !== q.high ? q.high - p.high : (p.b - q.b) as f64);
+  const feet: Foot[] = [];
+  const u =
+    Math.abs(up.x) < 0.9
+      ? up.cross({ x: 1.0, y: 0.0, z: 0.0 }).normalized()
+      : up.cross({ x: 0.0, y: 1.0, z: 0.0 }).normalized();
+  const v = up.cross(u);
+  for (const { b, most } of order) {
+    feet.length = 0;
+    let [load, loadX, loadY] = [0.0, 0.0, 0.0];
+    for (let e = s.contact[b]; e !== NONE; e = contacts.next[e]) {
+      const k = e >> 1;
+      for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
+        const lifts = contacts.normal[p].dot(up) * ((e & 1) === 0 ? -1.0 : 1.0);
+        if (Math.abs(lifts) < LEVEL) {
+          continue;
+        }
+        for (let q = p * 4; q < p * 4 + contacts.points[p]; q++) {
+          const arm = contacts.place[q] - s.place[b];
+          if (lifts > 0.0) {
+            feet.push({ point: q, x: arm.dot(u), y: arm.dot(v) });
+          } else {
+            load += contacts.push[q];
+            loadX += contacts.push[q] * arm.dot(u);
+            loadY += contacts.push[q] * arm.dot(v);
+          }
+        }
+      }
+    }
+    // (As the solver does it: what is pressed counts as heavier, and has to be held up as such.)
+    const light = s.light[b];
+    s.pressed[b] = Math.min(load / (h * strength), most * HEAPED);
+    share(
+      contacts,
+      feet,
+      load + h * strength / (light * fraction(s.pressed[b], light)),
+      loadX,
+      loadY,
+    );
+  }
+}
+
+/** The mass of the heap that each of `all` is in: of what lies on one another. What only stands beside it bears nothing of it. */
+function heaps(
+  s: Store,
+  contacts: Contacts,
+  fresh: i32[],
+  all: i32[],
+  slot: Map<i32, i32>,
+  up: Vec3,
+): f64[] {
+  const groups = new Groups();
+  groups.begin(all.length as i64);
+  for (const k of fresh) {
+    const [i, j] = [slot.get(s.body[contacts.a[k]]), slot.get(s.body[contacts.b[k]])];
+    const p = contacts.patch[k];
+    if (i !== undefined && j !== undefined && Math.abs(contacts.normal[p].dot(up)) >= LEVEL) {
+      groups.join(i, j);
+    }
+  }
+  const sum = new Array<f64>(all.length as i64).fill(0.0);
+  for (let i: i64 = 0; i < (all.length as i64); i++) {
+    sum[groups.top(i as i32)] += 1.0 / s.light[all[i]];
+  }
+  return all.map((_, i) => sum[groups.top(i as i32)]);
+}
+
+/** Shares `load`, which turns by `loadX` and `loadY`, out on `feet`, as evenly as it can without tipping. */
+function share(contacts: Contacts, feet: Foot[], load: f64, loadX: f64, loadY: f64): void {
+  for (let round: i64 = 0; round < ROUNDS && feet.length > 0; round++) {
+    // Each bears a + b x + c y: three sums that have to come out.
+    const n = feet.length;
+    let [x, y, xx, xy, yy] = [0.0, 0.0, 1.0e-9, 0.0, 1.0e-9];
+    for (const f of feet) {
+      x += f.x;
+      y += f.y;
+      xx += f.x * f.x;
+      xy += f.x * f.y;
+      yy += f.y * f.y;
+    }
+    const [mx, my] = [x / n, y / n];
+    const [sxx, sxy, syy] = [xx - x * mx, xy - x * my, yy - y * my];
+    const [tx, ty] = [loadX - load * mx, loadY - load * my];
+    const det = Math.max(sxx * syy - sxy * sxy, 1.0e-18);
+    const [b, c] = [(tx * syy - ty * sxy) / det, (ty * sxx - tx * sxy) / det];
+    let least = 0.0;
+    for (const f of feet) {
+      const bears = load / n + b * (f.x - mx) + c * (f.y - my);
+      contacts.push[f.point] = Math.max(bears, 0.0);
+      least = Math.min(least, bears);
+    }
+    if (least >= 0.0) {
+      return;
+    }
+    const held = feet.filter((f) => contacts.push[f.point] > 0.0);
+    feet.length = 0;
+    feet.push(...held);
+  }
+}
