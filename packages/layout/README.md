@@ -26,7 +26,8 @@ function main() {
   tree.setStyle(right, rest);
   tree.insert(page, left);
   tree.insert(page, right);
-  layout(tree, page, 300.0, 100.0);
+  // (The last one measures text: how wide and high it is in a given width. Here there is none.)
+  layout(tree, page, 300.0, 100.0, (_, _wide) => [0.0, 0.0]);
   console.log(tree.x[right], tree.width[right]);
 }
 ```

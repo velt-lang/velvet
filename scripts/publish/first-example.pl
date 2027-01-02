@@ -32,8 +32,15 @@ make_path("$app/src", dirname "$app/$file");
 sub put { my ($to, $t) = @_; open my $out, '>:raw', $to or die "can't write $to: $!\n"; print $out $t }
 put("$app/$file", $example);
 put("$app/src/main.velt", "function main() {}\n") if $file ne 'src/main.velt';
-put("$app/package.velt", join '', qq{import type { Package } from "velt/package";\n\nexport const pkg: Package = {\n  name: "first",\n  version: "1.0.0",\n},
-  (map { "  $_,\n" } grep { defined } $jsx, $native), "};\n");
+my $also = join '', map { defined $_ ? "  $_,\n" : '' } $jsx, $native;
+put("$app/package.velt", <<"END");
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "first",
+  version: "1.0.0",
+$also};
+END
 put("$app/prints.txt", $prints) if defined $prints;
 print "$_\n" for @add;
 if (defined $host) { print "$host\n" }

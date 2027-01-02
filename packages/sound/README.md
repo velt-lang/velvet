@@ -11,7 +11,6 @@ velt add velvet/sound
 In `package.velt`: `allowNative: ["velvet/files", "velvet/sound"]`, as Velt asks before it uses a package's C.
 
 ```ts
-import { sleep } from "velt/task";
 import { Mixer, tone } from "velvet/sound";
 
 async function main() {
@@ -19,9 +18,9 @@ async function main() {
   mixer.start();
   const coin = tone({ pitch: 988.0, seconds: 0.08 }, { pitch: 1319.0, seconds: 0.3, after: 0.08 });
   mixer.play(coin);
-  await sleep(500);
+  await new Promise<void>((done) => setTimeout(done, 500));
   mixer.close();
 }
 ```
 
-`Sound.load` reads a short file whole, `Track` a long one while it plays. What is played is WAV, MP3 or FLAC.
+`Sound.load` reads a short file whole, `Track.open` a long one while it plays: WAV, FLAC and MP3 on every system.

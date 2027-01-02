@@ -24,7 +24,7 @@ function main() {
   const camera = new Camera({ position: vec3(0.0, 0.0, 4.0) });
   // Any texture is a target: a window's picture, or as here one that is read back.
   const target = Texture.create(64, 64, Format.Rgba8, TextureUse.Target | TextureUse.Read);
-  new Renderer().render(world, camera, target);
+  new Renderer({ format: Format.Rgba8 }).render(world, camera, target);
   const middle = (32 * 64 + 32) * 4;
   console.log(target.read()[middle] > 0 ? "the ball is there" : "nothing was drawn");
 }

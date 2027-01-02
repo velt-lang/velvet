@@ -26,3 +26,7 @@ function main() {
   console.log(reader.text());
 }
 ```
+
+```text
+button "Save" focused
+```

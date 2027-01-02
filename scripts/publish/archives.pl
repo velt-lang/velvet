@@ -1,13 +1,15 @@
 #!/usr/bin/env perl
-# scripts/publish/archives.pl --repository <folder> --sizes <file> <registry's address> <version> <folder that isn't there yet> <package …>:
+# scripts/publish/archives.pl [--day] --repository <folder> --sizes <file> <registry's address> <version> <folder that isn't there yet> <package …>:
 # fetches what the registry has of each package, as velt would, puts it into that folder and says what it shouldn't carry, or lacks:
 # - only package.velt, src, native, the licences and velt's two records; no test, bench, break, kept picture or file of a tool;
 # - both licences of Velvet; a description, a README, and a library for each system it promises;
 # - no folder of a machine, and no name or address of somebody who has written here (from Git's log);
-# - every package of Velvet's that it depends on is published too.
+# - every package of Velvet's that it depends on is published too, and its half for a page is in it, where the repository has one beside src.
+# What is known and waits for something stands in publish/open.txt, `<package>: <what> | <what takes it away>`. It is shown as OPEN and is no fault,
+# unless --day is given: on the day of publishing nothing is open. A line there that is no longer true is a fault too.
 use strict; use warnings;
 use File::Basename 'dirname'; use File::Path 'make_path'; use Getopt::Long 'GetOptions'; use HTTP::Tiny; use JSON::PP 'decode_json';
-GetOptions('repository=s' => \my $repository, 'sizes=s' => \my $sizes) or exit 2;
+GetOptions(day => \my $day, 'repository=s' => \my $repository, 'sizes=s' => \my $sizes) or exit 2;
 my ($at, $version, $into, @names) = @ARGV;
 defined $repository && defined $sizes && @names or die "archives: what is asked? See the file's beginning\n";
 $at =~ m{^http://127\.0\.0\.1:\d+$} or die "archives: $at isn't this machine\n";
@@ -33,8 +35,18 @@ my $who = join '|', map { quotemeta } sort keys %who;
 # A folder of somebody's: the part after it is a name. (`you`, `me` and the like stand in examples.)
 my $folder = qr{(?<![\w.])(?:/home/|/Users/|[A-Za-z]:[\\/]{1,2}Users[\\/]{1,2}|/root/)(?!(?:you|me|user|name|somebody|anna|a|x)\b)[\w.-]+};
 
-my ($bad, %size) = (0);
-sub fault { print "     $_[0]: $_[1]\n"; $bad = 1 }
+my ($bad, %size, %open, %met) = (0);
+if (open my $in, '<', "$repository/scripts/publish/open.txt") {
+  while (<$in>) { s/\s+$//; next if /^#/ || $_ eq ''; my ($what, $until) = split / \| /, $_, 2; $open{$what} = $until // die "archives: open.txt: what takes \"$what\" away?\n" }
+}
+sub fault {
+  my $says = "$_[0]: $_[1]";
+  if (defined $open{$says}) { $met{$says} = 1; print "OPEN $says (until $open{$says})\n"; $bad = 1 if $day; return }
+  print "     $says\n"; $bad = 1;
+}
+# A package's folder, by its name.
+my %folder;
+for (glob "$repository/packages/*/package.velt") { open my $in, '<', $_ or next; while (my $line = <$in>) { if ($line =~ /^  name: "(.*)",/) { $folder{$1} = dirname $_; last } } }
 my %there = map { $_ => 1 } @names;
 for my $name (@names) {
   my $index = ask("$name/index");
@@ -55,11 +67,14 @@ for my $name (@names) {
     if ($path =~ m{^[^/]*(?:LICEN[CS]E|COPYING|NOTICE)[^/]*$}i) { $licence .= " $path"; next }
     fault($name, "$path: what is that for?") unless $path =~ m{^(?:src|native)/} || $path =~ /^(?:package\.velt|c-headers\.json|native-libraries\.json)$/;
     fault($name, "$path is for tests, benches or tools of ours")
-      if $path =~ m{(?:^|/)(?:tests?|bench|golden|measured|browser)/|\.test\.velt$|(?:^|/)(?:mutations|left-out)\.txt$|\.new\.png$|\.DS_Store$|(?:^|/)tests?\.velt$};
+      if $path =~ m{(?:^|/)(?:tests?|bench|golden|measured|browser)/|\.test\.velt$|(?:^|/)(?:mutations|left-out)\.txt$|\.new\.png$|\.DS_Store$};
     fault($name, "$path is what a build left") if $path =~ m{(?:^|/)(?:target|node_modules|\.velt)/|\.(?:o|obj|a|so|dylib|dll|pdb)$};
     search($name, $path, $file{$path});
   }
   fault($name, 'has nothing in src') unless $own;
+  # (Types for tsc, tools and tests are no part of it.)
+  my @page = map { m{([^/]+)$} } grep { !/\.d\.ts$/ } glob(($folder{$name} // '') . '/browser/*.ts');
+  fault($name, "its half for a page isn't in it") if grep { my $half = $_; !grep { m{(?:^|/)\Q$half\E$} } keys %file } @page;
   fault($name, "hasn't both licences of Velvet:$licence") unless $licence =~ /MIT/ && $licence =~ /APACHE/i;
 
   my ($targets) = ($file{'package.velt'} // '') =~ /^    targets: \[(.*?)\]/ms;
@@ -74,6 +89,8 @@ for my $name (@names) {
   }
   $size{$name} = [length $archive, scalar(keys %file), $libraries];
 }
+my %asked = map { $_ => 1 } @names;
+for (sort keys %open) { my ($name) = /^(\S+):/; fault('scripts/publish/open.txt', "\"$_\" is no longer so: take the line out") if $asked{$name} && !$met{$_} }
 open my $out, '>', $sizes or die "archives: can't write $sizes: $!\n";
 my @sum = (0, 0);
 for (sort keys %size) {

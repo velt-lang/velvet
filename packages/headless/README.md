@@ -3,7 +3,7 @@
 Components without a look, for every target. Each has its state and what the keys do; what is shown is the app's, by slots. Their files have no
 tag (`jsxImportSource` is `velvet/core`), so the same component stands in a window, in a page and in a server's HTML.
 
-**Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64); a page's script in browsers, tested in Chromium.
+**Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a page's script only from a checkout of Velvet's repository so far, tested in Chromium.
 
 ```sh
 velt add velvet/web

@@ -19,7 +19,7 @@ async function main() {
     const win = app.openWindow({ title: "events", width: 320.0, height: 200.0 });
     // (null: the window was closed.)
     for (let e = await win.next(); e !== null; e = await win.next()) {
-      console.log(e.type);
+      console.log(e.kind);
     }
   });
 }

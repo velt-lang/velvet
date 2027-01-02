@@ -11,7 +11,6 @@ velt add velvet/threads
 
 ```ts
 import { chooseThread } from "velvet/threads";
-import { spawn } from "velt/task";
 
 async function sum(to: i64, runs: shared<Atomic<i64>>): Promise<i64> {
   let all: i64 = 0;

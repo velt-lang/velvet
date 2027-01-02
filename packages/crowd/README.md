@@ -33,7 +33,7 @@ function main() {
   for (let t = 0.0; t < 10.0; t += 1.0 / 60.0) {
     game.frame(t);
   }
-  console.log(guard.position.x.toFixed(0));
+  console.log(guard.at.x.toFixed(0));
 }
 ```
 

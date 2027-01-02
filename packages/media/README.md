@@ -11,11 +11,11 @@ velt add velvet/media
 In `package.velt`: `allowNative: ["velvet/media"]`, as Velt asks before it uses a package's C.
 
 ```ts
-import { readFile } from "velt/fs";
+import { readFileBytes } from "velt/fs";
 import { decodeAside } from "velvet/media";
 
 async function main() {
-  const { width, height, pixels } = await decodeAside(await readFile("photo.jpg"));
+  const { width, height, pixels } = await decodeAside(await readFileBytes("photo.jpg"));
   console.log(`${width} x ${height}, ${pixels.length} bytes`);
 }
 ```

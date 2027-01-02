@@ -2,7 +2,8 @@
 
 Links and pages by their address, for a page of a browser and for the server that writes it. The table of pages is `velvet/router`'s.
 
-**Runs on:** the page's half in browsers, tested in Chromium; the server's half where Velt does, tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64).
+**Runs on:** a server's half where Velt does, tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64). **The page's half isn't in the package yet:** its script is
+made from a checkout of Velvet's repository alone so far, and is tested there in Chromium.
 
 ```sh
 velt add velvet/web

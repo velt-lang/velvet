@@ -5,6 +5,7 @@
 # - takes each package alone, in an empty folder with an empty cache, by the commands of its README.md, and compiles the example that README
 #   begins with; what the example prints is compared with what README says (publish/first-example.pl);
 # - publishes again with one number more, and an app that has the first gets the second by `velt update`, all of it.
+# ALL=1: as if no package under packages/ were private. DAY=1: what publish/open.txt knows of is a fault too, as on the day itself.
 # ONLY="velvet/math velvet/kit": those alone for the second part. $JOBS (2) packages at once. Sizes are written into said/sizes.txt and not shown.
 # Nothing leaves this machine: every command has the address of its own registry, the public one is denied, and with another address in
 # $VELT_REGISTRY this stops before it has done anything.
@@ -61,6 +62,9 @@ mkdir "$top/source"; tar -C "$root" --null -T "$top/files" -cf - | tar -C "$top/
 cd "$top/source"
 HOST=$host perl -0pi -e 's/^    targets: \[.*?\],/    targets: ["$ENV{HOST}"],/ms' packages/*/package.velt
 perl -ni -e 'print unless m{"!?apps/}' velt.workspace.velt
+[ "${ALL:-}" != 1 ] || perl -ni -e 'print unless /^  private: true,/' packages/*/package.velt
+# (The graphics library takes half the time. Velt holds it against its sources, so that one of this checkout is taken only where it is the same.)
+bash "$root/scripts/take-graphics.sh" "$top/source"
 number() { sed -n 's/^  version: "\([0-9.]*\)",\r*$/\1/p' velt.workspace.velt; }
 first=$(number); [[ $first =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || stop "velt.workspace.velt has no version"
 second=${first%.*}.$((${first##*.} + 1))
@@ -80,7 +84,7 @@ bad=0
 began=$SECONDS
 quiet publish-first publish --workspace
 echo "ok   $count packages published as $first ($((SECONDS - began)) s)"
-if perl "$root/scripts/publish/archives.pl" --repository "$root" --sizes "$top/said/sizes.txt" "$at" "$first" "$top/archives" $public; then
+if perl "$root/scripts/publish/archives.pl" ${DAY:+--day} --repository "$root" --sizes "$top/said/sizes.txt" "$at" "$first" "$top/archives" $public; then
   echo "ok   what the archives carry"
 else echo "FAIL what the archives carry" >&2; bad=1; fi
 

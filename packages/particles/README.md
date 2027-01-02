@@ -17,8 +17,8 @@ import { Particles } from "velvet/3d/particles";
 
 function main() {
   const world = new World();
-  const sparks = new Particles({ capacity: 2000, rate: 400.0, life: [0.4, 1.0], speed: [2.0, 4.0], gravity: -9.8 });
-  world.add({ particles: sparks, position: vec3(0.0, 1.0, 0.0) });
+  const sparks = new Particles({ capacity: 2000, rate: 400.0, life: [0.4, 1.0], speed: [2.0, 4.0], gravity: 9.8 });
+  world.add({ drawn: sparks, position: vec3(0.0, 1.0, 0.0) });
 }
 ```
 

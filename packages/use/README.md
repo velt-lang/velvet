@@ -2,7 +2,7 @@
 
 What components of every target share beside the core. Today that is a form: its fields, its rules, and sending it once.
 
-**Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64); a page's script in browsers.
+**Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a page's script only from a checkout of Velvet's repository so far, tested in Chromium.
 
 ```sh
 velt add velvet/use
@@ -27,7 +27,7 @@ export const NewBook = component<{}>((cx) => {
     send: async (book) => `kept ${book.title}`,
   });
   return () => (
-    <form {...form.props}>
+    <form {...form.form}>
       <input {...form.field("title")} />
       <button>Keep</button>
     </form>

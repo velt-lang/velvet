@@ -11,8 +11,7 @@ velt add velvet/gpu
 In `package.velt`: `allowNative: ["velvet/gpu"]`, as Velt asks before it uses a package's C.
 
 ```ts
-import { gpuCode } from "velt/gpu";
-import { GpuArray, GpuFunction } from "velvet/gpu";
+import { gpu, GpuArray, gpuCode, GpuFunction } from "velvet/gpu";
 
 @gpu
 function move(x: f32[], speed: readonly f32[], dt: f32): void {
