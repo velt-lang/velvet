@@ -656,7 +656,7 @@ async function street(ask: Ask): Promise<MadeCell> { … }               // ask:
 3. **Taken over within the budget.** Today a cell that was read is unpacked between two pictures, outside of any budget, which was the dearest
    picture of the flight above (5.8 ms). It becomes a slice of `make`, for files too.
 4. **Layers in place of far forms.** Each layer has its own size of square and its own distance: houses as plain blocks to 2 km, what is small in the street to 320 m.
-   So nothing changes its form before one's eyes. A layer is one of the grids that there are (64 m, 128, 256, …). Bodies come with the near layer alone.
+   So nothing changes its form before one's eyes, and nothing pops at a layer's end: the haze closes before the houses end, and what is small grows in over its last metres. A layer is one of the grids that there are (64 m, 128, 256, …). Bodies come with the near layer alone.
 5. **Loaded and made in one world.** `hand` is a shipped level, and **what is made by hand wins**: `ask.taken` lists its areas that meet the
    square, and the package leaves out what is made with its middle in one, land as well if it lies wholly inside. The land at the edge: the hand-made part ends at the
    heights that the rules give there, and the tool that ships it says where it doesn't, by more than 1 cm.
@@ -693,7 +693,7 @@ Mac (M4), 1920 x 1200 and its full size, and a real browser; median and dearest 
 | The game's thread for what comes and goes, dearest picture | 1 ms | 2 ms: make 1, release 0.5, all else 0.5 |
 | Cells a second (street, houses) | 0.3, 0.1 | 9, 3 |
 | Aside for a cell: median, dearest | 1 ms, 4 ms; in a browser 0.5 and 1 | the same |
-| Something within 90 % of a layer's distance that isn't there | never | never |
+| Something within 90 % of a layer's distance that isn't there | never | never; at 100 m/s, or turning round at once, it may be missing behind the haze, and no picture waits |
 | The card | 10 ms | 10 ms |
 | Memory of the world | 60 MB | the same within 5 % after 10 km there and back |
 | From the start to all that is seen | 0.5 s | |
@@ -703,7 +703,7 @@ Mac (M4), 1920 x 1200 and its full size, and a real browser; median and dearest 
 | | What | Tests, each with its break |
 |---|---|---|
 | a | The source in `CellList`, `madeWorld`, `openMade`, taking over within the budget | The same cell twice, in another order and on another thread: the same bytes. Edges meet. Each walk by chance: as if all had been made at once. Shipped levels as before |
-| b | `apps/endless`: streets and houses as blocks with lit windows, flying and walking, a seed at the start | Nothing missing at 50 m/s; memory there and back; saved, closed, opened |
+| b | `apps/endless`: streets and houses as blocks, at night and with all lights from the first day, flying and walking, a seed at the start. The bench names the ten dearest pictures and what each was doing | A picture of each layer's end. Nothing missing at 50 m/s; memory there and back; saved, closed, opened |
 | c | Measured on the Mac and in a browser. Only when it holds 60: looks | |
 | d | `hand`, the middle that moves, a second world behind a door | A place by hand keeps every thing; nothing jumps when the middle moves |
 
