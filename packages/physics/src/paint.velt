@@ -2,7 +2,6 @@
 // border the order is the original contact order. Report in that order too.
 import { BLOCKS, Blocks } from "./blocks";
 import { Contacts } from "./contacts";
-import { Groups } from "./groups";
 import { Helpers } from "./helpers";
 import { Lane } from "./lane";
 import { Rows, Softs } from "./rows";
@@ -29,7 +28,15 @@ export class Paint {
   readonly #owner: i32[];
   readonly #count: i32;
   readonly #contact: i32[] = [];
+  /** Of each contact one of the blocks that it touches. */
   readonly #block: i32[] = [];
+  /** And the rows of its two bodies. */
+  readonly #rowA: i32[] = [];
+  readonly #rowB: i32[] = [];
+  /** By level and block: `#laneOf`. */
+  readonly #lanes: i32[] = [];
+  /** By `Blocks.levelOf`: the contacts there, in their order. */
+  readonly #levels: i32[][] = [];
   readonly #first: i32[] = [];
   readonly #board: shared<Board>;
   readonly #rests: Backoff = Backoff.create();
@@ -54,12 +61,20 @@ export class Paint {
     }
   }
 
-  begin(s: Store, own: Rows, groups?: Groups, root: i32 = NONE): void {
-    this.#blocks.cut(s, this.#count, groups, root);
+  begin(s: Store, own: Rows): void {
+    this.#blocks.cut(s, this.#count);
+    while ((this.#levels.length as i32) <= this.#blocks.levels) {
+      this.#levels.push([]);
+    }
+    for (const level of this.#levels) {
+      level.length = 0;
+    }
     this.#load.fill(0);
     this.#owner.fill(NONE);
     this.#contact.length = 0;
     this.#block.length = 0;
+    this.#rowA.length = 0;
+    this.#rowB.length = 0;
     this.#first.length = 0;
     this.lane.length = 0;
     this.row.length = 0;
@@ -79,8 +94,9 @@ export class Paint {
   /** On one thread build interior rows immediately in the original arrays.
    * Only the border waits until the end. */
   defer(contacts: Contacts, k: i32, a: i32, b: i32, next: i32): bool {
-    const later = this.#blocks.inside(a, b) === NONE;
-    if (later) {
+    const level = this.#blocks.levelOf(a, b);
+    if (level > 0) {
+      this.#levels[level].push(this.#contact.length as i32);
       this.#contact.push(k);
       this.#first.push(this.row.length as i32);
     }
@@ -89,80 +105,110 @@ export class Paint {
       this.row.push(j);
       j += 1;
     }
-    return later;
+    return level > 0;
   }
 
-  add(contacts: Contacts, k: i32, a: i32, b: i32): void {
-    const block = this.#blocks.inside(a, b);
+  /** `a` and `b`: the rows of its bodies, 0 for one that nothing moves; `rowA` and `rowB`: also of what is moved by hand. */
+  add(contacts: Contacts, k: i32, a: i32, b: i32, rowA: i32, rowB: i32): void {
+    const level = this.#blocks.levelOf(a, b);
+    const block = this.#blocks.block[a === 0 ? b : a];
+    this.#levels[level].push(this.#contact.length as i32);
     this.#block.push(block);
+    this.#rowA.push(rowA);
+    this.#rowB.push(rowB);
     this.#contact.push(k);
     this.#first.push(this.lane.length as i32);
     for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
       this.lane.push(0);
       this.row.push(0);
-      if (block !== NONE) {
+      if (level === 0) {
         this.#load[block] += 2 + (contacts.points[p] as i64);
       }
     }
   }
 
-  /** Largest first. Moving a whole block to another lane cannot change
-   * which pushes a body sees, even when only one thread is available. */
+  /**
+   * Neighbours to the same lane, so that what lies across the cut between them is that lane's as well: blocks that come from one part follow each other
+   * here. Each of 2 or 4 lanes gets a whole part. Which lane has a block changes nothing that a body sees, even when only one thread is there.
+   */
   #assign(): void {
-    for (let left = this.#count; left > 0; left--) {
-      let next = NONE;
-      for (let b: i32 = 0; b < this.#count; b++) {
-        if (this.#owner[b] === NONE && (next === NONE || this.#load[b] > this.#load[next])) {
-          next = b;
-        }
-      }
-      let least = this.all[0];
-      for (const lane of this.all) {
-        if (lane.cost < least.cost) {
-          least = lane;
-        }
-      }
-      this.#owner[next] = least.id as i32;
-      least.cost += this.#load[next];
+    const [count, lanes] = [this.#count, this.all.length as i32];
+    const even = count % lanes === 0;
+    let all: i64 = 0;
+    for (const load of this.#load) {
+      all += load;
     }
+    let [before, at]: [i64, i32] = [0, 0];
+    for (let n: i32 = 0; n < count; n++) {
+      const b = turned(n, this.#blocks.levels);
+      if (even) {
+        at = n * lanes / count;
+      } else {
+        const part = ((before + this.#load[b] / 2) * (lanes as i64) / (all > 0 ? all : 1)) as i32;
+        at = part < at ? at : part < lanes ? part : lanes - 1;
+      }
+      this.#owner[b] = at;
+      this.all[at].cost += this.#load[b];
+      before += this.#load[b];
+    }
+  }
+
+  /** The lane that has all blocks which a contact at `level` may touch, one of them `block`; NONE: several have them. */
+  #laneOf(level: i32, block: i32): i32 {
+    const apart = 1 << (this.#blocks.levels - level);
+    const owner = this.#owner[block];
+    for (let b = block % apart; b < this.#count; b += apart) {
+      if (this.#owner[b] !== owner) {
+        return NONE;
+      }
+    }
+    return owner;
   }
 
   prepare(s: Store, contacts: Contacts, own: Rows, softs: Softs, scale: f64): void {
     if (this.alone) {
-      for (let i: i64 = 0; i < (this.#contact.length as i64); i++) {
-        const k = this.#contact[i];
-        const x = s.slot[s.body[contacts.a[k]]] + 1;
-        const y = s.slot[s.body[contacts.b[k]]] + 1;
-        const from = own.rows.length as i32;
-        own.touch(s, contacts, k, x, y, softs, scale);
-        for (let j = from; j < (own.rows.length as i32); j++) {
-          this.row[this.#first[i] + j - from] = j;
+      for (const level of this.#levels) {
+        for (const i of level) {
+          const k = this.#contact[i];
+          const x = s.slot[s.body[contacts.a[k]]] + 1;
+          const y = s.slot[s.body[contacts.b[k]]] + 1;
+          const from = own.rows.length as i32;
+          own.touch(s, contacts, k, x, y, softs, scale);
+          for (let j = from; j < (own.rows.length as i32); j++) {
+            this.row[this.#first[i] + j - from] = j;
+          }
         }
       }
       return;
     }
     this.#assign();
     const lead = this.all[0].stripe!;
+    this.#lanes.length = 0;
+    for (let level: i32 = 0; level <= this.#blocks.levels; level++) {
+      for (let b: i32 = 0; b < this.#count; b++) {
+        this.#lanes.push(this.#laneOf(level, b));
+      }
+    }
     for (const border of [false, true]) {
-      for (let i: i64 = 0; i < (this.#contact.length as i64); i++) {
-        const block = this.#block[i];
-        if ((block === NONE) !== border) {
-          continue;
-        }
-        const at: i32 = border ? 0 : this.#owner[block];
-        const lane = this.all[at];
-        const k = this.#contact[i];
-        const x = s.slot[s.body[contacts.a[k]]] + 1;
-        const y = s.slot[s.body[contacts.b[k]]] + 1;
-        const a = slotOf(lane, own, x);
-        const b = slotOf(lane, own, y);
-        const stripe = lane.stripe!;
-        const from = stripe.count;
-        stripe.add(s, contacts, k, a, b);
-        for (let j = from; j < stripe.count; j++) {
-          const index = this.#first[i] + j - from;
-          this.lane[index] = lane.id as i32;
-          this.row[index] = j;
+      for (let level: i32 = 0; level <= this.#blocks.levels; level++) {
+        for (const i of this.#levels[level]) {
+          const owner = this.#lanes[level * this.#count + this.#block[i]];
+          if ((owner === NONE) !== border) {
+            continue;
+          }
+          const at: i32 = border ? 0 : owner;
+          const lane = this.all[at];
+          const k = this.#contact[i];
+          const a = slotOf(lane, own, this.#rowA[i]);
+          const b = slotOf(lane, own, this.#rowB[i]);
+          const stripe = lane.stripe!;
+          const from = stripe.count;
+          stripe.add(s, contacts, k, a, b);
+          for (let j = from; j < stripe.count; j++) {
+            const index = this.#first[i] + j - from;
+            this.lane[index] = lane.id as i32;
+            this.row[index] = j;
+          }
         }
       }
       if (!border) {
@@ -279,4 +325,13 @@ export class Paint {
       }
     }
   }
+}
+
+/** `n` with its last `bits` bits the other way round: the blocks in the order in which they lie in their parts. */
+function turned(n: i32, bits: i32): i32 {
+  let out: i32 = 0;
+  for (let i: i32 = 0; i < bits; i++) {
+    out = out * 2 + (n >> i) % 2;
+  }
+  return out;
 }
