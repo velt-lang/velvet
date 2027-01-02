@@ -70,5 +70,5 @@ again.page = (page, program) => {
   program.told = {
     begins: () => void (begun = true, there()),
     said: (text) => void (line.textContent = text) };
-  return { real: location.hash === "#real", hidden: document.hidden, modest: matchMedia("(pointer: coarse)").matches };
+  return { real: location.hash !== "#laid", hidden: document.hidden, modest: matchMedia("(pointer: coarse)").matches };
 };
