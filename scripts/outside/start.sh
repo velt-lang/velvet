@@ -133,7 +133,7 @@ on_a_server() {
   cp -R package.velt velt.lock.json src "$from/"
   cp "$root/apps/shelf/src/server/brake.velt" "$root/apps/shelf/src/server/place.velt" "$from/src/"
   (cd "$from" && perl -0pi -e 's/^(  known: KNOWN,\n)/$1  middleware: [brakeOn("people\/sign-in", new Brake(), () => false)],\n/m; s/^(import \{ App \} from "\.\/app";\n)/$1import { Brake, brakeOn } from ".\/brake";\n/m' src/server.velt && grep -c 'brake' src/server.velt | grep -qx 2 &&
-    step "$n-release" build --release src/server.velt -o "$to/books") || { echo "FAIL start: the release build of step $n" >&2; return 1; }
+    step "$n-release" build --release src/server.velt && cp target/velt/server "$to/books") || { echo "FAIL start: the release build of step $n" >&2; return 1; }
   cp -R public page.js "$to/"
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -keyout "$top/keys$n/key.pem" -out "$top/keys$n/cert.pem" 2> /dev/null || { echo "FAIL start: no certificate" >&2; return 1; }
   if "$root/scripts/limit.pl" 120 node "$root/scripts/outside/full-server.mjs" "$to" "$port" "$top/keys$n" > "$said" 2>&1; then echo "ok   start: $n-server.txt"; grep '^start: ' "$said"

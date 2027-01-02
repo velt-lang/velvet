@@ -640,9 +640,146 @@ large database say, wait a moment before the address changes.
 
 More: what a load does with another key, an error and an answer that comes late, in [`packages/core/src/data.velt`](../packages/core/src/data.velt).
 
+## 6. On a server
+
+*After this step the app runs on a machine of yours, under its own name, over https, and starts again by itself.*
+
+**In your folder:** [`src/known.velt`](../scripts/outside/full/6/src/known.velt), [`src/server.velt`](../scripts/outside/full/6/src/server.velt), [`deploy/Caddyfile`](../scripts/outside/full/6/deploy/Caddyfile), [`deploy/books.service`](../scripts/outside/full/6/deploy/books.service).
+
+It is one program and a few files. What is otherwise on a server than on your machine comes from its surroundings, so the same program runs in both
+places, and nothing secret is in the source:
+
+| | |
+|---|---|
+| `BOOKS_KNOWN` | the address that people type, `https://books.example.org`. A form is taken from a page of this address alone, and with `https` the cookie is `Secure` |
+| `BOOKS_KEY` | what the cookies are signed with. `openssl rand -hex 32` makes one |
+| `BOOKS_PROXIES` | how many servers of your own stand before the program: `1` here |
+| `BOOKS_PEOPLE` | who is there at the start, as before |
+
+**`scripts/outside/full/6/src/known.velt`**
+```tsx
+/** The address by which the books are known: where people see it, the one with https. What nobody says here is your own machine. */
+export const KNOWN = process.env.BOOKS_KNOWN ?? "http://127.0.0.1:3000";
+```
+
+A key of chance for each run is right on your machine and wrong here, and nobody would notice before the first restart. So the program says it and ends:
+
+**`scripts/outside/full/6/src/server.velt`**
+```tsx
+/** What has to be said before anybody else may come; "": nothing is missing. */
+function missing(): string {
+  if (!KNOWN.startsWith("https:")) {
+    return "";
+  }
+  return (process.env.BOOKS_KEY ?? "").length < 32
+    ? "BOOKS_KEY isn't said, or is shorter than 32 signs: the cookies have to be signed with a key of your own"
+    : "";
+}
+```
+
+**`scripts/outside/full/6/src/server.velt`**
+```tsx
+async function main() {
+  if (missing() !== "") {
+    console.error(`books: ${missing()}`);
+    process.exit(1);
+  }
+```
+
+**Another server stands before it.** It has the certificate, answers at the ports 80 and 443, and hands each request on. Every request then comes from
+that one, so it writes into `X-Forwarded-For` who asked, and `proxies` says how many such notes are our own. Say one too many, and anybody writes
+there what they like. The program itself is told whom it talks to, `from`, and listens where only its own machine reaches it:
+
+**`scripts/outside/full/6/src/server.velt`**
+```tsx
+const app = createServerApp({
+  functions: [...bookAnswers, ...peopleAnswers],
+  known: KNOWN,
+  // How many servers of our own stand before this one. Each says from whom it has a request; what the first of them was told itself is anybody's word.
+  proxies: Number(process.env.BOOKS_PROXIES ?? "0"),
+});
+```
+
+**`scripts/outside/full/6/src/server.velt`**
+```tsx
+/** `from`: the address that the request came from, which is the server's before this one when there is one. */
+async function answer(request: Request, from: string): Promise<Response> {
+  // (`page`: a form that a browser sent by itself and that had something wrong is answered with its page, written again.)
+  const called = await app.answer(request, { page, from });
+```
+
+**`scripts/outside/full/6/src/server.velt`**
+```tsx
+  // (Without a `host` only this machine reaches it: what comes from outside comes through the server that has the certificate.)
+  const server = await serve(
+    { port: 3000 },
+    (request, info) => answer(request, info.remoteAddr.hostname),
+  );
+```
+
+[Caddy](https://caddyserver.com/docs/quick-starts/reverse-proxy) is such a server, and three lines are all that it is told. It gets the certificate by itself
+when the name leads to this machine, and it takes no `X-Forwarded-For` from outside. Put your own name there:
+
+**`scripts/outside/full/6/deploy/Caddyfile`**
+```
+books.example.org {
+	reverse_proxy 127.0.0.1:3000
+}
+```
+
+**The program** is built for release, on a machine with the same system as the server's: the same kind of processor, and a Linux that isn't newer.
+
+```sh
+velt build --release src/server.velt      # makes target/velt/server
+```
+
+Onto the server, into `/opt/books`, go `target/velt/server`, called `books` there, and what it reads: the folder `public`, and `page.js` where you have made one. Not the
+source, not `velt_modules`, and not Velt.
+
+**It starts again by itself** when it ended by a fault or the machine was started anew. On a Linux with systemd that is a file,
+`/etc/systemd/system/books.service`:
+
+**`scripts/outside/full/6/deploy/books.service`**
+```
+[Unit]
+Description=Books
+After=network.target
+
+[Service]
+# Everything that the program reads is in this folder: public/, and page.js.
+WorkingDirectory=/opt/books
+ExecStart=/opt/books/books
+# BOOKS_KNOWN, BOOKS_KEY and BOOKS_PEOPLE: a file that root alone can read.
+EnvironmentFile=/etc/books.env
+# A user of its own, who may write nowhere.
+DynamicUser=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```sh
+sudo install -m 600 /dev/null /etc/books.env
+sudo nano /etc/books.env      # BOOKS_KNOWN=https://books.example.org and the others, a line each
+sudo systemctl enable --now books
+journalctl -u books           # what it said
+```
+
+A newer version: build it, put the program and its files in the place of the old ones, `sudo systemctl restart books`. What was under way at that
+moment is cut off. And as long as the store is kept in memory, **every restart empties it**: the books, and who is signed in. That is the one thing to
+change before people rely on it, and `src/store.velt` is the only file that changes for it.
+
+The trial of this step makes that folder with nothing else in it, starts the program behind a server with a certificate, and asks from outside: signing
+in over https, a form from another address, the program past the server before it, and somebody who writes a false address into the request.
+
+More: what else belongs before strangers may come, a brake on guessing passwords first of all: [the second part](full-stack-more.md).
+
 ## What you can do now
 
 Write an app in which people sign in and each has things of their own: forms that work with the script and without, rules written once, a store
-that a test asks, functions that say who may call them and for what, and a list that follows what somebody types. What it needs before a stranger gets its address, what the page's script
+that a test asks, functions that say who may call them and for what, and a list that follows what somebody types. And it runs on a server of yours. What it needs before a stranger gets its address, what the page's script
 may hold, and the same app written to the end: [the second part](full-stack-more.md).
 
