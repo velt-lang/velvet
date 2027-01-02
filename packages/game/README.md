@@ -35,3 +35,5 @@ function main() {
 ```text
 1.0
 ```
+
+[A game, from an empty folder](https://github.com/velt-lang/velvet/blob/main/docs/game.md): a ground, somebody who walks, coins, a sound, settings and a test.
