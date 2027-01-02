@@ -179,6 +179,16 @@ try {
       await wait("ann led to her page after signing in", 'location.pathname === "/" && document.querySelector("#who")?.textContent === "ann"');
       said.push("with the script: signed in in place, and led on");
     }
+    // (What asks for the list goes through here from the page's first moment on: a browser that is told later lets the next question pass still.)
+    const held = new Map();
+    let holds = false;
+    if (step >= 5) {
+      tab.on("Fetch.requestPaused", ({ requestId, networkId, request }) => {
+        if (holds) held.set(JSON.parse(request.postData).v, { requestId, networkId });
+        else void tab.send("Fetch.continueRequest", { requestId });
+      });
+      await tab.send("Fetch.enable", { patterns: [{ urlPattern: "*/rpc/books/all*" }] });
+    }
     await tab.send("Page.navigate", { url: `${at}/` });
     await wait("the page and its script", 'document.readyState === "complete" && document.querySelector("#send") !== null');
     const before = loads;
@@ -202,11 +212,10 @@ try {
       const titles = '[...document.querySelectorAll("#books a")].map((a) => a.textContent).join()';
       await tab.evaluate('window.row = [...document.querySelectorAll("#books li")].find((row) => row.textContent.startsWith("Persepolis")); window.least = 9; new MutationObserver(() => { window.least = Math.min(window.least, document.querySelectorAll("#books li").length); }).observe(document.querySelector("#books"), { childList: true }); document.querySelector("#q").focus()');
       // Letter by letter, and no answer before all are typed: each question waits here. Two books have "pers", and "perse" is one of them alone.
-      const held = new Map(), ended = new Set();
+      const ended = new Set();
       await tab.send("Network.enable");
       tab.on("Network.loadingFailed", ({ requestId, canceled }) => { if (canceled) ended.add(requestId); });
-      tab.on("Fetch.requestPaused", ({ requestId, networkId, request }) => held.set(JSON.parse(request.postData).v, { requestId, networkId }));
-      await tab.send("Fetch.enable", { patterns: [{ urlPattern: "*/rpc/books/all*" }] });
+      holds = true;
       for (const text of "perse") await tab.send("Input.insertText", { text });
       await until("the question for the last letter", () => held.has("perse"), LIMIT);
       must(held.has("pers"), `the letters before asked nothing: ${[...held.keys()]}`);
