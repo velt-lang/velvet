@@ -49,7 +49,7 @@ case "$1 ${2:-}" in
     echo "velt registry: serving x at http://127.0.0.1:$(cat "$MADE/answers/port") (open)"; wait $own ;;
   "native build") # (A file for each, as --archive makes them, by the name in package.velt.)
     name=$(sed -n 's/^  name: "\(.*\)",$/\1/p' package.velt); mkdir -p "$6"; echo library > "$6/${name//\//.}-$4.bundle" ;;
-  "publish "*) echo "$VELT_REGISTRY $VELT_HOME ${VELT_DENY_DEFAULT_REGISTRY:-} ${VELT_REGISTRY_TOKEN:-none} ${no_proxy:-} ${NO_PROXY:-}" >> "$MADE/published" ;;
+  "publish "*) echo "$VELT_REGISTRY $VELT_HOME ${VELT_DENY_DEFAULT_REGISTRY:-} ${VELT_REGISTRY_TOKEN:-none} ${no_proxy:-} ${NO_PROXY:-} ${VELT_ZIG##*/}" >> "$MADE/published" ;;
 esac
 END
 run() {
@@ -61,9 +61,14 @@ for how in taken silent elsewhere; do
   asked=http://127.0.0.1:8099 run $how && bad "a registry that is $how is taken"
   [ ! -e "$tmp/made/published" ] && grep -qE "didn't start|said no address|and not at" "$tmp/said" || bad "$how: published all the same, or stopped for another reason: $(tail -n 3 "$tmp/said")"
 done
-run well
-at=http://127.0.0.1:$(cat "$tmp/made/answers/port")
-[ "$(cat "$tmp/made/published")" = "$(printf "$at $tmp/run/publisher 1 none 127.0.0.1,a.example 127.0.0.1\n%.0s" 1 2)" ] || bad "published elsewhere, or with another home: $(cat "$tmp/made/published")"
+# And with the user's own C compiler, by its whole name where that ends in .exe.
+compiler=$tmp/user/velt/cache/zig/1/zig-1; mkdir -p "$compiler"
+for name in zig zig.exe; do
+  echo '#!/bin/sh' > "$compiler/$name"; chmod +x "$compiler/$name"
+  run well
+  at=http://127.0.0.1:$(cat "$tmp/made/answers/port")
+  [ "$(cat "$tmp/made/published")" = "$(printf "$at $tmp/run/publisher 1 none 127.0.0.1,a.example 127.0.0.1 $name\n%.0s" 1 2)" ] || bad "published elsewhere, with another home or another compiler than $name: $(cat "$tmp/made/published")"
+done
 
 # What would lead a publish elsewhere is found in what is published, however it is written.
 mkdir -p "$tmp/space/packages/one"
