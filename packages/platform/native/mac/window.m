@@ -84,7 +84,8 @@ void vui_push_size(vui_window *w) {
 
 - (void)frame:(CADisplayLink *)link {
   link.paused = YES;
-  [self frameAt:link.targetTimestamp every:link.duration];
+  // (Not `duration`: that is the time of a picture at the most the display can, also where it shows fewer.)
+  [self frameAt:link.targetTimestamp every:link.targetTimestamp - link.timestamp];
 }
 - (void)frameAt:(double)time every:(double)interval {
   w->unseen = !(w->window.occlusionState & NSWindowOcclusionStateVisible);
