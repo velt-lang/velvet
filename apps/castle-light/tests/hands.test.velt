@@ -4,7 +4,8 @@ import { describe, expect, it } from "velt/test";
 import { vec4f } from "velt/gpu";
 import { FINGER, Hands, MOUSE } from "../src/hands";
 import type { Meant } from "../src/hands";
-import { eyeAt, FIRST_VIEW, shifted } from "../src/scene";
+import { hasGpu } from "velvet/gpu";
+import { eyeAt, FIRST_VIEW, Scene, shifted } from "../src/scene";
 import type { View } from "../src/scene";
 import { Sizes } from "../src/sizes";
 
@@ -16,8 +17,8 @@ class Told implements Meant {
   nearer(by: f64, x: f64, y: f64): void {
     this.all.push(`nearer ${by.toFixed(2)} ${x} ${y}`);
   }
-  shift(right: f64, down: f64): void {
-    this.all.push(`shift ${right} ${down}`);
+  shift(fromX: f64, fromY: f64, x: f64, y: f64): void {
+    this.all.push(`shift ${x - fromX} ${y - fromY}`);
   }
   strike(x: f64, y: f64): void {
     this.all.push(`strike ${x} ${y}`);
@@ -64,9 +65,9 @@ describe("fingers", () => {
     h.press(0, 100.0, 200.0);
     h.press(1, 200.0, 200.0);
     h.move(1, 300.0, 200.0, FINGER);
-    expect(told.all).toEqual(["nearer 2.00 200 200", "shift 50 0"]);
+    expect(told.all).toEqual(["shift 50 0", "nearer 2.00 200 200"]);
     h.move(0, 100.0, 220.0, FINGER);
-    expect(told.all[3]).toBe("shift 0 10");
+    expect(told.all[2]).toBe("shift 0 10");
   });
 
   it("neither strike nor jump when two become one, and a third one changes nothing", () => {
@@ -112,25 +113,68 @@ function seen(view: View, x: f64, z: f64): [f64, f64] {
   return [(e.across.dot(at) / far) as f64, (e.up.dot(at) / far) as f64];
 }
 
+it("two fingers don't jump by what the first one trembled before the second one came", () => {
+  const [told, h] = hands();
+  h.press(0, 100.0, 200.0);
+  h.move(0, 110.0, 200.0, FINGER);
+  h.press(1, 210.0, 200.0);
+  h.move(0, 111.0, 200.0, FINGER);
+  expect(told.all).toEqual(["shift 0.5 0", "nearer 0.99 160.5 200"]);
+});
+
 it(
-  "the ground stays under the fingers that shift it, from whichever side one looks, and not without an end",
+  "the ground stays under the fingers that shift it, from whichever side, and not without an end",
   () => {
     for (const around of [0.0, 0.42, 2.0, -1.2]) {
       const view: View = { around, above: 0.6, far: 57.0, to: [-0.5, 0.0, 2.5] };
       const [x, y] = seen(view, -0.5, 2.5);
-      const next = shifted(view, 0.05, 0.05);
-      const [a, b] = seen(next, -0.5, 2.5);
-      // (Half of the height is 1, and half of the width, which is one and a half times as much, is 1 too.)
-      expect(Math.abs(a - x - 0.05 * 2.0 / 1.5) < 0.012).toBe(true);
-      expect(Math.abs(y - b - 0.05 * 2.0) < 0.02).toBe(true);
+      const [a, b] = seen(shifted(view, 1.5, x, y, x + 0.3, y - 0.4), -0.5, 2.5);
+      expect(Math.abs(a - x - 0.3) < 0.001 && Math.abs(b - y + 0.4) < 0.001).toBe(true);
     }
     let view = FIRST_VIEW;
     for (let k = 0; k < 100; k++) {
-      view = shifted(view, 0.5, 0.5);
+      view = shifted(view, 1.5, -0.5, 0.5, 0.5, -0.5);
     }
     expect(view.to.every((n) => Math.abs(n) <= 32.0)).toBe(true);
   },
 );
+
+it("the ground stays between two fingers that go far at once, and none gets lost far away", () => {
+  if (!hasGpu()) {
+    console.log("skipped (no GPU)");
+    return;
+  }
+  const scene = new Scene();
+  // (Nothing is drawn here: so it goes by the view as it is, and not by one that was drawn.)
+  let view: View = { around: 0.42, above: 0.9, far: 30.0, to: [7.0, 0.0, 0.0] };
+  const [width, height] = [900.0, 600.0];
+  const across = (x: f64): f64 => x / width * 2.0 - 1.0;
+  const upward = (y: f64): f64 => 1.0 - y / height * 2.0;
+  const h = new Hands({
+    turn: () => {},
+    strike: () => {},
+    shift: (fromX, fromY, x, y) => {
+      view = shifted(view, 1.5, across(fromX), upward(fromY), across(x), upward(y));
+    },
+    nearer: (by, x, y) => {
+      view = scene.nearer(view, 1.5, by, across(x), upward(y));
+    },
+  });
+  // Their middle is over the place that one looks at, and goes 30 to the right and 10 down while they go apart to twice as far.
+  h.press(0, 400.0, 300.0);
+  h.press(1, 500.0, 300.0);
+  h.move(0, 380.0, 310.0, FINGER);
+  h.move(1, 580.0, 310.0, FINGER);
+  const [x, y] = seen(view, 7.0, 0.0);
+  expect(Math.abs((x + 1.0) * 0.5 * width - 480.0) < 1.0).toBe(true);
+  expect(Math.abs((1.0 - y) * 0.5 * height - 310.0) < 1.0).toBe(true);
+  expect(Math.abs(view.far - 15.0) < 0.2).toBe(true);
+  for (let k = 0; k < 40; k++) {
+    view = scene.nearer({ ...view, above: 0.1 }, 1.5, 0.8, 0.9, 0.05);
+  }
+  expect(view.to.every((n, i) => i === 1 || Math.abs(n) <= 32.0)).toBe(true);
+  scene.dispose();
+});
 
 it("the sizes begin lower on a small card, and go up to the same where there is time", () => {
   const [usual, small] = [new Sizes(), new Sizes(true)];

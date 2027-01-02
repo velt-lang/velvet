@@ -75,8 +75,11 @@ gpu.ready = async (host) => {
     host.device = await openDevice();
     host.tells = await tellsSoon(host.device.queue);
   } catch (error) {
-    error.plain = "This app draws with WebGPU, which this browser doesn't give it. Try a new version of Chrome, Edge, Firefox or Safari, "
-      + "at an address that begins with https.";
+    error.plain = navigator.gpu
+      ? "This app draws with the graphics card, which this browser doesn't give it. Look whether graphics or hardware acceleration is switched off "
+        + "in the browser's settings, or try another browser."
+      : "This app draws with WebGPU, which this browser doesn't give it. Try a new version of Chrome, Edge, Firefox or Safari, "
+        + "at an address that begins with https.";
     throw error;
   }
 };
