@@ -85,21 +85,15 @@ export default async function real(hand) {
   await until("no ball", async () => Math.abs((await middle()) - whole) < 4, LIMIT);
   hand.check("no ball is left where the castle is whole right after a step", true);
 
-  // A second program that never begins: the page goes on as the one with `#laid`, and says why in the console alone.
-  await tab.send("Page.navigate", { url: "about:blank" });
-  await hand.open(`globalThis.Worker = class { constructor() { setTimeout(() => this.onerror({ message: "not there" })); } postMessage() {} };`);
-  await until("the page that goes on without it", () => tab.evaluate("location.hash === '#laid'"), LIMIT);
-  await until("its castle", async () => (await hand.look(0, 0, 0, 0)).colours > 1000, LIMIT);
-  hand.check("without its second program the page goes on by the formula", !(await line()).includes("thread"));
-
-  // With `#laid` the ways are reckoned, and no second program is started. (Another address first: the same one with another ending isn't loaded anew.)
-  await tab.send("Page.navigate", { url: "about:blank" });
-  await hand.open("globalThis.workers = 0; const Ordinary = Worker; globalThis.Worker = class extends Ordinary { constructor(...all) { super(...all); workers += 1; } };", "#laid");
-  await until("the castle that is laid", async () => (await hand.look(0, 0, 0, 0)).colours > 1000, LIMIT);
-  await until("it at rest", async () => (await line()).startsWith("resting"), LIMIT);
-  await hand.press(...aim);
-  await until("it falls", async () => !(await line()).startsWith("resting"), LIMIT);
-  await hand.keep("laid-falls");
-  hand.check("with #laid it falls without a second program", (await tab.evaluate("workers")) === 0);
-  hand.check(`no fault there: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
+  // Where it never begins, or ends in the middle, the page says so in plain words, with no buttons over them.
+  const says = () => tab.evaluate(`document.querySelector("#says").hidden ? "" : document.querySelector("#says").textContent`);
+  const buttons = () => tab.evaluate(`[...document.querySelectorAll("button")].filter((b) => b.getClientRects().length).length`);
+  for (const [begins, words] of [[false, /didn't start in this browser/], [true, /has stopped because of a fault/]]) {
+    await tab.send("Page.navigate", { url: "about:blank" });
+    await hand.open(`globalThis.Worker = class { constructor() { globalThis.ends = () => this.onerror({ message: "gone" }); if (${begins}) setTimeout(() => this.onmessage({ data: { threads: 1 } })); } postMessage() {} };`);
+    await until("the castle", async () => (await hand.look(0, 0, 0, 0)).colours > 1000, LIMIT);
+    await tab.evaluate("ends(); 0");
+    await until("the words", async () => words.test(await says()), LIMIT);
+    hand.check(`a second program that ${begins ? "ends in the middle" : "never begins"}: plain words, and no buttons over them`, (await buttons()) === 0);
+  }
 }

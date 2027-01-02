@@ -12,7 +12,6 @@ export default function again(host, page, start) {
     again_hidden: () => asked.hidden,
     again_modest: () => (start.modest ? 1 : 0),
     again_sights: () => asked.sights,
-    again_real: () => (start.real ? 1 : 0),
     again_said: (text) => page.tell("said", text),
   };
   return imports;
@@ -70,5 +69,5 @@ again.page = (page, program) => {
   program.told = {
     begins: () => void (begun = true, there()),
     said: (text) => void (line.textContent = text) };
-  return { real: location.hash !== "#laid", hidden: document.hidden, modest: matchMedia("(pointer: coarse)").matches };
+  return { hidden: document.hidden, modest: matchMedia("(pointer: coarse)").matches };
 };

@@ -1,7 +1,10 @@
 // castle: the page's side of the castle that falls by itself: castle-fall in a worker, whose files lie in the folder `fall` beside the page's.
 
+const MISSING = "The stones of this castle fall in a second program, and that didn't start in this browser. Try a new version of it, or load the page again.";
+const STOPPED = "The program that lets the stones fall has stopped because of a fault. Load the page again to build the castle anew.";
+
 export default function real(host) {
-  let [worker, ms, rest, threads, sent] = [null, 0, 0, 0, 0];
+  let [worker, ms, rest, threads, sent, broken] = [null, 0, 0, 0, 0, null];
   const steps = [];
   let now = { moved: new Uint8Array(0), balls: [], awake: 0, at: 0, taken: 0 };
   /** The orders that are answered (fall.mjs). */
@@ -17,11 +20,9 @@ export default function real(host) {
       };
       worker.onerror = (e) => {
         console.error(`castle: the worker: ${e.message}`);
-        // (It never began: the page goes on as the one whose stones go by a formula.)
-        if (threads === 0) {
-          location.hash = "#laid";
-          location.reload();
-        }
+        // (The next picture ends the page, which then says so: without that program no stone falls.)
+        host.fault = () => (threads === 0 ? MISSING : STOPPED);
+        broken = new Error(e.message);
       };
       document.addEventListener("visibilitychange", looks);
       if (document.hidden) looks();
@@ -30,8 +31,9 @@ export default function real(host) {
       if (order[0] === BALL || order[0] === AGAIN) sent += 1;
       worker.postMessage(order);
     },
-    real_waits: () => (now.taken < sent || steps.length > 0 ? 1 : 0),
+    real_waits: () => (broken !== null || now.taken < sent || steps.length > 0 ? 1 : 0),
     real_take() {
+      if (broken !== null) throw broken;
       if (steps.length === 0) return 0;
       now = steps.shift();
       if (now.again) return 2;

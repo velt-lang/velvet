@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# castle: tools/page.sh: the page with the castle that falls by itself: both programs, castle-fall's in the folder `fall` of the page's. Says the page's
-# folder last. (scripts/web-app.sh apps/castle alone makes the page without it: there only
-# the address with `#laid` has stones that fall.)
+# castle: tools/page.sh: the page, with both programs: the castle's own, and in the folder `fall` beside it castle-fall's, which lets the stones fall. Says
+# the page's folder last. To look at it: node scripts/web/serve.mjs <that folder> 8080 --threads
+# (scripts/web-app.sh apps/castle alone makes the page without the second one, which then says that it isn't there.)
 set -euo pipefail
 here=$(cd "$(dirname "$0")/../../.." && pwd)
 said=$(VELVET_WEB_SERVE=0 "$here/scripts/web-app.sh" "$here/apps/castle")
