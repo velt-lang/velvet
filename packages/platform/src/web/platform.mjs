@@ -138,7 +138,7 @@ export default function platformHost(host, page, start) {
   };
 
   // The clock of pictures: one for each that was asked for.
-  let [asked, held, picture, timer, last, gaps] = [false, false, 0, 0, 0, []];
+  let [asked, held, picture, timer, last, gaps, shows] = [false, false, 0, 0, 0, [], 0];
   const interval = () => (gaps.length === 0 ? 1 / 60 : gaps.toSorted((a, b) => a - b)[gaps.length >> 1]);
   const frame = (ms, late = false) => {
     held = host.full?.() ?? false;
@@ -147,8 +147,10 @@ export default function platformHost(host, page, start) {
     const gap = (ms - last) / 1000;
     last = ms;
     if (gap > 0.001 && gap < 0.1) gaps = [...gaps.slice(-8), gap];
+    // (Never back: where pictures come closer together than before, the one before was thought to be shown later than it was.)
+    shows = Math.max(ms / 1000 + interval(), shows + 0.001);
     // (One that comes without the screen says so by its interval, as on the desktops.)
-    say({ kind: FRAME, x: ms / 1000 + interval(), y: late ? LATE / 1000 : interval() });
+    say({ kind: FRAME, x: shows, y: late ? LATE / 1000 : interval() });
   };
   const due = () => {
     cancelAnimationFrame(picture);
@@ -195,7 +197,7 @@ export default function platformHost(host, page, start) {
     return window;
   };
   const close = () => {
-    [window, asked, shown] = [0, false, false];
+    [window, asked, shown, shows] = [0, false, false, 0];
     queue.length = 0;
     due();
     page.tell("close");

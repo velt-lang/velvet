@@ -77,7 +77,8 @@ holdHost.page = (page, program) => {
     settle();
   });
   document.addEventListener("pointerlockerror", () => silent && busy && refused());
-  for (const name of ["pointerdown", "keydown"]) document.addEventListener(name, (e) => e.key !== "Escape" && !e.repeat && (stopped = false), { capture: true });
+  // (A second button while one is down is no `pointerdown`, but a `mousedown`.)
+  for (const name of ["pointerdown", "mousedown", "keydown"]) document.addEventListener(name, (e) => e.key !== "Escape" && !e.repeat && (stopped = false), { capture: true });
 
   page.hold = {
     open(to, signal) {

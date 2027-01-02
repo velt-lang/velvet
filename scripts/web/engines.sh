@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/web/engines.sh <firefox|webkit|a path> …: all that the framework has for a page, in other engines than Chromium: the page's own tests, the common apps, what a server's page is
-# before its script comes, velvet/headless, a form's press, and the whole of apps/shelf, apps/shop and apps/cabins, each with and without scripts.
-# Two and a half to four minutes for each, after the programs are built. ATTACK=1: what attacks a server's page too (common/attack), which takes Firefox five minutes. What an engine's driver can't do is left out, and said (other-browsers.mjs).
+# before its script comes, velvet/headless, a form's press, what a window in a page hears (velvet/platform), and the whole of apps/shelf, apps/shop and apps/cabins, each with and without scripts.
+# Two and a half to four minutes for each, after the programs are built, and four for the window, whose tests are built anew. ATTACK=1: what attacks a server's page too (common/attack), which takes Firefox five minutes. What an engine's driver can't do is left out, and said (other-browsers.mjs).
 # Firefox: $FIREFOX, Mozilla's own (https://www.mozilla.org/firefox/linux/). WebKit: apt-get install webkit2gtk-driver, and a screen (xvfb-run -a); it is no Safari.
 set -uo pipefail
 cd "$(dirname "$0")/../.."; source scripts/env.sh
@@ -34,6 +34,7 @@ for engine in "$@"; do
     step "attacked" node common/attack/run.mjs "$work/attack.program"
     step "attacked under a policy" env ATTACK_NONCE=Tm9uY2VOb25jZQ== node common/attack/run.mjs "$work/attack.program" 7 0
   fi
+  LIMIT=${LIMIT:-900} step "a window in a page" env -u LIMIT WEB_BROWSER_TEST=1 WEB_TEST_FILES="platform-*.test.velt" scripts/web-package-test.sh platform
   step "the shelf without scripts" node scripts/web/shelf-walk.mjs "$work/shelf.program"
   step "the shelf with its script" node scripts/web/shelf-walk.mjs "$work/shelf.program" "$work/shelf-files"
   [ "$engine" != webkit ] || step "the shelf by https" env SHELF_HTTPS=1 node scripts/web/shelf-walk.mjs "$work/shelf.program"

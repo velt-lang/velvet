@@ -98,6 +98,8 @@ export async function firefox(profile, limit, until, { scripts, keeps }) {
     letGo: () => ask("input.releaseActions", { context }),
     actions: (actions) => ask("input.performActions", { context, actions }),
     size: (width, height, devicePixelRatio) => ask("browsingContext.setViewport", { context, viewport: { width, height }, devicePixelRatio }),
+    /** As it was before `size`. */
+    ownSize: () => ask("browsingContext.setViewport", { context, viewport: null, devicePixelRatio: null }),
     async cookies() {
       const SITE = { strict: "Strict", lax: "Lax", none: "None" };
       return (await ask("storage.getCookies")).cookies.map((one) => ({ name: one.name, httpOnly: one.httpOnly, secure: one.secure, sameSite: SITE[one.sameSite] }));
