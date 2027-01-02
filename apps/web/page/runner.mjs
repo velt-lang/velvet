@@ -14,6 +14,9 @@ const told = async () => {
   while (onTheWay > 0) await new Promise((go) => setTimeout(go));
 };
 
+// (Chromium gives the page this function. The others fetch what it was given: scripts/web/other-browsers.mjs.)
+globalThis.velvetAct ??= (payload) => (globalThis.velvetCalls ??= []).push({ name: "velvetAct", payload });
+
 // Each `act` of a test waits here for the runner's answer.
 const acts = new Map();
 let nextAct = 0;

@@ -255,4 +255,12 @@ export default function textHost({ memory }, page) {
 }
 
 /** The page's half (platform.mjs says what that is). */
-textHost.page = (_, program) => document.fonts.addEventListener("loadingdone", () => program.tell("fonts"));
+textHost.page = (_, program) => {
+  fonts = document.fonts;
+  // (Not by `loadingdone`, which WebKit never sends. And one that is on its way already began before anybody listened here.)
+  const soon = () => void fonts.ready.then(() => program.tell("fonts"));
+  fonts.addEventListener("loading", soon);
+  if (fonts.status === "loading") soon();
+};
+/** The page's fonts, held here: WebKit forgets a listener together with an object that nobody holds. */
+let fonts;

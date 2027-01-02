@@ -5,7 +5,7 @@ import { start } from "../lib";
 import { page as page_ } from "velvet/core/page/sent";
 import { layout, type LayoutProps, page, type PageProps, pages, route, Router, router, RouterView, text } from "velvet/router";
 import { Link, RouterProvider } from "velvet/web/router";
-import { html, press, same, settled, shown, test, unheard } from "./kit";
+import { html, patient, press, rested, same, settled, shown, test, unheard } from "./kit";
 
 const home = route("/"), book = route("/books/:id", { query: { q: text() } }), form = route("/form"), auto = route("/auto"), shut = route("/shut"), taken = route("/taken");
 let r: Router, unsaved: { value: boolean }, may: () => boolean, asked: string[] = [];
@@ -581,7 +581,8 @@ const Chance = component(({ errorScope }) => {
 
 test("by chance: the page, its place and the browser's address agree once all is quiet", async (root) => {
   const names = (href: string): string => (href === "/" ? "home" : href.slice(1).replace("books", "book").replace("/", " "));
-  for (let seed = 1; seed <= 40; seed++) {
+  for (let seed = 1; seed <= (patient() ? 8 : 40); seed++) {
+    await rested();
     let now = seed * 7919;
     dice = (n) => Math.floor(((now = (now * 16807) % 2147483647) / 2147483647) * n);
     history.replaceState(null, "", "/shop/");

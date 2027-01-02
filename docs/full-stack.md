@@ -412,8 +412,8 @@ BOOKS_KEY=$(openssl rand -hex 32) BOOKS_PEOPLE="ann:correct-horse-battery" velt 
 ```
 
 Signing in takes a second or some: that is the work that makes a stolen list of passwords hard to use, and `velt run` doesn't optimise it. It was
-tried in Chromium. The cookie is `Secure`, and here there is no HTTPS: a browser that keeps no such cookie then, as Safari is said to, doesn't get
-past this step on your own machine.
+tried in Chromium. The cookie is `Secure`, and here there is no HTTPS: Chromium and Firefox keep it all the same on your own machine, Safari's engine doesn't
+and gets no further than this step ([browsers](framework/browsers.md)).
 
 In a test somebody is signed in without a cookie: `new TestAsker(bookAnswers).as(users, { name: "ann" })`.
 

@@ -138,9 +138,12 @@ test("another value that is as true as the last leaves an open dialog as it is, 
   const item = new Signal<{ id: number } | null>({ id: 1 });
   const end = await shown(component(() => () => <dialog modal open={item.value as unknown as boolean}><input id="a" /><input id="b" /></dialog>), root);
   root.querySelector<HTMLElement>("#b")!.focus();
+  // (Closed and opened again it would look the same in the end, and a screen reader would read it all once more.)
+  let changes = 0;
+  new MutationObserver((all) => { changes += all.length; }).observe(root, { attributes: true, subtree: true });
   item.value = { id: 2 };
   await settled();
-  same([modal(root), active()], [true, "b"]);
+  same([modal(root), active(), changes], [true, "b", 0]);
   // Two in one turn, before the page had the first.
   item.value = null;
   await settled();
@@ -172,6 +175,7 @@ test("an open modal dialog in a row that another order moves stays above the pag
   await settled();
   order.value = ["c", "a", "b"];
   await settled();
-  same([root.querySelector("dialog") === dialog, root.textContent, modal(root), active()], [true, "ca", true, "kept"]);
+  // (Without `moveBefore`, as in Safari, it falls out of the top layer: docs/framework/L5-web-inputs.md.)
+  same([root.querySelector("dialog") === dialog, root.textContent, modal(root), active()], [true, "ca", "moveBefore" in root, "kept"]);
   end();
 });

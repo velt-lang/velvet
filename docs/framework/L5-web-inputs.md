@@ -44,7 +44,7 @@ that doesn't change what the app itself put there. `portal.ts`: `Portal`, conten
    its fields is there still. Another value that is as true as the last leaves an open one alone. Somebody may close it
    (Esc): `onClose` has to tell the state, or it can't be opened again. `modal` and `open` are written on the tag itself: out of a spread `open` is HTML's attribute. `modal` is the bare word: the tag is modal
    whatever value stands beside it. A row that another order moves keeps its open dialog above the page where the browser can move an element
-   (`moveBefore`); elsewhere it falls out of the top layer, as such a row loses its focus ([L4](L4-web.md), traps).
+   (`moveBefore`); elsewhere (Safari) it falls out of the top layer and stays open in its row.
 5. **Focus:** `ref` to an element (there, `ref.ts` and `browser/tests/ref.page.tsx`: `<input ref={field} />`, then `field.current?.focus()`; written on the
    tag itself, one out of a spread isn't taken). The common app `focus` has it on every way. Focus on the first field that is wrong: step 3.
 6. **SVG:** components whose tags stand in another's `<svg>`, on a takeover too (there: `nodes.ts` and the common app `icon`, fresh and takeover).
