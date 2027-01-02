@@ -1,13 +1,14 @@
 // castle-light: ordinary buttons of the page, over the canvas, and a line of text in its corner. (velvet/platform's platform.mjs says what such a module is,
 // and its two halves.)
 
-export default function again(host, page) {
+export default function again(host, page, start) {
   const asked = { again: 0, slow: 0, quality: 0 };
   page.told = { asked: (what, n) => void (asked[what] = n) };
   const imports = {
     again_pressed: () => asked.again,
     again_slow: () => asked.slow,
     again_quality: () => asked.quality,
+    again_real: () => (start.real ? 1 : 0),
     again_said: (text) => page.tell("said", text),
   };
   return imports;
@@ -42,4 +43,5 @@ again.page = (page, program) => {
   });
   page.canvas.after(bar, line);
   program.told = { said: (text) => void (line.textContent = text) };
+  return { real: location.hash === "#real" };
 };
