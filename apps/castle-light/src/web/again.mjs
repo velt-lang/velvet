@@ -36,12 +36,14 @@ again.page = (page, program) => {
     one.style.background = slow ? "#f0c890" : "#a8b4c4";
     program.tell("asked", "slow", slow ? 1 : 0);
   });
-  const names = ["Auto", "High", "Low"];
+  const names = ["Auto", "Best", "High", "Low"];
+  /** The number of each, as castle-light's sizes.velt has them. */
+  const numbers = [0, 3, 1, 2];
   let quality = 0;
   button("Quality: Auto", "#a8b4c4", (one) => {
     quality = (quality + 1) % names.length;
     one.textContent = `Quality: ${names[quality]}`;
-    program.tell("asked", "quality", quality);
+    program.tell("asked", "quality", numbers[quality]);
   });
   page.canvas.after(bar, line);
   let sights = 0;
