@@ -1,7 +1,7 @@
 // web: castle with the castle that falls by itself (scripts/web/castle-page.sh makes that page), in Chromium: as castle-page-steps.mjs. A ball comes down on the tall tower: the
 // stones fly, the page goes on meanwhile, and the button builds all up again.
 import { until } from "./browser.mjs";
-import { madeUp, WATCH } from "./castle-watch.mjs";
+import { far, madeUp, squaresOf, WATCH } from "./castle-watch.mjs";
 
 const [W, H, LIMIT] = [640, 400, Number(process.env.LIMIT ?? 60) * 1000];
 
@@ -22,6 +22,14 @@ export default async function real(hand) {
   const threads = await until("the program beside the page", () => tab.evaluate("globalThis.threads"), LIMIT);
   const may = process.env.VELVET_WEB_THREADS === "1" ? Math.max(Math.min((await tab.evaluate("navigator.hardwareConcurrency")) - 1, 4), 1) : 1;
   hand.check(`${threads} of ${may} threads take part in a step`, threads === may);
+  // (One quality for all of it: with another size of its light the same tower looks a little different.)
+  for (let n = 0; n < 2; n++) await tab.evaluate("document.querySelectorAll('button')[2].click()");
+  const tower = () => tab.evaluate(squaresOf([0.28, 0.3, 0.16, 0.35]));
+  const still = async () => (await line()).startsWith("resting");
+  await until("a picture that stays", still, LIMIT * 4);
+  const stands = await tower();
+  /** The worker has it first. A ball that is thrown before the page shows the tower again goes to what lay there. */
+  const restored = () => until("the tower in the picture, as it stood", async () => far(await tower(), stands) < 20, LIMIT);
   // Slow motion, while the ball alone is in the air: five times as long from step to step as in life.
   const aim = [W * 0.36, H * 0.5];
   hand.check("no button is where the ball is thrown", await tab.evaluate(`document.elementFromPoint(${aim}).tagName === "CANVAS"`));
@@ -40,13 +48,13 @@ export default async function real(hand) {
   await until("all at rest", async () => (await awake()) === 0, LIMIT);
   await until("the page at rest", async () => (await line()).startsWith("resting"), LIMIT);
   await hand.keep("real-rests");
+  const lies = far(await tower(), stands);
+  hand.check(`one sees that the tower was hit (${lies.toFixed(0)}, over 60)`, lies > 60);
   hand.check(`up to ${await tab.evaluate("most")} were awake, and all comes to rest`, (await tab.evaluate("most")) > 300);
   await tab.evaluate("globalThis.awake = -1");
   await tab.evaluate("document.querySelector('button').click()");
   await until("all of it built up again", async () => (await awake()) === 0, LIMIT);
-  // (The page takes it with its next picture: a ball before that is thrown at what lay there.)
-  const taken = () => tab.evaluate("new Promise((go) => { let n = 5; const next = () => (n-- > 0 ? requestAnimationFrame(next) : go(0)); next(); })");
-  await taken();
+  await restored();
   await hand.press(...aim);
   await until("stones that fly once more, as the castle stands again", async () => (await awake()) > 300, LIMIT);
   await hand.keep("real-again");
@@ -58,7 +66,7 @@ export default async function real(hand) {
   hand.check(`the same throw once more is the same fall${differs < 0 ? "" : `, but for step ${differs}`}`, differs < 0);
   await tab.evaluate("document.querySelectorAll('button')[3].click()");
   await until("one castle for stones that bounce more", async () => (await tab.evaluate("falls.length")) === 3 && (await awake()) === 0, LIMIT);
-  await taken();
+  await restored();
   await hand.press(...aim);
   const other = await fallen(2);
   hand.check("where the stones bounce more it is another, and the castle was built once for it", other.join() !== once.join() && (await tab.evaluate("falls.length")) === 3);

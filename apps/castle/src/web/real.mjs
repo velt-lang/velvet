@@ -3,11 +3,40 @@
 const MISSING = "The stones of this castle fall in a second program, and that didn't start in this browser. Try a new version of it, or load the page again.";
 const STOPPED = "The program that lets the stones fall has stopped because of a fault. Load the page again to build the castle anew.";
 
+/** By then (ms) the program has said its first word, or it never will: it is a second's work on a slow machine, and its files may be long on their way. */
+const LATE = 30000;
+
+/**
+ * Starts the program whose first file `load` gives (castle-fall's begin.mjs). `heard` gets what it says. `failed` is told once why there is none, or none
+ * any more: a file didn't come, it didn't start, it ended, or it has said nothing for so long; then it isn't started later either. Gives the function that
+ * sends it an order, which waits for it.
+ */
+export function start(load, heard, failed, { after = (f, ms) => setTimeout(f, ms), stop = (timer) => clearTimeout(timer) } = {}) {
+  const { port1, port2 } = new MessageChannel();
+  let over = false;
+  const fails = (why) => {
+    if (over) return;
+    over = true;
+    stop(timer);
+    port1.close();
+    failed(why);
+  };
+  const timer = after(() => fails("it says nothing"), LATE);
+  port1.onmessage = ({ data }) => {
+    stop(timer);
+    heard(data);
+  };
+  const run = async () => {
+    const { default: program } = await load();
+    if (!over) fails(`it ended, with ${await program(port2)}`);
+  };
+  run().catch((error) => fails(error?.message ?? `${error}`));
+  return (order) => port1.postMessage(order);
+}
+
 export default function real(host) {
   let [ms, rest, threads, sent, broken] = [0, 0, 0, 0, null];
-  /** What is ordered before the program's first file is there. */
-  const early = [];
-  let post = (order) => void early.push(order);
+  let post = null;
   const steps = [];
   let now = { moved: new Uint8Array(0), balls: [], awake: 0, at: 0, taken: 0 };
   /** The orders that are answered (fall.mjs). */
@@ -26,10 +55,7 @@ export default function real(host) {
         host.fault = () => (threads === 0 ? MISSING : STOPPED);
         broken = new Error(why);
       };
-      import(`${host.home}fall/begin.mjs`).then(({ default: begin }) => {
-        post = begin(heard, failed);
-        for (const order of early.splice(0)) post(order);
-      }).catch((error) => failed(error.message));
+      post = start(() => import(`${host.home}fall/begin.mjs`), heard, failed);
       document.addEventListener("visibilitychange", looks);
       if (document.hidden) looks();
     },

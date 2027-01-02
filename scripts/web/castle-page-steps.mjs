@@ -2,7 +2,7 @@
 // [a folder for pictures]. The castle stands; a press throws a ball that breaks the wall there and nothing far from it; the page's button builds it up
 // again; a drag goes around it, and the wheel comes nearer.
 import { until } from "./browser.mjs";
-import { WATCH } from "./castle-watch.mjs";
+import { far, squaresOf, WATCH } from "./castle-watch.mjs";
 
 const [W, H, LIMIT] = [480, 270, Number(process.env.LIMIT ?? 40) * 1000];
 /** Parts of the picture, as shares of it: the far wall, where the ball falls; and the near corner at the right. */
@@ -10,14 +10,7 @@ const [HIT, ELSEWHERE] = [[0.6, 0.3, 0.12, 0.16], [0.67, 0.75, 0.1, 0.2]];
 
 export default async function castle(hand) {
   const { tab } = hand;
-  /** Each part in 64 squares: how bright they are. */
-  const squares = ([x, y, w, h]) => tab.evaluate(`(() => { const c = document.querySelector("#app");
-    const [w, h] = [Math.floor(c.width * ${w}), Math.floor(c.height * ${h})];
-    const { data } = c.getContext("2d").getImageData(c.width * ${x}, c.height * ${y}, w, h);
-    const all = new Array(64).fill(0);
-    for (let i = 0; i < w * h; i++) all[Math.floor((i % w) * 8 / w) + 8 * Math.floor(Math.floor(i / w) * 8 / h)] += (data[i * 4] + data[i * 4 + 1] + data[i * 4 + 2]) * 64 / (w * h);
-    return all; })()`);
-  const far = (a, b) => Math.max(...a.map((n, i) => Math.abs(n - b[i])));
+  const squares = (part) => tab.evaluate(squaresOf(part));
   /** An empty canvas has nothing in it. */
   const there = async () => (await hand.look(0, 0, 0, 0)).colours > 1000;
   const mouse = (type, x, y, buttons) => tab.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
