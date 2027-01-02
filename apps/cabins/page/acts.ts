@@ -39,9 +39,11 @@ export const browser: Acts = {
       }
     };
     card("shown");
-    const goes = document.startViewTransition(() => {
+    const goes = document.startViewTransition(async () => {
       card("none");
       show();
+      // (What that changes stands on the page in the same turn, and no sooner.)
+      await null;
       card("shown");
     });
     // (Skipped, as somebody has gone on already, it is over as well.)
