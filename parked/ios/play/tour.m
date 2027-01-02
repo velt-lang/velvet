@@ -108,6 +108,7 @@ static const step *steps(size_t *count) {
   STEP("in front, with a size and edges, drawn", , play.front == 2 && play.width > 0 && play.edges[0] > 0 && play.pictures > 0);
   STEP("the program knows which copy was packed", , !strcmp(vui_app_variant(), "tour") && !vui_app_variant_wrong());
   STEP("and what the app said yes to", , !strcmp(vui_app_allows(), "camera photos"));
+  STEP("and that it was built for this system", , vui_built_for() == VUI_FOR_IOS);
   // (The user's setting for all apps, put on this window alone as the system allows an app to try itself.)
   STEP("the user wants text larger, and the program hears how much", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryAccessibilityLarge,
        play.scale > 1.5 && fabs(play.scale - vui_text_scale()) < 0.001);
@@ -115,6 +116,8 @@ static const step *steps(size_t *count) {
        play.scale * 1000 > mark + 500 && play.scale <= 3.5 && fabs(play.scale - vui_text_scale()) < 0.001);
   STEP("and the smallest", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryExtraSmall, play.scale < 1 && play.scale >= 0.5);
   STEP("and as usual again", v.window.traitOverrides.preferredContentSizeCategory = UIContentSizeCategoryLarge, play.scale == 1 && vui_text_scale() == 1);
+  STEP("the user wants more contrast, and the program hears it", v.window.traitOverrides.accessibilityContrast = UIAccessibilityContrastHigh, play.contrast == 1 && vui_more_contrast());
+  STEP("and no longer", v.window.traitOverrides.accessibilityContrast = UIAccessibilityContrastNormal, play.contrast == 0 && !vui_more_contrast());
   STEP("it rests: no picture for a second", , ({
     if (mark != play.pictures) mark = play.pictures, since = CACurrentMediaTime();
     CACurrentMediaTime() - since > 1;

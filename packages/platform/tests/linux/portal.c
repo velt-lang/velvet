@@ -158,6 +158,21 @@ int main(void) {
   change("org.gnome.desktop.interface", "text-scaling-factor", TEXT("3"));
   change("org.freedesktop.appearance", "text-scaling-factor", MUCH(3));
   HOLDS(vui_os_text_scale() == 2);
+  // More contrast: GNOME's name where there is no common one, which goes before it. Nobody has less transparency.
+  HOLDS(vui_os_more_contrast() == 0 && vui_os_less_transparency() == 0);
+  answer(GNOME_CONTRAST, YES_NO(1));
+  HOLDS(vui_os_more_contrast() == 1);
+  change("org.gnome.desktop.a11y.interface", "high-contrast", YES_NO(0));
+  HOLDS(vui_os_more_contrast() == 0);
+  change("org.gnome.desktop.a11y.interface", "high-contrast", YES_NO(1));
+  answer(CONTRAST, NUMBER(0));
+  HOLDS(vui_os_more_contrast() == 0);
+  change("org.freedesktop.appearance", "contrast", NUMBER(1));
+  HOLDS(vui_os_more_contrast() == 1);
+  change("org.freedesktop.appearance", "contrast", TEXT("0"));
+  HOLDS(vui_os_more_contrast() == 1);
+  change("org.freedesktop.appearance", "contrast", NUMBER(2));
+  HOLDS(vui_os_more_contrast() == 0);
   // The loop takes a bus that opened after nobody waited for it any more, once.
   x_dbus_bus_add_match = add_match;
   x_dbus_message_new_method_call = call;

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../built_for.h"
 #include "../link.h"
 #include "../phone.h"
 #include "../phone/windows.h"
@@ -21,6 +22,7 @@ void vui_program_end(void) {}
 int32_t vui_os_begin(void) {
   return 1;
 }
+int32_t vui_os_built_for(void) { return VUI_FOR_IOS; }
 
 // --- The clipboard. The system shows the user who reads it, and asks first if they didn't paste just now by its own menu or keys (text.m's `paste:`).
 
@@ -44,6 +46,14 @@ const vui_system *vui_os_system(void) {
 
 int32_t vui_os_less_motion(void) {
   return UIAccessibilityIsReduceMotionEnabled();
+}
+int32_t vui_os_less_transparency(void) {
+  return UIAccessibilityIsReduceTransparencyEnabled();
+}
+// ("Increase Contrast". A view has it among its traits, as it has dark colours.)
+int32_t vui_os_more_contrast(void) {
+  UITraitCollection *t = host_view.window ? host_view.traitCollection : UIScreen.mainScreen.traitCollection;
+  return t.accessibilityContrast == UIAccessibilityContrastHigh;
 }
 int32_t vui_os_dark(void) {
   UITraitCollection *t = host_view.window ? host_view.traitCollection : UIScreen.mainScreen.traitCollection;

@@ -1,0 +1,204 @@
+// castle (bench): one tick at a time so a page can yield between ticks.
+// Only World.step is timed. Replaying and recording are separate runs.
+
+import { DT, SIZE, Wall } from "../src/wall";
+import { Drift, groups } from "./observe";
+import { compare } from "./same";
+import { Fall } from "./fall";
+
+export const BEFORE: i64 = 120;
+export const AFTER: i64 = 132;
+
+/** Each phase has its own distribution. Never mix a sleeping wall into the cost of the fall. */
+export class Times {
+  readonly ms: f64[] = [];
+  peak: i64 = 0;
+  split: i64 = 0;
+
+  add(ms: f64, awake: i64, lanes: i64): void {
+    this.ms.push(ms);
+    if (awake > this.peak) {
+      this.peak = awake;
+    }
+    if (lanes > 0) {
+      this.split++;
+    }
+  }
+
+  line(name: string): string {
+    if (this.ms.length === 0) {
+      return `${name} no samples`;
+    }
+    const t = this.ms.toSorted((a, b) => a - b);
+    const at = (p: f64): string => t[Math.ceil(t.length * p) - 1].toFixed(3);
+    return `${name} steps=${t.length} first=${this.ms[0].toFixed(3)} best=${t[0].toFixed(3)} median=${at(0.5)} p95=${at(0.95)} worst=${at(1.0)} ms peak_awake=${this.peak} split_steps=${this.split}`;
+  }
+}
+
+export function snapshot(wall: Wall, name: string): string {
+  const g = groups(wall);
+  return `${name} awake=${wall.world.awake} largest_stone_group=${g.largest} contact_points=${g.points} overlap_mm=${(g.depth * 1000.0).toFixed(4)} dropped=${wall.fallen()}`;
+}
+
+/** Step 1 after the shot starts with the ball already present. The first contact with a
+ * stone matters, even when the ball hits the ground later. */
+export function impact(wall: Wall): bool {
+  const w = wall.world;
+  for (const e of w.events) {
+    if (e.begin && w.tag(e.a) * w.tag(e.b) < 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export class Trial {
+  readonly wall: Wall;
+  readonly #reference: Wall | null;
+  readonly #minute: bool;
+  readonly #awake: bool;
+  readonly #tillRest: bool;
+  readonly recording: Fall | null;
+  readonly settling = new Times();
+  readonly idle = new Times();
+  readonly flight = new Times();
+  readonly hit = new Times();
+  readonly collapse = new Times();
+  readonly later = new Times();
+  readonly lines: string[] = [];
+  #drift: Drift | null = null;
+  #asleep: Drift | null = null;
+  #sleep: i64 = 0;
+  #hit: i64 = 0;
+  #tick: i64 = 0;
+  #rest: i64 = 0;
+  #dropped: i64 = 0;
+
+  constructor(mode: string, bays: i64, threads: i64, stacks: bool) {
+    this.#minute = mode === "minute" || mode === "awake";
+    this.#awake = mode === "awake";
+    this.#tillRest = mode === "full";
+    const start = performance.now();
+    this.wall = new Wall(bays, threads, stacks, !this.#awake);
+    const made = performance.now() - start;
+    this.lines.push(
+      `${mode} ${stacks ? "stacks" : "wall"} stones=${this.wall.stones.length} requested=${threads} build_ms=${made.toFixed(3)}`,
+    );
+    this.#reference = mode === "replay" ? new Wall(bays, 1, stacks) : null;
+    this.recording =
+      mode === "record" ? new Fall(this.wall.world, this.wall.stones, SIZE, AFTER + 1) : null;
+  }
+
+  /** True when finished. Call once per simulation tick, independently of drawing. */
+  advance(): bool {
+    const [wall, other] = [this.wall, this.#reference];
+    const w = wall.world;
+    this.#tick++;
+    const tick = this.#tick;
+    const before = this.#minute ? 3600 : BEFORE;
+    const shot = tick - before;
+    if (shot === 1) {
+      wall.fire();
+      if (other !== null) {
+        other.fire();
+      }
+    }
+    const awake = w.awake;
+    const start = performance.now();
+    w.step(DT);
+    const ms = performance.now() - start;
+    if (other !== null) {
+      other.world.step(DT);
+      compare(other.world, w, tick);
+    }
+    if (shot <= 0) {
+      const row = this.#sleep === 0 ? this.settling : this.idle;
+      row.add(ms, w.awake, w.lanes);
+      if (w.awake === 0 && this.#sleep === 0) {
+        this.#sleep = tick;
+        this.#asleep = new Drift(wall);
+      }
+      if (this.#minute && tick === 1800) {
+        this.#drift = new Drift(wall);
+      }
+      const asleep = this.#asleep;
+      if (asleep !== null) {
+        asleep.see(wall);
+        if (w.awake > 0 || asleep.changed) {
+          throw new Error(`wall moved after sleep at tick ${tick}`);
+        }
+      }
+      const drift = this.#drift;
+      if (drift !== null) {
+        drift.see(wall);
+      }
+      if (shot < 0) {
+        return false;
+      }
+      this.lines.push(this.settling.line("before sleep"));
+      this.lines.push(this.idle.line("after sleep"));
+      this.lines.push(snapshot(wall, `standing sleep_tick=${this.#sleep}`));
+      this.#dropped = wall.fallen();
+      if (drift !== null) {
+        this.lines.push(
+          `drift_mm=${(drift.distance * 1000.0).toFixed(6)} drift_deg=${drift.degrees.toFixed(6)}`,
+        );
+      }
+      if (this.#minute) {
+        return true;
+      }
+      this.recording?.frame(0);
+      return false;
+    }
+
+    this.recording?.frame(shot);
+    if (this.#hit === 0 && impact(wall)) {
+      this.#hit = shot;
+      this.lines.push(snapshot(wall, `hit tick=${shot} awake_before=${awake} lanes=${w.lanes}`));
+    }
+    const since = shot - this.#hit;
+    const row =
+      this.#hit === 0
+        ? this.flight
+        : since === 0 ? this.hit : since <= 120 ? this.collapse : this.later;
+    row.add(ms, w.awake, w.lanes);
+    if (this.#hit > 0 && this.#rest === 0 && w.awake === 0) {
+      this.#rest = shot;
+    }
+    if (shot < AFTER || (this.#tillRest && shot < 960 && this.#rest === 0)) {
+      return false;
+    }
+    this.lines.push(this.flight.line("flight"));
+    this.lines.push(this.hit.line("hit"));
+    this.lines.push(this.collapse.line("collapse"));
+    this.lines.push(this.later.line("later"));
+    this.lines.push(snapshot(wall, `end tick=${shot} rest_tick=${this.#rest}`));
+    if (other !== null) {
+      this.lines.push(`exact replay for ${tick} steps`);
+    }
+    return true;
+  }
+
+  /** A slow fall is a result. A miss or a wall already down is a different experiment. */
+  run(): void {
+    for (let tick: i64 = 0; tick < 3600; tick++) {
+      if (this.advance()) {
+        for (const line of this.lines) {
+          console.log(line);
+        }
+        if (this.#dropped > 0) {
+          throw new Error("stones fell without a shot");
+        }
+        if (this.#minute) {
+          if (!this.#awake && (this.#sleep === 0 || this.wall.world.awake > 0)) {
+            throw new Error("the wall did not stay asleep");
+          }
+        } else if (this.#hit === 0 || this.collapse.ms.length !== 120 || this.wall.fallen() === 0) {
+          throw new Error("need a hit and two seconds of falling stones");
+        }
+        return;
+      }
+    }
+    throw new Error("trial ran past one minute");
+  }
+}

@@ -208,6 +208,8 @@ static void told(const vui_event *e) {
       if (e->a == VUI_EDIT_SELECT_ALL) copy_select(&text, (span){0, text.count}), tell_input();
       break;
     case VUI_DARK: say("dark %d", e->a); break;
+    case VUI_LESS_TRANSPARENCY: play.plain = e->a, say("less transparency %d", e->a); break;
+    case VUI_MORE_CONTRAST: play.contrast = e->a, say("more contrast %d", e->a); break;
     case VUI_TEXT_SCALE: play.scale = e->x, say("text %.2f times", e->x); break;
     case VUI_FRAME:
       play.picture_time = e->x, play.interval = e->y;

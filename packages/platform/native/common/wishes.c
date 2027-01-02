@@ -13,6 +13,10 @@ typedef struct {
 static wish motion = {VUI_LESS_MOTION, vui_os_less_motion, REALLY, 0};
 static wish dark = {VUI_DARK, vui_os_dark, REALLY, 0};
 static wish accent = {VUI_ACCENT, vui_os_accent, REALLY, -1};
+static wish transparency = {VUI_LESS_TRANSPARENCY, vui_os_less_transparency, REALLY, 0};
+static wish contrast = {VUI_MORE_CONTRAST, vui_os_more_contrast, REALLY, 0};
+static wish *const ALL[] = {&motion, &dark, &accent, &transparency, &contrast};
+enum { WISHES = sizeof ALL / sizeof *ALL };
 
 // The size of text is a number of its own kind. `text_played`: 0: as it really is.
 static double text_played, text_told = 1;
@@ -46,25 +50,26 @@ static void play(wish *of, int32_t as) {
   look(of);
 }
 void vui_wishes_begin(void) {
-  wish *all[] = {&motion, &dark, &accent};
-  for (int i = 0; i < 3; i++) {
-    all[i]->played = REALLY;
-    all[i]->told = now(all[i]);
+  for (int i = 0; i < WISHES; i++) {
+    ALL[i]->played = REALLY;
+    ALL[i]->told = now(ALL[i]);
   }
   text_played = 0;
   text_told = text_now();
 }
 void vui_told_wishes(void) {
-  look(&motion);
-  look(&dark);
-  look(&accent);
+  for (int i = 0; i < WISHES; i++) look(ALL[i]);
   look_at_text();
 }
 
 int32_t vui_less_motion(void) { return now(&motion); }
+int32_t vui_less_transparency(void) { return now(&transparency); }
+int32_t vui_more_contrast(void) { return now(&contrast); }
 int32_t vui_dark(void) { return now(&dark); }
 int32_t vui_accent(void) { return now(&accent); }
 void vui_test_less_motion(int32_t on) { play(&motion, on < 0 ? REALLY : on); }
+void vui_test_less_transparency(int32_t on) { play(&transparency, on < 0 ? REALLY : on); }
+void vui_test_more_contrast(int32_t on) { play(&contrast, on < 0 ? REALLY : on); }
 void vui_test_dark(int32_t on) { play(&dark, on < 0 ? REALLY : on); }
 void vui_test_accent(int32_t rgb) { play(&accent, rgb); }
 double vui_text_scale(void) { return text_now(); }

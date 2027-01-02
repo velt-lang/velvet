@@ -6,12 +6,12 @@ import type { History, Pages, Tabled } from "velvet/router/page";
 import { BrowserHistory } from "./address";
 import { Arrival } from "./arrival";
 import "./begun";
-import type { Context } from "./cx";
-import { ChildPart } from "./component";
-import { child, Child, type Part } from "./part";
-import { sent } from "./sent";
+import type { Context } from "velvet/core/page/cx";
+import { ChildPart } from "velvet/core/page/component";
+import { child, Child, type Part } from "velvet/core/page/part";
+import { sent } from "velvet/core/page/sent";
 import type { Cursor } from "./cursor";
-import { taking } from "./owner";
+import { taking } from "velvet/reactive/page/owner";
 
 export { Link } from "./link";
 

@@ -20,7 +20,7 @@ export const blocks = {
     build.onLoad({ filter: /\.tsx$/ }, (args) => ({ contents: transform(args.path, readFileSync(args.path, "utf8")), loader: "ts" }));
     // A file of an app or of a package that is no `.tsx` may still hand a context on and load through it: a `.ts`, or a script as a package that comes built has it.
     build.onLoad({ filter: /\.(?:ts|[cm]?jsx?)$/ }, (args) => {
-      // (The page's half itself, in its three folders, takes it in by its own imports. These alone: an app may have a folder `src/page` of its own.)
+      // (The page's half itself, in its three folders, takes it in by its own imports. These alone: an app may have a folder `browser` of its own.)
       if (HALF.includes(dirname(args.path))) return undefined;
       const text = readFileSync(args.path, "utf8");
       // (Nor is the framework's own file of a style's rules a script that writes the word: it comes with the code it would ask for.)
@@ -33,7 +33,7 @@ export const blocks = {
 /** (A path of this system, as esbuild's are: with \ on Windows.) */
 const HERE = dirname(fileURLToPath(import.meta.url));
 /** The page's half: the files beside this one, and its signals and core once they are in their packages (also where all of it is a copy). */
-const HALF = [HERE, resolve(HERE, "../../core/src/page"), resolve(HERE, "../../reactive/src/page")];
+const HALF = [HERE, resolve(HERE, "../../core/browser"), resolve(HERE, "../../reactive/browser")];
 /** A file that writes `useData` anywhere takes in what loads; no other does, so a page without data has none of its code. */
 export const withData = (text) => (text.includes("useData") ? `import "ui/data";\n${text}` : text);
 /**
