@@ -44,9 +44,9 @@ A name in the table is what stands behind `velvet/`: `kit` is the package `velve
 
 | | Packages | What that means |
 |---|---|---|
-| **Users** | rows 1 to 6b, `devtools`, `tune` | Published. A change that breaks somebody's code is told of |
+| **Users** | rows 1 to 6b but what stands under "Us", `devtools`, `3d/level-view` | Published. A change that breaks somebody's code is told of |
 | **Users' tests** | `testkit`, `golden` | Published. Every package's and app's `tests`, `bench` and `tools` may use them, no `src` but theirs |
-| **Whoever builds an editor, or a plugin of ours** | `workbench`, `code/languages`, `3d/level-view` | Published with the rest, and young: may change with each version |
+| **Us, for now** | `code`, `code/json`, `code/languages`, `textmate`, `lsp`, `workbench`, `tune` | Not published yet: young, and their names still change |
 | **Us** | `heapcount` | Not published yet. What ships of it is the counter alone, which an app takes into its tests; its own tests count our packages |
 
 ## Rules
