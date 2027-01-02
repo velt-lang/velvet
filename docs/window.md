@@ -613,7 +613,7 @@ What is tried of that, and what isn't:
 | | |
 |---|---|
 | Linux, x86-64 | **The trial of this page does it:** the app of step 6, which knows nothing of this repository, is packed, unpacked in another folder, and starts there. |
-| Windows, `velt pack windows`; a Mac, `velt pack mac` | Written, and tried in parts with made-up programs. Nobody has packed an app from outside there yet, and nothing is signed. |
+| Windows, `velt pack windows`; a Mac, `velt pack mac` | Velvet's own apps are packed there, and start. No app from outside this repository has been yet, and nothing is signed. |
 | `velt pack` itself | The command comes with a coming Velt. Until then the packer in `velvet/app` is built and run from its file, as `scripts/outside/pack-window.sh` does it. It asks for a Velt that links for older systems, as a release does; `scripts/outside/link-kit.sh` makes one from source. |
 
 The server goes its own way: [`velt pack web`](start.md#to-another-machine) packs one. In `src/main.velt` the window then needs its address: `BOOKS`, or
