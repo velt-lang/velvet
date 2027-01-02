@@ -58,7 +58,9 @@ async function walk(tab, at) {
   check("the right one leads to the shelf (303 followed)", (await url()) === `${at}/` && (await shown("#who")) === "ann");
   const { cookies } = await tab.send("Network.getCookies", { urls: [at] });
   // (Two: the session, and what this browser is known by at its next signing in.)
-  check("  the cookies are HttpOnly, Secure, SameSite=Lax", cookies.map((cookie) => cookie.name).sort().join() === "__Host-known,__Host-session" && cookies.every((cookie) => cookie.httpOnly && cookie.secure && cookie.sameSite === "Lax"));
+  // (By http on one's own machine they can't be `Secure`, or Safari would keep none: velvet/session.)
+  check(`  the cookies are HttpOnly, SameSite=Lax${safe ? ", Secure" : ", and by http not Secure"}`, cookies.map((cookie) => cookie.name).sort().join() === (safe ? "__Host-known,__Host-session" : "known,session") &&
+    cookies.every((cookie) => cookie.httpOnly && cookie.secure === safe && cookie.sameSite === "Lax"));
 
   const hostile = "\"><script>document.title=\"got in\"</script><img src=x onerror=\"document.title=1\">";
   await fill("#title", hostile);
@@ -102,8 +104,10 @@ async function walk(tab, at) {
 }
 
 const port = await freePort();
-// (WebKit keeps no cookie that is `Secure` from http, not even of this machine: there the browser asks by https, and its driver hands it on. webkit.mjs.)
-const at = `${process.env.BROWSER === "webkit" ? "https" : "http"}://localhost:${port}`;
+// $SHELF_HTTPS: as a shelf that others reach, by https, which WebKit's driver hands on (webkit.mjs). Without it, on one's own machine.
+const safe = (process.env.SHELF_HTTPS ?? "") !== "";
+if (safe && process.env.BROWSER !== "webkit") throw new Error("shelf-walk: $SHELF_HTTPS goes with BROWSER=webkit alone: its driver has the certificate");
+const at = `${safe ? "https" : "http"}://localhost:${port}`;
 const server = spawn(program, [], {
   stdio: ["ignore", "inherit", "inherit"],
   env: { ...process.env, SHELF_PORT: String(port), SHELF_KNOWN: at, SHELF_PEOPLE: "ann:anns-secret ben:bens-secret", SHELF_FILES: files ?? process.env.SHELF_FILES ?? fileURLToPath(new URL("../../apps/shelf/public", import.meta.url)), VELT_THREADS: process.env.WORKERS ?? "4" },

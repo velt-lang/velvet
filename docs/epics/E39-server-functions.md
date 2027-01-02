@@ -59,7 +59,7 @@ A page that a server writes needs it without any call, and a server without func
 
 - `defineSession<{ user: string }>({ keys })`: a cookie, `HttpOnly; Secure; SameSite=Lax`, signed (HMAC-SHA-256), with the time it ends in what is signed. Several keys: the first signs, all are taken, so a key
   can be changed while people stay signed in. What is signed has the session's name in it, or a value of one could be handed in as another's; and the browser knows it as
-  `__Host-…`, which no neighbour below the same domain can write. It is signed and not hidden, and can't be taken back before its time: it holds an id.
+  `__Host-…`, which no neighbour below the same domain can write. Only where the server's own address (`at`) is http on one's own machine it is neither `Secure` nor called so, as Safari keeps no such cookie there. It is signed and not hidden, and can't be taken back before its time: it holds an id.
 - `defineAccess<User>(find)`: from a request to a user, once for each request. `users.of(out)` with a page's own `out` on a server (a window's has no request, and doesn't compile), `users.signedIn` for a function: the same answer in both. After signing in or out, when the same answer goes on to show a page (a form without a script), `users.set(last, user)` says who it is from then on: the cookie in the request is the old one.
 
 ## What happens to a call
