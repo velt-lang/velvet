@@ -38,7 +38,8 @@ if [ "$mode" = packages ]; then
 fi
 # (The compiler is the one that README.md's first block names, whatever was chosen before.)
 looks=$(source "$root/scripts/env.sh"; echo "VELVET_PICTURES=${VELVET_PICTURES:-}"; echo "FONTCONFIG_FILE=${FONTCONFIG_FILE:-}")
-for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p') FONTCONFIG_FILE; do unset "$name"; done
+# (But how much a program may take stays: it is the machine's, and where the card is software an app's pictures need more.)
+for name in $(env | sed -n 's/^\(VELVET_[A-Z_]*\)=.*/\1/p' | grep -vx VELVET_MEMORY) FONTCONFIG_FILE; do unset "$name"; done
 # (No package comes from a registry: one that isn't here is missed.)
 export VELT_REGISTRY=http://127.0.0.1:9
 app=$top/counter
