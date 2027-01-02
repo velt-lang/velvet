@@ -50,9 +50,10 @@ async function withOther(folder, { name, odd, below, limit, scripts }, use) {
     driver = await OTHERS[name](profile, limit, until, { scripts });
     tab = asChromium(driver, name, CALM);
     const { send, evaluate, on } = tab;
-    await use({ origin: `http://127.0.0.1:${server.address().port}`, send, evaluate, on });
+    await use({ origin: `http://127.0.0.1:${server.address().port}`, send, evaluate, on, child: driver.child });
   } finally {
-    if (driver) await end(driver.child, tab.leave);
+    if (driver) await end(driver.child, tab?.leave);
+    driver?.free();
     server.close();
     server.closeAllConnections();
     await removed(profile);
@@ -159,6 +160,8 @@ async function end(child, leave) {
     return;
   }
   child.kill();
+  if (await within(5000)) return;
+  child.kill("SIGKILL"); // (Firefox that waits for a page doesn't hear the first one)
   await within(5000);
 }
 

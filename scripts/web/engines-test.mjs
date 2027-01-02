@@ -8,6 +8,7 @@ import { Cannot, until, withBrowser } from "./browser.mjs";
 
 const path = process.env.BROWSER, folder = mkdtempSync(join(tmpdir(), "velvet-engines-"));
 writeFileSync(join(folder, "index.html"), `<!doctype html><title>no script ran</title><body style="margin:0"><button id="b" style="width:100px;height:40px">b</button><input id="i"><script src="page.js"></script>`);
+writeFileSync(join(folder, "never.png"), "");
 writeFileSync(join(folder, "page.js"), `document.title = "ran"; window.got = [];
   for (const type of ["click", "touchstart", "touchend", "keydown", "input", "wheel", "focus", "blur"]) addEventListener(type, (e) => got.push(type + (e.key ? " " + e.key : "") + (e.target.id ? " " + e.target.id : "")), true);
   console.log("said", 1); setTimeout(() => { throw new Error("thrown"); });`);
@@ -27,7 +28,19 @@ async function tried(what, run, wanted) {
     console.log(`left out ${what}: ${error.message}`);
   }
 }
-const use = (scripts, run) => withBrowser(folder, { path, flags: process.platform === "linux" ? ["--no-sandbox"] : [], scripts }, run);
+/** Two pages that never get ready: one whose server doesn't end it, and one that has all come and waits for a picture. */
+const odd = (at, body, request, response) => {
+  if (at === "/never.png") return true;
+  if (!["/unended", "/unready"].includes(new URL(request.url, "http://a").search.replace("?", "/"))) return false;
+  const unended = request.url.endsWith("unended");
+  response.writeHead(200, { "content-type": "text/html" }).write(`<!doctype html><title>${unended ? "unended" : "unready"}</title><body><!--${" ".repeat(5000)}-->some${unended ? "" : '<img src="/never.png">'}`);
+  if (!unended) response.end();
+  return true;
+};
+const use = (scripts, run) => withBrowser(folder, { path, flags: process.platform === "linux" ? ["--no-sandbox"] : [], scripts, odd, limit: 15000 }, run);
+/** How a press ends: well, in what is left out, or in an error. */
+const pressed = (tab) => tab.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 5, y: 5, button: "left", clickCount: 1 })
+  .then(() => "pressed", (error) => (error instanceof Cannot ? "left out" : "an error"));
 const open = async (tab) => {
   await tab.send("Page.navigate", { url: `${tab.origin}/index.html` });
   await until("the page", () => tab.evaluate("location.pathname === '/index.html' && document.readyState === 'complete'"), 10000);
@@ -60,6 +73,22 @@ try {
     same("an error is one", /ReferenceError: .*nobody/.test(wrong.exceptionDetails?.exception?.description), true);
     same("several statements come to the last", await tab.evaluate("{ const a = 2; a + 1; }"), 3);
   });
+  // What is left out counts as nothing wrong: so it may be only what is known, and never a browser that is gone or a page that doesn't get ready.
+  await use(true, async (tab) => {
+    const at = async (name) => {
+      await tab.send("Page.navigate", { url: `${tab.origin}/index.html?${name}` });
+      await until("the page", () => tab.evaluate(`document.title === "${name}"`), 10000);
+    };
+    await at("unended");
+    same("a page that still comes: a press is left out where the driver waits for its end", await pressed(tab), path === "webkit" ? "left out" : "pressed");
+    await at("unready");
+    same("one that has all come and doesn't get ready is no such case", await pressed(tab), path === "webkit" ? "an error" : "pressed");
+    if (tab.child) {
+      tab.child.kill("SIGKILL");
+      await new Promise((gone) => tab.child.once("exit", gone));
+      same("a browser that is gone is an error", await pressed(tab), "an error");
+    }
+  }).catch((error) => same("it ends well though its browser has gone", error.message, ""));
   await use(false, async (tab) => {
     await open(tab);
     same("without scripts the page's own don't run, and it can be asked all the same", await tab.evaluate("document.title"), "no script ran");

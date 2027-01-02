@@ -167,7 +167,9 @@ await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === 
     for (const mode of modes) {
       heard.length = 0;
       server?.forget();
-      const begun = Date.now(), wrong = await (mode === "plain" ? plain(tab, ask, app, heard) : one(tab, ask, app, mode, all, heard, file)).catch((e) => (e instanceof Cannot ? e : [`${file}: ${e.message}`]));
+      // (What was wrong before something that can't be tried here is wrong all the same, and what the page said too.)
+      const begun = Date.now(), found = [], stopped = (e) => (!(e instanceof Cannot) ? [...found, `${file}: ${e.message}`] : found.length + heard.length === 0 ? e : [...found, ...heard.map((l) => `    the page said: ${l}`), `    and from there on: ${e.message}`]);
+      const wrong = await (mode === "plain" ? plain(tab, ask, app, heard, found) : one(tab, ask, app, mode, all, heard, file, found)).catch(stopped);
       if (wrong === null) continue;
       if (wrong instanceof Cannot) {
         left++;
@@ -193,7 +195,7 @@ function early(step, tree, answered = false) {
 }
 
 /** Runs one app; the lines that say what is wrong, null when this mode has nothing to do. */
-async function one(tab, ask, app, mode, all, heard, file) {
+async function one(tab, ask, app, mode, all, heard, file, wrong) {
   let from = 1;
   if (mode === "early") {
     while (from < all.length && early(all[from], all[0].tree)) from++;
@@ -208,7 +210,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
   way = mode === "fresh" ? "fresh" : mode === "answered" ? "held" : "server";
   await tab.send("Page.navigate", { url: `${origin}/${app}` });
   await until(() => ask(`location.pathname.endsWith("/${app}") && globalThis.common !== undefined && document.getElementById("app") !== null ? 1 : 0`));
-  const wrong = [], tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
+  const tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
   if (mode !== "fresh") {
     await until(() => ask(`common.look().length`));
     tell(all[0], faults({ ...all[0], said: [] }, await looked(ask), [], ""));
@@ -269,10 +271,10 @@ async function one(tab, ask, app, mode, all, heard, file) {
  * events, and is over when its tree stands there, in whatever document the browser is by then. A second `start` brings the script, which has to take over what
  * stands there without making one element anew.
  */
-async function plain(tab, ask, app, heard) {
+async function plain(tab, ask, app, heard, wrong) {
   const source = new URL(`${app}.plain`, folder), file = `common/apps/${app}.plain`;
   if (server === null || !existsSync(source)) return null;
-  const all = steps(readFileSync(source, "utf8"), file), wrong = [];
+  const all = steps(readFileSync(source, "utf8"), file);
   way = "server";
   await tab.send("Page.navigate", { url: `${origin}/${app}` });
   for (const [i, step] of all.entries()) {
