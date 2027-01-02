@@ -143,9 +143,14 @@ those() {
 while read -r f; do [ -z "$f" ] || step "$one, $f" velt check "$f" < /dev/null; done <<< "$(those tools/*.velt bench/*.velt)"
 # (One a line, as a path may have a space in it.)
 with=(); while read -r v; do case $v in *=) ;; *) with+=("$v") ;; esac; done <<< "$looks"
-# (Where an app makes its copies first, `velt test` can't take the tests that need them by itself: they are named otherwise, and found by
-# what they begin with.)
-tests=(tests/*.test.velt); [ ! -e tools/copies.velt ] || while read -r f; do tests+=("$f"); done < <(grep -l '^describe(' $(ls tests/*.velt | grep -v '\.test\.velt$'))
+tests=(tests/*.test.velt)
+# (Those of tune that need its copies, so that `velt test` by itself doesn't take them: as in scripts/tune.sh.)
+if [ "$one" = tune ]; then
+  for f in tests/moves.velt tests/drops.velt tests/adds.velt; do
+    [ -f "$f" ] || { echo "FAIL outside: $one has no $f any more"; exit 1; }
+    tests+=("$f")
+  done
+fi
 while read -r f; do
   step "$one, $f" env ${with[@]+"${with[@]}"} velt test "$f" < /dev/null
   grep -q '^test result: ok' "$said/$(log "$one, $f")" || { echo "FAIL outside: no test in $f of $one ran"; exit 1; }
