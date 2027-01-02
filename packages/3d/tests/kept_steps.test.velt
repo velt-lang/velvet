@@ -1,0 +1,167 @@
+// 3d: kept shadow maps while the view moves them by steps and something moves in them: one whole drawing for a step, and always the picture that
+// a renderer gives which has seen nothing before.
+
+import { describe, expect, it } from "velt/test";
+import { Camera, Object3D, Vec3, vec3, World } from "../src/lib";
+import { Canvas } from "./canvas";
+import { above, floor, samePicture, shadowBoxes, sunAt, sunny } from "./shadow_scenes";
+
+const SUN = sunAt(Math.PI / 4.0, Math.PI);
+
+/** Eight boxes in a row on a floor, of which the first one moves, seen from above. */
+class Row {
+  readonly world: World = new World();
+  readonly canvas: Canvas = new Canvas(64);
+  readonly camera: Camera = above(12.0);
+  readonly boxes: Object3D[];
+  #first: Vec3 = vec3(-4.5, 0.5, -2.0);
+  #hidden: i64 = -1;
+
+  constructor() {
+    floor(this.world, 80.0);
+    this.boxes = shadowBoxes(this.world, 8);
+    sunny(this.world, SUN, true, 60.0);
+  }
+
+  moves(to: Vec3): void {
+    this.#first = to;
+    this.world.setPosition(this.boxes[0], to);
+  }
+
+  hides(box: i64): void {
+    this.#hidden = box;
+    this.world.setVisible(this.boxes[box], false);
+  }
+
+  looks(x: f64): void {
+    this.camera.position = vec3(x, 30.0, 0.0);
+  }
+
+  /** Draws it, and says how many maps were drawn whole. */
+  draws(): i64 {
+    this.canvas.draw(this.world, this.camera);
+    return this.canvas.renderer.stats.shadowsWhole;
+  }
+
+  /** As `draws`, and the picture is right. */
+  isRight(): i64 {
+    const actual = this.canvas.picture(this.world, this.camera);
+    const whole = this.canvas.renderer.stats.shadowsWhole;
+    const fresh = new Row();
+    fresh.moves(this.#first);
+    if (this.#hidden >= 0) {
+      fresh.hides(this.#hidden);
+    }
+    fresh.camera.position = this.camera.position;
+    samePicture(actual, fresh.canvas.picture(fresh.world, fresh.camera));
+    return whole;
+  }
+}
+
+/** A row in which the first box moves already, and came to -3.3: what its maps keep is made. */
+function moving(): Row {
+  const row = new Row();
+  row.draws();
+  let whole: i64 = 0;
+  for (let picture: i64 = 1; picture <= 5; picture++) {
+    row.moves(vec3(-3.5 + (picture as f64) * 0.04, 0.6, -2.0));
+    whole = row.isRight();
+  }
+  expect(whole).toBe(0);
+  return row;
+}
+
+describe("a kept shadow map that takes steps", () => {
+  it("is drawn whole once when something leaves it while something else moves", () => {
+    const row = moving();
+    row.hides(3);
+    row.moves(vec3(-3.2, 0.6, -2.0));
+    expect(row.isRight()).toBeGreaterThan(0);
+    row.moves(vec3(-3.1, 0.6, -2.0));
+    expect(row.isRight()).toBe(0);
+  });
+
+  it("keeps nothing while it moves in every picture", () => {
+    const row = moving();
+    for (let picture: i64 = 1; picture < 8; picture++) {
+      row.moves(vec3(-3.3 + (picture as f64) * 0.1, 0.6, -2.0));
+      row.looks((picture % 2) as f64 * 8.0); // (To and fro, so that the box stays in the maps.)
+      expect(row.isRight()).toBeGreaterThan(0);
+      // (Two steps in a row are still taken with what is kept.)
+      const { shadowCopies } = row.canvas.renderer.stats;
+      if (picture < 3) {
+        expect(shadowCopies).toBeGreaterThan(0);
+      } else {
+        expect(shadowCopies).toBe(0);
+      }
+    }
+  });
+
+  it("counts steps in a row by pictures: a quiet one ends the row", () => {
+    const row = moving();
+    for (let step: i64 = 1; step < 6; step++) {
+      row.moves(vec3(-3.3 + (step as f64) * 0.2, 0.6, -2.0));
+      row.looks((step % 2) as f64 * 8.0);
+      expect(row.draws()).toBeGreaterThan(0);
+      expect(row.canvas.renderer.stats.shadowCopies).toBeGreaterThan(0);
+      if (step % 2 === 0) {
+        for (let quiet = 0; quiet < 3; quiet++) {
+          expect(row.draws()).toBe(0);
+        }
+      }
+    }
+  });
+
+  it("is right when what moves rises above all else, after a step and without one", () => {
+    for (const steps of [true, false]) {
+      const row = moving();
+      if (steps) {
+        row.moves(vec3(-3.2, 0.6, -2.0));
+        row.looks(8.0);
+        row.isRight();
+      }
+      // (Towards the sun: its shadow stays where it was, and it stays in the map. The floor reaches 57 m that way, as its sphere does.)
+      for (const far of [30.0, 70.0, 71.0, 90.0, 2.0]) {
+        row.moves(vec3(-3.2, 0.6, -2.0) + SUN * far);
+        row.isRight();
+      }
+    }
+  });
+
+  it("is drawn whole once for each step, as if nothing else moved, and every picture is right", () => {
+    /** The whole drawings while the eye glides, and the most in one picture. */
+    const glides = (moves: bool): [i64, i64] => {
+      const row = moving();
+      let [whole, most]: [i64, i64] = [0, 0];
+      for (let picture: i64 = 1; picture <= 60; picture++) {
+        if (moves) {
+          row.moves(vec3(-3.3 + (picture as f64) * 0.05, 0.6, -2.0));
+        }
+        row.looks((picture as f64) * 0.26); // (So far that boxes leave the maps.)
+        const now = moves ? row.isRight() : row.draws();
+        whole += now;
+        most = Math.max(most as f64, now as f64) as i64;
+      }
+      return [whole, most];
+    };
+    const [steps] = glides(false);
+    const [whole, most] = glides(true);
+    expect(steps).toBeGreaterThan(4);
+    expect(most).toBeGreaterThan(1);
+    // (Once the box comes into a map that had nothing moving: what that keeps is made.)
+    expect(whole).toBe(steps + 1);
+  });
+
+  it("is right where what moves stops and goes on while the eye glides", () => {
+    const row = moving();
+    let x = -3.3;
+    for (let picture: i64 = 1; picture <= 48; picture++) {
+      if (picture % 7 < 4) {
+        x += 0.1;
+        row.moves(vec3(x, 0.6, -2.0));
+      }
+      row.looks((picture as f64) * 0.4);
+      row.isRight();
+    }
+  });
+});
