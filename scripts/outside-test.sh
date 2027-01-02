@@ -143,10 +143,13 @@ those() {
 while read -r f; do [ -z "$f" ] || step "$one, $f" velt check "$f" < /dev/null; done <<< "$(those tools/*.velt bench/*.velt)"
 # (One a line, as a path may have a space in it.)
 with=(); while read -r v; do case $v in *=) ;; *) with+=("$v") ;; esac; done <<< "$looks"
+# (Where an app makes its copies first, `velt test` can't take the tests that need them by itself: they are named otherwise, and found by
+# what they begin with.)
+tests=(tests/*.test.velt); [ ! -e tools/copies.velt ] || while read -r f; do tests+=("$f"); done < <(grep -l '^describe(' $(ls tests/*.velt | grep -v '\.test\.velt$'))
 while read -r f; do
   step "$one, $f" env ${with[@]+"${with[@]}"} velt test "$f" < /dev/null
   grep -q '^test result: ok' "$said/$(log "$one, $f")" || { echo "FAIL outside: no test in $f of $one ran"; exit 1; }
-done <<< "$(those tests/*.test.velt)"
+done <<< "$(those "${tests[@]}")"
 # In a browser ($WEB=1: some minutes, and Chromium): hello, from its folder alone, is built for one, opened, pressed and read.
 if [ "${WEB:-}" = 1 ]; then
   cd "$top/apps/hello"
