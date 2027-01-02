@@ -47,6 +47,7 @@ step "velvet/native's small modules are small" scripts/small-doors.pl
 step "a page has what is asked of it" scripts/web/host-modules.pl
 step "what it lacks is told of" scripts/web/host-modules-test.sh
 step "a page's mixer is made of our C" scripts/sound-web.sh --check
+step "a page's files as its server gives them" node --test --test-reporter=dot scripts/web/serve-test.mjs
 step "one number for Velvet" scripts/velvet-version.pl
 step "another number is told of" scripts/velvet-version-test.sh
 step "the docs' example is the one that runs" scripts/docs-example.sh

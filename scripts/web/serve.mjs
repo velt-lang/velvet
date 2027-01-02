@@ -1,5 +1,5 @@
 // web: serve.mjs <folder> <port> [--threads]: gives a folder's files to this machine alone, for looking at an app (scripts/web-app.sh) and for tests.
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -22,6 +22,15 @@ const made = new Map();
 function wayOf(accepts = "") {
   const likes = new Map(accepts.split(",").map((one) => one.trim().split(/\s*;\s*q=/)).map(([name, q = "1"]) => [name, Number(q)]));
   return Object.keys(WAYS).filter((way) => likes.get(way) > 0).sort((a, b) => likes.get(b) - likes.get(a))[0];
+}
+
+/** What `velt pack web` has made small already and laid beside `file` (`.br`); undefined where nothing lies there, or what is older than the file. */
+function packed(file) {
+  try {
+    return statSync(`${file}.br`).mtimeMs >= statSync(file).mtimeMs ? readFileSync(`${file}.br`) : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** `body`, which is what `file` has now, made smaller that way; undefined where that fails, and then it is tried again the next time. */
@@ -70,7 +79,7 @@ export function serve(folder, port, told = () => {}, odd = () => false, below = 
       // (A piece is of the file as it is, and only GET asks for one.)
       const range = request.method === "GET" ? request.headers.range : undefined;
       const way = range === undefined && SHRINKS.has(extname(file)) ? wayOf(request.headers["accept-encoding"]) : undefined;
-      const small = way === undefined ? undefined : await smaller(file, whole, way);
+      const small = way === undefined ? undefined : ((way === "br" && packed(file)) || (await smaller(file, whole, way)));
       if (response.destroyed) return; // whoever asked has gone meanwhile
       const { status, body, headers } = small === undefined ? pieceOf(whole, range) : { status: 200, body: small, headers: { "content-encoding": way } };
       if (SHRINKS.has(extname(file))) headers.vary = "accept-encoding";
