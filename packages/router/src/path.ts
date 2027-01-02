@@ -69,7 +69,7 @@ export class Form {
       }
       parts.push({ kind: param[2] === "*" ? "rest" : "one", text: name, written: "" });
     }
-    this.parts = parts;
+    this.parts = Object.freeze(parts);
     this.#shape = parts.map(({ kind, text }) => `${kind}${text}/`).join("");
     this.order = parts
       .map(({ kind, text }) => kind === "fixed" ? `!${text}` : kind === "one" ? "}" : "~")
