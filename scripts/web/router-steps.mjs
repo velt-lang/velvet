@@ -3,12 +3,13 @@
 import { until } from "./browser.mjs";
 
 const LIMIT = Number(process.env.LIMIT ?? 30) * 1000;
-/** The middle of the links "Home", "Book seven" and "Book nine", and a place beside them, in points. */
-const [X, HOME, SEVEN, NINE, BESIDE] = [60, 40, 80, 120, 300];
+/** The middle of the links "Home", "Book seven" and "Book nine", of a page's count and a book's link to another, and a place beside them, in points. */
+const [X, HOME, SEVEN, NINE, COUNT, OTHER, BESIDE] = [60, 40, 80, 120, 160, 200, 300];
 
 export default async function ways(hand) {
   const { tab } = hand;
   const hash = () => tab.evaluate("location.hash");
+  const title = () => tab.evaluate("document.title");
   const href = () => tab.evaluate(`document.querySelector("#app").closest("a")?.getAttribute("href") ?? "none"`);
   const is = (what, ask, want) => until(`${what}: ${want}`, async () => (await ask()) === want, LIMIT);
   const move = (y) => tab.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: X, y });
@@ -35,13 +36,22 @@ export default async function ways(hand) {
   await hand.press(X, SEVEN);
   await hand.heard('heading "Book 7" level 2');
   await is("the address", hash, "#/books/7");
+  await is("the tab's title", title, "Book 7");
   hand.check("a click on a link shows its page, and the address says where one is", true);
   await hand.press(X, NINE);
   await hand.heard('heading "Book 9" level 2');
+  await is("the title that the page gave itself", title, "The ninth");
+  await hand.press(X, SEVEN);
+  await is("the tab's title", title, "Book 7");
+  await tab.evaluate("history.back()");
+  await is("the title of a page that is seen again", title, "The ninth");
   await tab.evaluate("history.back()");
   await hand.heard('heading "Book 7" level 2');
+  await is("the tab's title", title, "Book 7");
   await tab.evaluate("history.back()");
   await hand.heard('heading "At home" level 2');
+  await is("the tab's title", title, "Home");
+  hand.check("the tab has the title of the page that is seen, each time", true);
   await tab.evaluate("history.go(2)");
   await hand.heard('heading "Book 9" level 2');
   hand.check("the browser's back and forward lead through the pages", (await hash()) === "#/books/9");
@@ -78,6 +88,23 @@ export default async function ways(hand) {
   await move(BESIDE);
   await is("the link under the pointer", href, "none");
   const beside = [await click(BESIDE, "middle"), await click(BESIDE, "right")];
+  // (The pointer rests from here on; what lies under it is another each time.)
+  await hand.press(X, SEVEN);
+  await hand.heard('heading "Book 7" level 2');
+  await hand.press(X, COUNT);
+  await move(OTHER);
+  await is("the link under the pointer", href, "#/books/11");
+  for (const type of ["keyDown", "keyUp"]) await tab.send("Input.dispatchKeyEvent", { type, key: " ", code: "Space", text: type === "keyDown" ? " " : undefined });
+  await is("the same link, that leads elsewhere now", href, "#/books/12");
+  await hand.press(X, OTHER);
+  await hand.heard('heading "Book 12" level 2');
+  await is("the next page's link in its place", href, "#/books/10");
+  await tab.evaluate("history.back()");
+  await is("the link of a page that is seen again", href, "#/books/12");
+  await tab.evaluate("history.back()");
+  await hand.heard('heading "At home" level 2');
+  await is("where the page that is seen has none", href, "none");
+  hand.check("under a pointer that rests the browser has the link that is there", true);
   hand.check(`beside a link nothing is the browser's: ${beside}`, beside[0] === "auxclick undefined;" && beside[1].startsWith("contextmenu no;"));
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 }

@@ -1,0 +1,203 @@
+// files (internal): `Stored`, the files that lie in a zip file as they are, not packed smaller: an app's own files in Android's package,
+// which is such a file. Each is a part of that one file, so it is read as any other piece, by any thread, and never copied out.
+
+import { utf8Decode } from "velt/encoding";
+import { Files, readBy } from "./files";
+import { nameOf, quoted } from "./name";
+import { Piece, ReadOptions } from "./piece";
+
+/** Bytes of the file from a place on, at once; fewer when it ends before. (`rangeNow` of stored-read.velt; a test gives its own.) */
+export type ReadNow = (from: i64, length: i64) => u8[];
+
+/** The end of the list of what is in it, and one line of that list, and what stands before a thing's bytes: PKZIP's, each with its sign. */
+const [END, LINE, BEFORE]: i64[] = [22, 46, 30];
+const [END_SIGN, LINE_SIGN, BEFORE_SIGN]: i64[] = [0x06054b50, 0x02014b50, 0x04034b50];
+/** A note may follow the end, as long as this at most. */
+const NOTE: i64 = 65535;
+/** In a place for four bytes: the number is larger and stands elsewhere, as the large kind of zip file has it. */
+const ELSEWHERE: i64 = 0xffffffff;
+
+/** `head`: where what stands before its bytes begins. `why`: why they aren't read, "" when they are. */
+type Entry = { size: i64; head: i64; why: string };
+
+function number(bytes: readonly u8[], at: i64, count: i64): i64 {
+  let n: i64 = 0;
+  for (let i = count - 1; i >= 0; i--) {
+    n = n * 256 + (bytes[at + i] as i64);
+  }
+  return n;
+}
+
+/**
+ * The name after `under` as it is asked for, or null: it lies elsewhere, is no UTF-8, or no name that `nameOf` gives back as it is, which nobody
+ * could ask for. (Only what is asked for is held to those rules: a folder that we lay it in makes no name too long.)
+ */
+function named(bytes: u8[], under: string): string | null {
+  try {
+    const whole = utf8Decode(bytes);
+    if (!whole.startsWith(under) || whole.endsWith("/")) {
+      return null;
+    }
+    const name = whole.slice(under.length);
+    return nameOf(name) === name ? name : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/**
+ * The list is read when it is made, and nothing of it changes after: so any thread may ask it, and to make one costs two reads, however
+ * many things there are (an app asks for its files at each use). The few bytes before a thing are read when that thing is asked for.
+ */
+export class Stored implements Files {
+  readonly place: string;
+  readonly #path: string;
+  readonly #read: ReadNow;
+  /** Where the list begins: all things lie before it. */
+  readonly #list: i64;
+  readonly #all: Map<string, Entry> = new Map<string, Entry>();
+
+  /**
+   * The things of the zip file `path` whose names begin with `under`, by their names after that. `length`: how long the file is. Throws
+   * when it is no such file, a damaged one, or one of the large kind (more than 4 GB, or 65,535 things).
+   */
+  constructor(path: string, under: string, length: i64, read: ReadNow) {
+    [this.place, this.#path, this.#read] = [`${path}, ${under}`, path, read];
+    const damaged = (what: string): Error => new Error(`files: ${path} is damaged: ${what}`);
+    const large = (): Error => new Error(
+      `files: ${path} is a zip file of the large kind, which isn't read`,
+    );
+    const back = length > END + NOTE ? length - END - NOTE : 0 as i64;
+    const tail = read(back, END + NOTE);
+    // The end is where its sign stands and its note reaches to the file's end exactly: a note may hold the sign too.
+    let end = (tail.length as i64) - END;
+    while (
+      end >= 0 &&
+      !(
+        number(tail, end, 4) === END_SIGN &&
+        end + END + number(tail, end + 20, 2) === (tail.length as i64)
+      )
+    ) {
+      end -= 1;
+    }
+    if (end < 0) {
+      throw new Error(`files: ${path} is no zip file: its list has no end`);
+    }
+    const [count, size, at] = [
+      number(tail, end + 10, 2),
+      number(tail, end + 12, 4),
+      number(tail, end + 16, 4),
+    ];
+    if (count === 65535 || size === ELSEWHERE || at === ELSEWHERE) {
+      throw large();
+    }
+    if (at + size > back + end) {
+      throw damaged("its list doesn't lie before its end");
+    }
+    this.#list = at;
+    const list = read(at, size);
+    let line: i64 = 0;
+    for (let i: i64 = 0; i < count; i++) {
+      if (line + LINE > (list.length as i64) || number(list, line, 4) !== LINE_SIGN) {
+        throw damaged(`its list ends at thing ${i} of ${count}`);
+      }
+      const next =
+        line +
+        LINE +
+        number(list, line + 28, 2) +
+        number(list, line + 30, 2) +
+        number(list, line + 32, 2);
+      if (next > (list.length as i64)) {
+        throw damaged(`the name of thing ${i} runs past its list`);
+      }
+      const name = named(list.slice(line + LINE, line + LINE + number(list, line + 28, 2)), under);
+      if (name !== null) {
+        if (this.#all.has(name)) {
+          throw damaged(`${quoted(name)} is in it twice`);
+        }
+        const [stored, is, head] = [
+          number(list, line + 20, 4),
+          number(list, line + 24, 4),
+          number(list, line + 42, 4),
+        ];
+        if (stored === ELSEWHERE || is === ELSEWHERE || head === ELSEWHERE) {
+          throw large();
+        }
+        const why =
+          (number(list, line + 8, 2) & 1) !== 0
+            ? "locked with a password"
+            : number(list, line + 10, 2) !== 0 || stored !== is ? "packed smaller" : "";
+        this.#all.set(name, { size: is, head, why });
+      }
+      line = next;
+    }
+  }
+
+  /**
+   * Where the bytes of a thing begin, by what stands before them: its own lengths, not the list's, as what aligns a thing in the file is
+   * written there alone. Throws where that says otherwise than the list, or the bytes would reach into the list.
+   */
+  #begins(name: string, head: i64, size: i64): i64 {
+    const wrong = (what: string): Error => new Error(
+      `files: ${this.#path} is damaged where ${quoted(name)} begins: ${what}`,
+    );
+    const before = this.#read(head, BEFORE);
+    if ((before.length as i64) < BEFORE || number(before, 0, 4) !== BEFORE_SIGN) {
+      throw wrong("nothing of a thing stands there");
+    }
+    const flags = number(before, 6, 2);
+    // (With bit 3 its sizes stand behind the bytes, and zeros here.)
+    const sizes =
+      (flags & 8) !== 0 || (number(before, 18, 4) === size && number(before, 22, 4) === size);
+    if (number(before, 8, 2) !== 0 || (flags & 1) !== 0 || !sizes) {
+      throw wrong("it says otherwise than the list");
+    }
+    const from = head + BEFORE + number(before, 26, 2) + number(before, 28, 2);
+    if (from + size > this.#list) {
+      throw wrong("its bytes would reach past where things lie");
+    }
+    return from;
+  }
+
+  /** How many there are. */
+  get count(): i64 {
+    return this.#all.size;
+  }
+
+  /** Throws when it is packed smaller or locked, or what stands before its bytes says otherwise than the list. */
+  at(name: string): Piece | null {
+    const n = nameOf(name);
+    const entry = this.#all.get(n);
+    if (entry === undefined) {
+      return null;
+    }
+    if (entry.why !== "") {
+      throw new Error(
+        `files: ${quoted(n)} is ${entry.why} in ${this.#path}, which isn't read: it has to lie there as it is`,
+      );
+    }
+    return {
+      name: n,
+      size: entry.size,
+      path: this.#path,
+      from: this.#begins(n, entry.head, entry.size),
+    };
+  }
+
+  async look(name: string): Promise<Piece | null> {
+    return this.at(name);
+  }
+
+  async read(name: string, options?: ReadOptions): Promise<u8[]> {
+    return await readBy(this, name, options ?? {});
+  }
+
+  list(under?: string): string[] {
+    const begins = under ?? "";
+    return [...this.#all.keys()].filter((n) => n.startsWith(begins)).sort();
+  }
+
+  takesAway(name: string): bool {
+    return false;
+  }
+}

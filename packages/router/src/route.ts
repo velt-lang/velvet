@@ -28,28 +28,33 @@ export type Params<P extends string> = { readonly [K in Names<P>]: string };
  * `href` begins with one "/", and what a param or a query says is encoded.
  */
 export class Place {
-  /** So that nothing that only looks like one is one, for tsc too. */
-  private readonly made: boolean = true;
   /** As it stands in the address, without what the app lies under (`base`): "/books/7?page=2#notes". */
   readonly href: string;
-  /** (This package only.) Its path alone, encoded: kept, as each link asks it to know whether one is there. */
-  readonly path: string;
+  /** Its path alone, encoded: kept, as each link asks to know whether one is there. (And nothing that only looks like a place is one, for tsc too.) */
+  readonly #path: string;
 
   /** `path`: given by who has it at hand, which is every link. */
   private constructor(href: string, path: string = href.split("#")[0].split("?")[0]) {
     this.href = href;
-    this.path = path;
+    this.#path = path;
   }
-  /** What `to` calls. It throws where another address, or none, would come of a param: for an empty one, "." and "..", one for `:rest*` that
-   * has a "/" at its begin or end, a backslash or a control character. */
-  static of<A, Q>(route: Route<A, Q>, params: A, query?: SomeOf<Q>): Place {
-    const search = query === undefined ? "" : writeQuery(route.query, query);
-    const path = route.form.write(params);
+  /**
+   * What `to` calls (this package only). `search`: its query as it stands in the address, without a "?". It throws where another address, or none, would
+   * come of a param: for an empty one, "." and "..", one for `:rest*` that has a "/" at its begin or end, a backslash or a control character.
+   */
+  static of<A>(form: Form, params: A, search: string): Place {
+    const path = form.write(params);
     return new Place(search === "" ? path : `${path}?${search}`, path);
   }
   /** Where one is when nobody has the address (this package only). "": it isn't one of this app, so no link leads there. */
   static lost(address: string): Place {
     return new Place(ownPath(address) ?? "");
+  }
+  /** What `Router.isAt` says (this package only). */
+  isAt(place: Place, within: boolean): boolean {
+    const there = place.#path;
+    return this.#path === there ||
+      within && this.#path.startsWith(there === "/" ? "/" : `${there}/`);
   }
   /** The same place, at the element with this id: `book.to({ id }).at("notes")`. */
   at(id: string): Place {
@@ -60,6 +65,7 @@ export class Place {
 
 /** A route, whatever its params and its query. */
 export abstract class AnyRoute {
+  /** (This package only.) */
   readonly form: Form;
 
   /** Throws for a path that `route` may not have. */
@@ -77,37 +83,45 @@ export abstract class AnyRoute {
 
 /** `A`: its params, `Q`: the fields of its query. What `route` gives has `to` beside it. */
 export abstract class Route<A, Q> extends AnyRoute {
-  readonly query: Q;
+  readonly #query: Q;
 
   constructor(path: string, query: Q) {
     super(path);
-    this.query = query;
+    this.#query = query;
   }
   /**
    * (Its type is what says a route's params to the checkers: nothing else of a route names `A`, and no field may, as a route is a constant of a
    * module that every request of a server reads, which a field typed by a parameter keeps from being read without a lock.)
    */
   said(params: Record<string, string>, search: string): At<A, Q> {
-    return atOf<A, Q>(this, params, search);
+    const at: any = { params, query: readQuery(this.#query, search) };
+    return at as At<A, Q>;
   }
   place(params: Record<string, string>, search: string): Place {
-    const at = atOf<A, Q>(this, params, search);
+    const at = this.said(params, search);
     const query: any = at.query;
-    return Place.of<A, Q>(this, at.params, query as SomeOf<Q>);
+    return this.leads(at.params, query as SomeOf<Q>);
+  }
+  protected leads(params: A, query?: SomeOf<Q>): Place {
+    return Place.of<A>(
+      this.form,
+      params,
+      query === undefined ? "" : writeQuery(this.#query, query),
+    );
   }
 }
 
 /** A route without params: `books.to()`, `books.to({ page: 2 })`. */
 export class FixedRoute<Q> extends Route<{}, Q> {
   to(query?: SomeOf<Q>): Place {
-    return Place.of<{}, Q>(this, {}, query);
+    return this.leads({}, query);
   }
 }
 
 /** One with params: `book.to({ id })`, `book.to({ id }, { tab: "notes" })`. */
 export class RouteWith<A, Q> extends Route<A, Q> {
   to(params: A, query?: SomeOf<Q>): Place {
-    return Place.of<A, Q>(this, params, query);
+    return this.leads(params, query);
   }
 }
 
@@ -146,13 +160,3 @@ export function route<const P extends string, const Q = {}>(
 /** What a page's component is given: `component<PageProps<typeof book>>(({ props }) => … props.params.id …)`. */
 export type PageProps<R> = R extends Route<infer A, infer Q> ? At<A, Q> : never;
 export type At<A, Q> = { readonly params: A; readonly query: QueryOf<Q> };
-
-/** What an address says to the page at `route`. `search`: without its "?". */
-export function atOf<A, Q>(
-  route: Route<A, Q>,
-  params: Record<string, string>,
-  search: string,
-): At<A, Q> {
-  const at: any = { params, query: readQuery(route.query, search) };
-  return at as At<A, Q>;
-}

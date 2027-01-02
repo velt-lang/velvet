@@ -1,0 +1,129 @@
+// web/ssr: the page's script as `velt build --js` wrote it: the tags that load it, and the answers to a browser that asks for its files.
+
+import { readFileBytesSync, readFileSync } from "velt/fs";
+import type { PageScript } from "./shell";
+
+/** `maps`: whether the source maps are sent too; they hold the sources, so not unless the app says so. `at`: where the files stand, `/_page/`. */
+export interface ScriptOptions {
+  maps?: boolean;
+  at?: string;
+}
+
+/** `js.json`, as far as it is read here. */
+type List = { entry: string; files: Record<string, string>; maps: string[] };
+
+const KEPT = "public, max-age=31536000, immutable";
+
+/**
+ * Made once, at the start: the list is read then, and each file it names. A browser's address is looked up among those names and never opened as a path, so
+ * nothing is sent that the build didn't write, whatever is asked for.
+ */
+export class BuiltScript implements PageScript {
+  readonly #at: string;
+  readonly #entry: string;
+  /** The other files, in the list's order. */
+  readonly #rest: string[];
+  readonly #texts: Map<string, u8[]> = new Map<string, u8[]>();
+  readonly #maps: Map<string, u8[]> = new Map<string, u8[]>();
+
+  constructor(folder: string, options: ScriptOptions) {
+    const at = options.at ?? "/_page/";
+    // (Folders whose names are as a file's: nothing in it needs escaping, in a tag or in an address.)
+    if (!at.startsWith("/") || !at.endsWith("/") || !at.slice(1, -1).split("/").every(isFile)) {
+      throw new Error(`pageScript: at: "${at}" is no place for files: it begins and ends with a /`);
+    }
+    const list = listOf(folder);
+    const names = [...new Set<string>(Object.values(list.files))];
+    for (const name of [...names, ...list.maps]) {
+      if (!isFile(name)) {
+        throw new Error(
+          `pageScript: ${folder}/js.json names "${name}", which is no file of a build`,
+        );
+      }
+    }
+    if (!names.includes(list.entry)) {
+      throw new Error(`pageScript: ${folder}/js.json has no first file among its files`);
+    }
+    this.#at = at;
+    this.#entry = list.entry;
+    this.#rest = names.filter((name) => name !== list.entry);
+    for (const name of names) {
+      this.#texts.set(name, readFileBytesSync(`${folder}/${name}`));
+    }
+    if (options.maps === true) {
+      for (const name of list.maps) {
+        this.#maps.set(name, readFileBytesSync(`${folder}/${name}`));
+      }
+    }
+  }
+
+  /**
+   * The tags that load the script, written as they stand: a `<link rel="modulepreload">` for each file but the first, so that a browser fetches them at once and
+   * not one after another as it reads, and the `<script type="module">` of the first. `nonce`: the page's, "" for none.
+   */
+  tags(nonce: string): string {
+    const signed = nonce === "" ? "" : ` nonce="${nonce}"`;
+    const preloads = this.#rest
+      .map((name) => `<link rel="modulepreload" href="${this.#at}${name}"${signed}>`)
+      .join("");
+    return `${preloads}<script type="module" src="${this.#at}${this.#entry}"${signed}></script>`;
+  }
+
+  /** The answer for one of the script's files, to be kept for good: its name changes when it does. Null: the request is for something else. */
+  answer(request: Request): Response | null {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return null;
+    }
+    const { pathname } = new URL(request.url);
+    if (!pathname.startsWith(this.#at)) {
+      return null;
+    }
+    const name = pathname.slice(this.#at.length);
+    const text = this.#texts.get(name);
+    const bytes = text ?? this.#maps.get(name);
+    if (bytes === undefined) {
+      return null;
+    }
+    const headers = {
+      "content-type": text === undefined ? "application/json" : "text/javascript; charset=utf-8",
+      "cache-control": KEPT,
+      "x-content-type-options": "nosniff",
+    };
+    return new Response(request.method === "HEAD" ? null : bytes, { status: 200, headers });
+  }
+}
+
+/** A name as a build gives it: letters, digits, `-`, `_` and `.`, and no folder. */
+function isFile(name: string): boolean {
+  for (let i: i64 = 0; i < name.length; i++) {
+    const c = name.charCodeAt(i);
+    const letter = (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57);
+    if (!letter && c !== 45 && c !== 95 && c !== 46) {
+      return false;
+    }
+  }
+  return name.length > 0 && !name.startsWith(".");
+}
+
+function listOf(folder: string): List {
+  let text = "";
+  try {
+    text = readFileSync(`${folder}/js.json`);
+  } catch (e) {
+    throw new Error(
+      `pageScript: ${folder}/js.json can't be read: run \`velt build --js <the page's first file> -o ${folder}\` first`,
+    );
+  }
+  return JSON.parse<List>(text);
+}
+
+/**
+ * The page's script, from the folder that `velt build --js <the page's first file> -o <folder>` wrote. Once, at the start of the server:
+ *
+ *     const script = pageScript("dist");
+ *     const page = shell({ script });                          // the page names its files
+ *     return script.answer(request) ?? (await pageResponse(…)); // and a browser gets them
+ */
+export function pageScript(folder: string, options: ScriptOptions = {}): BuiltScript {
+  return new BuiltScript(folder, options);
+}

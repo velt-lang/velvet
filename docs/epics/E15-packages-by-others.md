@@ -202,7 +202,7 @@ native: {
 ```
 
 ```ts
-// Proposed camera/needs.velt
+// Proposed camera/src/app.needs.velt
 export const needs = { permissions: { camera: "optional" } };
 ```
 
@@ -272,8 +272,7 @@ own texture. Bound the cache, dispose unused images once no element holds them a
 
 ## Package files
 
-Keep [`assets()`](E15-packaging.md#how-it-finds-its-files) for the app. Use its reserved package
-names. Here is the proposed call in a package that depends on `velvet/files`.
+A package brings files as an app does: what lies in its folder `src/assets/` is there by name, on every system and wherever the package came from.
 
 ```ts
 import { packageAssets } from "velvet/files";
@@ -282,26 +281,43 @@ export async function tap(): Promise<u8[]> {
 }
 ```
 
-Put bytes in `src/assets/`. List them in `needs.velt` as data, e.g. `files: ["sounds/tap.wav"]`.
-Verify the published archive includes both. Supplying omitted files needs a coming Velt.
-Resolve direct and indirect dependencies for the target. Copy only declared files. `velt pack --plan` lists origins, destinations, sizes and digests.
-Inline paths need no files.
+It gives the same `Files` as [`assets()`](E15-packaging.md#how-it-finds-its-files). A name that no package of the app has, or one without files, is an error that
+says so: a package that asks for its own files has them, or was packed wrongly.
 
-Key by **package name alone**. Reserve one encoded directory per name, including names with slashes.
-Share repeated resolutions of the same copy. Refuse two versions of a package with files and print
-both versions and dependency paths. Also reject conflicting contents, app folders taking reserved
-names, case or normalisation collisions and paths escaping the root. The caller never has to keep a version in step.
+- **In `src/assets/`**, as a published package carries `src/` and not what lies beside it. All visible files there go along, by the rules for an app's
+  `assets/`: no list to keep in step. What shouldn't reach an app lies elsewhere.
+- **The key is the package's name alone.** An app has one version of a package (the packer refuses a lock with two), so the author keeps none in step.
+- **In a packed app beside `assets`, not in it:** `package-assets/<name>/`, with a `.` for each `/` of the name, as Velt's own cache has it. So an app's
+  files and a package's can't meet, `assets().list()` shows the app's own, and no name has to be kept free.
+- **Only what the app itself depends on goes along**, directly or through another: not what its tests alone use. `--plan` names each package with its files' number
+  and size.
 
-| Where | How the same `Files` view reads |
+| Where | How they are found |
 |---|---|
-| Checkout and `velt dev` | Index resolved roots, watch bytes and declarations, refresh on change regardless of working directory. |
-| Windows, Linux, macOS | Under `assets`, `../share/assets`, `../Resources/assets` respectively, relative to the program. |
-| iOS and Android | Host reads bytes from bundle resources or Android assets, including compressed entries. No disk path required. |
-| Browser and server | Fetch on demand from the page's base and `assets.json`. Server reads its own index locally and emits only public page URLs. |
+| In development: `velt run`, `velt dev`, `velt test` | The folder of each package stands in the record that `velt install` leaves in the app's `target/velt`, for a registry's, a repository's and a folder's alike. It is read once, when a package first asks |
+| Windows, Linux, a Mac, packed | `package-assets`, `../share/package-assets`, `../Resources/package-assets`, from the program on |
+| A page | Beside the page, in the list `assets.json`, as the app's own; each is fetched when it is read |
+| Android | In the `.apk`, in `package-assets/<name>/` at its root, as they are: each is read as a part of that one file. Written and tried with made-up files; no device has seen it |
+| iOS | The bundle's resources: later |
 
-Add `addFontBytes(bytes)` beside `addFont(path)`. Keep bytes alive with the face and qualify the
-face by package. Use distinct web font aliases. A supplied font costs its full size unless subset
-by its author. Images and sounds can consume bytes too.
+**Not by the source file's own place** (`import.meta.dirname`), though Velt has it: a program that asks for it holds a folder of the machine that built it,
+and the packer refuses such a program.
+
+**What is made of them.** A picture by its name, `loadImage(name, { from })`, knows where it came from: after a lost graphics card it is read again by itself.
+`addFontBytes(bytes)` beside `addFont(path)`: the face is kept alive with its bytes, and its name is the package's own.
+
+### How others do it, for files
+
+* Flutter: a package lists its files in its manifest, an app asks by
+  [`packages/<name>/…`](https://docs.flutter.dev/ui/assets/assets-and-images#bundling-of-package-assets), and a file below the package's `lib/` can be named by the app
+  without the package's help. Taken: the package's name as the key, and files that come along without the app's doing. Otherwise: no list in
+  the manifest, and the package asks for its own; an app that wants one asks by the same call.
+* .NET MAUI: [raw assets](https://learn.microsoft.com/en-us/dotnet/maui/fundamentals/single-project#raw-assets) are found by a pattern of folders, and one call opens
+  one on every system. Taken: a folder whose files go along, and one call. Otherwise: they are one flat room for all there; here each package has its own.
+* Swift packages: each gets [a bundle of its own](https://developer.apple.com/documentation/xcode/bundling-resources-with-a-swift-package), `Bundle.module`, so names can't
+  meet. Taken: a room of its own. Otherwise: that accessor is generated for each package; here the package says its name.
+* Android's libraries put theirs into [one folder with the app's](https://developer.android.com/studio/projects/android-library#Considerations), where a later one wins over
+  another of the same name without a word. Not taken: two rooms can't collide.
 
 ## The promise to authors
 
@@ -363,6 +379,26 @@ For the first proof use precomputed coverage at one size in `imageFor`. Repeat w
    including a transitive file and a page under a URL prefix. Test a file change, a duplicate version,
    name clashes, two fonts of the same family and a phone reader without a path.
 
+### What the proof found
+
+Rows 1 to 4, 6 and 7 stand as programs under `scripts/outside`, run by `scripts/outside-test.sh --packages`; the guide made of them is
+[docs/extending.md](../extending.md). `machine`, `machine/web` and `machine/native` are D without a permission: C of a package's own beside a page's half
+that has none. Where the plan above and what is there differ:
+
+- **A missing system is told late.** The plan wants "no implementation for Linux" with the way to the package, before linking. The install and
+  `velt check --target` are silent and the build ends with the linker's undefined reference. A browser is told at check time, by the C function's name.
+  The words need a coming Velt.
+- **`targets` is no list of what it runs on.** A system that it leaves out gets the C built from the published sources when the app is: that is the rule, and
+  only a missing file is a refusal.
+- **C needs one source for all systems.** A library with files for each system alone is refused in the manifest, so the shared file is there always.
+- **Page or server, in one package.** The condition `browser` works for the page's script and is called "never chosen" by Velt, as no package it knows
+  brings it. So `icons/web` and the like shouldn't need two files: better ask once the component is shown, which a server's never is.
+- **The size of a set.** One mark of 200 letters is some 250 bytes in a page's script, fifty are 12.6 KB (5.6 KB packed). None that the app doesn't
+  name is in the script or in a server's program (`scripts/outside/many.mjs`). Not measured in a window.
+
+Row 5 (`Custom.textColor()`) isn't built: the outside icons take the colour by `elements.color`, as written above. Of the proof's point 3 the
+thousands of marks, the eviction and the lost device are open.
+
 ## Order
 
 Each row is at most a day. Start with a failing case and keep the proof outside the checkout.
@@ -376,9 +412,9 @@ Each row is at most a day. Start with a failing case and keep the proof outside 
 | 5 | Expose inherited colour on `Custom` and test repaint | 0.7.0 |
 | 6 | Read bounded paths in the outside package and test winding | 0.7.0 |
 | 7 | Rasterise and cache there. Repeat the size and drawing proof | 0.7.0 |
-| 8 | Check archive contents, the file plan and conflicts | 0.7.0, after the packer |
-| 9 | Bind the file reader in development and a moved desktop app | 0.7.0, after the packer |
-| 10 | Serve indexed public files and check server reads | 0.7.0, after the packer |
+| 8 | `packageAssets` in development and beside a program, from each kind of source | 0.7.0 |
+| 9 | The packer takes them along on Linux, Windows and a Mac; its plan names them; a moved app reads them | 0.7.0 |
+| 10 | A page's list has them; a picture by its name comes back after a lost graphics card | 0.7.0 |
 | 11 | Register fonts from bytes and test distinct faces | 0.7.0, after the packer |
 | 12 | Prove D on desktop with the settings file and permission checks | 0.7.0, after the packer |
 | 13 | Bind resource reads, then camera access, one piece per phone host for each | Later |

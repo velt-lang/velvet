@@ -7,7 +7,10 @@ publishing on the current host, a graphics device for the off-screen picture and
 Perl with JSON::PP. It starts no registry server, and has a home of
 the compiler of its own in its folder: nothing it installs lies in the user's cache afterwards, which it checks.
 
-The script publishes copies of the Velvet dependencies to a fresh directory
+`scripts/outside/pack-web.sh <new folder>` tries `velt pack web` in the same way, with `web-app`, an
+app of its own: a quarter of an hour, and Chromium.
+
+`--packages` publishes copies of the Velvet dependencies to a fresh directory
 registry, using the workspace version, leaving out development dependencies
 and building native libraries just for this host. It then installs and publishes
 the caption, root label and three icon packages by version alone. The shared
@@ -24,7 +27,8 @@ No path into the checkout is available to the app.
   both cases, and the pixels covered are each shape's area, the ring's hole left out (`outline.velt`). A server writes the path into
   a picture of the page (`outline-server.velt`). A window's renderer shows it with no pixel between ink and paper at one and at two
   pixels a point, holds one picture for two marks that are the same, draws none for another colour and holds none when the window
-  is gone (`outline-window.velt`). In the browser's page the ring is a real element of SVG, filled in the colour of the text
+  is gone (`outline-window.velt`). Four thousand marks are one call to draw with a picture for each
+  outline, and come back after other pictures took all of the card's room and after the card was lost, a large one too (`outline-many.velt`). In the browser's page the ring is a real element of SVG, filled in the colour of the text
   around it, and larger after the press. All of it by Velvet's public names.
 * Check each file in `app/wrong` separately. Its one `// refused:` line is
   a regular expression for the error message. Every error must match it

@@ -1,0 +1,208 @@
+// app (internal): what a Windows program says of itself, read from its file: whether it opens a console, its icons, what Explorer
+// shows of it, the libraries it asks for. The packer reads it before and after it dresses a program (pe-dress.velt). The format:
+// https://learn.microsoft.com/windows/win32/debug/pe-format.
+
+import { Bytes } from "./bytes";
+
+/** A section: where it lies once the program is loaded (`address`, `size`), and in the file (`place`, `stored`). */
+export type Section = { address: i64; size: i64; place: i64; stored: i64 };
+
+/** Where the headers of a program are. `start`: of "PE"; `options`: of the optional header; `table`: of the sections. */
+export type Headers = { start: i64; options: i64; table: i64; sections: Section[] };
+
+/** The kinds of a resource. */
+export const [ICON, GROUP, VERSION]: i64[] = [3, 14, 16];
+/** From the optional header's start: which kind of program it is, and where the tables of its parts are, 8 bytes each. */
+export const [KIND, TABLES]: i64[] = [68, 112];
+/** By their places in that list. */
+export const [IMPORTS, RESOURCES, SIGNATURE, LATER]: i64[] = [1, 2, 4, 13];
+export const [WINDOWED, CONSOLE]: i64[] = [2, 3];
+/** In a resource's entry: what follows is a folder. */
+export const FOLDER: i64 = 0x80000000;
+/** More of a kind than any program has. */
+const MOST: i64 = 4096;
+const X64: i64 = 0x8664;
+
+/** What Explorer shows of a file, by Windows' names for it. */
+const SHOWN: readonly string[] = [
+  "FileDescription",
+  "ProductName",
+  "Comments",
+  "FileVersion",
+  "ProductVersion",
+  "InternalName",
+  "OriginalFilename",
+];
+
+/** What a program says. `icons`: the sides of its pictures; `shown`: "ProductName: Hello", a line each. */
+export type Says = { windowed: bool; icons: i64[]; shown: string[]; libraries: string[] };
+
+/** The headers of a program for 64-bit Windows; throws for anything else. */
+export function headersOf(program: Bytes): Headers {
+  const n = program.length;
+  const start = n >= 64 && program.number(0, 2) === 0x5a4d ? program.number(60, 4) : -1;
+  const whole = start >= 0 && start <= n - 264 && program.number(start, 4) === 0x4550;
+  if (!whole || program.number(start + 4, 2) !== X64 || program.number(start + 24, 2) !== 0x20b) {
+    throw new Error("app: that is no program for 64-bit Windows");
+  }
+  const options = start + 24;
+  const table = options + program.number(start + 20, 2);
+  const sections: Section[] = [];
+  for (let i: i64 = 0; i < program.number(start + 6, 2); i += 1) {
+    const at = table + 40 * i;
+    const one: Section = {
+      size: program.number(at + 8, 4),
+      address: program.number(at + 12, 4),
+      stored: program.number(at + 16, 4),
+      place: program.number(at + 20, 4),
+    };
+    sections.push(one);
+  }
+  return { start, options, table, sections };
+}
+
+/** Where in the file the byte lies that is at `address` once the program is loaded. */
+function placeOf(sections: readonly Section[], address: i64): i64 {
+  for (const one of sections) {
+    if (address >= one.address && address < one.address + one.stored) {
+      return address - one.address + one.place;
+    }
+  }
+  throw new Error("app: the program names a place that no part of it holds");
+}
+
+/**
+ * The libraries in the table `which`, in small letters: those it asks for at its start, or LATER, when it first calls them. `each`: the
+ * bytes of a line; `name`: where in it the place of the name stands. A line without a name is the end.
+ */
+function importsOf(program: Bytes, headers: Headers, which: i64, each: i64, name: i64): string[] {
+  const table = program.number(headers.options + TABLES + 8 * which, 4);
+  const all: string[] = [];
+  if (table === 0) {
+    return all;
+  }
+  let at = placeOf(headers.sections, table);
+  while (program.number(at + name, 4) !== 0) {
+    all.push(program.text(placeOf(headers.sections, program.number(at + name, 4))).toLowerCase());
+    at += each;
+  }
+  return all;
+}
+
+/** A resource: its kind, and where its bytes lie in the file. */
+type Resource = { kind: i64; place: i64; size: i64 };
+
+function resourcesOf(program: Bytes, headers: Headers): Resource[] {
+  const table = program.number(headers.options + TABLES + 8 * RESOURCES, 4);
+  const all: Resource[] = [];
+  if (table === 0) {
+    return all;
+  }
+  const base = placeOf(headers.sections, table);
+  // (Three deep: kind, number, language. Any more, or a folder that holds itself, is no resource.)
+  const walk = (folder: i64, kind: i64, depth: i64): void => {
+    const count = program.number(base + folder + 12, 2) + program.number(base + folder + 14, 2);
+    if (depth > 2 || count > MOST) {
+      throw new Error("app: the program's resources are none");
+    }
+    for (let i: i64 = 0; i < count; i += 1) {
+      const at = base + folder + 16 + 8 * i;
+      const next = program.number(at + 4, 4);
+      const of = depth === 0 ? program.number(at, 4) : kind;
+      if (next >= FOLDER) {
+        walk(next - FOLDER, of, depth + 1);
+      } else {
+        const place = placeOf(headers.sections, program.number(base + next, 4));
+        const one: Resource = { kind: of, place, size: program.number(base + next + 4, 4) };
+        all.push(one);
+      }
+    }
+  };
+  walk(0, 0, 0);
+  return all;
+}
+
+/** The side of a picture that is a square PNG of at most 256 pixels; 0 for anything else. */
+export function sideOf(picture: u8[]): i64 {
+  const signs: u8[] = [0x89, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82];
+  if (picture.length < 24 || signs.some((sign, i) => picture[i] !== sign)) {
+    return 0;
+  }
+  // (A PNG has the highest byte first.)
+  const number = (at: i64): i64 => picture
+    .slice(at as f64, (at + 4) as f64)
+    .reduce((sum: i64, byte) => sum * 256 + (byte as i64), 0);
+  const side = number(16);
+  return side === number(20) && side <= 256 ? side : 0;
+}
+
+/** The lines of a version resource: its texts stand two bytes a letter, name, zeros, value. */
+function linesOf(bytes: u8[]): string[] {
+  const parts: string[] = [];
+  let part = "";
+  for (let i: i64 = 0; i + 1 < (bytes.length as i64); i += 2) {
+    const unit = (bytes[i] as i64) + 256 * (bytes[i + 1] as i64);
+    if (unit !== 0) {
+      part += String.fromCharCode(unit as f64);
+    } else if (part !== "") {
+      parts.push(part);
+      part = "";
+    }
+  }
+  const lines: string[] = [];
+  parts.forEach((one, i) => {
+    // (Before a name stand the three numbers of its block, which read as letters.)
+    const name = SHOWN.find((known) => one.endsWith(known));
+    if (name !== undefined && i + 1 < parts.length) {
+      lines.push(`${name}: ${parts[i + 1]}`);
+    }
+  });
+  return lines;
+}
+
+/** What the program `bytes` says of itself. Throws for what is no program, or a broken one. */
+export function saidBy(bytes: u8[]): Says {
+  const program = new Bytes(bytes);
+  const headers = headersOf(program);
+  const says: Says = {
+    windowed: program.number(headers.options + KIND, 2) === WINDOWED,
+    icons: [],
+    shown: [],
+    libraries: [
+      ...importsOf(program, headers, IMPORTS, 20, 12),
+      ...importsOf(program, headers, LATER, 32, 4),
+    ],
+  };
+  for (const one of resourcesOf(program, headers)) {
+    const data = program.part(one.place, one.size);
+    if (one.kind === ICON) {
+      says.icons.push(sideOf(data));
+    } else if (one.kind === VERSION) {
+      says.shown.push(...linesOf(data));
+    }
+  }
+  return says;
+}
+
+/** What comes with Visual Studio or its redistributable, and is no part of Windows. */
+const NOT_WINDOWS: readonly string[] = [
+  "vcruntime",
+  "msvcp",
+  "msvcr",
+  "concrt",
+  "vcomp",
+  "ucrtbased",
+  "velt",
+];
+
+/** Whether `library` is one that Velt makes of the C of a package and lays beside the program: it goes along. */
+export function goesAlong(library: string): bool {
+  return library.startsWith("velt_c_") && library.endsWith(".dll");
+}
+
+/** What the packer says of the file `name` that asks for `libraries`: a sentence for each that a system may not have. */
+export function strangeIn(libraries: readonly string[], name: string): string[] {
+  return libraries
+    .filter((one) => !goesAlong(one) && NOT_WINDOWS.some((begins) => one.startsWith(begins)))
+    .map((one) => `${name} needs ${one}, which Windows does not have`);
+}

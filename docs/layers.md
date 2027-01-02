@@ -9,7 +9,7 @@ never in a circle.
 | 2a | **Ground:** no window, no GPU: works something out, reads files, keeps threads busy | `math` `threads` `layout` `a11y` `files` `packs` `app` | 1, 2a |
 | 2b | **Platforms:** where an app of ours runs: what macOS, Windows, Linux or a page of a browser gives it, in Velt's words; iOS and Android come here | `platform` `wasm` | 1 to 2b |
 | 3a | **Engine:** with code of a system: the card, letters, images and sound | `gpu` `text` `media` `sound` | 1, 2a, 3a |
-| 3b | **Engine, what a frame shows:** in two dimensions | `scene` | 1, 2a, 3a, 3b |
+| 3b | **Engine, what a frame shows:** in two dimensions | `scene` `pictures` | 1, 2a, 3a, 3b |
 | 4a | **3D, the ground:** no window, no GPU | `3d/fine` `3d/physics` `3d/ways` `3d/levels` | 1, 2a, 4a |
 | 4b | **3D, pictures:** a world and what one puts into it; knows no page and no window | `3d` `3d/materials` `3d/particles` `3d/plants` `3d/ragdoll` `3d/characters` `3d/sequences` `3d/level-view` | 1, 2a, 3a to 4b |
 | 4c | **Games** | `3d/game` `3d/game/thumbs` `3d/crowd` `3d/figure` `3d/water` | 1 to 4c |

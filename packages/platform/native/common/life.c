@@ -95,8 +95,9 @@ static void surface(vui_life *l, const vui_life_event *e, out *o) {
 }
 
 static void keyboard(vui_life *l, double height) {
-  // It went though it was to be there: the user's doing.
-  if (l->keyboard > 0 && !(height > 0) && l->how == VUI_HOST_FRONT) l->away = l->types;
+  // It went though it was to be there: the user's doing. (Not where "back" sent it: that is known, and a tap since may want it again.)
+  if (l->keyboard > 0 && !(height > 0) && l->how == VUI_HOST_FRONT && !l->going) l->away = l->types;
+  l->going = 0;
   l->keyboard = height > 0 ? height : 0;
 }
 
@@ -111,7 +112,7 @@ static void back(vui_life *l, const vui_life_event *e, out *o) {
   }
   if (l->back == PROGRAMS) add(o, VUI_DO_TELL_BACK, e->a, e->b, e->x);
   if (l->back == KEYBOARDS && e->a == VUI_TOUCH_END) {
-    l->away = 1;
+    l->away = l->going = 1;
     add(o, VUI_DO_HIDE_KEYBOARD, 0, 0, 0);
   }
   if (ends) l->back = NOBODYS;
@@ -138,7 +139,7 @@ static void program(vui_life *l, const vui_life_event *e, out *o) {
       settle(l, o, 0);
       break;
     case VUI_LIFE_CLOSED:
-      l->open = l->asks = l->takes_back = l->types = l->wrote = l->away = 0;
+      l->open = l->asks = l->takes_back = l->types = l->wrote = l->away = l->going = 0;
       l->paused = l->focused = l->sized = 0;
       l->back = l->back == NOBODYS ? NOBODYS : REFUSED;
       memset(l->covered, 0, sizeof l->covered);
@@ -152,6 +153,9 @@ static void program(vui_life *l, const vui_life_event *e, out *o) {
     case VUI_LIFE_TYPES:
       if (!e->a || !l->types) l->away = 0;
       l->types = !!e->a;
+      break;
+    case VUI_LIFE_ASKS_KEYBOARD:
+      l->away = 0;
       break;
     case VUI_LIFE_WROTE:
       l->wrote = 1;

@@ -4,8 +4,10 @@
 import { Part } from "velvet/core";
 import type { Out } from "velvet/core";
 import { elements, Place } from "velvet/native";
-import type { UiEvent } from "velvet/native";
+import type { Color, Element, PageMove, Spring, Style, UiEvent } from "velvet/native";
 import type { Kept } from "velvet/router/stack";
+import { transitionOf } from "./moving";
+import type { Moving, Shade, Shown } from "./moving";
 
 /** Where the focus was in each level: given back when the level is seen again. */
 export class Focus {
@@ -51,35 +53,143 @@ export class Focus {
 
 /** What a seat gives in a window. */
 export class Levels extends Part {
-  readonly #all: readonly Kept[];
+  readonly #seat: number;
+  readonly #all: readonly Shown[];
   readonly #focus: Focus;
+  readonly #moving: Moving;
 
-  constructor(all: readonly Kept[], focus: Focus) {
+  constructor(seat: number, all: readonly Shown[], focus: Focus, moving: Moving) {
     super();
+    this.#seat = seat;
     this.#all = all;
     this.#focus = focus;
+    this.#moving = moving;
   }
   write(out: Out): void {
-    const focus = this.#focus;
+    const [seat, focus, moving] = [this.#seat, this.#focus, this.#moving];
+    const moves =
+      moving.moves("beside") !== null || this.#all.some((s) => s.level.comes === "over");
+    const now = moving.swipe.now;
+    const pulled = now !== null && this.#all.some((s) => s.level.key === now.over) ? now : null;
+    const drawn = pulled?.shade ?? null;
+    const shade = moving.shade(seat);
+    const between =
+      drawn !== null ? shadeUnder(drawn.color, drawn.much) : shade === null ? null : shadeOf(shade);
+    const behind = this.#all.length - (drawn !== null || (shade?.on ?? false) ? 2 : 1);
+    const down = moving.pullsDown(seat);
+    // (The room of them all: what moves in it lies over nothing that stands beside the pages.)
     out.child(
-      this.#all.map((l) => (
-        <view
-          key={`${l.key}`}
-          use:show={!l.under}
-          style={{ grow: 1.0, shrink: 1.0 }}
-          onFocusIn={(e) => focus.came(l.key, e)}
-          onFocusOut={(e) => {
-            if (!within(e)) {
-              focus.left(l.key);
-            }
-          }}
-        >
-          {l.child}
-        </view>
-      )),
+      <view style={moves ? CLIPPED : ROOM} ref={moving.room(seat)}>
+        {this.#all.flatMap((shown, i) => {
+          const { level, came } = shown;
+          const { key, under } = level;
+          moving.leavesBy(shown);
+          const above = shown.above === null ? null : moving.moves(shown.above);
+          const looks =
+            pulled === null
+              ? null
+              : pulled.over === key
+                ? pulled.overLooks
+                : pulled.under === key ? pulled.underLooks : null;
+          const covering = under && (looks !== null || moving.covering(seat, key));
+          if (came !== null) {
+            moving.began(seat, key);
+          }
+          // (By a finger alone: a mouse marks text and presses.)
+          const takes = down && !under;
+          const view = (
+            <view
+              key={`${key}`}
+              use:show={!under || covering}
+              silent={under}
+              style={under
+                ? underOf(above, looks)
+                : seenOf(shown, looks, moving.groundOf(level.comes))}
+              onDragStart={takes ? () => moving.swipe.takes() : undefined}
+              onDrag={takes
+                ? (e) => moving.swipe.pulls(e, (entry) => moving.pair(entry, seat))
+                : undefined}
+              onDragEnd={takes ? (e) => moving.swipe.drops(e) : undefined}
+              onFocusIn={(e) => focus.came(key, e)}
+              onFocusOut={(e) => {
+                if (!within(e)) {
+                  focus.left(key);
+                }
+              }}
+            >
+              {level.child}
+            </view>
+          );
+          // (Right over the one behind: under the page that comes, and under the one that goes, which is over all that stay.)
+          return i === behind && between !== null ? [view, between] : [view];
+        })}
+      </view>,
     );
   }
 }
+
+/** (No higher than what is left, however long a page is: so what scrolls in a page does, and not all that is around it.) */
+const ROOM: Style = { grow: 1.0, shrink: 1.0, minHeight: 0.0, minWidth: 0.0 };
+const CLIPPED: Style = { ...ROOM, clip: true };
+/** Over all of the room: a level under another takes none of its own while it is still seen, and no press. */
+const OVER: Style = {
+  position: "absolute",
+  left: 0.0,
+  top: 0.0,
+  width: "100%",
+  height: "100%",
+  pointerEvents: "none",
+};
+
+/** How a level's view looks under another that came by `above`, or as `looks` says while a finger has the two. */
+function underOf(above: PageMove | null, looks: Style | null): Style {
+  if (looks !== null) {
+    // (Without a transition of its own: it is where the finger is at once.)
+    return { ...OVER, ...looks, glide: HELD };
+  }
+  return above === null
+    ? OVER
+    : { ...OVER, ...above.under, glide: HELD, transition: transitionOf(above) };
+}
+
+/** How the one that is seen does. (`glide`, of no length: taken away it keeps to its place, and takes no room from the one that is seen from then on.) */
+function seenOf({ came, leaves, by }: Shown, looks: Style | null, ground: Color | null): Style {
+  const room: Style = ground === null ? ROOM : { ...ROOM, background: ground };
+  if (looks !== null) {
+    return { ...room, ...looks, glide: HELD, leave: leaves };
+  }
+  // (One that doesn't move by itself has no way to leave: an empty one would keep it for a moment.)
+  const leave = leaves.transition === undefined ? undefined : leaves;
+  if (by === null && leave === undefined) {
+    return room;
+  }
+  const transition = by === null ? undefined : transitionOf(by);
+  return { ...room, transition, glide: HELD, enter: came ?? undefined, leave };
+}
+
+/** What lies over the page behind: it comes and goes with the page before it. */
+function shadeOf({ color, on, by }: Shade): Element {
+  return (
+    <view
+      key="shade"
+      silent
+      style={{
+        ...OVER,
+        background: color,
+        opacity: on ? 1.0 : 0.0,
+        transition: transitionOf(by),
+        enter: { opacity: on ? 0.0 : 1.0 },
+      }}
+    />
+  );
+}
+
+/** The same while a finger has the page before it, which has this too. */
+function shadeUnder(color: Color, opacity: Spring): Element {
+  return <view key="shade" silent style={{ ...OVER, background: color, opacity }} />;
+}
+
+const HELD = { duration: 0.0 };
 
 /** Whether what has the focus now is in the view that hears of it. */
 function within(e: UiEvent): bool {

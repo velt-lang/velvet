@@ -37,7 +37,7 @@ Made target/android/staging/notes-1.0.0-android-arm64.apk
 $ velt pack --help
 Make a release package in target/<system>/<variant>/.
 Usage  velt pack [system] [--variant name] [--plan] [signing options]
-       velt tool velvet pack [system] [--variant name] [--plan] [signing options]
+       velt tool velvet/app pack [system] [--variant name] [--plan] [signing options]
 System  windows, mac, linux, android, ios or web. Default is this computer.
 Variant  store unless named.
 Android  --keystore file --alias name [--passwords-stdin]
@@ -120,7 +120,7 @@ name missing Apple options. A complete plan cannot prove the key works.
 
 ## One copy of the command
 
-Both `velt pack` and the explicit `velt tool velvet pack` run the same
+Both `velt pack` and the explicit `velt tool velvet/app pack` run the same
 entry. Put it at `packages/native/src/tools/pack.velt` in `velvet/native`,
 already a direct dependency of Hello, Hearth and the valley. Keep its
 parts and data under `src/tools/pack/` too. Only `src/` travels in the
@@ -170,10 +170,8 @@ replacing a finished archive. Neither an old binary nor a cache entry can
 stand in for a missing result. Do not copy the project to a fixed folder
 or run `git archive`.
 
-Package-relative source names need a coming Velt. Always use `--release`,
-never `-g`. A program that explicitly asks for `import.meta.url`,
-`import.meta.filename` or `import.meta.dirname` can still embed a full
-path. Keep the byte check even on release builds. On a match, name the
+Release programs that name no folder: needs a coming Velt. Always use
+`--release`, never `-g`. Keep the byte check even on release builds. On a match, name the
 offending entry and say `A build path remains. Check import.meta.url,
 filename and dirname. Use packaged assets for app files.` Do not print
 the path or rewrite arbitrary bytes in a linked program.

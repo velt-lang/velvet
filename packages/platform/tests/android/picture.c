@@ -10,6 +10,7 @@
 
 #include "../../../gpu/native/gpu.h"
 #include "../../native/phone/velt.h"
+#include "../../native/common/heard.h"
 #include "../../native/vui.h"
 
 #define SAY(...) __android_log_print(ANDROID_LOG_INFO, "velvet", __VA_ARGS__)
@@ -152,6 +153,8 @@ static void finger(const vui_event *e) {
   if (e->b != VUI_TOUCH_MOVE) SAY("finger %d: %d at %.1f, %.1f", e->a, e->b, e->x, e->y);
   if (e->b == VUI_TOUCH_BEGIN && held < 0) held = e->a;
   else if (e->b == VUI_TOUCH_BEGIN) write_or_not();
+  // (Where something is typed the whole window is the field: a tap on it wants the keyboard, as an app's field does.)
+  if (e->b == VUI_TOUCH_END && e->a == held && writes) vui_window_ask_keyboard(window);
   if (e->a != held) return;
   x = e->x / width;
   y = e->y / height;
@@ -170,6 +173,51 @@ static void key(const vui_event *e) {
   }
   if (e->a == 'Q') over = 1;
 }
+// --- What a screen reader hears of it: the app, a text and a button that brings the triangle back to the middle. By hand, as
+// native/common/heard.h has the bytes (an app of Velt's has packages/a11y for it).
+// (Not HEARD_…: those are heard.h's.)
+enum { NODE_APP = 1, NODE_WORDS, NODE_CENTRE };
+static _Alignas(8) char told_tree[1024];
+static size_t told_length;
+static void told(const void *what, size_t length) {
+  memcpy(told_tree + told_length, what, length);
+  told_length += (length + 7) / 8 * 8;
+}
+static void told_text(const char *text) {
+  uint32_t length = (uint32_t)strlen(text);
+  char padded[64] = {0};
+  memcpy(padded, &length, 4);
+  memcpy(padded + 4, text, length);
+  told(padded, 4 + length + 1);
+}
+// One node with a label, and those in it.
+static void told_node(int64_t id, uint32_t role, int32_t can, float y, const char *label, const int64_t *in, uint32_t many) {
+  size_t start = told_length;
+  heard_node n = {.id = id, .role = role, .can = can, .x = 40, .y = y, .width = 240, .height = 60,
+                  .parts = HEARD_LABEL | (many ? HEARD_CHILDREN : 0)};
+  told(&n, sizeof n);
+  told_text(label);
+  if (many) told((uint32_t[]){many, 0}, 8), told(in, 8 * many);
+  n.size = (uint32_t)(told_length - start);
+  memcpy(told_tree + start, &n, sizeof n);
+}
+static void tell_tree(void) {
+  told_length = sizeof(heard_update);
+  memset(told_tree, 0, sizeof told_tree);
+  told_node(NODE_APP, HEARD_ROLE_application, 0, 0, "Picture", (int64_t[]){NODE_WORDS, NODE_CENTRE}, 2);
+  told_node(NODE_WORDS, HEARD_ROLE_text, 0, 120, "A triangle", NULL, 0);
+  told_node(NODE_CENTRE, HEARD_ROLE_button, HEARD_CAN_PRESS, 200, "Centre", NULL, 0);
+  heard_update u = {.version = HEARD_VERSION, .nodes = 3, .number = 1, .root = NODE_APP};
+  memcpy(told_tree, &u, sizeof u);
+  vui_window_heard(window, told_tree, (int64_t)told_length);
+}
+static void asked(const vui_event *e) {
+  SAY("a reader asks %d of %d", e->a, e->c);
+  if (e->a != VUI_ASK_PRESS || e->c != NODE_CENTRE) return;
+  x = y = 0.5;
+  vui_window_announce(window, "Centred", 0);
+}
+
 static void hear(const vui_event *e) {
   switch (e->kind) {
     case VUI_RESIZE:
@@ -198,7 +246,13 @@ static void hear(const vui_event *e) {
     case VUI_FOCUS: SAY("focus %d", e->a); break;
     case VUI_MEMORY: SAY("short of memory"); break;
     case VUI_LINK: SAY("a link of %zu bytes", strlen(e->text)); break;
+    case VUI_HEARD:
+      SAY("heard %d", e->a);
+      if (e->a) tell_tree();
+      break;
+    case VUI_ASK: asked(e); break;
     case VUI_DARK: SAY("dark %d", e->a); break;
+    case VUI_TEXT_SCALE: SAY("text %.2f times", e->x); break;
     case VUI_LESS_MOTION: SAY("less motion %d", e->a); break;
     default: break;
   }
@@ -215,7 +269,8 @@ int32_t velt_start(void (*wake)(void *context), void *context) {
 }
 int64_t velt_run_ready(void) {
   if (window) return -1;
-  SAY("begin, settings in a folder: %d, dark %d, less motion %d", vui_settings_folder() != NULL, vui_dark(), vui_less_motion());
+  SAY("begin, settings in a folder: %d, dark %d, less motion %d, text %.2f times", vui_settings_folder() != NULL, vui_dark(), vui_less_motion(),
+      vui_text_scale());
   if (vui_begin() || !(window = vui_window_open("Picture", NAN, NAN, 400, 800, 0, 0))) {
     SAY("no window");
     return -1;

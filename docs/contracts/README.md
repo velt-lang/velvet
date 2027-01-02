@@ -50,6 +50,8 @@ What core promises:
 - `paint(on)` is called with the place in points, the scale and the corners, over the background and under the
   children, and only when some of it can be seen. It paints into `on.scene`; clips, scrolling and opacity
   are there already.
+- `textColor()` is the colour that a text there would have: its style's, else the nearest's around it. A change of it has the element
+  painted anew, so ask in `paint` and keep nothing.
 - After whatever happens it asks `changed()`. When only custom elements changed, it calls `redraw()` and paints
   nothing: one that draws into a texture it gave to `Scene.layer` brings that up to date and returns true.
 - While `ticks()` is true and it can be seen, `tick(now, passed)` comes before each frame. Nothing else keeps

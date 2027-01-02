@@ -6,6 +6,8 @@ import {
   now,
   openLink,
   Rect,
+  leadsBack,
+  askKeyboard,
   setTakesBack,
   setTextKind,
   TextKind,
@@ -16,6 +18,7 @@ import {
   WindowPlace,
   tabOut,
   tabsOut,
+  typesOnScreen,
 } from "velvet/platform";
 import { onSchedule } from "velvet/reactive";
 import { DeviceLostError, reopenGpu, Surface } from "velvet/gpu";
@@ -24,6 +27,7 @@ import { onSwap } from "velt/dev";
 import { AppWindow } from "./app-window";
 import { Render } from "./component";
 import { elements } from "./element";
+import { focusTaps } from "./focus-taps";
 import { Frameless } from "./frameless";
 import { hung } from "./hung";
 import { clocks } from "./later";
@@ -39,6 +43,7 @@ import { clientIn, TextClient, TextInput } from "./text-client";
 import { showAnew } from "./swap";
 import { textSizeTold } from "./text-resize";
 import { endTurn, handle, inTurns } from "./turn";
+import { buttonsIn, windowBox, zooming, zoomOf } from "./zooming";
 
 export type RunOptions = {
   title?: string;
@@ -158,7 +163,7 @@ async function live(
     textSizeTold(host.textScale);
     // Before the app's setups, too: new code that comes while they run is seen at the first turn.
     let known = swaps();
-    const stage = new Stage(win.width, win.height, win.scale, app, ownOf(win));
+    const stage = new Stage(win.width, win.height, win.scale, app, ownOf(win, options.background));
     try {
       // Frames and input say when they are by this one.
       stage.clock = now;
@@ -245,6 +250,7 @@ async function live(
       }
       await ready;
     } finally {
+      zooming.by?.drop(stage.window);
       stage.dispose();
     }
   } finally {
@@ -254,7 +260,7 @@ async function live(
 }
 
 /** What the app in `win` gets of it. A component may ask for something when the window is closed already. */
-function ownOf(win: Window): AppWindow {
+function ownOf(win: Window, background: Color | undefined): AppWindow {
   const { title, alwaysOnTop, transparent, place, titleButtons } = win;
   return new AppWindow(
     {
@@ -285,8 +291,18 @@ function ownOf(win: Window): AppWindow {
       openLink: (url) => win.open && openLink(url),
       choose: async (options) => (win.open ? await win.choose(options) : { is: "none" }),
     },
-    // (A window that plays a phone is one for fingers from its first picture on.)
-    { title, alwaysOnTop, transparent, place, titleButtons, fingers: hung() !== null },
+    // (A phone's window, and one that plays a phone, is one for fingers from its first picture on.)
+    {
+      title,
+      alwaysOnTop,
+      transparent,
+      place,
+      titleButtons,
+      fingers: typesOnScreen() || hung() !== null,
+      system: hung()?.system,
+      leadsBack: leadsBack() || hung() !== null,
+      background: behind(background, transparent),
+    },
   );
 }
 
@@ -310,14 +326,19 @@ class Late {
   error: Error | null = null;
   /** Its place, size or full screen is another: told once a turn, not for each step of the pointer that drags it. */
   moved: bool = false;
+  /** The zoom that the title bar's buttons' room was last told for. */
+  #by: f64 = 1.0;
 
-  tellPlace(win: Window, stage: Stage): void {
-    if (this.moved) {
+  /** `by`: the stage's zoom now. The buttons' room is in its points, so it is told anew when that is another too. */
+  tellPlace(win: Window, stage: Stage, by: f64): void {
+    const moved = this.moved;
+    if (moved) {
       this.moved = false;
       stage.window.setPlace(win.place);
-      if (win.open) {
-        stage.window.setTitleButtons(win.titleButtons);
-      }
+    }
+    if ((moved || by !== this.#by) && win.open) {
+      this.#by = by;
+      stage.window.setTitleButtons(buttonsIn(win.titleButtons, by));
     }
   }
 }
@@ -327,7 +348,9 @@ function turned(win: Window, stage: Stage, late: Late): void {
     return;
   }
   try {
-    late.tellPlace(win, stage);
+    // What the app's `Scale` asked for in this turn, or no longer does.
+    const by = zooming.by?.fit(stage, win.width, win.height, win.scale) ?? 1.0;
+    late.tellPlace(win, stage, by);
     if (endTurn(stage)) {
       ask(win);
     }
@@ -446,8 +469,9 @@ class Outline {
     this.#told = true;
     if (parts !== null) {
       const all: Rect[] = [];
+      const by = zoomOf(stage);
       for (let i: i64 = 0; i < parts.length; i += 4) {
-        all.push({ x: parts[i], y: parts[i + 1], width: parts[i + 2], height: parts[i + 3] });
+        all.push(windowBox(parts[i], parts[i + 1], parts[i + 2], parts[i + 3], by));
       }
       this.#win.setSolid(all);
     }
@@ -499,6 +523,7 @@ class Typing {
   #secret: bool = false;
   #lines: bool = false;
   #keyboard: TextKind | null = null;
+  #taps: i64 = 0;
 
   constructor(win: Window) {
     this.#win = win;
@@ -512,14 +537,19 @@ class Typing {
       this.#told = null;
       this.#win.setTextInput(null);
     }
-    this.#field = field;
+    // The user may have sent the keyboard on the screen away: it comes for another field, and for a tap on the one there is.
+    const taps = focusTaps.count;
+    if (now !== null && (field !== this.#field || taps !== this.#taps)) {
+      askKeyboard(this.#win);
+    }
+    [this.#field, this.#taps] = [field, taps];
     if (now !== null) {
       this.#tellKind(stage);
     }
     if (now !== null && !sameInput(now, this.#told)) {
       this.#told = now;
       const { x, y, width, height } = now.rect;
-      this.#win.setTextInput({ x, y, width, height }, now.context);
+      this.#win.setTextInput(windowBox(x, y, width, height, zoomOf(stage)), now.context);
     }
   }
 
@@ -637,7 +667,7 @@ async function each(
     if (e === null || (e.kind === "close" && letsGo(win, stage, e.lost))) {
       if (late.moved) {
         // Moved in this very turn: its last place is the one to keep.
-        late.tellPlace(win, stage);
+        late.tellPlace(win, stage, zoomOf(stage));
         endTurn(stage);
       }
       return;
@@ -651,7 +681,8 @@ async function each(
       continue;
     }
     const owed = e.kind === "frame" && frameless.came();
-    if ((handle(e, stage, tabsOut ? tabOut : null) || owed) && win.open) {
+    const told = zooming.by?.told(e, stage) ?? e;
+    if ((handle(told, stage, tabsOut ? tabOut : null) || owed) && win.open) {
       draw(stage.later.ofFrame(e.kind === "frame" ? e.time : now()));
     }
     meter.end(false);

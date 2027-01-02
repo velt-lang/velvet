@@ -17,15 +17,19 @@ function pieceOf(body, range) {
 
 /**
  * Resolves once it listens; `told(path)` hears of each file that isn't there. `odd(path, body, request, response)`, for tests: gives true when it
- * has answered by itself.
+ * has answered by itself. `below`: the folder of the site that these files are for, as /hello/: nothing lies beside it, and an address in it that is
+ * no file's gets index.html, as a server is asked to do for an app with pages of its own.
  */
-export function serve(folder, port, told = () => {}, odd = () => false) {
+export function serve(folder, port, told = () => {}, odd = () => false, below = "/") {
   const base = resolve(folder);
   const server = createServer((request, response) => {
     let path = request.url;
     try {
       path = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
-      const file = resolve(base, path === "/" ? "index.html" : `.${path}`);
+      if (!path.startsWith(below)) throw new Error("beside");
+      const inside = path.slice(below.length);
+      const page = inside === "" || (below !== "/" && extname(inside) === "");
+      const file = resolve(base, page ? "index.html" : `./${inside}`);
       if (relative(base, file).startsWith("..")) throw new Error("outside");
       const whole = readFileSync(file);
       if (odd(path, whole, request, response)) return;

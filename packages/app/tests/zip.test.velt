@@ -1,0 +1,147 @@
+// app: the archive for Windows: what is put in comes out, the same bytes each time, and an archive that is otherwise than its list is
+// told. (By hand, once: unzip and Python's reader took one of ours.)
+import { utf8Encode } from "velt/encoding";
+import { describe, expect, it } from "velt/test";
+import { Bytes } from "../src/tools/pack/bytes";
+import { Entry } from "../src/tools/pack/tar";
+import { heldInZip, unlikeEntries, zipOf } from "../src/tools/pack/zip";
+import { low } from "./made-program";
+
+const entry = (path: string, text: string): Entry => ({
+  path,
+  starts: false,
+  bytes: utf8Encode(text),
+});
+const ALL = [entry("H/b.txt", "b".repeat(5000)), entry("H/Å.txt", "å"), entry("H/a", "")];
+
+describe("a zip file", () => {
+  it("holds its entries by their names, with UTF-8 names and the first day there is", () => {
+    const packed = zipOf(ALL);
+    const held = heldInZip(packed);
+    expect(held.map((one) => `${one.path}=${one.bytes.length}`).join()).toBe(
+      "H/a=0,H/b.txt=5000,H/Å.txt=2",
+    );
+    expect(unlikeEntries(held, ALL).join()).toBe("");
+    expect(packed.length < 1000).toBe(true);
+    const file = new Bytes(packed);
+    // Its sign, the version that reads it, UTF-8 names, deflated, no time, 1 January 1980, and no sum of nothing.
+    expect(
+      [file.number(0, 4), file.number(4, 2), file.number(6, 2), file.number(8, 2)].join(),
+    ).toBe("67324752,20,2048,8");
+    expect([file.number(10, 2), file.number(12, 2), file.number(14, 4)].join()).toBe("0,33,0");
+    expect(zipOf([...ALL].reverse()).join() === packed.join()).toBe(true);
+  });
+
+  it("is broken when a byte of it is another, wherever that stands", () => {
+    const packed = zipOf([entry("H/a", "some words that are packed")]);
+    for (let at: i64 = 0; at < (packed.length as i64); at += 1) {
+      const other = [...packed];
+      other[at] = other[at] ^ 1;
+      let told = false;
+      try {
+        told =
+          unlikeEntries(heldInZip(other), [entry("H/a", "some words that are packed")]).length > 0;
+      } catch (e) {
+        told = true;
+      }
+      // (Not read: who wrote the list, the lengths of notes that are none, the disks, rights.)
+      const list = new Bytes(packed).number((packed.length as i64) - 6, 4);
+      const end = (packed.length as i64) - 22;
+      const quiet =
+        (at >= list + 4 && at < list + 6) ||
+        (at >= list + 32 && at < list + 42) ||
+        (at >= end + 4 && at < end + 10) ||
+        (at >= end + 12 && at < end + 16) ||
+        at >= end + 20;
+      expect(`${at} ${told || quiet}`).toBe(`${at} true`);
+    }
+  });
+
+  it("is told to be otherwise than its list: one missing, one too many, other bytes", () => {
+    const held = heldInZip(zipOf(ALL));
+    expect(unlikeEntries(held, [...ALL, entry("H/c", "")]).join()).toBe(
+      "the archive has H/c 0 times",
+    );
+    expect(unlikeEntries(held, ALL.slice(1)).join()).toBe(
+      "the archive has H/b.txt, which isn't on the list",
+    );
+    expect(unlikeEntries([...held, held[0]], ALL).join()).toBe("the archive has H/a 2 times");
+    expect(unlikeEntries(held, [ALL[0], ALL[2], entry("H/Å.txt", "ä")]).join()).toBe(
+      "the archive has other bytes in H/Å.txt",
+    );
+    expect(() => heldInZip(utf8Encode("PK"))).toThrow("the archive has no end");
+  });
+
+  it("leaves an entry as it is where it is told to, its bytes at a multiple of the number", () => {
+    const packed = zipOf(ALL, (path) => path === "H/b.txt" ? 4096 : path === "H/Å.txt" ? 4 : 0);
+    const held = heldInZip(packed);
+    expect(unlikeEntries(held, ALL).join()).toBe("");
+    expect(held.map((one) => one.asItIs).join()).toBe("false,true,true");
+    expect([held[1].from, held[2].from % 4].join()).toBe("4096,0");
+    expect(packed[4096 + 4999]).toBe(98);
+    const other = [...packed];
+    other[5000] = 99;
+    expect(() => heldInZip(other)).toThrow("an entry of the archive is broken");
+  });
+
+  it(
+    "is read from another program too, which says the sizes behind the bytes or leaves more in a head",
+    () => {
+      // (One entry "a" with "hi" as it is; its head says zeros and the flag for it, and has two bytes more behind the name.)
+      const sum: u8[] = [0xac, 0x2a, 0x93, 0xd8];
+      const head: u8[] = [
+        80,
+        75,
+        3,
+        4,
+        20,
+        0,
+        8,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x21,
+        0,
+        ...low(0, 12),
+        1,
+        0,
+        2,
+        0,
+        97,
+        7,
+        7,
+      ];
+      const body: u8[] = [...head, 104, 105, 80, 75, 7, 8, ...sum, ...low(2, 4), ...low(2, 4)];
+      const list: u8[] = [
+        ...[80, 75, 1, 2, 20, 0, 20, 0, 8, 0, 0, 0, 0, 0, 0x21, 0] as u8[],
+        ...sum,
+        ...low(2, 4),
+        ...low(2, 4),
+        ...low(1, 2),
+        ...low(0, 16),
+        97,
+      ];
+      const end: u8[] = [
+        80,
+        75,
+        5,
+        6,
+        ...low(0, 4),
+        1,
+        0,
+        1,
+        0,
+        ...low(list.length as i64, 4),
+        ...low(body.length as i64, 4),
+        0,
+        0,
+      ];
+      const held = heldInZip([...body, ...list, ...end]);
+      expect([held[0].path, held[0].from, held[0].bytes.join(), held[0].asItIs].join()).toBe(
+        "a,33,104,105,true",
+      );
+    },
+  );
+});

@@ -1,0 +1,156 @@
+// velvet/web/ssr: the page's script as `velt build --js` wrote it (tests/dist has such a folder): the tags that load it, and the answers to a
+// browser that asks for its files. Nothing is sent that the list doesn't name.
+
+import { mkdirSync, rmSync, writeFileSync } from "velt/fs";
+import { describe, expect, it } from "velt/test";
+import { component, pageResponse, pageScript, ServerOut, shell } from "../src/lib";
+
+const DIST = "tests/dist";
+const asked = (path: string, method: string = "GET"): Request => new Request(`http://x${path}`, {
+  method,
+});
+
+describe("a page's script", () => {
+  it(
+    "is loaded by one tag for its first file and a preload for each other, in the list's order",
+    () => {
+      expect(pageScript(DIST).tags("")).toBe(
+        "<link rel=\"modulepreload\" href=\"/_page/hello-33cc44dd.js\">" +
+          "<link rel=\"modulepreload\" href=\"/_page/lib-55ee66ff.js\">" +
+          "<script type=\"module\" src=\"/_page/page-11aa22bb.js\"></script>",
+      );
+    },
+  );
+
+  it("has the page's nonce on each of its tags, and stands where the app says", () => {
+    expect(pageScript(DIST, { at: "/static/js/" }).tags("Zm9v")).toBe(
+      "<link rel=\"modulepreload\" href=\"/static/js/hello-33cc44dd.js\" nonce=\"Zm9v\">" +
+        "<link rel=\"modulepreload\" href=\"/static/js/lib-55ee66ff.js\" nonce=\"Zm9v\">" +
+        "<script type=\"module\" src=\"/static/js/page-11aa22bb.js\" nonce=\"Zm9v\"></script>",
+    );
+  });
+
+  it("answers for a file of the list with its text, to be kept for good", async () => {
+    const r = pageScript(DIST).answer(asked("/_page/hello-33cc44dd.js?x=1"));
+    expect(r?.status).toBe(200);
+    expect(r?.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(r?.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    expect(r?.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await r?.text()).toBe(
+      "export const Hello = \"héllo\";\n//# sourceMappingURL=hello-33cc44dd.js.map\n",
+    );
+    const head = pageScript(DIST).answer(asked("/_page/hello-33cc44dd.js", "HEAD"));
+    expect([head?.status, await head?.text()]).toEqual([200, ""]);
+  });
+
+  it(
+    "answers for nothing else: another name, another folder, another method, a file that only lies there",
+    () => {
+      const script = pageScript(DIST);
+      const none = [
+        "/_page/secret.txt",
+        "/_page/js.json",
+        "/_page/../dist/page-11aa22bb.js",
+        "/_page/%2e%2e/dist/js.json",
+        "/_page/",
+        "/_page",
+        "/page-11aa22bb.js",
+        "/other/page-11aa22bb.js",
+        "/_page/sub/page-11aa22bb.js",
+        "/_page/PAGE-11AA22BB.JS",
+        "/",
+      ].filter((path) => script.answer(asked(path)) !== null);
+      expect(none).toEqual([]);
+      expect(script.answer(asked("/_page/page-11aa22bb.js", "POST"))).toBe(null);
+    },
+  );
+
+  it("sends a map, which holds the sources, only when the app says so", async () => {
+    expect(pageScript(DIST).answer(asked("/_page/page-11aa22bb.js.map"))).toBe(null);
+    const r = pageScript(DIST, { maps: true }).answer(asked("/_page/page-11aa22bb.js.map"));
+    expect(r?.headers.get("content-type")).toBe("application/json");
+    expect((await r?.text() ?? "").includes("the page's source")).toBe(true);
+  });
+
+  it("says at the start what is wrong with the folder, and names it", () => {
+    const said = (folder: string): string => {
+      try {
+        pageScript(folder);
+        return "";
+      } catch (e) {
+        return e instanceof Error ? e.message : "";
+      }
+    };
+    expect(said("tests/none").startsWith("pageScript: tests/none/js.json can't be read")).toBe(
+      true,
+    );
+    expect(said("tests")).toBe(
+      "pageScript: tests/js.json can't be read: run `velt build --js <the page's first file> -o tests` first",
+    );
+  });
+
+  it("takes no list that leads out of its folder, or names no first file", async () => {
+    const said = (list: string): string => {
+      const folder = `target/script-lists-${process.pid}`;
+      mkdirSync(folder, { recursive: true });
+      try {
+        writeFileSync(`${folder}/js.json`, list);
+        pageScript(folder);
+        return "";
+      } catch (e) {
+        return e instanceof Error ? e.message.replace(folder, "F") : "";
+      } finally {
+        rmSync(folder, { recursive: true });
+      }
+    };
+    const named = (
+      name: string,
+    ): string => `pageScript: F/js.json names "${name}", which is no file of a build`;
+    for (const name of ["../secret.txt", "/etc/passwd", "sub/a.js", "a\\b.js", ".hidden", ""]) {
+      const word = JSON.stringify(name);
+      expect(said(`{ "entry": ${word}, "files": { "a": ${word} }, "maps": [] }`)).toBe(named(name));
+      // (A map's name is looked at too, also where maps aren't sent.)
+      expect(said(`{ "entry": "a.js", "files": { "a": "a.js" }, "maps": [${word}] }`)).toBe(
+        named(name),
+      );
+    }
+    expect(said('{ "entry": "b.js", "files": { "a": "a.js" }, "maps": [] }')).toBe(
+      "pageScript: F/js.json has no first file among its files",
+    );
+  });
+
+  it("stands only at a place whose folders need no escaping", () => {
+    for (const at of ["js/", "/js", "/", "//x/", "/a b/", "/\"><script>/", "/../"]) {
+      expect(() => pageScript(DIST, { at })).toThrow("is no place for files");
+    }
+  });
+
+  it(
+    "stands in a page last before the body's end, behind what it is given, with the page's nonce",
+    async () => {
+      const page = shell({ script: pageScript(DIST) });
+      const made = async (nonce: string): Promise<string> => {
+        const App = component(({ response }) => {
+          if (nonce !== "") {
+            response.nonce = nonce;
+          }
+          return () => <p>hello</p>;
+        });
+        const out = new ServerOut(new Request("http://x/"), new AbortController().signal);
+        return await (await pageResponse((out) => App({}, out), out, page)).text();
+      };
+      const plain = await made("");
+      const tags = pageScript(DIST).tags("");
+      expect(plain.includes(`</script>${tags}</body>`)).toBe(true);
+      expect(plain.includes("nonce")).toBe(false);
+      const signed = await made("Zm9v");
+      expect(signed.includes(`</script>${pageScript(DIST).tags("Zm9v")}</body>`)).toBe(true);
+      expect(signed.split("<script").length).toBe(
+        signed.split("<script nonce=\"Zm9v\"").length + 1,
+      );
+      expect(
+        signed.includes("<script type=\"module\" src=\"/_page/page-11aa22bb.js\" nonce=\"Zm9v\">"),
+      ).toBe(true);
+    },
+  );
+});
