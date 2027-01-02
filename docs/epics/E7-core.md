@@ -342,6 +342,15 @@ experiments, which go beyond SignalX in cost and not in how one writes:
   0.1 s after the last change it is painted once more, at rest.
 - Hits, the pointer's place in an element, focus rings, `box()`, bars and `scrollIntoView` go by where a thing is
   shown. `clip` with a `radius` cuts round corners, in the picture and for the pointer.
+- **Glass for who wants less transparency, or more contrast** (the system's settings): a plain surface, in every app and by itself. Nothing behind it is
+  blurred or seen; its own colour is laid on the nearest full background around it, a gradient's middle colour too. Where there is none, as over a game's
+  picture, it is black under light letters and white under dark ones. An app that draws glass of its own asks `useWindow().lessTransparency`. It costs
+  nothing while neither is wanted. Others leave it to each app or page (SwiftUI's
+  [`accessibilityReduceTransparency`](https://developer.apple.com/documentation/swiftui/environmentvalues/accessibilityreducetransparency), a page's
+  [`prefers-reduced-transparency`](https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-reduced-transparency)), while a system's own glass goes
+  plain by itself: as ours is the system's here, so does it.
+
+![The motion demo on a phone, three times as it is and as it is without transparency: the sheet and the strips below are dark and plain then](../images/contrast/plain-glass.png)
 - For later: where two turned edges touch, a thin light seam can be seen, as each is smoothed by itself.
 
 ## Motion: what was decided (task 5)
