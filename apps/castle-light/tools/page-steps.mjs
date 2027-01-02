@@ -32,12 +32,13 @@ export default async function castle(hand) {
   }, LIMIT);
   await hand.keep("castle-stands");
   const [hit, elsewhere] = [await squares(HIT), await squares(ELSEWHERE)];
+  const button = (n) => tab.evaluate(`document.querySelectorAll("button")[${n}].click()`);
   await hand.press(W * 0.66, H * 0.385);
   await until("a hole where the ball came down", async () => (await there()) && far(await squares(HIT), hit) > 60, LIMIT);
   await hand.keep("castle-hit");
   const other = far(await squares(ELSEWHERE), elsewhere);
   hand.check(`what is far from it stands (${other.toFixed(0)} of 60)`, other < 60);
-  await tab.evaluate("document.querySelector('button').click()");
+  await button(0);
   await until("all of it again", async () => (await there()) && far(await squares(HIT), hit) < 20, LIMIT);
   await mouse("mousePressed", 300, 200, 1);
   for (const x of [320, 380, 440]) await mouse("mouseMoved", x, 180, 1);

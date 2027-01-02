@@ -1,22 +1,45 @@
-// castle-light: an ordinary button of the page, over the canvas, and a line of text in its corner. (velvet/platform's platform.mjs says what such a module is, and its two halves.)
+// castle-light: ordinary buttons of the page, over the canvas, and a line of text in its corner. (velvet/platform's platform.mjs says what such a module is,
+// and its two halves.)
 
 export default function again(host, page) {
-  let pressed = 0;
-  page.told = { pressed: () => void (pressed += 1) };
-  const imports = { again_pressed: () => pressed, again_said: (text) => page.tell("said", text) };
+  const asked = { again: 0, slow: 0, quality: 0 };
+  page.told = { asked: (what, n) => void (asked[what] = n) };
+  const imports = {
+    again_pressed: () => asked.again,
+    again_slow: () => asked.slow,
+    again_quality: () => asked.quality,
+    again_said: (text) => page.tell("said", text),
+  };
   return imports;
 }
 
 /** The page's half. */
 again.page = (page, program) => {
-  const button = document.createElement("button");
-  button.textContent = "Build it up again";
-  button.style.cssText = "position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%); font: 1rem system-ui, sans-serif; " +
-    "padding: .7rem 1.3rem; border: 0; border-radius: 2rem; background: #f0c890; color: #221a10; cursor: pointer";
-  button.addEventListener("click", () => program.tell("pressed"));
-  const line = document.createElement("div");
-  line.style.cssText = "position: fixed; left: .8rem; top: .6rem; font: .8rem ui-monospace, monospace; color: #e8dcc8; text-shadow: 0 0 4px #000; " +
-    "pointer-events: none";
-  page.canvas.after(button, line);
+  const made = (name, style, text = "") => Object.assign(document.createElement(name), { textContent: text, style });
+  const look = "font: 1rem system-ui, sans-serif; padding: .7rem 1.1rem; border: 0; border-radius: 2rem; color: #221a10; cursor: pointer; background: ";
+  const bar = made("div", "position: fixed; left: 0; right: 0; bottom: 1.2rem; display: flex; flex-wrap: wrap; justify-content: center; gap: .6rem; pointer-events: none");
+  const line = made("div", "position: fixed; left: .8rem; top: .6rem; font: .8rem ui-monospace, monospace; color: #e8dcc8; text-shadow: 0 0 4px #000; pointer-events: none");
+  const button = (text, back, press) => {
+    const one = made("button", `${look}${back}; pointer-events: auto`, text);
+    one.addEventListener("click", () => press(one));
+    bar.append(one);
+  };
+  let times = 0;
+  button("Build it up again", "#f0c890", () => program.tell("asked", "again", ++times));
+  let slow = false;
+  button("Slow motion", "#a8b4c4", (one) => {
+    slow = !slow;
+    one.setAttribute("aria-pressed", slow);
+    one.style.background = slow ? "#f0c890" : "#a8b4c4";
+    program.tell("asked", "slow", slow ? 1 : 0);
+  });
+  const names = ["Auto", "High", "Low"];
+  let quality = 0;
+  button("Quality: Auto", "#a8b4c4", (one) => {
+    quality = (quality + 1) % names.length;
+    one.textContent = `Quality: ${names[quality]}`;
+    program.tell("asked", "quality", quality);
+  });
+  page.canvas.after(bar, line);
   program.told = { said: (text) => void (line.textContent = text) };
 };
