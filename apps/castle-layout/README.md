@@ -14,6 +14,6 @@ const { poses, halves, parts, torches } = castle();
 * `parts`: towers, walls, gate, steps, beacon and causeway, each with its first stone and its count.
 * `torches`: the stone (from 0), the flame's place along that stone's own axes, and how strong it is. The first is the beacon.
 
-A course is 0.4 m high, and each stone lies on those below without a gap. Beside each other they are 6 mm apart. Straight walls and towers are an English
-bond: in each second course the stones go through the whole wall. Towards positive z is outside, where one comes from. `velt run tools/plan.velt` says how
+A course is 0.4 m high, and each stone lies on those below without a gap. Beside each other they are 6 mm apart. Walls and towers are an English
+bond: in each second course the stones go through the whole wall, and at a corner the two sides take turns. Towards positive z is outside, where one comes from. `velt run tools/plan.velt` says how
 many stones each part has.
