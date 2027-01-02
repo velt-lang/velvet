@@ -20,7 +20,7 @@ export const All = component<PageProps<typeof all>>(({ props, useData, computed 
       return cabins.free({ from, to });
     },
     // (Other days are another question: what was found stays until its answer is there.)
-    { keeps: true },
+    { keepPrevious: true },
   );
   const found = computed(() => narrowed(free.value ?? [], props.query));
   const count = (): string => {
