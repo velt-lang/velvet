@@ -133,22 +133,23 @@ export default function platformHost(host, page, start) {
   // The clock of pictures: one for each that was asked for.
   let [asked, held, picture, timer, last, gaps] = [false, false, 0, 0, 0, []];
   const interval = () => (gaps.length === 0 ? 1 / 60 : gaps.toSorted((a, b) => a - b)[gaps.length >> 1]);
-  const frame = (ms) => {
+  const frame = (ms, late = false) => {
     held = host.full?.() ?? false;
     if (held) return;
     asked = false;
     const gap = (ms - last) / 1000;
     last = ms;
     if (gap > 0.001 && gap < 0.1) gaps = [...gaps.slice(-8), gap];
-    say({ kind: FRAME, x: ms / 1000 + interval(), y: interval() });
+    // (One that comes without the screen says so by its interval, as on the desktops.)
+    say({ kind: FRAME, x: ms / 1000 + interval(), y: late ? LATE / 1000 : interval() });
   };
   const due = () => {
     cancelAnimationFrame(picture);
     clearTimeout(timer);
     held = false;
     if (!asked) return;
-    if (!seen) timer = setTimeout(() => frame(performance.now()), LATE);
-    else picture = requestAnimationFrame(frame);
+    if (!seen) timer = setTimeout(() => frame(performance.now(), true), LATE);
+    else picture = requestAnimationFrame((ms) => frame(ms));
   };
   const ask = () => {
     if (asked) return;
