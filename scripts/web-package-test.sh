@@ -63,7 +63,8 @@ for source in "$tmp/packages/$package/tests/"$test_files; do
   mv "$rewritten" "$source"
   printf '\nimport { run } from "../../../scripts/web/test";\n\nasync function main() {\n  await run();\n}\n\nmain();\n' >> "$source"
   export VELVET_WEB_NO_LIST=0; [[ $name != *no-list* ]] || VELVET_WEB_NO_LIST=1
-  export VELVET_WEB_VARIANT=; case $name in *-variant.*) VELVET_WEB_VARIANT=staging ;; *-variant-wrong.*) VELVET_WEB_VARIANT="my copy" ;; esac
+  export VELVET_WEB_VARIANT=; case $name in *-variant.*) VELVET_WEB_VARIANT=staging ;; *-variant-wrong.*) VELVET_WEB_VARIANT="my copy" ;; *-allows-old.* | *-allows-all.*) VELVET_WEB_VARIANT=dev ;; *-allows-typo.*) VELVET_WEB_VARIANT=staging ;; esac
+  export VELVET_WEB_ALLOWS=; case $name in *-variant.*) VELVET_WEB_ALLOWS="camera photos" ;; *-allows-typo.*) VELVET_WEB_ALLOWS="camera microphne" ;; *-allows-all.*) VELVET_WEB_ALLOWS="*" ;; esac
   export VELVET_WEB_LEAVE=0; [[ $name != *-leave.* ]] || VELVET_WEB_LEAVE=1
   if [ "$needs_gpu" = 1 ]; then
     output=$(VELVET_TEST_RESULT=1 VELVET_WEB_GPU=1 BROWSER="${BROWSER:-}" "$here/scripts/web-test.sh" "$source" 2>&1)

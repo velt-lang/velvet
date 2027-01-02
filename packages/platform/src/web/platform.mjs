@@ -42,6 +42,10 @@ const [ANSWER, PASTE] = [2000, 100];
 const MOST = 64 << 20;
 /** A variant's name (native/vui.h: vui_is_variant_name). */
 const NAME = /^[A-Za-z0-9_-]{1,64}$/;
+/** What the app said yes to (native/vui.h: vui_app_allows). */
+const NAMES = /^[A-Za-z ]{1,255}$/;
+/** In place of names: all, as the page says while somebody works on the app (velvet/wasm's index.html). */
+const ALL = "*";
 /** (Coarse: what one points with first here is a finger, as on a tablet; with a mouse at it some browsers say it is fine.) */
 const [DARKER, STILLER, COARSE] = ["prefers-color-scheme: dark", "prefers-reduced-motion: reduce", "pointer: coarse"];
 /** (A browser that doesn't know the first says no. Colours that the user chose for every page, as Windows' contrast themes, count as contrast.) */
@@ -69,7 +73,7 @@ function cannot(what) {
 export default function platformHost(host, page, start) {
   const { Deferred } = host;
   let { size: [width, height, scale], seen, dark, still, plain, strong, touched, times } = start;
-  const { variant } = start;
+  const { variant, allows } = start;
   const queue = [];
   let [rt, window, windows] = [null, 0, 0];
   let [shown, resizing] = [false, false];
@@ -199,6 +203,12 @@ export default function platformHost(host, page, start) {
     page.tell("show", shown);
   };
 
+  // Behind the empty text, where nothing else is: the copy's name, and what the app said yes to, each in its own place. (Their letters are a byte each.)
+  const put = (after, text) => {
+    const to = imports.no_text() + after;
+    new Uint8Array(rt.memory.buffer, to, text.length + 1).set(new TextEncoder().encode(`${text}\0`));
+    return to;
+  };
   const imports = {
     woken: wait("woken"),
     settled: wait("settled"),
@@ -206,13 +216,9 @@ export default function platformHost(host, page, start) {
     no_text: () => (nothing ||= rt.memory.grow(1) * PAGE),
     cannot,
     variant_wrong: () => (variant !== null && !NAME.test(variant) ? 1 : 0),
-    // (Behind the empty text, where nothing else is; its letters are a byte each.)
-    variant_text() {
-      if (variant === null || !NAME.test(variant)) return 0;
-      const to = imports.no_text() + 1;
-      new Uint8Array(rt.memory.buffer, to, variant.length + 1).set(new TextEncoder().encode(`${variant}\0`));
-      return to;
-    },
+    variant_text: () => (variant !== null && NAME.test(variant) ? put(1, variant) : 0),
+    // (A page always says something: where it says nothing that is a no, whatever its copy is called.)
+    allows_text: () => put(100, allows === ALL || NAMES.test(allows) ? allows : ""),
     now: () => performance.now() / 1000,
     less_motion: () => still,
     less_transparency: () => plain,
@@ -358,5 +364,6 @@ platformHost.page = (page, program) => {
   };
   // Which copy of the app this is, as the packer wrote it into the page.
   const variant = document.querySelector('meta[name="velvet.variant"]')?.content ?? null;
-  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), plain: wish(PLAINER), strong: wish(STRONGER), touched: wish(COARSE), times, variant };
+  const allows = document.querySelector('meta[name="velvet.allows"]')?.content ?? "";
+  return { size: size(), seen: !document.hidden, dark: wish(DARKER), still: wish(STILLER), plain: wish(PLAINER), strong: wish(STRONGER), touched: wish(COARSE), times, variant, allows };
 };

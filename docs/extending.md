@@ -12,7 +12,7 @@ write a tag?** A tag belongs to one target (`<span>` to a page and a server, `<v
 A package with native code of its own, in the language C, is built as the third kind: [part D](#d-something-the-system-knows-with-c-of-its-own).
 
 Every piece of code here is a file of `scripts/outside`, which `scripts/outside-test.sh --packages` publishes to a folder, installs by version and
-runs; `scripts/outside/guide.pl` fails when this page and those files differ.
+runs (those that ask a person something: `scripts/outside/asks.sh`); `scripts/outside/guide.pl` fails when this page and those files differ.
 
 ## A. No tag: for every target
 
@@ -602,6 +602,62 @@ What to know before you publish one:
   neither the install nor `velt check` tells. Say in your README which systems there are.
 - **A page's two files.** `machine/web` names its page's and its server's file by the condition `browser`, as Velvet's own packages do. Velt warns that
   this one is never chosen, and takes the server's: the page's script, which has it, isn't built by Velt yet.
+
+### Where a person is asked first
+
+A microphone, a camera or the contacts are a person's to give. Three have a say, in this order: the package says what it wishes for, the app says
+why, and the person answers when it is used. `scripts/outside/microphones` is such a package, with its C as above, and `hears` an app that has it.
+
+**The package wishes.** `src/app.needs.velt` is data, which the packer reads and nothing imports. `"optional"`: the package does without it;
+`"required"`: it can't. It gives no reason: that is a sentence a person reads, so it is the app's.
+
+**`scripts/outside/microphones/src/app.needs.velt`**
+```ts
+export const needs = { permissions: { microphone: "optional" } };
+```
+
+The names are `camera`, `microphone`, `location`, `photos`, `contacts`, `calendar`, `bluetooth`, `localNetwork` and `notifications`. Whoever needs
+another asks for it in Velvet's repository, with what each system wants for it.
+
+**The app answers,** in its `app.config.velt`. A sentence is its yes, and is what a Mac and an iPhone show; `false` leaves the microphone out.
+With neither the app isn't packed, and the packer says which package asks and what to write.
+
+**`scripts/outside/hears/app.config.velt`**
+```ts
+  permissions: { microphone: "To record what you say on a note." },
+```
+
+**The package looks before it asks.** `appAllows` of `velvet/platform` says whether the app said yes. When it didn't, show no button and ask nobody:
+an iPhone ends a program that asks without a reason. While you work on an app it says yes to all. An `index.html` of your own says so with
+`<meta name="velvet.allows" content="*">`, which the packer puts the app's own list in place of.
+
+**`scripts/outside/microphones/src/lib.velt`**
+```ts
+export function microphones(): number | null {
+  if (!appAllows("microphone")) {
+    return null;
+  }
+  // SAFETY: it takes nothing and gives a number.
+  return unsafe { microphones_count() };
+}
+```
+
+- **It is a hint for what to show, and protects nothing.** The app's yes isn't the person's: the system asks them at the first use, and they may say
+  no, then or later. Take that as an ordinary answer, and never ask at the start or when a package is imported.
+- **Under `velt dev` and `velt run` it is always true,** for nobody packed the app. Try the other answer with a packed copy.
+- **On a phone it comes with the phones:** an app that is packed for one today says no. A window in a page knows it.
+- There is no function of Velvet's yet that asks the person. The package's own C does it, by what each system has for it.
+- **What the systems do with the answer.** A Mac and an iPhone get the sentence, and a Mac's app the right that goes with it. Android gets the
+  permission, without the sentence. Windows and Linux are told nothing: there the person's own settings decide, where there are any.
+
+`scripts/outside/asks.sh` packs the app with each of the three answers and starts it. (Linux and a Mac have run it, Windows not yet.)
+
+**How others do it.** With [Expo](https://docs.expo.dev/guides/permissions/) a library adds its permissions by itself, with a ready sentence, and
+[Android](https://developer.android.com/build/manage-manifests) lays the libraries' into the app's; an app takes out what it doesn't want. **Not
+taken:** here nothing comes in without the app's word. **Taken:** each shows where it came from. [.NET
+MAUI](https://learn.microsoft.com/en-us/dotnet/maui/platform-integration/appmodel/permissions) throws where an app forgot to declare one. **Not
+taken:** the packer says it, before anybody has the app. [Android's advice](https://developer.android.com/training/permissions/requesting) is to ask at the moment of use,
+and to go on without it after a no. **Taken.**
 
 ## What an app's author writes
 

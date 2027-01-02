@@ -21,5 +21,6 @@ const all = locked.map(({ name }) => ({
   dev: !needed.includes(name) && tests.includes(name),
   through: locked.filter((one) => one.dependencies?.includes(name)).map((one) => one.name),
 }));
-const velt = execFileSync("bash", ["-c", "command -v velt"], { encoding: "utf8" }).trim();
+// (Git Bash names it by a path of its own, which nothing but a shell of its kind can start.)
+const velt = execFileSync("bash", ["-c", 'v=$(command -v velt); cygpath -m "$v" 2> /dev/null || echo "$v"'], { encoding: "utf8" }).trim();
 writeFileSync(file, JSON.stringify({ format: 1, velt, project: app, packages: all }, null, 2));
