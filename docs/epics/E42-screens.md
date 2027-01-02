@@ -293,14 +293,15 @@ a frame of one's own says so with `state.covers(over, beside)`. Where a design s
 
 **There:** blurring, lightening and colouring what lies behind (`backdropBlur`, `backdropBrightness`, `backdropSaturate`), round shapes, a bright edge,
 shadows, and all of them moved by a spring. The picture above is made with these alone.
-**Letters on glass have to be read over anything.** So it has a veil of the ground's own colour: with 0.7 of it the theme's text keeps WCAG's 4.5 over
-black and over white, light and dark (a test in the gallery works it out); with 0.4 it doesn't.
+**Letters on glass have to be read over anything.** So it has a veil of the ground's own colour: with 0.75 of it the theme's text keeps WCAG's 4.5 over
+black and over white, light and dark (a test in the gallery works it out), on the open tab's mark as well; with 0.4 it doesn't.
 
 **Who asked their system for less transparency or more contrast** ought to get a plain surface. That is another lane's work and not in this piece: the
 window gives the nearest full ground in place of glass, for every design at once, and `contrast` becomes something `adapt` can ask for.
 
 ![Both designs over the same pages, in the gallery](images/screens-running.png)
 ![Both with tabs, narrow and wide, in the gallery](images/screens-tabs-running.png)
+![The glass over each of the gallery's colours, light and dark](images/screens-tabs-colours.png)
 
 **Not there:** light that is bent at the edge, and shapes that flow into one another. For that an app's own shader would have to be given what lies
 behind its element, which none is today. It is a piece of its own, in `velvet/scene`, and not promised here.
