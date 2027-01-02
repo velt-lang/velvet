@@ -1,10 +1,11 @@
 // cabins: the cabins themselves, in words and numbers. The server fills its store with them at the first start; a page asks the server and never this file.
 // (Lakes, hills and guests are made up. The pictures are made by velvet/3d: tools/.)
 
-import type { Cabin } from "./lines";
+import type { Cabin, Picture } from "./lines";
+import { picturesOf } from "./pictures";
 
-/** What is written here; the rest of a `Cabin` follows from it. */
-type Written = Omit<Cabin, "pictures">;
+/** What is written here; its pictures are in pictures.ts. */
+type Written = Omit<Cabin, "pictures" | "picture">;
 
 export const WRITTEN: readonly Written[] = [
   {
@@ -863,3 +864,11 @@ export const WRITTEN: readonly Written[] = [
     ],
   },
 ];
+
+/** All of them, as the store begins with them. */
+export function allCabins(): Cabin[] {
+  return WRITTEN.map((one): Cabin => {
+    const pictures: Picture[] = picturesOf(one.slug);
+    return { ...one, picture: pictures[0], pictures };
+  });
+}
