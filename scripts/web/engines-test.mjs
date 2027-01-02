@@ -100,6 +100,9 @@ try {
     await open(tab);
     await until("all that is told", () => told.length >= 5, 5000).catch(() => {});
     same("tells of the page, its script, what it says and throws, and that it has loaded", told.toSorted(), ["Document 200", "Error: thrown", "Script 200", "loaded", "said 1"]);
+    // (Sound, and what else a browser keeps until somebody presses something, would be tried without it.)
+    same("to ask the page is no press of its user", await tab.evaluate("navigator.userActivation.hasBeenActive"), false);
+    await tried("and it is one where the test says so", async () => (await tab.send("Runtime.evaluate", { expression: "navigator.userActivation.isActive", userGesture: true, returnByValue: true })).result.value, path !== "webkit");
     const got = () => tab.evaluate("got.splice(0)"), mouse = (type, more) => tab.send("Input.dispatchMouseEvent", { type, x: 20, y: 20, button: "left", clickCount: 1, ...more });
     await got();
     await tried("a press, and the focus with it", async () => (await mouse("mousePressed"), await mouse("mouseReleased"), (await got()).filter((one) => one !== "focus" && one !== "blur")), ["focus b", "click b"]);

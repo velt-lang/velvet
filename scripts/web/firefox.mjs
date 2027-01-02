@@ -80,8 +80,8 @@ export async function firefox(profile, limit, until, { scripts }) {
     throw error;
   }
   return Object.assign(driver, {
-    async evaluate(expression) {
-      const { type, result, exceptionDetails } = await ask("script.evaluate", { expression, target: { context }, awaitPromise: true, userActivation: true });
+    async evaluate(expression, userActivation = false) {
+      const { type, result, exceptionDetails } = await ask("script.evaluate", { expression, target: { context }, awaitPromise: true, userActivation });
       return type === "success" ? { value: valueOf(result) } : { error: exceptionDetails.text };
     },
     /** As in Chromium it is over when the new page is there, and not when all of it came. */
