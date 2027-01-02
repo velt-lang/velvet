@@ -1,0 +1,102 @@
+// castle-light: `Grain`, what stones are uneven by, as two small pictures that are made once and go on without a seam: looking there costs a small part of
+// working it out in each pixel.
+
+import { gpu, GpuCode, gpuCode, vec2i, Vec3f, vec3f, vec4f, WritableTexture2D } from "velt/gpu";
+import { Format, GpuFunction, Sampler, Texture, TextureUse } from "velvet/gpu";
+import type { Resource } from "velvet/gpu";
+
+/** The side of the pictures, in metres of stone and in points. */
+export const TILE: f64 = 1.6;
+const POINTS: i32 = 512;
+
+/** A number from 0 up to but not 1 for a place of a grid that repeats after `n`. */
+function chance(x: i32, y: i32, n: i32, seed: u32): f32 {
+  const [i, j] = [(x % n + n) % n, (y % n + n) % n];
+  let h: u32 = (i as u32) * 0x9e3779b1 + (j as u32) * 0x85ebca77 + seed * 0xc2b2ae3d;
+  h = (h ^ (h >> 15)) * 0x2c1b3c6d;
+  h = (h ^ (h >> 12)) * 0x297a2d39;
+  return ((h ^ (h >> 15)) >> 8) as f32 * 0.000000059604645;
+}
+
+/**
+ * Hills from 0 to 1 that repeat after each `n` of `x` and `y`, and how steep they are. They lie slantwise in the picture (two to one), which still
+ * goes on without a seam: `n` whole squares fit along either way.
+ */
+export function hills(u: f32, v: f32, n: i32, seed: u32): Vec3f {
+  const [x, y] = [(u * 2.0 + v) * (n as f32), (v * 2.0 - u) * (n as f32)];
+  const [a, b] = [Math.floor(x), Math.floor(y)];
+  const [i, j] = [a as i32, b as i32];
+  const [f, g] = [x - a, y - b];
+  const [s, t] = [f * f * (3.0 - 2.0 * f), g * g * (3.0 - 2.0 * g)];
+  const [ds, dt] = [6.0 * f * (1.0 - f), 6.0 * g * (1.0 - g)];
+  const k00 = chance(i, j, n, seed);
+  const k10 = chance(i + 1, j, n, seed) - k00;
+  const k01 = chance(i, j + 1, n, seed) - k00;
+  const k11 = chance(i + 1, j + 1, n, seed) - k00 - k10 - k01;
+  const [dx, dy] = [ds * (k10 + k11 * t), dt * (k01 + k11 * s)];
+  return vec3f(
+    k00 + k10 * s + k01 * t + k11 * s * t,
+    (dx * 2.0 - dy) * 0.4472,
+    (dx + dy * 2.0) * 0.4472,
+  );
+}
+
+function steps(from: f32, to: f32, x: f32): f32 {
+  const t = Math.min(Math.max((x - from) / (to - from), 0.0), 1.0);
+  return t * t * (3.0 - 2.0 * t);
+}
+
+/** `tones` has hills of 14 cm and of 3 cm, pits, and where an edge is chipped; `slopes` how the surface leans by both. */
+@gpu
+export function grained(tones: WritableTexture2D, slopes: WritableTexture2D): void {
+  for (let y: i32 = 0; y < tones.size().y; y++) {
+    for (let x: i32 = 0; x < tones.size().x; x++) {
+      const u = (x as f32 + 0.5) / (POINTS as f32);
+      const v = (y as f32 + 0.5) / (POINTS as f32);
+      const coarse = hills(u, v, 5, 1);
+      const fine = hills(u + coarse.y * 0.008, v + coarse.z * 0.008, 22, 2);
+      const pits = hills(
+        u + fine.y * 0.012 + coarse.y * 0.014,
+        v + fine.z * 0.012 + coarse.z * 0.014,
+        9,
+        3,
+      );
+      const chips = hills(u + fine.y * 0.009, v + fine.z * 0.009, 6, 4);
+      tones.store(
+        vec2i(x, y),
+        vec4f(coarse.x, fine.x, steps(0.72, 0.9, pits.x), steps(0.62, 0.8, chips.x)),
+      );
+      slopes.store(
+        vec2i(x, y),
+        vec4f(coarse.y * 0.05 + fine.y * 0.07, coarse.z * 0.05 + fine.z * 0.07, 0.0, 1.0),
+      );
+    }
+  }
+}
+
+const GRAINED: GpuCode<typeof grained> = gpuCode(grained);
+
+export class Grain {
+  readonly #tones: Texture;
+  readonly #slopes: Texture;
+  readonly #over: Sampler = new Sampler({ repeat: true });
+
+  constructor() {
+    const use = TextureUse.Storage | TextureUse.Sampled | TextureUse.Read;
+    this.#tones = Texture.create(POINTS, POINTS, Format.Rgba16f, use);
+    this.#slopes = Texture.create(POINTS, POINTS, Format.Rgba16f, use);
+    const made = new GpuFunction<typeof grained>(GRAINED, { format: Format.Rgba16f });
+    made.run([this.#tones, this.#slopes]);
+    made.dispose();
+  }
+
+  /** What a shader has as `grain_tones`, `grain_slopes` and `grain_over`. */
+  get bound(): Resource[] {
+    return [this.#tones, this.#slopes, this.#over];
+  }
+
+  dispose(): void {
+    this.#tones.dispose();
+    this.#slopes.dispose();
+  }
+}

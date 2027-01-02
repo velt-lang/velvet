@@ -5,6 +5,8 @@ import type { Around } from "castle-around";
 import type { Clear, GpuArray } from "velvet/gpu";
 import { Blend, Compare, Format, Pass, Pipeline, Texture, TextureUse } from "velvet/gpu";
 import type { Look } from "./drawn";
+import { Grain } from "./grain";
+import { STONE_LOOK } from "./stone_look";
 
 const SHADER = `
 @group(0) @binding(0) var light: texture_2d<f32>;
@@ -15,6 +17,12 @@ const SHADER = `
 @group(0) @binding(5) var around_map: texture_2d<f32>;
 @group(0) @binding(6) var around_even: sampler;
 @group(0) @binding(7) var<storage, read> around_now: array<vec4f>;
+@group(0) @binding(8) var<storage, read> poses: array<vec4f>;
+@group(0) @binding(9) var<storage, read> rest: array<vec4f>;
+@group(0) @binding(10) var<storage, read> halves: array<f32>;
+@group(0) @binding(11) var grain_tones: texture_2d<f32>;
+@group(0) @binding(12) var grain_slopes: texture_2d<f32>;
+@group(0) @binding(13) var grain_over: sampler;
 ${AROUND_COLOUR}
 @vertex fn vs(@builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
   return vec4f(vec2f(f32((v << 1u) & 2u), f32(v & 2u)) * 2. - 1., 0., 1.);
@@ -30,6 +38,7 @@ fn coloured(number: f32, light: f32, up: f32, moon: f32) -> vec3f {
   if (number >= 1000000.) { colour = vec3f(0.3); }
   return colour * (light * vec3f(1., 0.55, 0.23) * 1.7 + dusk * (0.45 + 0.35 * up + 1.1 * moon));
 }
+${STONE_LOOK}
 fn mirrors(p: vec2i) -> vec3f {
   let m = textureLoad(mirror, p, 0);
   return coloured(m.x, m.y, m.w, 0.4 * max(m.w, 0.)) + m.z * vec3f(9., 5., 2.2);
@@ -50,12 +59,15 @@ fn colour_at(at: vec2f) -> vec4f {
   let p = one_of(vec2i(at));
   let number = textureLoad(where_, p, 0).w;
   let light = textureLoad(light, p, 0).x;
+  let lamp = stone_lamp(textureLoad(where_, p, 0).xyz, light);
   // (The last of the day, from one side and without shadows: so a stone has sides where no torch is.)
   let n = textureLoad(facing, p, 0).xyz;
   var c = coloured(number, light, n.y, max(dot(n, vec3f(-0.62, 0.55, 0.56)), 0.));
   if (textureLoad(facing, p, 0).w > 1.5) {
     // Wood, black from the fire.
     c *= vec3f(0.3, 0.24, 0.2);
+  } else if (number > 0. && number < 1000000.) {
+    c = stone_look(number, textureLoad(where_, p, 0).xyz, n, light, lamp);
   }
   if (number >= 1000000.) {
     // Steel: what it mirrors, a little darker, with the flames in it.
@@ -107,6 +119,10 @@ export type Seen = {
   readonly mirror: Texture;
   readonly lamps: GpuArray<f32>;
   readonly eye: GpuArray<f32>;
+  /** Of each stone where it is, and where it was in the whole castle (eight numbers); and half of its sides (three). */
+  readonly poses: GpuArray<f32>;
+  readonly rest: GpuArray<f32>;
+  readonly halves: GpuArray<f32>;
 };
 
 export class Shown {
@@ -115,6 +131,7 @@ export class Shown {
   readonly #marked: Pipeline;
   readonly #again: Pipeline;
   readonly #format: i32;
+  readonly #grain: Grain = new Grain();
   /** The last picture without what lies over it, once it is shown again; null: it isn't of this one. */
   #kept: Texture | null = null;
   #isKept: bool = false;
@@ -165,10 +182,24 @@ export class Shown {
   }
 
   #colours(into: Texture, of: Seen, around: Around, by: Pipeline): Pass {
-    const { light, look, mirror, eye } = of;
+    const { light, look, mirror, eye, poses, rest, halves } = of;
     const pass = this.#pass("shown", into);
     pass.pipeline(by);
-    pass.bind(0, by.bind(0, [light, look.where, look.facing, mirror, eye, ...around.bound]));
+    pass.bind(
+      0,
+      by.bind(0, [
+        light,
+        look.where,
+        look.facing,
+        mirror,
+        eye,
+        ...around.bound,
+        poses,
+        rest,
+        halves,
+        ...this.#grain.bound,
+      ]),
+    );
     pass.draw(3);
     return pass;
   }
@@ -198,6 +229,7 @@ export class Shown {
   }
 
   dispose(): void {
+    this.#grain.dispose();
     this.#kept?.dispose();
     this.#depth?.dispose();
   }
