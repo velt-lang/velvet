@@ -3,7 +3,7 @@
 # made for it, and what they keep.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/packages"; cp -R scripts "$work/scripts"
 cat > "$work/velt.workspace.velt" << 'END'
 import type { Workspace } from "velt/package";

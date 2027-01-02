@@ -4,7 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."; check=$PWD/scripts/any.pl
 [ $# = 0 ] || check=$(cd "$(dirname "$1")" && pwd)/${1##*/}
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 cd "$work" && mkdir -p scripts packages/{core,kit}/{src/deep,tests,bench} packages/web/browser/tests || exit 1
 bad=0
 L=scripts/any-places.txt

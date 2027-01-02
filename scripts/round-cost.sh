@@ -15,7 +15,7 @@ fi
 A=$(cd "$1" && pwd); B=$(cd "$2" && pwd)
 cd "$(dirname "$0")/.."; source scripts/env.sh
 root=$PWD; now=bench/round_cost_now.velt; benchA=packages/$(engine "$A")/$now; benchB=packages/$(engine "$B")/$now
-out=$(mktemp -d)
+out=$(mktemp -d) || exit 1
 trap 'rm -f "$A/$benchA" "$B/$benchB"; rm -rf "$out"' EXIT
 for s in A B; do
   bench=bench$s; bench=${!bench}

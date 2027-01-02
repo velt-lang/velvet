@@ -27,6 +27,8 @@ step "file sizes" scripts/file-sizes.pl
 step "file sizes are checked" scripts/file-sizes-test.sh
 step "scripts that an old bash reads" scripts/old-bash.sh
 step "a new word is told of" scripts/old-bash-test.sh
+step "no folder of its own, no further" scripts/new-folder.pl
+step "a script that goes on is told of" scripts/new-folder-test.sh
 step "one wgpu-native for C and Rust" scripts/same-headers.sh
 step "other headers are told of" scripts/same-headers-test.sh
 step "packages in their layers" scripts/layers.pl

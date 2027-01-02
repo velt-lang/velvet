@@ -3,7 +3,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."; check=$PWD/scripts/old-bash.sh
 [ $# = 0 ] || check=$(cd "$(dirname "$1")" && pwd)/${1##*/}
-work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+work=$(mktemp -d) || exit 1; trap 'rm -rf "$work"' EXIT
 bad=0
 # <name> <the line it names, '' for nothing at all> <the script's text>
 is() {
