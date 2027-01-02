@@ -22,6 +22,9 @@ export default async function castle(hand) {
   const mouse = (type, x, y, buttons) => tab.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons, clickCount: 1 });
   await tab.send("Emulation.setDeviceMetricsOverride", { width: W, height: H, deviceScaleFactor: 1, mobile: false });
   await hand.open();
+  const button = (n) => tab.evaluate(`document.querySelectorAll("button")[${n}].click()`);
+  // (One quality for all of it: with another size of its light the same castle looks a little different.)
+  for (let n = 0; n < 2; n++) await button(2);
   let before = new Array(64).fill(0);
   await until("the castle, in a light that stays", async () => {
     const now = (await there()) ? await squares(HIT) : before.map(() => 0);
@@ -32,7 +35,6 @@ export default async function castle(hand) {
   }, LIMIT);
   await hand.keep("castle-stands");
   const [hit, elsewhere] = [await squares(HIT), await squares(ELSEWHERE)];
-  const button = (n) => tab.evaluate(`document.querySelectorAll("button")[${n}].click()`);
   await hand.press(W * 0.66, H * 0.385);
   await until("a hole where the ball came down", async () => (await there()) && far(await squares(HIT), hit) > 60, LIMIT);
   await hand.keep("castle-hit");
