@@ -30,8 +30,14 @@ export type LoopOptions = {
    */
   newCard?: () => void;
   /**
+   * The graphics card is gone (true), or there is one again (false), after `newCard`. Nobody sees the game meanwhile, and it stands still: for its sounds,
+   * say. Called as often with the one as with the other, unless the game ends before.
+   */
+  lost?: (gone: bool) => void;
+  /**
    * How many of the screen's pictures `run` draws: those that aren't due are left out evenly, so that 60 a second are 60 also on a screen of 120:
    * `(interval) => graphics.every(interval)`, with the `Graphics` of velvet/3d and its `aim`. Without it each.
+   * The steps are the same either way, as their time goes on with each of the screen's pictures.
    */
   every?: Every;
   /** Steps a second. Default: 60. */
@@ -65,11 +71,16 @@ export class Loop {
   #step: (dt: f64, loop: Loop) => void;
   #draw: (t: f64, seconds: f64) => bool;
   readonly #newCard: (() => void) | null;
+  readonly #tellLost: (gone: bool) => void;
   readonly #beat: Beat | null;
   #drawn: bool = true;
   readonly #card: Card = new Card();
   /** The last picture wasn't drawn, as there was no card. */
   #lost: bool = false;
+  /** There is another card that `newCard` hasn't heard of, or not to its end. */
+  #isNew: bool = false;
+  /** Seconds since the last picture, each frame's no more than what it makes up for. */
+  #passed: f64 = 0.0;
   #most: i64;
   #paused: bool = false;
   /** The clock at the last frame; null when the time from there to the next one doesn't count. */
@@ -93,6 +104,7 @@ export class Loop {
     this.#step = options.step;
     this.#draw = options.draw;
     this.#newCard = options.newCard ?? null;
+    this.#tellLost = options.lost ?? ((_) => {});
     this.#beat = options.every === undefined ? null : new Beat(options.every);
     this.#most = most;
   }
@@ -112,12 +124,21 @@ export class Loop {
     return this.#dropped;
   }
 
-  /** How often `run` draws, as `every` says; null without that. For the figures of a game: `interval` is that of its own pictures. */
+  /**
+   * There is no graphics card, as far as the loop knows, and it asks for another one. Who feeds an `Input` lets go of all that is held then
+   * (`{ kind: "focus", focused: false }`), and gives it only what `letsGo` meanwhile, as `Game` does: what is pressed blind would else be done all at once
+   * when one sees again.
+   */
+  get lost(): bool {
+    return this.#lost;
+  }
+
+  /** How often `run` draws, as `every` says; null without that. For the figures of a game: its `interval` is that of the game's own pictures. */
   get beat(): Beat | null {
     return this.#beat;
   }
 
-  /** In `run`'s `event`, at a `frame`: whether this one of the screen's pictures is drawn. */
+  /** In `run`'s `event`, at a `frame`: whether this one of the screen's turns has a picture. */
   get due(): bool {
     return this.#drawn;
   }
@@ -130,7 +151,7 @@ export class Loop {
   set paused(on: bool) {
     if (on !== this.#paused) {
       this.#paused = on;
-      this.#last = null;
+      this.#stand();
       this.redraw();
     }
   }
@@ -177,22 +198,28 @@ export class Loop {
    * picture. Returns what `draw` did. (Each one counts: only `run` leaves some out.)
    */
   frame(now: f64): bool {
+    return this.#advance(now) && this.#picture(this.#passed);
+  }
+
+  /** The steps that are due at `now`. False: there is no card, and no time goes by. */
+  #advance(now: f64): bool {
     if (!this.#hasCard()) {
-      this.#last = null;
       return false;
     }
     const last = this.#last;
     const since = last === null ? 0.0 : Math.max(now - last, 0.0);
     this.#last = now;
+    this.#passed += Math.min(since, this.dt * (this.#most as f64));
     if (!this.#paused) {
       this.#go(since * Math.max(this.speed, 0.0));
     }
-    const seen = this.#picture(Math.min(since, this.dt * (this.#most as f64)));
-    if (!seen) {
-      // Nobody saw the time go by.
-      this.#last = null;
-    }
-    return seen;
+    return true;
+  }
+
+  /** Nobody sees the time go by: it isn't the game's. */
+  #stand(): void {
+    this.#last = null;
+    this.#passed = 0.0;
   }
 
   /** Whether there is a graphics card to draw with. Throws where none came back in a minute. */
@@ -202,22 +229,69 @@ export class Loop {
       return true;
     }
     const is = this.#card.look();
-    this.#lost = is === "gone";
-    if (is === "new") {
-      this.#newCard?.();
+    if (is === "gone") {
+      this.#loses();
+      return false;
     }
-    return !this.#lost;
+    this.#isNew = this.#isNew || is === "new";
+    if (this.#isNew && !this.#takes(() => this.#newCard?.())) {
+      return false;
+    }
+    this.#isNew = false;
+    if (this.#lost) {
+      this.#lost = false;
+      this.#tellLost(false);
+    }
+    return true;
   }
 
-  #picture(seconds: f64): bool {
+  /** Does `what`. False: the card went in the middle of it. */
+  #takes(what: () => void): bool {
     try {
-      return this.#draw(this.#between(), seconds);
+      what();
+      return true;
     } catch (e) {
       if (!(e instanceof DeviceLostError)) {
         throw e;
       }
-      this.#lost = true;
+      this.#loses();
       return false;
+    }
+  }
+
+  #loses(): void {
+    this.#stand(); // Whoever saw it: a turn, a picture or a new size.
+    if (!this.#lost) {
+      this.#lost = true;
+      this.#tellLost(true);
+    }
+  }
+
+  #picture(seconds: f64): bool {
+    let seen = false;
+    const _ = this.#takes(() => {
+      seen = this.#draw(this.#between(), seconds);
+    });
+    if (!seen) {
+      this.#stand();
+    }
+    this.#passed = 0.0;
+    return seen;
+  }
+
+  /**
+   * One of the screen's turns, as `run` takes each `frame` event: the steps that are due, and a picture where `every` says so. For who has the
+   * window's events in a loop of their own.
+   */
+  turn(now: f64, interval: f64): void {
+    this.#drawn = this.#beat?.due(now, interval) ?? true;
+    this.#turn(now);
+  }
+
+  #turn(now: f64): void {
+    // (One that is asked for while the game is paused is the only one, and is drawn.)
+    if (this.#advance(now) && (this.#drawn || this.#paused)) {
+      const _ = this.#picture(this.#passed);
     }
   }
 
@@ -279,10 +353,7 @@ export class Loop {
             }
             break;
           case "frame":
-            // (One that is asked for while the game is paused is the only one, and is drawn.)
-            if (this.#paused || this.#drawn) {
-              this.frame(e.time);
-            }
+            this.#turn(e.time);
             if (win.open && (!this.#paused || this.#lost)) {
               win.requestFrame();
             }
@@ -290,7 +361,10 @@ export class Loop {
           case "resize":
             // At once and without steps: the OS shows the new size when this event is done.
             if (this.#hasCard()) {
-              const _ = this.#picture(0.0);
+              // (The seconds since the last picture are the next one's.)
+              const _ = this.#takes(() => {
+                const _ = this.#draw(this.#between(), 0.0);
+              });
             }
             if (this.#lost) {
               this.redraw();
@@ -307,7 +381,7 @@ export class Loop {
     } finally {
       this.#window = null;
       this.#stopping = false;
-      this.#last = null; // Until it runs again no time of the game goes by.
+      this.#stand(); // Until it runs again no time of the game goes by.
     }
   }
 }
