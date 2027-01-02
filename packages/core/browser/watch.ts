@@ -5,7 +5,7 @@ import { unread } from "velvet/reactive/page/signal";
 
 type Watch = <T>(source: () => T, run: (now: T, before: T) => void) => void;
 export const watch = ({ effect, own }: Context): Watch => <T>(source: () => T, run: (now: T, before: T) => void): void => {
-  let old: T, first = true;
+  let first = true, old: T;
   effect(() => {
     const now = source(), before = old;
     old = now;
