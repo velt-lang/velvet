@@ -78,7 +78,7 @@ export interface Context<P> extends StoreContext {
   onWake(run: () => void): void;
   provide<T>(what: Injectable<T>, value: T): void;
   errorScope(options: { fallback?: (error: Error, retry: () => void) => Child; onError?: (error: Error) => void }): void;
-  useData<T>(key: Keyed, load: (context: { signal: AbortSignal }) => Promise<T>, options?: { late?: boolean }): AsyncState<T>;
+  useData<T>(key: Keyed, load: (context: { signal: AbortSignal }) => Promise<T>, options?: { late?: boolean; keepPrevious?: boolean }): AsyncState<T>;
   expose(api: ExposedOf<P>): void;
 }
 /** `velvet/web`'s own: the core's and the page. */

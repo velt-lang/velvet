@@ -157,7 +157,7 @@ test("what can't be written isn't sent", async () => {
 });
 
 /** As a setup gives it: a cell for each value; an object that is no list is itself, as in a page, and has no `value`. */
-const context = { signal: (value) => (value === null || typeof value !== "object" || Array.isArray(value) ? { value } : value) };
+const context = { own: { active: true }, signal: (value) => (value === null || typeof value !== "object" || Array.isArray(value) ? { value } : value) };
 const input = (kind, issues) => `{"e":{"kind":"${kind}","says":"x","code":"","issues":${JSON.stringify(issues)}}}`;
 
 const FIRST = { title: "", year: 2027 };
@@ -263,15 +263,73 @@ test("a form goes where its function leads when that is another page of this sit
   globalThis.location = HERE;
 });
 
+test("a form with `onNext` hands on where its function leads, and the page stays; what is no path of this site is handed to nobody", async () => {
+  const went = [], heard = [];
+  globalThis.location = { pathname: "/order", search: "", replace: (to) => went.push(to) };
+  const ordering = useForm(context, serverForm("shop/order"), { first: { name: "ann" }, onNext: (path) => heard.push([path, ordering.pending]) });
+  answers(200, '{"v":7,"n":"/thanks/7"}');
+  await ordering.send();
+  assert.deepEqual([went, heard, ordering.result, ordering.pending], [[], [["/thanks/7", true]], 7, false]);
+  for (const out of ["//evil.example", "https://evil.example/", "javascript:alert(1)", ["/"], "/order"]) {
+    answers(200, JSON.stringify({ v: 8, n: out }));
+    await ordering.send();
+    assert.deepEqual([went, heard.length, ordering.result], [[], out === "/order" ? 2 : 1, 8], JSON.stringify(out));
+  }
+  answers(409, '{"e":{"kind":"","says":"No.","code":"","issues":[]},"n":"/thanks/7"}');
+  await ordering.send();
+  assert.deepEqual([went, heard.length, ordering.error.message], [[], 2, "No."]);
+  globalThis.location = HERE;
+});
+
+/** Two sendings under way at once, the form begun again between them: the later is answered first. What was gone to, and the form's result. */
+async function begunAgain(more, own = { active: true }) {
+  const went = [], open = [];
+  globalThis.location = { pathname: "/order", search: "", replace: (to) => went.push(to) };
+  globalThis.fetch = () => new Promise((done) => open.push((n) => done(new Response(`{"v":"${n}","n":"/${n}"}`, { status: 200, headers: { "x-velvet-rpc": "1" } }))));
+  const form = useForm({ ...context, own }, serverForm("shop/order"), { first: { name: "ann" }, ...more(went) });
+  const a = form.send();
+  form.reset();
+  const b = form.send();
+  open[1]("b");
+  await b;
+  open[0]("a");
+  await a;
+  globalThis.location = HERE;
+  return [went, form.result];
+}
+
+test("an answer to a form that was begun again leads nowhere, by `onNext` or by a new document", async () => {
+  assert.deepEqual(await begunAgain(() => ({})), [["/b"], "b"]);
+  assert.deepEqual(await begunAgain((went) => ({ onNext: (to) => went.push(`by ${to}`) })), [["by /b"], "b"]);
+});
+
+test("`onNext` of a form that is gone with its component isn't called; a new document still comes", async () => {
+  assert.deepEqual(await begunAgain((went) => ({ onNext: (to) => went.push(`by ${to}`) }), { active: false }), [[], "b"]);
+  assert.deepEqual(await begunAgain(() => ({}), { active: false }), [["/b"], "b"]);
+});
+
 test("a form goes nowhere that is no path of this site, whatever the answer says", async () => {
   const went = [];
   globalThis.location = { pathname: "/sign-in", search: "", replace: (to) => went.push(to) };
   const signing = useForm(context, serverForm("people/sign-in"), { first: { name: "ann" } });
-  for (const out of ["//evil.example", "https://evil.example/", "/\\evil.example", "/%2f%2fevil.example", "/%5Cevil.example", "/\t/evil.example", "javascript:alert(1)", "/a\r\nb", "evil", "", 7, null, ["/"], { to: "/" }]) {
+  for (const out of ["//evil.example", "https://evil.example/", "/\\evil.example", "/%2f%2fevil.example", "/%5Cevil.example", "/\t/evil.example", "javascript:alert(1)", "/a\r\nb", "/books/../list", "/books/..", "/./list?a=/", "/books/%2E%2e/list", "/books%2f..%2Flist", "/a\\b", "/a%5cb", "/a%0ab", "/a b", "evil", "", 7, null, ["/"], { to: "/" }]) {
     answers(200, JSON.stringify({ n: out }));
     await signing.send();
     assert.deepEqual([went, signing.done], [[], true], JSON.stringify(out));
   }
+  globalThis.location = HERE;
+});
+
+test("a form follows each honest path of this site", async () => {
+  const went = [];
+  globalThis.location = { pathname: "/sign-in", search: "", replace: (to) => went.push(to) };
+  const signing = useForm(context, serverForm("people/sign-in"), { first: { name: "ann" } });
+  const all = ["/", "/books/7?page=2&next=//x#top", "/a%20b", "/%C3%A5", "/a//b", "/a:b", "/100%25", "/?q=/../x", "/#//x", "/...", "/a..b/.c", "/å€", "/a?x=%zz&y=%5c"];
+  for (const to of all) {
+    answers(200, JSON.stringify({ n: to }));
+    await signing.send();
+  }
+  assert.deepEqual(went, all);
   globalThis.location = HERE;
 });
 
