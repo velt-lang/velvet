@@ -1,19 +1,26 @@
 // bench/parts: what each part of a step takes, for large worlds, and what of it several threads could share. From the root:
 //   scripts/limit.pl 300 velt run --release --backend cranelift packages/physics/bench/parts.velt [heaps|pile|dolls] [bodies] [pause in ms]
 // With `threads` alone: what the solver takes with ever more threads.
+// With `paint [bodies]` or `tower [bodies]`: compare the old order and blocks on one and four threads.
+// With `borders [bodies]`: count the patches crossing spatial cuts in a tower and in the same heap.
+// With `lanes [bodies]`: the same releases on more threads and with finer cuts, and the cost outside the solver.
+// With `same [bodies]`: time the same step from a saved world, with the ordinary threshold.
 //
 // It goes through the same parts as `World.step`, each by the clock, and says so when a body ends elsewhere than there.
 
 import { arrive, stopArrived } from "../src/sent";
 import { Quat, Shape, vec3, Vec3, World } from "../src/lib";
 import { Rest } from "../src/rest";
+import { pushes } from "../src/rows";
 import { Seams } from "../src/seams";
 import { Solver } from "../src/solver";
 import { DYNAMIC } from "../src/store";
 import { Swift } from "../src/swift";
 import { doll } from "../tests/doll";
+import { checkpoint, restore } from "../tests/checkpoint";
 import { Random } from "../tests/help";
 import { workerCount } from "velt/task";
+import { Borders, tower } from "./borders";
 
 const DT: f64 = 1.0 / 60.0;
 const DOWN: Vec3 = vec3(0.0, -9.81, 0.0);
@@ -37,13 +44,21 @@ class Parts {
   /** In how many steps the solver's work was shared. */
   shared: i64 = 0;
 
-  constructor(world: World, threads: i64, each?: i64) {
+  constructor(world: World, threads: i64, each?: i64, minimum?: i64, blocks?: i32) {
     this.#world = world;
-    this.#solver = new Solver(threads, each);
+    this.#solver = new Solver(threads, each, minimum, blocks);
   }
 
-  step(): void {
-    const w = this.#world;
+  get workers(): i64 {
+    return this.#solver.workers;
+  }
+
+  get phases(): i64 {
+    return this.#solver.phases;
+  }
+
+  step(cuts?: Borders[], replay?: World): void {
+    const w = replay ?? this.#world;
     const [s, contacts, joints] = [w.store, w.contacts, w.joints];
     s.ahead = DT;
     stopArrived(s);
@@ -56,9 +71,14 @@ class Parts {
     };
     contacts.findPairs(s);
     lap();
-    contacts.update(s, DT, DT / 4.0);
+    contacts.update(s, DT, DT / 4.0, DOWN, this.#solver.search(contacts.active.length as i64));
     lap();
     this.#seams.run(s, contacts);
+    if (cuts !== undefined) {
+      for (const cut of cuts) {
+        cut.take(w);
+      }
+    }
     lap();
     this.#solver.run(s, contacts, joints, DOWN, DT, 4);
     this.shared += this.#solver.lanes > 0 ? 1 : 0;
@@ -79,7 +99,7 @@ class Parts {
       s.settle(b);
     }
     lap();
-    this.#rest.run(s, contacts, joints, DT);
+    this.#rest.run(s, contacts, joints, DT, DOWN);
     lap();
     contacts.events.length = 0;
     for (const [i, ms] of took.entries()) {
@@ -114,7 +134,7 @@ function heaps(count: i64): World {
 
 /** All in one heap, twice as wide as high: turned anyhow, so that they lie on several others. */
 function pile(count: i64): World {
-  const w = new World();
+  const w = new World({ splitHeap: true });
   ground(w);
   w.reserve(count + 1, count);
   const [r, box] = [new Random(4), Shape.box(0.5, 0.5, 0.5)];
@@ -272,6 +292,115 @@ function threads(name: string, count: i64, make: (count: i64) => World): void {
   }
 }
 
+/** Same releases. The old order is a timing control only: only the block runs
+ * should be identical. Measure in turns so a busy moment falls on both. */
+function paint(count: i64, make: (count: i64) => World, more: bool = false): void {
+  const worlds = [make(count), make(count), make(count)];
+  const trials = [
+    new Parts(worlds[0], 1, 3, 1000000000),
+    new Parts(worlds[1], 1, 3, 16),
+    new Parts(worlds[2], 4, 3, 16),
+  ];
+  const names = ["original", "8/1", "8/4"];
+  if (more) {
+    worlds.push(make(count), make(count));
+    trials.push(new Parts(worlds[3], 8, 3, 16), new Parts(worlds[4], 4, 3, 16, 16));
+    names.push("8/8", "16/4");
+  }
+  const workers = new Array<i64>(names.length).fill(0);
+  const phases = new Array<i64>(names.length).fill(0);
+  const used = new Array<i64>(names.length).fill(0);
+  const patches = new Array<i64>(names.length).fill(0);
+  const points = new Array<i64>(names.length).fill(0);
+  for (let tick = 0; tick < FALLS + COUNTS; tick++) {
+    for (let j = 0; j < names.length; j++) {
+      const i = tick % 2 === 0 ? j : names.length - 1 - j;
+      const part = trials[i];
+      part.step();
+      if (more && tick >= FALLS) {
+        const c = worlds[i].contacts;
+        for (const k of c.active) {
+          if (pushes(c, k)) {
+            for (let p = c.patch[k]; p >= 0; p = c.nextPatch[p]) {
+              patches[i] += 1;
+              points[i] += c.points[p] as i64;
+            }
+          }
+        }
+      }
+      if (tick >= FALLS && part.workers > 0) {
+        workers[i] += part.workers;
+        phases[i] += part.phases;
+        used[i] += 1;
+      }
+    }
+  }
+  const stats = (ms: f64[]): string => {
+    const t = ms.toSorted((a, b) => a - b);
+    return [0.0, 0.5, 0.95, 1.0].map((q) => at(t, q).toFixed(3)).join("/");
+  };
+  console.log(`${count} awake, ${workerCount()} runtime threads, ms best/median/p95/worst`);
+  for (const [i, name] of names.entries()) {
+    const t = trials[i].times;
+    const solve = t[3].slice(FALLS);
+    const step = solve.map((_, k) => t.reduce((n, part) => n + part[k + FALLS], 0.0));
+    const n = Math.max(1.0, used[i] as f64);
+    const mean = (v: i64): string => ((v as f64) / n).toFixed(2);
+    console.log(
+      `  ${name} solver ${stats(solve)} step ${stats(step)} blocked ${used[i]}/${COUNTS} workers ${mean(workers[i])} phases ${mean(phases[i])}`,
+    );
+    if (more) {
+      console.log(
+        `    patches ${patches[i] / (COUNTS as i64)}, points ${points[i] / (COUNTS as i64)}`,
+      );
+    }
+    if (more && i === 2) {
+      for (const [j, label] of PARTS.entries()) {
+        console.log(`    ${label} ${stats(t[j].slice(FALLS))}`);
+      }
+    }
+  }
+  if (sum(worlds[1]) !== sum(worlds[2]) || (more && sum(worlds[1]) !== sum(worlds[3]))) {
+    throw new Error("the two blocked heaps disagree");
+  }
+}
+
+/** Restore outside the clock. Hold the geometry, contact history and the number
+ * of points fixed even when different solve orders would diverge after a hit. */
+function sameStep(name: string, w: World, count: i64): void {
+  const fall = new Parts(w, 1, 3, 1000000000);
+  for (let i = 0; i < FALLS; i++) {
+    fall.step();
+  }
+  const data = checkpoint(w);
+  const trials = [new Parts(w, 1, 3, 1000000000), new Parts(w, 1), new Parts(w, 4)];
+  const sums = [0.0, 0.0, 0.0];
+  for (let tick: i64 = 0; tick < count + 2; tick++) {
+    for (let j: i64 = 0; j < 3; j++) {
+      const i = tick % 2 === 0 ? j : 2 - j;
+      const world = restore(data);
+      trials[i].step(undefined, world);
+      sums[i] = sum(world);
+    }
+    if (sums[1] !== sums[2]) {
+      throw new Error("replay differs between workers");
+    }
+  }
+  console.log(`${name}, ${count} repetitions, solver and step ms best/median`);
+  const stats = (times: f64[]): string => {
+    times.sort((a, b) => a - b);
+    return `${at(times, 0.0).toFixed(4)}/${at(times, 0.5).toFixed(4)}`;
+  };
+  for (const [i, title] of ["original", "one", "four"].entries()) {
+    const t = trials[i].times;
+    const solve = t[3].slice(2);
+    const step = solve.map((_, k) => t.reduce((n, part) => n + part[k + 2], 0.0));
+    console.log(
+      `  ${title}: ${stats(solve)} and ${stats(step)}, last workers ${trials[i].workers}`,
+    );
+  }
+}
+
 const only = process.argv[2] ?? "";
 if (only === "threads") {
   for (const count of [30, 75, 150, 300, 1500] as i64[]) {
@@ -282,6 +411,39 @@ if (only === "threads") {
   }
 }
 const size = parseInt(process.argv[3] ?? "0") as i64;
+if (only === "same") {
+  const count: i64 = size > 0 ? size : 2800;
+  sameStep("small pile", pile(80), 60);
+  sameStep("tower", tower(count), 16);
+  sameStep("pile", pile(count), 16);
+}
+if (only === "lanes") {
+  const count: i64 = size > 0 ? size : 2800;
+  console.log("tower, blocks/threads");
+  paint(count, tower, true);
+  console.log("pile, blocks/threads");
+  paint(count, pile, true);
+}
+if (only === "borders") {
+  const count: i64 = size > 0 ? size : 2800;
+  for (const name of ["tower", "pile"]) {
+    const w = name === "tower" ? tower(count) : pile(count);
+    const parts = new Parts(w, 1, 3, 1000000000);
+    const cuts = [new Borders(8), new Borders(16)];
+    for (let tick = 0; tick < FALLS + COUNTS; tick++) {
+      parts.step(tick >= FALLS ? cuts : undefined);
+    }
+    console.log(`${name}, ${count} bodies, ${w.awake} awake, ${groups(w)}`);
+    for (const cut of cuts) {
+      console.log(cut.report());
+    }
+  }
+}
+if (only === "paint" || only === "tower") {
+  for (const n of size > 0 ? [size] : [100, 200, 300, 400, 600, 800, 1200, 1800, 2800] as i64[]) {
+    paint(n, only === "tower" ? tower : pile);
+  }
+}
 for (const count of size > 0 ? [size] : [1000, 5000, 20000] as i64[]) {
   if ("heaps".includes(only)) {
     measure("heaps of 20", count, heaps);

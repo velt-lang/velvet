@@ -387,6 +387,7 @@ async function main() {
 `allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"]`. A window's sizes are numbers with a point (`24.0`): Velt tells whole numbers from
 others. The first build also makes the graphics library, which takes Rust and some minutes, once (`docs/wgpu-native.md`).
 `velt run src/window.velt` opens the window; `velt run src/server.velt` is the page, as before. One folder, two programs, and the counter written once.
+[An app in a window](window.md) goes on from here: pages, a form, a server, a test, and the app packed.
 
 **Larger text, and zoom.** A window follows the size of text that somebody set in their system, by itself and while it runs: say a row's `minHeight` and
 not its `height`, and it grows with its words. Where a text or a part of an app can't grow so far, `textSizeMost` bounds it, as a factor, and the lowest
