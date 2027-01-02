@@ -39,13 +39,13 @@ export function asChromium(driver, name, calm) {
   const move = ({ x, y }) => ({ type: "pointerMove", x: Math.round(x), y: Math.round(y), duration: 0 });
 
   let at = "";
-  const mouse = ({ type, modifiers = 0, x, y, button = "left", deltaX = 0, deltaY = 0 }) => {
+  const mouse = async ({ type, modifiers = 0, x, y, button = "left", deltaX = 0, deltaY = 0 }) => {
     if (modifiers !== 0) throw new Cannot(`${name} can't be told of a key that is held but was never pressed`);
     if (type === "mouseWheel") return acts([{ type: "wheel", id: "wheel", actions: [{ type: "scroll", x: Math.round(x), y: Math.round(y), deltaX, deltaY, duration: 0 }] }]);
     const then = type === "mouseMoved" ? [] : [{ type: type === "mousePressed" ? "pointerDown" : "pointerUp", button: BUTTONS[button] }];
-    // (A press where the mouse is already moves nothing.)
-    const stays = then.length > 0 && at === `${[x, y]}`;
-    at = `${[x, y]}`;
+    // (A press where the mouse is already moves nothing. In another page it is nowhere yet.)
+    const now = `${[x, y, (await driver.evaluate("performance.timeOrigin").catch(() => ({}))).value]}`, stays = then.length > 0 && at === now;
+    at = now;
     return acts([pointer("mouse", "mouse", [...(stays ? [] : [move({ x, y })]), ...then])]);
   };
   /** Chromium is told which fingers are there; WebDriver what each of them does. */
@@ -71,6 +71,7 @@ export function asChromium(driver, name, calm) {
     return acts([{ type: "key", id: "keys", actions: [...before.map(act("keyDown")), { type: type === "keyUp" ? "keyUp" : "keyDown", value }, ...after.map(act("keyUp"))] }]);
   };
   const evaluate = async ({ expression }) => {
+    await way;
     const { value, error } = await driver.evaluate(expression);
     return error === undefined ? { result: { value } } : { result: {}, exceptionDetails: { text: error, exception: { description: error } } };
   };
@@ -86,8 +87,12 @@ export function asChromium(driver, name, calm) {
       await new Promise((go) => setTimeout(go, 4));
     }
   };
+  /** The way to another page, until it is there: what is asked meanwhile is asked of that one, as in Chromium. */
+  let way = Promise.resolve();
   const navigate = async (url) => {
-    await driver.navigate(url);
+    const going = driver.navigate(url);
+    way = going.catch(() => {});
+    await going;
     for (const name of bound) await bind(name);
   };
 

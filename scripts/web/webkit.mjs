@@ -59,7 +59,7 @@ async function proxy(tell, folder) {
     const { "accept-encoding": _, ...headers } = request.headers; // (what is written before a script is no gzip)
     const on = ask(request.url, { method: request.method, headers }, (answer) => {
       const mimeType = (answer.headers["content-type"] ?? "").split(";")[0];
-      const type = request.headers["sec-fetch-dest"] === "document" || mimeType === "text/html" ? "Document" : mimeType === "text/css" ? "Stylesheet" : mimeType.endsWith("javascript") ? "Script" : "Other";
+      const type = request.headers["sec-fetch-dest"] === "document" || mimeType === "text/html" ? "Document" : mimeType === "text/css" ? "Stylesheet" : request.headers["sec-fetch-dest"] === "script" || mimeType.endsWith("javascript") ? "Script" : "Other";
       tell("answered", { type, response: { status: answer.statusCode, mimeType, url: seen } });
       if (type === "Script" && answer.statusCode === 200) {
         delete answer.headers["content-length"];
@@ -141,8 +141,6 @@ export async function webkit(profile, limit, until, { scripts }) {
       await new Promise((go) => setTimeout(go, 20));
     }
   };
-  /** The way to another page, until it is there: what is asked meanwhile is asked of that one, as in the other two. */
-  let way = Promise.resolve();
   const go = async (url) => {
     const from = await look();
     told ??= from?.[0] ?? null; // (the empty page that it began with is no news)
@@ -153,15 +151,10 @@ export async function webkit(profile, limit, until, { scripts }) {
   return Object.assign(driver, {
     child,
     async evaluate(code) {
-      await way;
       const { value, thrown } = await run(code);
       return thrown === undefined ? { value } : { error: thrown };
     },
-    navigate(url) {
-      const going = go(url);
-      way = going.catch(() => {});
-      return going;
-    },
+    navigate: go,
     letGo: () => call("DELETE", `${session}/actions`),
     async actions(actions) {
       // (Its driver would make a mouse's click of it, and a test of fingers would say nothing.)
