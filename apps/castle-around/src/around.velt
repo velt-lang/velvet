@@ -2,6 +2,7 @@
 
 import {
   Blend,
+  Compare,
   Format,
   GpuArray,
   GpuFunction,
@@ -13,6 +14,7 @@ import {
 } from "velvet/gpu";
 import type { Resource } from "velvet/gpu";
 import { Dust, PUFFS } from "./dust";
+import { FAR, Grass } from "./grass";
 import { Ground } from "./ground";
 import { DUSTY, FLAMES, MORE, PUFFED, SPARKLE, SPARKS, STREAKS } from "./over";
 import { ASKED, RAY } from "./streaks";
@@ -21,9 +23,19 @@ import type { asked } from "./streaks";
 /** The flames' time begins anew each hour: a float has no room for more. */
 const HOUR: f64 = 3600.0;
 
-/** Something of four corners for each instance, over the picture. */
+/** Something of four corners for each instance, over the picture, and behind the grass that stands before it. */
 function sheets(code: string, name: string, format: i32, blend: i32 = Blend.Over): Pipeline {
-  return Pipeline.render(code, { vertex: "vs", fragment: "fs", name, format, blend, strip: true });
+  return Pipeline.render(code, {
+    vertex: "vs",
+    fragment: "fs",
+    name,
+    format,
+    blend,
+    strip: true,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: false,
+  });
 }
 
 export class Around {
@@ -42,8 +54,17 @@ export class Around {
   readonly #flames: Pipeline;
   readonly #sparks: Pipeline;
   readonly #streaks: Pipeline;
-  readonly #puffed: Pipeline = sheets(PUFFED, "dust", Format.Rgba16f);
+  readonly #puffed: Pipeline = Pipeline.render(PUFFED, {
+    vertex: "vs",
+    fragment: "fs",
+    name: "dust",
+    format: Format.Rgba16f,
+    blend: Blend.Over,
+    strip: true,
+  });
   readonly #dusty: Pipeline;
+  readonly #grass: Grass;
+  readonly #prints: GpuArray<f32>;
   /** The dust, a quarter as wide and high as the picture. */
   #cloud: Texture | null = null;
   #now: f64 = 0.0;
@@ -55,6 +76,8 @@ export class Around {
     this.found = new GpuArray<u32>(lamps);
     this.#dust = new Dust(poses);
     this.#puffs = new GpuArray<f32>(this.#dust.puffs);
+    this.#grass = new Grass(format);
+    this.#prints = new GpuArray<f32>(this.#dust.prints);
     this.#flames = sheets(FLAMES, "flames", format);
     this.#sparks = sheets(SPARKLE, "sparks", format);
     this.#streaks = sheets(STREAKS, "streaks", format);
@@ -64,6 +87,9 @@ export class Around {
       name: "dust over it",
       format,
       blend: Blend.Over,
+      depthFormat: Format.Depth32f,
+      depthCompare: Compare.Always,
+      depthWrite: false,
     });
   }
 
@@ -81,6 +107,7 @@ export class Around {
   step(poses: readonly f32[], now: f64): void {
     if (!this.plain && this.#dust.step(poses, now)) {
       this.#puffs.set(this.#dust.puffs);
+      this.#prints.set(this.#dust.prints);
     }
   }
 
@@ -88,6 +115,17 @@ export class Around {
   again(poses: readonly f32[]): void {
     this.#dust.again(poses);
     this.#puffs.set(this.#dust.puffs);
+    this.#prints.set(this.#dust.prints);
+  }
+
+  /** The eye, which is `high` up, or the light is another one: the grass near it is picked anew. `light`: of each pixel of `where`. */
+  sow(where: Texture, light: Texture, lamps: GpuArray<f32>, eye: GpuArray<f32>, high: f64): void {
+    // (From high above its colour on the ground is enough, and nothing is asked at all.)
+    if (this.plain || high > FAR) {
+      this.#grass.none();
+      return;
+    }
+    this.#grass.pick(eye, this.#ground.map, this.#even, where, light, lamps, this.#prints);
   }
 
   /** Eye or lamps are others now: `rays` are made anew, for whoever traces them into `found`. */
@@ -126,10 +164,11 @@ export class Around {
     return !this.plain && this.#dust.seen(this.#now);
   }
 
-  /** In the picture's last pass, over all: streaks on the water, dust, flames and sparks. */
+  /** In the picture's last pass, over all: grass, streaks on the water, dust, flames and sparks. The pass has a depth (Depth32f) that is 0 far away. */
   over(pass: Pass, where: Texture, lamps: GpuArray<f32>, eye: GpuArray<f32>): void {
     const all: Resource[] = [eye, this.#time, where, lamps];
     const count = this.#count as i32;
+    this.#grass.draw(pass, [eye, this.#time, where]);
     pass.pipeline(this.#streaks);
     pass.bind(0, this.#streaks.bind(0, [...all, this.found]));
     pass.draw(4, count);
@@ -153,7 +192,8 @@ export class Around {
     this.#ground.dispose();
     this.#cloud?.dispose();
     this.#asked.dispose();
-    for (const a of [this.#time, this.#puffs, this.rays]) {
+    this.#grass.dispose();
+    for (const a of [this.#time, this.#puffs, this.#prints, this.rays]) {
       a.dispose();
     }
     this.found.dispose();
