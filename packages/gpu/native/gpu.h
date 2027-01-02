@@ -114,6 +114,7 @@ int32_t vgpu_lost(void);
 int32_t vgpu_generation(void);       // counts the devices
 int32_t vgpu_reopen(void);           // when it is lost, else nothing
 void vgpu_lose(void);                // gives the device up, as if it were lost (tests)
+void vgpu_gives_up(void);            // no other device is asked for any more: where a page shows the program, it says so if that ends now
 const char *vgpu_error(void);        // the last failure, "" when none; valid until the next call
 int64_t vgpu_error_count(void);      // validation errors so far: 0 in a correct program
 const char *vgpu_adapter_name(void);

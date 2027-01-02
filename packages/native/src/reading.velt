@@ -1,0 +1,215 @@
+// native (internal): `reading`, of the few elements that are read elsewhere than they are written (`readIn`): a reader and Tab find each first in the element
+// it names. Painting and layout know nothing of it. Nobody tells when one of them has ended: that is seen when the next one asks.
+
+import { NONE } from "velvet/layout";
+import { elements, Place } from "./element";
+import { AttrValue } from "./jsx-runtime";
+import { Stood } from "./place";
+import { Ref, UiElement } from "./ref";
+import { DISABLED } from "./style";
+import { clientIn } from "./text-client";
+
+struct Moved {
+  readonly place: Place;
+  readonly to: Ref<UiElement>;
+}
+
+class Reading {
+  #all: Moved[] = [];
+
+  /** Somebody says it. (Whoever goes along the tree asks this first, and pays nothing else for it.) */
+  get any(): bool {
+    return this.#all.length > 0;
+  }
+
+  set(id: i32, v: AttrValue): void {
+    this.#all = this.#all.filter((m) => m.place.id !== id && elements.alive(m.place));
+    if (v instanceof Ref) {
+      this.#all.push({ place: elements.named(id), to: v as Ref<UiElement> });
+    }
+  }
+
+  /**
+   * In which element `id` is read; NONE: where it is written. That also where the other one isn't there, can't be come to now, or is one that nothing is read in,
+   * a text or a field; where it is in `id` itself, or one comes round to `id` again from there; and where one of them is in a layer or a trap of Tab and the
+   * other isn't: nobody is led out of a dialog by this, nor into one.
+   */
+  homeOf(id: i32): i32 {
+    const at = this.#all.findIndex((m) => m.place.id === id && elements.alive(m.place));
+    return at < 0 ? NONE : this.#homes()[at];
+  }
+
+  /** Where each of them is read. */
+  #homes(): i32[] {
+    const homes = this.#all.map((m) => wanted(m));
+    for (;;) {
+      const round = homes.map((_, i) => this.#comesRound(i as i64, homes));
+      if (!round.includes(true)) {
+        return homes;
+      }
+      // (All in a ring are read where they are written. That may close another one: so it is looked at again. Each time there are fewer.)
+      round.forEach((is, i) => {
+        homes[i] = is ? NONE : homes[i];
+      });
+    }
+  }
+
+  /** Whether one comes from the home of the one at `i` to that one again, by what each is read in. */
+  #comesRound(i: i64, homes: readonly i32[]): bool {
+    const { id } = this.#all[i].place;
+    let n = homes[i];
+    // (A ring that it isn't in itself goes round for ever.)
+    let left = homes.length;
+    while (n !== NONE && n !== id && left >= 0) {
+      const at = this.#all.findIndex((m) => m.place.id === n);
+      const home = at < 0 ? NONE : homes[at];
+      left -= home === NONE ? 0 : 1;
+      n = home === NONE ? elements.tree.parent[n] : home;
+    }
+    return n === id;
+  }
+
+  /** Those that are read first in `id`, in their order in the tree. */
+  guestsOf(id: i32): i32[] {
+    if (this.#all.some((m) => !elements.alive(m.place))) {
+      // (When the last one has ended nobody asks any more.)
+      this.#prune();
+    }
+    const all: i32[] = [];
+    const homes = this.#homes();
+    for (let i: i64 = 0; i < homes.length; i++) {
+      const { place } = this.#all[i];
+      if (homes[i] === id) {
+        const before = all.findIndex((n) => isBefore(place.id, n));
+        all.splice(before < 0 ? all.length : before, 0, place.id);
+      }
+    }
+    return all;
+  }
+
+  /** The element that `id` is read in. */
+  around(id: i32): i32 {
+    const home = this.homeOf(id);
+    return home === NONE ? elements.tree.parent[id] : home;
+  }
+
+  /** All of them, each before the one it is read in. */
+  pairs(): i32[] {
+    this.#prune();
+    const homes = this.#homes();
+    return this.#all.flatMap(({ place }, i) => [place.id, homes[i]]);
+  }
+
+  #prune(): void {
+    this.#all = this.#all.filter((m) => elements.alive(m.place));
+  }
+
+  /** `Stood.before`, by the order of reading. */
+  isAfter({ id, past }: Stood, n: i32): bool {
+    let mine = NONE;
+    for (let around = id; around !== NONE; around = this.around(around)) {
+      let its = NONE;
+      let up = n;
+      while (up !== NONE && up !== around) {
+        its = up;
+        up = this.around(up);
+      }
+      if (up === around) {
+        return its !== NONE && (mine === NONE ? !past : this.#isLater(around, its, mine));
+      }
+      mine = around;
+    }
+    return false;
+  }
+
+  /** Whether `a` is read after `b`, both right in `around`. */
+  #isLater(around: i32, a: i32, b: i32): bool {
+    const guests = this.guestsOf(around);
+    const [first, second] = [guests.indexOf(b), guests.indexOf(a)];
+    return second < 0 ? first >= 0 || isBefore(b, a) : first >= 0 && first < second;
+  }
+}
+
+/** Where it is to be read, when that one may have it; NONE: nowhere else than it is written. */
+function wanted({ place, to }: Moved): i32 {
+  const at = to.current?.place ?? null;
+  if (at === null || !elements.alive(at) || !elements.alive(place) || !holds(at.id)) {
+    return NONE;
+  }
+  const { lifted, parent } = elements.tree;
+  const within = parent[place.id];
+  return !lifted[place.id] &&
+    !isIn(at.id, place.id) &&
+    isReached(at.id) &&
+    isReached(within) &&
+    circleOf(at.id) === circleOf(within)
+    ? at.id
+    : NONE;
+}
+
+/** A reader is told of what is in it. */
+function holds(id: i32): bool {
+  return !elements.isText[id] && clientIn(id) === null;
+}
+
+/** Whether `id` is `outer`, or written in it. */
+function isIn(id: i32, outer: i32): bool {
+  let n = id;
+  while (n !== NONE && n !== outer) {
+    n = elements.tree.parent[n];
+  }
+  return n !== NONE;
+}
+
+/** A reader and Tab come to it. */
+function isReached(id: i32): bool {
+  for (let n = id; n !== NONE; n = elements.tree.parent[n]) {
+    if (
+      elements.untouchable(n) ||
+      elements.inState(n, DISABLED) ||
+      (elements.says.of(n)?.silent ?? false)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** The layer or the trap of Tab that is nearest around what stands in `id`, else the root. */
+function circleOf(id: i32): i32 {
+  const { parent, lifted } = elements.tree;
+  let n = id;
+  while (n !== NONE && !lifted[n] && !elements.trap[n] && parent[n] !== NONE) {
+    n = parent[n];
+  }
+  return n;
+}
+
+/** Whether `a` is written before `b`. (Neither is in the other, or `a` is around `b`.) */
+function isBefore(a: i32, b: i32): bool {
+  const t = elements.tree;
+  const ways = [a, b].map((id) => {
+    const way: i32[] = [];
+    for (let n = id; n !== NONE; n = t.parent[n]) {
+      way.unshift(n);
+    }
+    return way;
+  });
+  const [one, two] = [ways[0], ways[1]];
+  const at = one.findIndex((n, i) => i >= two.length || two[i] !== n);
+  if (at < 0) {
+    return true;
+  }
+  if (at >= two.length) {
+    return false;
+  }
+  for (let n = t.next[one[at]]; n !== NONE; n = t.next[n]) {
+    if (n === two[at]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Read and written on the drawing thread only. */
+export const reading = new Reading();
