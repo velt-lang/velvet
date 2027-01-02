@@ -100,11 +100,27 @@ export const shelf = signal<Book[]>([
 ]);
 ```
 
-Now the pages. A `Link` leads to a place, here to one book's. `Screen` is what a page has its content in: it scrolls where that is too long. The page of a book
-is told its `id`.
+Now the pages, in one file, from its top to its end:
+
+- `Frame` stands around all of them. `Screens` is a bar with the page's title, and a button that leads back where there is something to go back to.
+- `Home` is the list. A `Link` leads to a place, here to one book's.
+- `One` is a book's page. It is told its `id`.
+- `Screen` is what each page has its content in. It scrolls where that is too long.
+- `all` is the table. It says which page is at which place, and what it is called.
 
 **`scripts/outside/window/2/src/pages.velt`**
 ```tsx
+import { component } from "velvet/native";
+import { Link } from "velvet/native/router";
+import { Screen, Screens } from "velvet/kit/screens";
+import { layout, page, pages } from "velvet/router";
+import type { LayoutProps, PageProps } from "velvet/router";
+import { book, home } from "./routes";
+import { shelf } from "./shelf";
+
+/** What stands around every page: a bar with its title, and the way back. */
+const Frame = component<LayoutProps>(({ slots }) => () => <Screens>{slots.default?.()}</Screens>);
+
 const Home = component(() => () => (
   <Screen style={{ padding: 8.0 }}>
     {shelf.value.map((one) => (
@@ -125,18 +141,7 @@ const One = component<PageProps<typeof book>>(({ props }) => () => {
     </Screen>
   );
 });
-```
 
-The table says which page is at which place, and what it is called. `Screens` stands around all of them: a bar with the title, and a button that leads back.
-
-**`scripts/outside/window/2/src/pages.velt`**
-```tsx
-/** What stands around every page: a bar with its title, and the way back. */
-const Frame = component<LayoutProps>(({ slots }) => () => <Screens>{slots.default?.()}</Screens>);
-```
-
-**`scripts/outside/window/2/src/pages.velt`**
-```tsx
 const titleOf = (id: string): string =>
   shelf.value.find((one) => `${one.id}` === id)?.title ?? "No such book";
 
@@ -172,10 +177,22 @@ export const App = component(() => () => (
 
 A new book has a title and a year. `useForm` holds what stands in the fields. `velvet/use` is one more line in `package.velt`.
 
-The rules say what is wrong, and with which field. `send` is what happens when nothing is.
+The page has a file of its own. `rules` say what is wrong, and with which field. `add` is what happens when nothing is. In the page each field gets its
+`model`: it shows what the form has, and writes there. `Field.Root` keeps a field, its label and its error together, for the eye and for a screen reader.
+`shown("title")` says what is wrong with the title, but not before somebody has tried to add the book. `watch` waits for the result, and then the new book's
+page takes the place of this one.
 
 **`scripts/outside/window/3/src/new-book.velt`**
 ```tsx
+import { component } from "velvet/native";
+import { Button, Field, Input, NumberInput } from "velvet/kit";
+import { Screen } from "velvet/kit/screens";
+import { router } from "velvet/router";
+import { useForm } from "velvet/use";
+import type { Rules } from "velvet/use";
+import { book } from "./routes";
+import { shelf } from "./shelf";
+
 type NewBook = { title: string; year: number };
 
 const rules: Rules<NewBook> = (made, issues) => {
@@ -189,13 +206,7 @@ async function add(made: NewBook): Promise<number> {
   shelf.value = [...shelf.value, { id, ...made }];
   return id;
 }
-```
 
-In the page each field gets its `model`: it shows what the form has, and writes there. `Field.Root` keeps a field, its label and its error together, for the eye
-and for a screen reader. `shown("title")` says what is wrong with the title, but not before somebody has tried to add the book. `watch` waits for the result, and then the new book's page takes the place of this one.
-
-**`scripts/outside/window/3/src/new-book.velt`**
-```tsx
 export const NewBookPage = component((c) => {
   const r = c.inject(router);
   const adding = useForm(c, { first: { title: "", year: 2027 }, rules, send: add });
@@ -227,8 +238,19 @@ export const NewBookPage = component((c) => {
 });
 ```
 
-The list gets a button that leads there. It is written in the page and stands in the bar, as it is one of the page's own. This is `Home` now; `newBook` is one
-more place in `src/routes.velt`, and one more line in the table.
+It has a place:
+
+**`scripts/outside/window/3/src/routes.velt`**
+```tsx
+import { route } from "velvet/router";
+
+export const home = route("/");
+export const book = route("/books/:id");
+export const newBook = route("/new");
+```
+
+The list gets a button that leads there. It is written in the page and stands in the bar, as it is one of the page's own. These are `Home` and the table
+now. The file imports `Button` from `velvet/kit`, `ScreenActions` from `velvet/kit/screens`, `router` from `velvet/router`, and the new page and its place.
 
 **`scripts/outside/window/3/src/pages.velt`**
 ```tsx
@@ -249,6 +271,17 @@ const Home = component(({ inject }) => {
     </Screen>
   );
 });
+```
+
+**`scripts/outside/window/3/src/pages.velt`**
+```tsx
+export const all = pages([
+  layout(Frame, [
+    page(home, Home, { title: "Books" }),
+    page(newBook, NewBookPage, { title: "A new book" }),
+    page(book, One, { title: ({ params }) => titleOf(params.id) }),
+  ]),
+]);
 ```
 
 `Add` without a title says that a book has one. With one, its page comes, and back leads to the list with the new book in it.
@@ -367,10 +400,25 @@ async function main() {
 ```
 
 `useData` asks for something, under a name. Until the answer is there it is `pending`. When a function says that `"books"` has changed, whoever shows it asks
-again by itself. Here are the two pages that change:
+again by itself. This is all of
+`src/pages.velt`:
 
 **`scripts/outside/window/4/src/pages.velt`**
 ```tsx
+import { component, useData } from "velvet/native";
+import { Link } from "velvet/native/router";
+import { Button } from "velvet/kit";
+import { Screen, ScreenActions, Screens } from "velvet/kit/screens";
+import { layout, page, pages, router } from "velvet/router";
+import type { LayoutProps, PageProps } from "velvet/router";
+import { books } from "./books";
+import { NewBookPage } from "./new-book";
+import { book, home, newBook } from "./routes";
+import { Wrong } from "./wrong";
+
+/** What stands around every page: a bar with its title, and the way back. */
+const Frame = component<LayoutProps>(({ slots }) => () => <Screens>{slots.default?.()}</Screens>);
+
 const Home = component(({ inject }) => {
   const r = inject(router);
   const all = useData("books", () => books.all());
@@ -415,6 +463,14 @@ const One = component<PageProps<typeof book>>(({ props, inject, effect }) => {
     </Screen>
   );
 });
+
+export const all = pages([
+  layout(Frame, [
+    page(home, Home, { title: "Books" }),
+    page(newBook, NewBookPage, { title: "A new book" }),
+    page(book, One, { title: "A book" }),
+  ]),
+]);
 ```
 
 A server may not be there. Then a person should read that, and be able to try again:
@@ -436,11 +492,19 @@ export const Wrong = component<{ error: Error; again: () => void }>(({ props }) 
 ));
 ```
 
-The form sends to the server's function now. What it imports is another thing, and what it gives is the whole book. Below `Add` stands `adding.error`, for when the
-server can't be reached. This is its beginning:
+The form sends to the server's function now. What it imports is another thing, and what it gives is the whole book. Below `Add` stands `adding.error`, for
+when the server can't be reached. All of it:
 
 **`scripts/outside/window/4/src/new-book.velt`**
 ```tsx
+import { component } from "velvet/native";
+import { Button, Field, Input, NumberInput } from "velvet/kit";
+import { Screen } from "velvet/kit/screens";
+import { router } from "velvet/router";
+import { useForm } from "velvet/rpc";
+import { bookRules, books } from "./books";
+import { book } from "./routes";
+
 export const NewBookPage = component((c) => {
   const r = c.inject(router);
   const adding = useForm(c, books.add, { first: { title: "", year: 2027 }, rules: bookRules });
@@ -452,6 +516,25 @@ export const NewBookPage = component((c) => {
       }
     },
   );
+  return () => {
+    const wrong = adding.shown("title");
+    return (
+      <Screen style={{ padding: 20.0, gap: 14.0 }}>
+        <Field.Root invalid={wrong !== null}>
+          <Field.Label>Title</Field.Label>
+          <Input model={adding.model("title")} />
+          {wrong !== null && <Field.Error>{wrong}</Field.Error>}
+        </Field.Root>
+        <Field.Root>
+          <Field.Label>Year</Field.Label>
+          <NumberInput model={adding.model("year")} />
+        </Field.Root>
+        <Button loading={adding.pending} onPress={() => void adding.send()}>Add</Button>
+        <text>{adding.error?.message ?? ""}</text>
+      </Screen>
+    );
+  };
+});
 ```
 
 `velt run src/server.velt` in one terminal, `velt run` in another. A book that is added is in every window that is opened after it. Who has signed in, and
@@ -533,8 +616,8 @@ What is tried of that, and what isn't:
 | Windows, `velt pack windows`; a Mac, `velt pack mac` | Written, and tried in parts with made-up programs. Nobody has packed an app from outside there yet, and nothing is signed. |
 | `velt pack` itself | The command comes with a coming Velt. Until then the packer in `velvet/app` is built and run from its file, as `scripts/outside/pack-window.sh` does it. |
 
-The server goes its own way: [`velt pack web`](start.md#to-another-machine) packs one. In `src/main.velt` the window then needs its address: `BOOKS`, or what you
-write there.
+The server goes its own way: [`velt pack web`](start.md#to-another-machine) packs one. In `src/main.velt` the window then needs its address: `BOOKS`, or
+what you write there.
 
 ## Where it goes on
 

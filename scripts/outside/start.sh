@@ -42,7 +42,8 @@ if [ -n "${WINDOW:-}" ]; then
 fi
 for name in $names; do
   dest="$top/publish/$name"
-  copy_inputs "$root/packages/$name" "$dest" package.velt src native LICENSE LICENCE NOTICE
+  copy_inputs "$root/packages/$name" "$dest" package.velt src native 'LICEN*' 'NOTICE*' 'COPYING*'
+  ls "$dest"/LICEN* > /dev/null 2>&1 || cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$dest/"
   (
     cd "$dest"
     sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e "s/^    targets: \[.*\],$/    targets: [\"${host:-}\"],/" package.velt

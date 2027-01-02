@@ -19,4 +19,10 @@ mkdir "$top/unpacked"; tar -xzf "$archive" -C "$top/unpacked"
 program=$(find "$top/unpacked" -type f -perm -u+x -name '*books*' | head -n 1)
 [ -n "$program" ] || fail "no program in $archive"
 if ldd "$program" | grep "not found" >> "$said"; then fail "the program asks for a library that isn't here"; fi
+# It starts, and is still there after a while: on a screen in memory, where there is one. (Without a server: it says so, and lives on.)
+if command -v xvfb-run > /dev/null; then
+  (cd "$top/unpacked" && env -u WAYLAND_DISPLAY xvfb-run -a -s "-screen 0 800x900x24" timeout 15 "$program") >> "$said" 2>&1 && ended=0 || ended=$?
+  [ "$ended" = 124 ] || fail "the program ended by itself ($ended)"
+  echo "ok   start: $n-pack.txt: the unpacked program starts"
+fi
 echo "ok   start: $n-pack.txt: ${archive##*/}"

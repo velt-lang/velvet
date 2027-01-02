@@ -37,5 +37,9 @@ No path into the checkout is available to the app.
   The web app takes `icons` and `icons/web`. Its lock must be free of the window
   packages even when both entries are available in the registry.
 
+`scripts/outside-test.sh --window` does the same for `docs/window.md`, an app in a window: each step of `window/` is installed by
+version, checked and tested, step 4 with its server and without, and step 6 is packed for Linux, unpacked elsewhere and started (`pack-window.sh`;
+without `xvfb-run` it isn't started, and the trial doesn't say that it was).
+
 The guide for authors, `docs/extending.md`, shows the code of these packages. `perl scripts/outside/guide.pl`,
 which the trial runs first, fails when a block of code there is no longer in the file it names.
