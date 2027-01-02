@@ -49,7 +49,11 @@ export default function real(host) {
     real_start() {
       const heard = (data) => {
         if (data.threads) threads = data.threads;
-        else steps.push({ ...data, at: performance.now() });
+        else {
+          steps.push({ ...data, at: performance.now() });
+          // TRIAL: castleTimes(): one row for each step: due, begun, done, sent, came here, given up so far, awake, then each helper's begin and end (0: none came).
+          if (data.times.length > 0) (globalThis.castleTimes ??= []).push([...data.times.slice(0, 4), performance.now(), data.times[4], data.awake, ...data.times.slice(5)].map((ms) => Math.round(ms * 10) / 10));
+        }
       };
       const failed = (why) => {
         console.error(`castle: the program of the stones: ${why}`);

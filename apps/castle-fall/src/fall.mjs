@@ -14,6 +14,7 @@ const NEAR = 4;
 export default function fall(host) {
   const { port } = host;
   const orders = [];
+  let times = [];
   let [numbers, wake, balls, taken, until] = [[], null, [], 0, Infinity];
   const turns = new MessageChannel();
   const over = () => {
@@ -47,11 +48,12 @@ export default function fall(host) {
       setTimeout(() => wake === done && over(), ms - 1);
     }),
     fall_number: (i) => numbers[i],
+    fall_time: (ms) => void times.push(ms),
     fall_ball: (...ball) => void balls.push(...ball),
     fall_done(rows, count, ms, rest, awake, again) {
       const moved = rows.slice(0, count * ROW);
-      port.postMessage({ moved, balls, ms, rest, awake, again, taken }, [moved.buffer]);
-      balls = [];
+      port.postMessage({ moved, balls, ms, rest, awake, again, taken, times }, [moved.buffer]);
+      [balls, times] = [[], []];
     },
   };
 }
