@@ -8,9 +8,9 @@ the land, the water and the fire are made by code. The plan and what came of it:
 ![At the gate](../../docs/images/castle/gate.jpg)
 ![A ball has struck the tall tower](../../docs/images/castle/falling.jpg)
 
-**A press** throws a ball from the sky onto that place. **A drag** goes around the castle and over it, the wheel or two fingers come nearer to what they
-point at, two fingers shift it. On a page there are buttons: build it up again (in a window: the key R), slow motion, and how fine the picture is (Auto, Best,
-High, Low). The line in the corner says how long a picture and a step of the stones take.
+**A press** throws a ball from where one looks at that place. **A drag** goes around the castle and over it, the wheel or two fingers come nearer to what they
+point at, two fingers shift it. On a page there are buttons: build it up again (in a window: the key R), slow motion, how fine the picture is (Auto, Best,
+High, Low), and how much the stones bounce (which builds the castle anew). The line in the corner says how long a picture and a step of the stones take.
 
 ## Three projects
 

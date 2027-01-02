@@ -21,6 +21,9 @@ where the browser lets workers share memory, and each stone goes the same way to
 cheap. Where thousands fall a step can take longer than it lasts: then the castle falls slower than in life, and the pictures go on. While nobody looks no
 step is done.
 
+**The ball** (`aim.velt`) sets out right before the eye, at that one of five heights from which it gets nearest to what was pressed.
+From afar it is faster, and as much lighter, so that the blow is the same.
+
 **The light** (`lighting.velt` and what it uses). A tree of boxes, eight to each, over the stones as they are drawn, made anew on the card in each picture;
 which eight belong together is found anew while stones move, a part of it in each picture. The room is in cells, and a pixel asks only the torches that reach
 its cell. One or two of them are drawn by lot, as often as each gives of the whole, and get a ray to some place in the flame, so shadows have soft edges.
