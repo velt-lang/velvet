@@ -26,7 +26,7 @@ A name in the table is what stands behind `velvet/`: `kit` is the package `velve
 - **Renderers don't know each other,** and none is below another: an app for one fetches nothing of the others. What they share goes into the framework or the engine.
   **One exception, `web` uses `web/ssr`:** a component for a page and a server has one import, `velvet/web`, and on a server its `component` and its tags are
   `web/ssr`'s. Without it every such file would have to say which of the two it is for, and be for one alone. Of `web/ssr` a page's script gets nothing.
-- **`velvet/web/html`** has the tags of a page, their attributes and events, as types, and the class `Html` that `web` and `web/ssr` both write to; it isn't published by itself. **`velvet/web/ssr`** is a renderer beside `web`,
+- **`velvet/web/html`** has the tags of a page, their attributes and events, as types, and the class `Html` that `web` and `web/ssr` both write to; it is published for those two, and no app names it. **`velvet/web/ssr`** is a renderer beside `web`,
   whatever its name begins with: it may use `core` and `web/html`, never `web`. So `velvet/web` can have no `src/ssr.velt`, no `src/html.velt` and no such folders.
   (`velvet/web/page` is no package: it is the module `src/page.velt` of `velvet/web`.) **`velvet/web/router`** is one, so that a page without a router takes none in; what is for one half alone is in
   `velvet/web/router/page` and `velvet/web/router/ssr`.
@@ -34,7 +34,7 @@ A name in the table is what stands behind `velvet/`: `kit` is the package `velve
 - **`velvet/web` and `velvet/wasm` are two things.** `web` is a renderer, whose tags are the page's own elements. `wasm` is a platform: with it an app of `velvet/native` runs in a page, and draws itself.
 - **Pages and games don't know each other.** An app without 3D fetches no physics, a game without pages no layout, unless
   it has `devtools`. `canvas3d` is where a page shows a world, `devtools` where both are looked into.
-- **Code of a system** (C, Objective-C) is in `platform`, in row 3a and in `files`, which maps files into memory. `heapcount`, which is ours, has some to count with. Nowhere else.
+- **Code of a system** (C, Objective-C) is in `platform`, in row 3a and in `files`, which maps files into memory. `heapcount` has some to count with. Nowhere else.
 - **An app of pages names `velvet/native`**, and `velvet/kit` if it wants components with a look. **A game names `3d/game`, `platform`, `gpu` and `3d`**, then what it has:
   `3d/physics`, `3d/levels`, `sound`, `3d/particles` …
 - **The folders** are flat: `velvet/3d/water` lies in `packages/water`. A name that begins with another's is no part of that package. A package has no module where another's name leads: with
@@ -44,10 +44,10 @@ A name in the table is what stands behind `velvet/`: `kit` is the package `velve
 
 | | Packages | What that means |
 |---|---|---|
-| **Users** | rows 1 to 6b, `devtools`, `tune` | Published. A change that breaks somebody's code is told of |
+| **Users** | rows 1 to 6b, `devtools`, `3d/level-view` | Published, but for those of the last row. A change that breaks somebody's code is told of |
 | **Users' tests** | `testkit`, `golden` | Published. Every package's and app's `tests`, `bench` and `tools` may use them, no `src` but theirs |
-| **Whoever builds an editor, or a plugin of ours** | `workbench`, `code/languages`, `3d/level-view` | Published with the rest, and young: may change with each version |
-| **Us** | `heapcount` | Not published yet. What ships of it is the counter alone, which an app takes into its tests; its own tests count our packages |
+| **Users' tests of memory** | `heapcount` | Published. What ships of it is the counter alone, which an app takes into its tests; its own tests count our packages |
+| **Not published in the first release** | `packs`, which only our own tests need; `code` `code/json` `code/languages` `lsp` `textmate` `workbench` `tune`, which are young and whose names still change | `private: true`, whatever the rows above say of them. What each would lack: [the day of publishing](epics/E15-publish-day.md#what-stays-private) |
 
 ## Rules
 
@@ -74,4 +74,4 @@ each line with what takes it away. The list only gets shorter.
   `3d`, `/view` alone `canvas3d`. A game's figures are written with `native`'s text, so a game with `/scene` has `native` anyway;
   `canvas3d` is what it fetches for nothing, 2,900 lines without code of a system. An app with only the overlay fetches the 3D packages too.
   A split at `/scene` would mend that and gives users a new name: to be done when what they fetch is measured and is too much.
-- **`tune` is for users:** `<Tune>` stands in their own app while they work on it. **`testkit` too:** it is how they test a page.
+- **`testkit` is for users:** it is how they test a page. `tune` will be: `<Tune>` stands in their own app while they work on it.

@@ -33,7 +33,7 @@ for name in reactive core a11y layout threads wasm gpu app platform text scene n
   to=$top/publish/$name; mkdir "$to"
   (cd "$root/packages/$name" && git ls-files -z -- package.velt src native 'LICEN*' 'NOTICE*' 'COPYING*' | tar --null -T - -cf -) | tar -xf - -C "$to"
   ls "$to"/LICEN* > /dev/null 2>&1 || cp "$root/LICENSE-MIT" "$root/LICENSE-APACHE" "$to/"
-  sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e "s/^    targets: \[.*\],$/    targets: [\"$host\"],/" "$to/package.velt"
+  sed -i.bak -e "s/\"workspace\"/\"$version\"/g" -e '/^  devDependencies: {.*},$/d' -e '/^    prebuilt: {$/,/^    },$/d' -e "s/^    targets: \[.*\],$/    targets: [\"$host\"],/" "$to/package.velt"
   (cd "$to"; step "install-$name" velt install; step "publish-$name" velt publish)
 done
 echo "ok   Velvet's packages are published"
@@ -50,7 +50,7 @@ site=$app/target/web/store/site
 step first "$top/pack" web; cp -R "$site" "$top/first"
 is "an app from outside is packed for a browser" [ -f "$top/first/index.html" ]
 (cd "$top/first" && find . -type f | grep -v '/hosts/' | sed 's/app-[0-9a-f]*/B/' | LC_ALL=C sort | tr '\n' ' ') > "$said/files.txt"
-is "with the app's files and no other" grep -qx './B/assets.json ./B/assets/words.txt ./B/page.mjs ./B/program.wasm ./B/velt_modules.mjs ./B/velt_web.mjs ./LICENCES.txt ./app.webmanifest ./icon-180.png ./icon-192.png ./icon-512.png ./index.html ' "$said/files.txt"
+is "with the app's files and no other" grep -qx './B/assets.json ./B/assets/words.txt ./B/page.mjs ./B/page.mjs.br ./B/program.wasm ./B/program.wasm.br ./B/velt_modules.mjs ./B/velt_web.mjs ./B/velt_web.mjs.br ./LICENCES.txt ./app.webmanifest ./icon-180.png ./icon-192.png ./icon-512.png ./index.html ' "$said/files.txt"
 step again "$top/pack" web
 is "a second time it is the same, byte for byte" diff -r "$top/first" "$site"
 echo "the second words" > "$app/assets/words.txt"

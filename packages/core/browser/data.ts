@@ -8,6 +8,10 @@ import { Signal, unread } from "velvet/reactive/page/signal";
 
 export type DataKey = string | (string | number | boolean | null)[] | null;
 export type Keyed = DataKey | (() => DataKey);
+export interface DataOptions {
+  late?: boolean;
+  keepPrevious?: boolean;
+}
 export type Load<T> = (context: { signal: AbortSignal }) => Promise<T>;
 interface Arms<T, R> {
   idle?: () => R;
@@ -44,9 +48,11 @@ export class AsyncState<T> {
   /** What is shown: a value that is asked for once more is shown until the new one is there. */
   private now = new Signal<Now<T>>({ is: "idle", error: null });
   private asks = new Signal(false);
+  /** What is shown was found for another key: after an error it would pass for this one's. */
+  private older?: boolean;
 
   /** `all`: what the app asks now, by its keys. */
-  constructor(private keyed: Keyed, private load: Load<T>, private all: Map<string, Question>, private told: () => void) {
+  constructor(private keyed: Keyed, private load: Load<T>, private all: Map<string, Question>, private told: () => void, private keeps?: boolean) {
     this.follow();
   }
 
@@ -63,7 +69,7 @@ export class AsyncState<T> {
 
   /** Nothing is asked that has no answer yet, also not once more, or nobody wants one any more. */
   get there(): boolean {
-    return this.key === "" || (this.now.peek().is !== "pending" && !this.asks.peek());
+    return !this.key || (this.now.peek().is !== "pending" && !this.asks.peek());
   }
 
   /** Run again when the key may be another one. */
@@ -73,10 +79,13 @@ export class AsyncState<T> {
     unread(() => {
       this.end();
       this.key = key;
-      this.put(key === "" ? "idle" : "pending");
-      if (key === "" || this.took()) return;
-      if (awaited(key)) wait(this);
-      else this.ask();
+      // (`keeps`: what was found stays until the next answer, and is asked for anew. Without a key nothing does, nor what was there before an error.)
+      if (!key || !this.keeps || this.now.peek().is !== "ready") this.put(key ? "pending" : "idle");
+      else this.older = true;
+      if (!key || this.took()) return;
+      // (What is kept is asked for anew meanwhile, whoever asks: the server, or the page.)
+      this.asks.value = true;
+      awaited(key) ? wait(this) : this.ask();
     });
   }
 
@@ -98,7 +107,7 @@ export class AsyncState<T> {
   /** Asks once more, or waits with who has done so since it was spoilt. */
   again(): void {
     const { key } = this;
-    if (key === "") return;
+    if (!key) return;
     const { is, value, error } = this.now.peek();
     if (is !== "ready") this.put("pending", value, error);
     this.ask();
@@ -118,7 +127,7 @@ export class AsyncState<T> {
       if (all.get(key) !== mine) return;
       all.delete(key);
       for (const a of who) {
-        a.put(is, error ? a.now.peek().value : value, error);
+        a.put(is, a.older || !error ? value : a.now.peek().value, error);
         a.told();
       }
     };
@@ -131,7 +140,7 @@ export class AsyncState<T> {
 
   private put(is: Is, value?: T, error: Error | null = null): void {
     this.now.value = { is, value, error };
-    this.asks.value = false;
+    this.asks.value = this.older = false;
   }
 
   /** It wants no answer any more. The question ends with the last who did. */
@@ -161,10 +170,10 @@ export class Loads {
   private all: AsyncState<any>[] = [];
   constructor(private cx: Context) {}
 
-  add<T>(key: Keyed, load: Load<T>, late = false): AsyncState<T> {
+  add<T>(key: Keyed, load: Load<T>, options?: DataOptions): AsyncState<T> {
     const { cx } = this, { own } = cx, unseen = own.within;
-    const data = new AsyncState<T>(key, load, (own.app.asked ??= new Map()), () => unseen?.look());
-    if (!late) unseen?.load(() => data.there);
+    const data = new AsyncState<T>(key, load, (own.app.asked ??= new Map()), () => unseen?.look(), options?.keepPrevious);
+    options?.late || unseen?.load(() => data.there);
     if (data.state !== "idle") this.all.push(data);
     live.add(data);
     own.onEnd(() => {

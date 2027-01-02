@@ -58,7 +58,7 @@ cameras=$("$adb" shell cmd overlay list | tr -d '\r' | sed -n 's/^\[.\] \(.*cuto
 camera=$(echo "$cameras" | grep '\.hole$' || echo "$cameras" | head -1)
 [ -z "$camera" ] || "$adb" shell "cmd overlay enable-exclusive --user 0 --category $camera; wm density 320; wm density reset"
 "$adb" shell "am force-stop $app; settings put system accelerometer_rotation 0; settings put system user_rotation 0" >/dev/null
-step "begins once, with its size" 'begin.*focus 1.*size 3[0-9.]* x [78]|begin.*size 3[0-9.]* x [78].*focus 1' -- am start -n $main
+step "begins once, with what was packed and its size" 'packed as 007, yes to camera photos.*begin.*focus 1.*size 3[0-9.]* x [78]|packed as 007, yes to camera photos.*begin.*size 3[0-9.]* x [78].*focus 1' -- am start -n $main
 step "a finger, where it goes down and where it is lifted" 'finger 0: 1 at 1.*finger 0: 3 at 2' -- input swipe 300 600 600 1200 300
 step "turned: another size, the same app" 'size [78][0-9.]* x 3' 'begin|paused|no surface' -- settings put system user_rotation 1
 once "turned"

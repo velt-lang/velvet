@@ -53,6 +53,8 @@ package packages/ways velvet/3d/ways "\"velvet/math\": $W, \"velvet/gpu\": $W"; 
 is "a dependency upward is refused" 1 'packages/ways \(row 1\) uses velvet/gpu \(row 2\)'
 echo 'import { G } from "velvet/math/more";' > packages/scene/src/shared.ts
 is "an import in a .ts of src counts" 1 'packages/scene uses velvet/math, and its package.velt'
+echo 'import { G } from "velvet/math/more";' > packages/scene/src/shared.tsx
+is "and one in a .tsx" 1 'packages/scene uses velvet/math, and its package.velt'
 mkdir -p packages/scene/browser; echo 'import { G } from "velvet/math/more";' > packages/scene/browser/index.ts
 is "one in a page's own .ts doesn't" 0 ''
 printf '%s\n' "const said = 'begins: import \"velvet/math/more\" where it starts'; const its = \"it's\";" > packages/scene/src/shared.ts
