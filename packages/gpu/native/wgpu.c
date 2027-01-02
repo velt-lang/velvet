@@ -301,6 +301,7 @@ const char *vgpu_error(void) { return error; }
 int64_t vgpu_error_count(void) { return errors; }
 int32_t vgpu_lost(void) { return taken(); }
 int32_t vgpu_generation(void) { return generation; }
+void vgpu_gives_up(void) {} // a window has no words of its own
 void vgpu_lose(void) {
   if (lost) return;
   // What was drawn into a frame keeps it, until somebody sees that the GPU is done.
