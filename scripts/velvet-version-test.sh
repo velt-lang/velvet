@@ -23,7 +23,10 @@ has() { if grep -qF -- "$2" "$1"; then echo "ok   $3"; else echo "FAIL $3: $(cat
 new; is "one number everywhere" 0 'Velvet 0.1.0, and 1 apps'
 new; app outside 0.3.0 ^0.1.0 ^0.2.0; is "an app that asks for another in one place" 1 'apps/outside/package.velt asks for ^0.2.0, and Velvet is 0.1.0'
 new; app inside 0.1.0 ^0.1.0; is "an app that names Velvet by version and is a member" 1 '"!apps/inside" among its members'
-new; app outside workspace workspace; is "one that is left out and doesn't" 1 'apps/outside is left out of velt.workspace.velt'
+new; app outside 0.3.0 workspace; is "one that is left out and doesn't" 1 'apps/outside is left out of velt.workspace.velt, and asks for "velvet/native" as a member would'
+new; app outside 0.3.0 ^0.1.0 workspace; is "one that does, but for one of its packages" 1 'and asks for "velvet/gpu" as a member would'
+new; app outside workspace ^0.1.0; is "one whose own number is the workspace's" 1 'and asks for version as a member would'
+new; app outside 0.3.0 ^0.1.0; sed -i.bak 's#other: "^7.0.0"#other: "workspace"#' apps/outside/package.velt; is "one that asks so for what isn't Velvet's" 1 'and asks for other as a member would'
 new; shared; is "one that is left out and needs nothing of Velvet" 0 'Velvet 0.1.0, and 1 apps'
 is "its folder is among them, as an app needs it" 0 $'apps/outside\napps/shared' --apps
 new; echo '  dependencies: { "velvet/native": "^0.0.9" },' > README.md; is "a README that is older" 1 'README.md asks for ^0.0.9, and Velvet is 0.1.0'

@@ -20,7 +20,7 @@ that takes it, and the rules that speak while one types and count on the server 
 (`assets/shop.css`) and what serves it (`src/files.velt`, for GET and HEAD alone); what the listener is given (`src/handle.velt`: a file's, or a
 page's and the form's); a `main` that listens with Velt's own server, a dependency by git at the compiler's commit.
 
-`tests/pages.test.velt` asks `answer` as a listener would. `tools/way.mjs` goes the way through it in Chromium with scripts off (in `apps/shop`: `velt build -o ./shop-server`, then `node tools/way.mjs ./shop-server`): come in, the stylesheet at work, search, a book, two into the basket, one more, one fewer, an order that is wrong and then right, and a narrow screen.
+`tests/pages.test.velt` asks `answer` as a listener would. `scripts/web/shop-walk.sh` goes the way through it in Chromium with scripts off: come in, the stylesheet at work, search, a book, two into the basket, one more, one fewer, an order that is wrong and then right, and a narrow screen.
 
 ## Found so far
 
@@ -64,7 +64,7 @@ framework lets an app's author get wrong without a word: the shop did, and a rea
 3. **`velvet/router`** as soon as its types are frozen: a layout that stays, back and forward, an address that nobody has (404 from the server too).
 4. (Done on a server; the script's half comes with step 2.) **The order:** a form with every kind of field, wrong things said beside them, sent once. It works without a script as well, as an ordinary form.
 5. (The order: done.) **`velvet/rpc`** for likes and the order, when it is there; until then `fetch` by hand.
-6. **A test in Chromium** of the way through: come in, search, put two into the basket (there, without a script: `tools/way.mjs`), order. `scripts/web/browser.mjs` drives a browser without any package.
+6. **A test in Chromium** of the way through: come in, search, put two into the basket (there, without a script: `scripts/web/shop-walk.sh`), order. `scripts/web/browser.mjs` drives a browser without any package.
 
 **Common apps:** none turns green by this one. Whatever the shop finds becomes a step in one of them, or a new one: that is what it is for.
 

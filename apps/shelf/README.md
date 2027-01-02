@@ -21,7 +21,7 @@ with passwords of their own come with the database, and with a page to join.
 registry before Velt 0.7.0; after that it is a version too.
 
 **What it doesn't have yet:** the shelf is kept in memory and begins anew with each start (`src/server/store.velt` is the one file that changes when
-it goes into a database); there is no window beside it. There is no router either: two pages are told apart
+it goes into a database). There is no router: two pages are told apart
 by hand in `src/server/site.velt`, which shows how little is needed; a third page is the moment for `velvet/web/router`.
 
 ## How it looks

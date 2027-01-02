@@ -38,10 +38,11 @@ for my $file (sort glob 'apps/*/package.velt') {
   my $t = text($file);
   if (defined $set && $t =~ s/$asked/$1^$set/g) { put($file, $t) }
   my @asks = map { $_->[1] } pairs($t);
+  # (Somebody who has the app alone has no workspace around it, for none of the packages it names.)
+  push @wrong, "$app is left out of $list, and asks for $_ as a member would" for $out{$app} ? $t =~ m{("?[\w/\@-]+"?)\s*:\s*"workspace"}g : ();
   if (!@asks) {
     next if !$out{$app};
     # (What an app shares with another one may need nothing of Velvet: then it has no number to name.)
-    push @wrong, "$app is left out of $list, and names no package of Velvet by version" if $t =~ m{(?<![\w/-])"?velvet(?:/[\w/-]+)?"?\s*:};
     print "$app\n" if $only;
     next;
   }
