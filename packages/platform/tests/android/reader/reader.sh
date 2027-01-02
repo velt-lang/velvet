@@ -60,7 +60,7 @@ starts() {
   echo "FAIL $1 isn't in front, but:$front"; sed 's/^/     /' "$work/start"; exit 1
 }
 
-hello=${ID:-$(sed -n 's/^ *id: "\([^"]*\)",$/\1/p' "$here/../../../../../apps/hello/app.config.velt")}
+hello=${ID:-$(sed -n 's/^ *id: "\([^"]*\)",\{0,1\}$/\1/p' "$here/../../../../../apps/hello/app.config.velt")}
 [ -n "$hello" ] || { echo "reader.sh: apps/hello/app.config.velt says no id" >&2; exit 2; }
 "$adb" shell setprop debug.velvet.trace 1
 starts "$hello"
