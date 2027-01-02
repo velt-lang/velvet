@@ -2,10 +2,9 @@
 
 import { InputError, ServerFnError } from "velvet/rpc";
 import { handle, handleForm, handlers } from "velvet/rpc/server";
-import type { Handled } from "velvet/rpc/server";
+import type { Handled, SignInBrake } from "velvet/rpc/server";
 import { everyone } from "velvet/session";
 import { joinRules, people } from "../lines";
-import type { Brake } from "./brake";
 import { hashPassword, verifyPassword } from "./passwords";
 import { store } from "./store";
 import type { Store } from "./store";
@@ -36,8 +35,8 @@ function begins(kept: Store, person: number, request: Request, headers: Headers)
   session.write(headers, { id: kept.begin(person) });
 }
 
-/** `rounds`: for a new password; fewer only in a test. */
-export function peopleAnswers(brake: Brake, rounds?: i64): Handled[] {
+/** `signIns`: the brake on guessing passwords. `rounds`: for a new password; fewer only in a test. */
+export function peopleAnswers(signIns: SignInBrake, rounds?: i64): Handled[] {
   return handlers(people, {
     me: handle(people.me, {
       authorize: everyone,
@@ -56,15 +55,12 @@ export function peopleAnswers(brake: Brake, rounds?: i64): Handled[] {
       handler: async ({ input, request, response, from, inject }) => {
         const kept = inject(store);
         const email = plain(input.email);
-        brake.enter(from, email);
-        let right = false;
-        try {
-          // (An unknown address takes as long as a wrong password: the same work is done against a text that fits none.)
-          const text = kept.passwordOf(email);
-          right = (await verifyPassword(input.password, text ?? kept.nobody)) && text !== null;
-        } finally {
-          brake.leave(from, email, right);
-        }
+        // (An unknown address takes as long as a wrong password: the same work is done against a text that fits none.)
+        const text = kept.passwordOf(email);
+        const right = await signIns.check(
+          { name: email, kept: text, from, request, response },
+          () => verifyPassword(input.password, text ?? kept.nobody),
+        );
         const person = right ? kept.person(email) : null;
         if (person === null) {
           throw new ServerFnError(403, NOT_RIGHT);
@@ -89,14 +85,12 @@ export function peopleAnswers(brake: Brake, rounds?: i64): Handled[] {
       handler: async ({ input, request, response, from, inject }) => {
         const kept = inject(store);
         const email = plain(input.email);
-        // (Counted and never taken back: nobody joins ten times in an hour.)
-        brake.enter(from, email);
+        // (Making what is kept of a password is work too. It says false, so each joining stays counted, and nobody joins a hundred times in an hour.)
         let password = "";
-        try {
+        await signIns.check({ name: email, kept: null, from, request, response }, async () => {
           password = await hashPassword(input.password, rounds);
-        } finally {
-          brake.leave(from, email, false);
-        }
+          return false;
+        });
         const person = kept.join(email, input.name.trim(), password);
         if (person === null) {
           // (It says that somebody has the address. A site that can send letters says it there, and here only "look at your letters".)
