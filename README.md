@@ -33,7 +33,7 @@ async function main() {
 
 `component` takes a function that runs once, and returns what is shown as a second one, which runs again when something it read has changed: here `count`.
 
-It takes [Velt](https://github.com/velt-lang/velt) 0.7.0. In an empty folder, the lines above are `src/main.velt`, and beside `src` stands `package.velt`:
+It takes [Velt](https://github.com/velt-lang/velt) 0.7.0, and on Linux a Vulkan driver, which most desktops have (Ubuntu's package is `mesa-vulkan-drivers`). In an empty folder, the lines above are `src/main.velt`, and beside `src` stands `package.velt`:
 
 ```ts
 import type { Package } from "velt/package";
@@ -79,10 +79,11 @@ file, takes that button over as it stands, and a press counts. [The first hour](
 ## Where it goes on
 
 - **[A page in a browser](docs/start.md)**, the first hour: a server, pages by their address, functions on the server that are called with their types.
-- **[An app in a window](docs/window.md)**: pages with a way back, a form, a server, a test, and the app packed.
+- **[An app in a window](docs/window.md)**: pages with a way back, a form, a server, a test, and the app packed. In lists: [styles and events](docs/styles.md), [the kit's components](docs/kit.md).
 - **[A whole app](docs/full-stack.md)**: what is kept, signing in, each person's own things.
 - **[A package of your own](docs/extending.md)**: components for every target or for one, and C where the system is asked.
-- **Games:** [Lamplight](apps/game) is the one to read. [Which package is for what](docs/layers.md) has the 3D engine, physics, levels, particles, water and crowds.
+- **[A game](docs/game.md)**: a ground, somebody who walks, coins, a sound, settings. [Lamplight](apps/game) is a whole one to read.
+- **[Which package is for what](docs/packages.md)**, in a line each: windows, pages, 3D, physics, levels, particles, water and crowds.
 
 ## What works where
 
@@ -90,13 +91,18 @@ Velvet is young: names still change. "Yes" means that the tests and the apps of 
 
 | | macOS | Windows | Linux | In a browser | iPhone, iPad, Android |
 |---|---|---|---|---|---|
-| Tried on | Apple chips | Windows 11, x64 | x64, Wayland and X11; two real cards, NVIDIA and Intel | Chromium on Linux alone | an iPad (M4), the simulator of an iPhone, a Pixel 9 Pro |
-| A window: text, lists, fields, dialogs, the kit | yes | yes | yes | new: small apps and the kit's gallery. It takes WebGPU | on its way: a first app on the iPad and the Pixel; the kit's gallery in simulator and emulator |
-| 3D, physics, games | yes | yes; the first picture takes some seconds | yes | new: Lamplight, played by a robot | on its way: Lamplight on the iPad |
+| Tried on | Apple chips | Windows 11, x64 | x64, Wayland and X11; two real cards, NVIDIA and Intel | on Linux alone: pages in Chromium, Firefox and WebKitGTK, windows in Chromium and a little in Firefox ([what works in which](docs/framework/browsers.md)) | an iPad (M4), the simulator of an iPhone, a Pixel 9 Pro XL |
+| A window: text, lists, fields, dialogs, the kit | yes | yes | yes | new: small apps and the kit's gallery. It takes WebGPU, and was drawn in Chromium, and in Firefox behind a switch | on its way: a first app on the iPad and the Pixel, a demo of things that move on the iPad; the kit's gallery in simulator and emulator |
+| 3D, physics, games | yes | yes; the first picture takes some seconds | yes | new: Lamplight, played by a robot in Chromium | on its way: Lamplight on the iPad, played there by a person; built for Android, not tried |
 | Sound | yes | yes | yes | new; nobody has listened yet | on its way |
 | Pages with a server | the server: yes | the server: yes | the server: yes | the page: yes, its script made in a checkout of this repository so far | not tried |
-| Screen readers | the system is told all it asks for; VoiceOver itself wasn't tried | the system is told of buttons and menus, not of fields; no reader was tried | tried with Orca | pages are HTML; a window in a page is told to the browser; no reader was tried | not proved |
-| Packed, to hand on | our own apps, and they start; not signed | our own apps, and they start; not signed | yes, tried on clean systems | a folder for any server | not yet |
+| Screen readers | buttons, fields and tables are told, as our tests ask for them by the system's own way; VoiceOver itself wasn't tried | the system is told of buttons and menus, not of fields; no reader was tried | tried with Orca | pages are HTML; a window in a page is told to the browser; no reader was tried | not proved |
+| Packed, to hand on | our own apps, and they start; not signed | our own apps, and they start; not signed | yes, tried on clean systems | a window: a folder with the page and its program, for any server with https; a page with its server: an archive for Linux | not yet |
+
+**Not yet, on any of them:** the system's dialog to save a file (one to open is there), a second window for an app of components, a menu bar of the app's own, an icon in the tray. A form or a function of
+`velvet/rpc` takes no files, and keeps no connection open (WebSocket). What a server keeps is up to the app, and no database comes with Velvet: [which file of an app changes for one](docs/full-stack-more.md#10-what-comes).
+
+**In your editor:** Velt's [extension for VS Code](https://marketplace.visualstudio.com/items?itemName=andtii.velt); for others, `velt lsp` is the language server.
 
 ## Working on Velvet itself
 

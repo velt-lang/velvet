@@ -4,21 +4,19 @@ What it takes to build this repository: the compiler first, then a checkout. Who
 
 ## The compiler
 
-Velvet needs a build of Velt newer than its last release (0.6.0), at commit `42d93977c2`, and an installed `velt` to link it with:
+Velvet is built by one commit of Velt: the line `commit=` of `scripts/framework-toolchain.sh` names it. On macOS and Linux that script does all of it, in this repository: it fetches
+that commit, builds it beside an installed `velt`, and links it under a name of its own, which `scripts/env.sh` chooses.
 
 ```sh
-git clone https://github.com/velt-lang/velt && cd velt && git checkout 42d93977c2
-
-# macOS and Linux
-scripts/package.sh --no-bundled-linker --no-archive
-velt toolchain link velvet "$PWD/dist/<the folder it made>"
-
-# Windows, in Git Bash
-pwsh -NoProfile -File scripts/package.ps1 -NoBundledLinker -NoArchive
-velt toolchain link velvet "$(cygpath -m "$PWD")/dist/velt-0.6.0-x86_64-pc-windows-msvc"
+scripts/framework-toolchain.sh
 ```
 
-The folder is `velt-0.6.0-aarch64-apple-darwin` on macOS and `velt-0.6.0-x86_64-unknown-linux-gnu` on Linux.
+On Windows it is done by hand, in Git Bash, in a clone of [Velt](https://github.com/velt-lang/velt) at that commit:
+
+```sh
+pwsh -NoProfile -File scripts/package.ps1 -NoBundledLinker -NoArchive
+velt toolchain link velvet "$(cygpath -m "$PWD")/dist/<the folder it made>"
+```
 
 Building Velt takes Rust (rustup) and:
 
@@ -40,4 +38,4 @@ cd apps/hello && velt run
 library takes Rust 1.93.1, which rustup fetches by itself. Without Rust the build ends with `building a Rust crate needs cargo (…): install
 Rust from https://rustup.rs, or use the package's published bundle`.
 
-`scripts/check.sh` runs every check. How the work is split and what comes next: [the plan](epics/README.md).
+`scripts/check.sh` is what a change has to pass. `scripts/check.sh --full` also checks the types of whole packages, and breaks the code to see that the tests notice. How the work is split and what comes next: [the plan](epics/README.md).

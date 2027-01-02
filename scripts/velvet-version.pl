@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # scripts/velvet-version.pl [--set <number> | --apps] [folder]: Velvet's own number stands in velt.workspace.velt, and an app that uses Velvet as a
 # package names it by version, "^" and that number. This finds those apps by what they name and says where a number differs, or where such
-# an app is still a member of the workspace. --set writes a new number into all of them, --apps prints their folders and nothing else.
+# an app is still a member of the workspace. The same for what the guides show: README.md, docs/*.md and the packages and apps of scripts/outside. --set writes a new number into all of them, --apps prints their folders and nothing else.
 # `folder`: another repository than this one.
 use strict; use warnings;
 use File::Basename 'dirname';
@@ -26,19 +26,26 @@ if (defined $set) { $space =~ s/^(  version: ")[^"]+/$1$set/m; put($list, $space
 # One of Velvet's packages and what an app asks of it, unless that is the workspace's: `"velvet/native": "^0.1.0"`.
 my $asked = qr{(?<![\w"/-])("?velvet(?:/[\w/-]+)?"?\s*:\s*")(?!workspace")([^"]*)(?=")};
 my (@wrong, $apps);
-# (README.md shows such an app too.)
-if (-e 'README.md') {
-  my $t = text('README.md');
-  if (defined $set && $t =~ s/$asked/$1^$set/g) { put('README.md', $t) }
+# (These show such an app or a package too. What is asked of others, Velt's server say, is theirs.)
+for my $file (grep { -e } 'README.md', sort(glob 'docs/*.md'), sort(glob 'scripts/outside/*/package.velt'), sort(glob 'scripts/outside/*/*/package.velt'), 'scripts/outside/many.mjs') {
+  my $t = text($file);
+  if (defined $set && $t =~ s/$asked/$1^$set/g) { put($file, $t) }
   my %other = map { $_ => 1 } grep { $_ ne "^$number" } map { $_->[1] } pairs($t);
-  push @wrong, "README.md asks for $_, and Velvet is $number (scripts/velvet-version.pl --set $number)" for sort keys %other;
+  push @wrong, "$file asks for $_, and Velvet is $number (scripts/velvet-version.pl --set $number)" for sort keys %other;
 }
 for my $file (sort glob 'apps/*/package.velt') {
   my $app = dirname $file;
   my $t = text($file);
   if (defined $set && $t =~ s/$asked/$1^$set/g) { put($file, $t) }
   my @asks = map { $_->[1] } pairs($t);
-  if (!@asks) { push @wrong, "$app is left out of $list, and names no package of Velvet by version" if $out{$app}; next }
+  # (Somebody who has the app alone has no workspace around it, for none of the packages it names.)
+  push @wrong, "$app is left out of $list, and asks for $_ as a member would" for $out{$app} ? $t =~ m{("?[\w/\@-]+"?)\s*:\s*"workspace"}g : ();
+  if (!@asks) {
+    next if !$out{$app};
+    # (What an app shares with another one may need nothing of Velvet: then it has no number to name.)
+    print "$app\n" if $only;
+    next;
+  }
   $apps++;
   print "$app\n" if $only;
   push @wrong, "$app names Velvet by version, so $list has to leave it out: \"!$app\" among its members" if !delete $out{$app};

@@ -95,6 +95,12 @@ static void host_variant(JNIEnv *e, jclass c, jstring name) {
   vui_host_variant(n);
   free(n);
 }
+static void host_allows(JNIEnv *e, jclass c, jstring names) {
+  (void)c;
+  char *n = vui_utf8_of(e, names);
+  vui_host_allows(n);
+  free(n);
+}
 // packages/files' word, a weak one: an app without that package has none, and links and runs.
 __attribute__((weak)) void vfiles_packed_in(const char *path);
 static void host_packed(JNIEnv *e, jclass c, jstring path) {
@@ -251,6 +257,7 @@ static jlong host_wishes(JNIEnv *e, jclass c) {
 // By a table and not by their names: so a wrong one is found as the library is loaded, and no name has to be seen from outside.
 static const JNINativeMethod calls[] = {
     {"variant", "(Ljava/lang/String;)V", (void *)host_variant},
+    {"allows", "(Ljava/lang/String;)V", (void *)host_allows},
     {"packed", "(Ljava/lang/String;)V", (void *)host_packed},
     {"begin", "()J", (void *)host_begin},
     {"turn", "()J", (void *)host_turn},

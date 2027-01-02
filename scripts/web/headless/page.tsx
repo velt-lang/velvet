@@ -68,8 +68,12 @@ const Asks = component(({ signal }) => {
     <Dialog model={asks} onClose={(why) => tell(`dialog ${why}`)} slots={{
       trigger: (d) => <button id="ask" onClick={() => d.show()}>Empty the basket</button>,
       content: (d) => (
-        <dialog modal open={d.open} id="dialog" onCancel={(e) => { if (!d.escape()) e.preventDefault(); }} onClose={() => d.close("escape")}>
-          <button id="keep" onClick={() => d.close()}>Keep it</button>
+        <dialog modal open={d.open} id="dialog" onCancel={(e) => { if (!d.escape()) e.preventDefault(); }} onClose={() => d.close("escape")}
+          onClick={() => { d.outside(); }}>
+          <div onClick={(e) => e.stopPropagation()}>
+            <h2 id="question">Empty the basket?</h2>
+            <button id="keep" onClick={() => d.close()}>Keep it</button>
+          </div>
         </dialog>
       ),
     }} />

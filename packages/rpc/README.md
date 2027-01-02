@@ -54,10 +54,11 @@ export const books = {
 // server/books.velt
 import { handle, handlers, ServerFnError } from "velvet/rpc/server";
 import { books } from "../books";
+import { shelf } from "./shelf";
 import { users } from "./users";
 
 export const bookHandlers = handlers(books, {
-  all: handle(books.all, { authorize: users.anyone, handler: async () => shelf.all() }),
+  all: handle(books.all, { authorize: users.anyone, handler: async ({ inject }) => inject(shelf).all() }),
   add: handle(books.add, {
     authorize: users.signedIn,
     check: ({ title }, issues) => {
@@ -65,22 +66,27 @@ export const bookHandlers = handlers(books, {
         issues.wrong("title", "A book has a title.");
       }
     },
-    handler: async ({ input, who }) => {
-      if (shelf.has(input.title)) {
+    handler: async ({ input, who, inject }) => {
+      if (inject(shelf).has(input.title)) {
         throw new ServerFnError(409, "We have this one already.", "taken");
       }
-      return shelf.add(input.title, who);
+      return inject(shelf).add(input.title, who);
     },
     invalidates: () => ["books"],
   }),
 });
 ```
 
-**The server**, which gives each request to the app first:
+`shelf` is the app's own store, made with `defineInjectable` of `velvet/core`: a test can give another one. On a server it is made for each request, so what all of them share is
+made once and given out: `defineInjectable<Shelf>("shelf", () => KEPT)`. `users` is below, at "Who is signed in".
+
+**The server**, which gives each request to the app first (`serve` is `velt/net/http/server`'s, and `page` writes the app's page). `from` is
+the caller's address, which signing in can't do without:
 
 ```ts
 const app = createServerApp({ functions: [...bookHandlers, ...userHandlers], known: "https://books.example" });
-await serve({ port: 3000 }, async (request) => await app.answer(request) ?? await page(request));
+await serve({ port: 3000 }, async (request, info) =>
+  await app.answer(request, { from: info.remoteAddr.hostname }) ?? await page(request));
 ```
 
 A call is then `await books.add({ title: "Kindred" })`, wherever it stands.
@@ -140,16 +146,18 @@ address that isn't a function's (`/rpc/…`), and the page is written then.
 
 ## Who is signed in
 
-`velvet/session` has the cookie and the people:
+`velvet/session` has the cookie and who it stands for. `people` is a store of the app's own, as `shelf` is:
 
 ```ts
-export const session = defineSession<{ user: number }>({ keys: () => [process.env.SESSION_KEY!] });
-export const users = defineAccess<User>(async ({ request }) => {
+export const session = defineSession<{ user: number }>({ keys: () => [process.env.SESSION_KEY!], at: () => KNOWN });
+export const users = defineAccess<User>(async ({ request, last }) => {
   const held = session.read(request);
-  return held === null ? null : await people.find(held.user);
+  return held === null ? null : await last.inject(people).find(held.user);
 });
 ```
 
+- `at` is the address that `createServerApp` has as `known`. The cookie is `Secure` and called `__Host-session`, but where that address is http on one's own
+  machine: Safari keeps no such cookie there. What a request says of itself counts for nothing.
 - The cookie is signed and not hidden: it holds an id, never a secret. Each key is at least 32 bytes of chance and comes from the surroundings.
   A new key is put before the old one, which goes when its last cookie is too old.
 - Signing in: `session.write(response.headers, { user: user.id })`, then `users.set(last, user)` when the same answer goes on to show something.
@@ -159,12 +167,50 @@ export const users = defineAccess<User>(async ({ request }) => {
 - Whoever has a copy of a cookie is that user until its time is over. To put somebody out at once takes a list on the server, and an entry's id
   in the session.
 
+## Passwords, and who guesses at them
+
+Everybody on the network can call the function that signs in, a thousand times a minute. `defineSignInBrake` makes them wait:
+
+```ts
+const signIns = defineSignInBrake({ keys: () => [process.env.SESSION_KEY!], at: () => KNOWN });
+
+export const userHandlers = handlers(accounts, {
+  signIn: handle(accounts.signIn, {
+    authorize: everyone,
+    handler: async ({ input, request, response, from, inject }) => {
+      const kept = inject(people).passwordOf(input.name);
+      const right = await signIns.check(
+        { name: input.name, kept, from, request, response },
+        () => verifyPassword(input.password, kept ?? NOBODY),
+      );
+      if (!right) throw new ServerFnError(403, "The name or the password isn't right.");
+      session.write(response.headers, { user: inject(people).idOf(input.name) });
+    },
+  }),
+});
+```
+
+`verifyPassword` and `NOBODY` are the app's own: [A whole app, part 3](https://github.com/velt-lang/velvet/blob/main/docs/full-stack.md#3-signing-in) has them, and the whole of signing in.
+
+- Three misses are free, from one place and for one name from there. Then each doubles a wait, from two seconds to five minutes, and `check` throws 429
+  with a sentence for the page. A name that is tried from everywhere waits after a hundred. Who doesn't try for an hour is
+  forgotten. A try that is refused lengthens no wait, but it is one for that hour: whoever goes on knocking stays held.
+- A browser that signed in as that name before is known by a cookie of its own, which opens nothing. It is counted by itself, so strangers who miss in
+  somebody's name don't keep that one out.
+- A few passwords are compared at one time. Who comes then is told to come again, 503, and that was no try.
+- `kept` is what is stored for `name`, looked up by that very name; null when nobody has it, and then the answer is no, whatever the comparison says.
+  `kept ?? NOBODY`: it takes as long as a wrong password all the same, as the same work is done against a text that fits none.
+- **`from` has to be the caller's address.** Give it to `app.answer(request, { from })`, and say by `proxies` how many servers of your own stand before
+  this one. Without an address `check` throws; with the address of your own proxy for everybody, everybody is one caller.
+- **What it doesn't do.** The counts are in the memory of one process: each of several servers has its own, and a restart forgets them. Many addresses
+  that try many names, each a few times, aren't held; what stands before the server has to help there. No account is ever locked for good.
+
 ## In a test
 
 `velvet/rpc/testing` runs the functions without a network and without a cookie, through `authorize`, `check` and `allows` as for a real call:
 
 ```ts
-const asker = new TestAsker(bookHandlers).as(users, ann).give(shelfStore, emptyShelf);
+const asker = new TestAsker(bookHandlers).as(users, ann).give(shelf, emptyShelf);
 expect((await asker.run(() => books.add({ title: "Kindred" }))).title).toBe("Kindred");
 ```
 

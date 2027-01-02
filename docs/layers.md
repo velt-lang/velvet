@@ -58,7 +58,7 @@ A name in the table is what stands behind `velvet/`: `kit` is the package `velve
 4. No `src` of a package or an app knows a folder of this repository. An app finds its files beside itself, or is told where they are.
 5. Nothing under `packages/`, tests and benches too, reads an app: what counts or measures an app stands in that app. And no file of an app
    imports one by a path out of its folder: an app is a project that uses Velvet as anybody does.
-6. A new package gets its place in this table in the same commit.
+6. A new package gets its place in this table in the same commit, and one that is published a line in [Which package is for what](packages.md).
 
 `scripts/layers.pl` reads the table and checks all of it, in `scripts/check.sh`. What was wrong when it came is in `scripts/layer-faults.txt`,
 each line with what takes it away. The list only gets shorter.

@@ -3,7 +3,7 @@
 Links and pages by their address, for a window of `velvet/native`. The table of pages is `velvet/router`'s. No address is seen: the pages one came by are
 kept, and "back" leads back.
 
-**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new and tested in Chromium alone.
+**Runs on:** macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a browser with `velvet/wasm`, which is new ([which browsers were tried](https://github.com/velt-lang/velvet/blob/main/docs/framework/browsers.md)).
 
 ```sh
 velt add velvet/native

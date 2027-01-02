@@ -100,7 +100,7 @@ viewing radius and room for the player to move.
 ```velt
 // Once on request
 const deadline = performance.now() + 5000.0;
-const centre = game.position;
+const centre = { x: game.position.x, z: game.position.z };
 let far = radius;
 for (const p of plan.around) {
   const x = p.x - centre.x;

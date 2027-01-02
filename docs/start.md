@@ -67,7 +67,7 @@ async function main() {
 }
 ```
 
-`velt install`, then `velt run src/main.velt` prints `<button id="count">Pressed 0 times</button>`. Nothing is pressed yet: a server writes, and a page
+In the folder run `velt install`, then `velt run src/main.velt`. It prints `<button id="count">Pressed 0 times</button>`. Nothing is pressed yet: a server writes, and a page
 lives.
 
 ## 2. A page that a server writes, and a script takes over
@@ -87,9 +87,23 @@ export const App = component<{}>(() => () => (
 ));
 ```
 
-The server answers every address with the page: a document around the app (`<!--app-->` is where it goes), and the script that makes it alive. Velt's own
-web server is a package, `velt/net/http/server`, and stands in `package.velt` beside Velvet's, as one more line of `dependencies` under that name.
-(Until it is in Velt's registry, with Velt 0.7.0, that line names it in Velt's repository at the compiler's own commit: `{ git: "https://github.com/velt-lang/velt", rev: "<the commit>", path: "packages/http-server" }`. The trial publishes it to its own registry and installs it by version.)
+Velt's own web server is a package, one more line in `package.velt`:
+
+**`scripts/outside/start/2/package.velt`**
+```ts
+  dependencies: {
+    "velvet/web": "^0.1.0",
+    "velvet/web/ssr": "^0.1.0",
+    "velt/net/http/server": "^0.1.0",
+  },
+```
+
+Then `velt install` again, as each time when `package.velt` has changed. (Until the server is in Velt's registry, with Velt 0.7.0, its line names it in Velt's
+repository at the compiler's own commit: `{ git: "https://github.com/velt-lang/velt", rev: "<the commit>", path: "packages/http-server" }`. The trial
+publishes it to its own registry and installs it by version, as it stands here.)
+
+The server answers every address with the page: a document around the app (`<!--app-->` is where it goes), and the script that makes it alive.
+`src/main.velt` has done its work, and goes.
 
 **`scripts/outside/start/2/src/server.velt`**
 ```tsx
@@ -129,6 +143,21 @@ How it looks is an ordinary stylesheet: a `.css` file beside the app, named in t
 handed out by the server as the script is, with `text/css`. No bundler and no plugin has a part in it; `apps/shelf/public/shelf.css` is one to read.
 
 ## 3. Pages by their address
+
+Two more packages:
+
+**`scripts/outside/start/3/package.velt`**
+```ts
+  dependencies: {
+    "velvet/web": "^0.1.0",
+    "velvet/web/ssr": "^0.1.0",
+    "velvet/router": "^0.1.0",
+    "velvet/web/router": "^0.1.0",
+    "velt/net/http/server": "^0.1.0",
+  },
+```
+
+`velt install`.
 
 An address is a `route`. A `page` gives it a component, a `layout` stands around pages and stays when one goes from one to the other, and a `Link` leads
 to a route, with its parameters checked: `book.to({ id })` can't forget the `id`.
@@ -175,8 +204,7 @@ export const all = pages([
 ]);
 ```
 
-The app is the table of pages. `velvet/router` and `velvet/web/router` are two more lines in `package.velt`, with `"^0.1.0"` as the others, and
-`velt install` once more. (`slots.default` is what stands inside the layout: the page. `key` says which row is which when the list changes.)
+The app is the table of pages. (`slots.default` is what stands inside the layout: the page. `key` says which row is which when the list changes.)
 
 **`scripts/outside/start/3/src/app.velt`**
 ```tsx
@@ -187,14 +215,39 @@ import { all } from "./pages";
 export const App = component<{}>(() => () => <RouterProvider pages={all} />);
 ```
 
-The server is the one of step 2, with an empty `<title></title>` in its document: each page says its own. It writes the page of whatever address is asked
+The server is the one of step 2, with an empty `<title></title>` in its document, as each page says its own. This part of it changes:
+
+**`scripts/outside/start/3/src/server.velt`**
+```tsx
+const shell: Shell = {
+  html: '<!doctype html><title></title><body><div id="app"><!--app--></div><script src="/page.js" defer></script></body>',
+};
+```
+
+It writes the page of whatever address is asked
 for, `/books/2` too, so a link works before the script is there, and a reader who keeps an address gets that page. With the script, a press on a link
 changes the page without a new document: the count in the layout stays what it was.
 
 ## 4. Functions on the server
 
-What the app keeps is on the server. A page calls it by a function with its types. One file has a line for each function, for everybody: between `<`
-and `>` what is sent and what comes back, and the text in quotes is its address. `velvet/rpc` and `velvet/session` are two more lines in `package.velt`.
+What the app keeps is on the server. A page calls it by a function with its types. Two more packages:
+
+**`scripts/outside/start/4/package.velt`**
+```ts
+  dependencies: {
+    "velvet/web": "^0.1.0",
+    "velvet/web/ssr": "^0.1.0",
+    "velvet/router": "^0.1.0",
+    "velvet/web/router": "^0.1.0",
+    "velvet/rpc": "^0.1.0",
+    "velvet/session": "^0.1.0",
+    "velt/net/http/server": "^0.1.0",
+  },
+```
+
+`velt install`.
+
+One file has a line for each function, for everybody: between `<` and `>` what is sent and what comes back, and the text in quotes is its address.
 
 **`scripts/outside/start/4/src/books.velt`**
 ```tsx
@@ -261,8 +314,23 @@ export const bookAnswers = handlers(books, {
 
 A component asks with `useData`, under a key. On the server the function runs right there while the page is written, and its answer goes along with the
 page, so the script doesn't ask again. A press on the button calls the server over the network; the function names `"books"`, and the list, which is
-shown under that key, asks anew by itself. Until an answer is there, `.value` is `undefined`. These are the two components of `src/pages.velt` that
-change; the file also imports `books` from `./books` now, and the rest is step 3's.
+shown under that key, asks anew by itself. Until an answer is there, `.value` is `undefined`. In `src/pages.velt` two components change, and the list
+`titles` goes. This is its beginning now:
+
+**`scripts/outside/start/4/src/pages.velt`**
+```tsx
+import { component } from "velvet/web";
+import { layout, page, pages, route } from "velvet/router";
+import type { LayoutProps, PageProps } from "velvet/router";
+import { Link } from "velvet/web/router";
+import { books } from "./books";
+import { Count } from "./count";
+
+export const home = route("/");
+export const book = route("/books/:id");
+```
+
+And these are the two:
 
 **`scripts/outside/start/4/src/pages.velt`**
 ```tsx
@@ -290,11 +358,18 @@ const One = component<PageProps<typeof book>>(({ props, useData }) => {
 ```
 
 The server gives each request to the functions first, and writes its pages inside of them. `known` is the address by which the server is known outside:
-say it on every server that others reach. Two parts of `src/server.velt`; the first also needs `createServerApp` from `velvet/rpc/server` among the
-imports.
+say it on every server that others reach. All of `src/server.velt` but its `shell`, from the top:
 
 **`scripts/outside/start/4/src/server.velt`**
 ```tsx
+import { readFile } from "velt/fs";
+import { serve } from "velt/net/http/server";
+import { createServerApp } from "velvet/rpc/server";
+import { pageResponse, ServerOut } from "velvet/web/ssr";
+import type { Shell } from "velvet/web/ssr";
+import { bookAnswers } from "./answers";
+import { App } from "./app";
+
 const KNOWN = "http://127.0.0.1:3000";
 const app = createServerApp({ functions: bookAnswers, known: KNOWN });
 ```
@@ -311,6 +386,11 @@ async function answer(request: Request): Promise<Response> {
   }
   const out = new ServerOut(request, request.signal);
   return await app.within(out, () => pageResponse((to) => App({}, to), out, shell));
+}
+
+async function main() {
+  const server = await serve({ port: 3000 }, (request) => answer(request));
+  console.log(`books: ${KNOWN} (port ${server.port})`);
 }
 ```
 
@@ -383,10 +463,36 @@ async function main() {
 }
 ```
 
-`package.velt` names `velvet/core` and `velvet/native` now, and says which packages may bring a library of the system along:
-`allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"]`. A window's sizes are numbers with a point (`24.0`): Velt tells whole numbers from
-others. The first build also makes the graphics library, which takes Rust and some minutes, once (`docs/wgpu-native.md`).
+`package.velt` names `velvet/core` and `velvet/native` now, and says which packages may bring a library of the system along. All of it:
+
+**`scripts/outside/start/5/package.velt`**
+```ts
+import type { Package } from "velt/package";
+
+export const pkg: Package = {
+  name: "books",
+  version: "1.0.0",
+  jsx: { importSource: "velvet/web" },
+  allowNative: ["velvet/gpu", "velvet/platform", "velvet/text"],
+  dependencies: {
+    "velvet/core": "^0.1.0",
+    "velvet/web": "^0.1.0",
+    "velvet/web/ssr": "^0.1.0",
+    "velvet/router": "^0.1.0",
+    "velvet/web/router": "^0.1.0",
+    "velvet/rpc": "^0.1.0",
+    "velvet/session": "^0.1.0",
+    "velvet/native": "^0.1.0",
+    "velt/net/http/server": "^0.1.0",
+  },
+};
+```
+
+`velt install`. A window's sizes are numbers with a point (`24.0`): Velt tells whole numbers from
+others. The graphics library comes ready built with Velvet's packages from Velt's registry. Where the packages are published from a checkout, as the trial does,
+the first build makes it here, which takes Rust and some minutes, once (`docs/wgpu-native.md`).
 `velt run src/window.velt` opens the window; `velt run src/server.velt` is the page, as before. One folder, two programs, and the counter written once.
+[An app in a window](window.md) goes on from here: pages, a form, a server, a test, and the app packed.
 
 **Larger text, and zoom.** A window follows the size of text that somebody set in their system, by itself and while it runs: say a row's `minHeight` and
 not its `height`, and it grows with its words. Where a text or a part of an app can't grow so far, `textSizeMost` bounds it, as a factor, and the lowest
