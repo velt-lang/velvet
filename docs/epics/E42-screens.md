@@ -331,8 +331,8 @@ while it runs. What can only be done in our design is a fault of the piece.
 2. **(Built.)** Tabs: a list of pages for each in the router, the slots `tabs` and `tab`, and where they stand by the room there is. Left for later: a
    reader hears the open tab as selected, as no system's word for "the current page" is in the platform's header yet.
 3. **(Built.)** A list beside its page (`list` of `velvet/router/tabs`), each under its own bar, and the widths (`widths`, `listWidth`). A page's finger
-   that leads back is for one that lies over another: beside each other nothing moves. To be done: for a reader and for Tab each column ought to be one
-   piece, its bar and then its page; now both bars come first.
+   that leads back is for one that lies over another: beside each other nothing moves. For a reader and for Tab each column is one piece, its bar and then its page, also where the bar floats and stands
+   behind all of them in the tree (`readIn` of `velvet/native`, which a page whose content is no `Screen` takes part in by `useScreen(c)().box`).
 4. **(Built.)** The slots in `adapt` (`screens`), and how pages move there (`pages`).
 5. **(The shelf's window is built on it:** tabs, its list beside a book, `apps/shelf-window`, and a walk through it at the three widths.**)** To be done: a
    phone, a tablet and a desk tried by hand. The shop's window.
