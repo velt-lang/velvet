@@ -132,7 +132,8 @@ at=(); for a in "${apps[@]}"; do (of "$a") & at+=($!); done
 bad=0; for p in "${at[@]}"; do wait "$p" || bad=1; done
 [ $bad = 0 ] || exit 1
 cd "$top/apps/$one"
-step "$one, debug build" velt build
+# (What apps share is no program: it has no file to begin with.)
+if [ -e src/main.velt ] || grep -q '^  entry: ' package.velt; then step "$one, debug build" velt build; fi
 # those <file …>: the ones of them that are there, each in a line; only one of them, by turns, unless the app was named.
 those() {
   local there=() f; for f in "$@"; do [ ! -e "$f" ] || there+=("$f"); done
@@ -152,6 +153,7 @@ if [ "$one" = tune ]; then
   done
 fi
 while read -r f; do
+  [ -n "$f" ] || continue
   step "$one, $f" env ${with[@]+"${with[@]}"} velt test "$f" < /dev/null
   grep -q '^test result: ok' "$said/$(log "$one, $f")" || { echo "FAIL outside: no test in $f of $one ran"; exit 1; }
 done <<< "$(those "${tests[@]}")"

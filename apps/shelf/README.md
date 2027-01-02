@@ -17,9 +17,8 @@ then `http://localhost:3000`. What the program reads from its surroundings stand
 `SHELF_PEOPLE` is for trying alone: a password on a command line stays in the shell's history and in the list of what runs on the machine. People
 with passwords of their own come with the database, and with a page to join.
 
-**`package.velt` is the one file written for this repository.** `"workspace"` as a version means "the package of that name beside me"; in a folder
-of your own each of those lines names the framework's version, `"velvet/web": "0.7.0"`, and so does `version`. Velt's server is named by a commit
-because it is in no registry before Velt 0.7.0; after that it is a version too.
+`package.velt` names the framework's packages by their version, as in a folder of your own. Velt's server is named by a commit because it is in no
+registry before Velt 0.7.0; after that it is a version too.
 
 **What it doesn't have yet:** the shelf is kept in memory and begins anew with each start (`src/server/store.velt` is the one file that changes when
 it goes into a database); there is no window beside it. There is no router either: two pages are told apart
