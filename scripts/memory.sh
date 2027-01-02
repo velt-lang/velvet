@@ -45,7 +45,9 @@ case "$(uname -s)" in
 esac
 out=$(mktemp -d) || exit 1; app=
 trap '[ -n "$app" ] && kill "$app" 2> /dev/null; rm -rf "$out"' EXIT
-scripts/limit.pl "${LIMIT_BUILD:-900}" velt build --release apps/hello/tools/memory.velt -o "$out/app" > "$out/build" 2>&1 || { tail -30 "$out/build"; exit 1; }
+# (A release opens its own graphics library alone. With another one named the program is built without.)
+how=(--release); if [ -n "${VELVET_WGPU_LIB:-}" ]; then how=(); echo "with the graphics library $VELVET_WGPU_LIB, and so not a release"; fi
+scripts/limit.pl "${LIMIT_BUILD:-900}" velt build ${how[@]+"${how[@]}"} apps/hello/tools/memory.velt -o "$out/app" > "$out/build" 2>&1 || { tail -30 "$out/build"; exit 1; }
 # one <what> <name>: starts it, waits until it has drawn and its memory stayed within 0.3 MB for 3 s, keeps a line.
 one() {
   "$out/app" "$1" > "$out/says" 2> "$out/errors" & app=$!

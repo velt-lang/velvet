@@ -19,7 +19,8 @@ beside it, as Velt links C there. No system needs a variable or a download of ou
 - When something in our own C changes, cargo looks at the crate again, which takes a second. In a checkout that only has the finished
   library (`scripts/take-graphics.sh` copies it into another one: worktrees and the copies of `scripts/mutate.sh` have theirs so) the
   crate is built anew then.
-- `VELVET_WGPU_LIB` names another wgpu-native, for a comparison. Nothing sets it by itself.
+- `VELVET_WGPU_LIB` names another wgpu-native, for a comparison, in a program that isn't a release (`packages/gpu/src/library_asked.velt`):
+  a released app opens the one it has in it and no other. Nothing sets the variable by itself. `scripts/released.sh` looks.
 
 ## Why not as its makers release it
 

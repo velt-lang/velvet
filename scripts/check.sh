@@ -66,6 +66,7 @@ step "used from outside" scripts/outside-test.sh
 step "a guide's trial publishes nowhere else" scripts/outside/start-test.sh
 step "bytes are plain with models" scripts/plain-bytes.sh
 step "no array is a view" scripts/no-views.sh
+step "what a release leaves out" scripts/released.sh
 step "the gallery tuned" scripts/tune.sh test
 if [ "${1:-}" = --full ]; then
   step "no built app lets an editor in" no_editor
