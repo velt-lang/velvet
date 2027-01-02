@@ -4,7 +4,7 @@
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { until, withBrowser } from "./browser.mjs";
+import { Cannot, until, withBrowser } from "./browser.mjs";
 import { answered, bookedPlain, bookedScripted, stay } from "./cabins-booked.mjs";
 
 const [program, files, way] = process.argv.slice(2);
@@ -35,8 +35,21 @@ async function handsOf(tab, at) {
     count: (selector) => tab.evaluate(`document.querySelectorAll(${text(selector)}).length`),
     path: () => tab.evaluate("location.pathname + location.search"),
     click: (selector) => tab.evaluate(`document.querySelector(${text(selector)}).click()`),
+    /** For a check: whether it comes to be so. */
     is: (what, script) => until(what, () => tab.evaluate(script), 10000).then(() => true, () => false),
+    /** For what the next step stands on: if it never comes to be so, the walk ends here. */
+    must: (what, script) => until(what, () => tab.evaluate(script), 10000),
   };
+}
+
+/** As narrow as a phone, or as the engine's own window gets: the stylesheet's phone begins at 640. */
+async function narrow(tab) {
+  const size = (width) => tab.send("Emulation.setDeviceMetricsOverride", { width, height: 800, deviceScaleFactor: 1, mobile: false });
+  await size(390).catch(async (error) => {
+    if (!(error instanceof Cannot)) throw error;
+    console.log(`left out: 390 wide, 480 in its place (${error.message})`);
+    await size(480);
+  });
 }
 
 async function plain(tab, at) {
@@ -57,13 +70,13 @@ async function plain(tab, at) {
   check("a heart is a form: kept, on the same page", (await path()).startsWith("/cabins?place=Lake+Orren") && (await tab.evaluate("document.querySelector('.card .heart').getAttribute('aria-pressed')")) === "true", await path());
   await next(() => click(".card h3 a"));
   check("a cabin has its words, and says that it is kept", (await count(".about p")) === 2 && (await shown(".keep")) === "Kept");
-  await tab.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+  await narrow(tab);
   await go(`/cabins/heron-point?${stay(200)}`);
   const box = await tab.evaluate("(() => { const { width, height } = document.querySelector('.ask .press').getBoundingClientRect(); return [width, height]; })()");
   check("on a phone the way to book is there without a script too", box[0] > 100 && box[1] > 40 && (await tab.evaluate("document.querySelector('.stay').getBoundingClientRect().height")) === 0, box.join(" x "));
   await next(() => click(".ask .press"));
   check("  and leads to booking those days", (await path()).startsWith(`/book/heron-point?${stay(200)}`), await path());
-  await tab.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await tab.send("Emulation.setDeviceMetricsOverride", { width: 1200, height: 800, deviceScaleFactor: 1, mobile: false });
   await go("/cabins/no-such-cabin");
   check("a cabin that isn't there: 404, in our own words", documents.at(-1) === 404 && (await shown("h1")) === "There is only forest here");
   for (const odd of ["/cabins?from=tomorrow&to=x", "/cabins/heron-point?from=2027-13-99&to=%00", "/cabins?most=1e999&guests=-4"]) {
@@ -75,7 +88,7 @@ async function plain(tab, at) {
 
 async function scripted(tab, at) {
   const hands = await handsOf(tab, at);
-  const { documents, go, shown, count, path, click, is } = hands;
+  const { documents, go, shown, count, path, click, is, must } = hands;
   const faults = [];
   await tab.send("Runtime.enable");
   tab.on("Runtime.exceptionThrown", ({ exceptionDetails }) => faults.push(exceptionDetails.exception?.description ?? exceptionDetails.text));
@@ -110,7 +123,7 @@ async function scripted(tab, at) {
   const same = await tab.evaluate(others);
   const first = () => tab.evaluate("document.querySelector('.heart').getAttribute('aria-pressed')");
   await click(".card .heart");
-  await is("the answer that is held", "window.go !== undefined");
+  await must("the answer that is held", "window.go !== undefined");
   check("a heart answers at once, while the server hasn't yet", (await first()) === "true" && (await tab.evaluate("window.asked")) === 0);
   check("  and no other one changes", (await count(".heart")) === some && (await tab.evaluate(others)) === same);
   await tab.evaluate("(window.holds = false, window.go())");
@@ -123,8 +136,10 @@ async function scripted(tab, at) {
   const before = await tab.evaluate("scrollY");
   await tab.evaluate("document.querySelectorAll('.card h3 a')[3].click()");
   check("to a cabin: its name in the title, read from the top, the focus in it", (await is("the cabin", "document.querySelector('.cabin h1') !== null")) && (await tab.evaluate("scrollY")) === 0 && (await tab.evaluate("document.activeElement.closest('main') !== null && document.title.endsWith('at Stillwater')")));
+  const month = await shown(".month h3");
   await tab.evaluate("document.querySelectorAll('.turn button')[1].click()");
-  await is("another month", "document.querySelectorAll('.day:not(:disabled)').length > 10");
+  check("the calendar goes on by a month", month !== "" && (await is("another month", `document.querySelector(".month h3").textContent !== ${text(month)}`)), month);
+  await must("days that are free", "document.querySelectorAll('.day:not(:disabled)').length > 10");
   const day = (at) => tab.evaluate(`(() => { const all = [...document.querySelectorAll('.day:not(:disabled)')], from = all.findIndex((one) => one.classList.contains('from')); all[Math.min(all.length - 1, from + ${at})].click(); })()`);
   await day(5);
   check("one day chosen: the calendar asks for the other", await is("the question", "document.querySelector('.turn .quiet').textContent.includes('And the day you leave')"));
@@ -157,7 +172,7 @@ async function scripted(tab, at) {
   await click(".ask .press");
   check("  and books for as many", (await is("booking", "document.querySelector('.steps input[name=guests]') !== null")) && (await tab.evaluate("document.querySelector('.steps input[name=guests]').value")) === "2", await path());
   await go("/cabins");
-  check("light or dark, as chosen, is written by the server into the next page", (await tab.evaluate("document.documentElement.dataset.look")) === look && look !== undefined);
+  check("light or dark, as chosen, is written by the server into the next page", (await tab.evaluate("document.documentElement.dataset.look")) === look && ["light", "dark"].includes(look), String(look));
   // (For who joins later: it goes along.)
   await click(".card .heart");
   check("a heart is kept, and the server has said so", (await is("the list after it", answered("/hearts/all"))) && (await tab.evaluate("document.querySelector('.card .heart').getAttribute('aria-pressed')")) === "true");

@@ -168,7 +168,8 @@ test("a change is shown though its app forgets it, refuses it or throws after it
   let change: (show: () => void) => unknown = () => {};
   const wait = globalThis.setTimeout, late: (() => void)[] = [], gone: unknown[] = [], stop = globalThis.clearTimeout;
   (globalThis as any).setTimeout = (run: () => void, ms: number) => (ms === 5000 ? late.push(run) : wait(run, ms));
-  (globalThis as any).clearTimeout = (id: number) => { if (id !== undefined) gone.push(id); stop(id); };
+  // (Its own alone, which are numbered from 1 here: a page of another test may still have a timer, as where the browser took no more changes of the address.)
+  (globalThis as any).clearTimeout = (id: number) => { if (id <= late.length) gone.push(id); else stop(id); };
   const seen: string[] = [];
   const end = await shown(changing("/", (show) => change(show) as void), root);
   last.afterEach(({ to }) => seen.push(to.href));

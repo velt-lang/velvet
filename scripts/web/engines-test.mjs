@@ -127,6 +127,12 @@ try {
       return (await got()).filter((one) => one.startsWith("touch"));
     }, ["touchstart b", "touchend b"], ["webkit"]);
     await tried("a size", async () => (await tab.send("Emulation.setDeviceMetricsOverride", { width: 640, height: 400, deviceScaleFactor: 1, mobile: false }), await tab.evaluate("[innerWidth, innerHeight]")), [640, 400]);
+    await tried("a cookie is seen, and all are gone when they are cleared", async () => {
+      await tab.evaluate("document.cookie = 'kept=1; max-age=600'");
+      const { cookies } = await tab.send("Network.getCookies");
+      await tab.send("Network.clearBrowserCookies");
+      return [cookies.map((one) => one.name), (await tab.send("Network.getCookies")).cookies.length, await tab.evaluate("document.cookie")];
+    }, [["kept"], 0, ""]);
     await tried("a script before the page's own, until it is taken away", async () => {
       const { identifier } = await tab.send("Page.addScriptToEvaluateOnNewDocument", { source: "window.before = 'something'" }), seen = [];
       for (const over of [false, true]) {

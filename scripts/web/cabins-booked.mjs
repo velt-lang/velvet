@@ -66,7 +66,7 @@ export async function bookedPlain(tab, at, { documents, next, go, shown, count, 
   check("signed out it is nobody's here: 404", documents.at(-1) === 404, `${documents.at(-1)}`);
 }
 
-export async function bookedScripted(tab, at, { documents, go, shown, count, path, click, is }, check) {
+export async function bookedScripted(tab, at, { documents, go, shown, count, path, click, is, must }, check) {
   await go(`/cabins/quiet-bay?${stay(200)}`);
   const pages = documents.length;
   await tab.evaluate("window.mark = 'still here'");
@@ -80,20 +80,20 @@ export async function bookedScripted(tab, at, { documents, go, shown, count, pat
   await typed(tab, "name", "Ann Lind");
   check("  a fault goes as soon as it is mended", (await shown("#name-wrong")) === "" && (await shown("#email-wrong")) !== "");
   await tab.evaluate("history.back()");
-  await is("the first step", "document.querySelector('.book h1').textContent === 'Your stay'");
+  await must("the first step", "document.querySelector('.book h1').textContent === 'Your stay'");
   await click(".steps .press");
-  await is("the second step", second);
+  await must("the second step", second);
   check("  back and on again: the name is still there", (await tab.evaluate("document.querySelector('[name=name]').value")) === "Ann Lind");
   await typed(tab, "email", "ann@x.example");
   check("somebody else books the same days meanwhile", (await another(at, "quiet-bay", 200)) === 200);
   await click(".steps .press");
   check("  who was later is at the days again, the calendar as it is now", (await is("the days", "document.querySelector('#days-wrong')?.textContent.startsWith('Somebody has one of these nights')")) && (await count(".day.from:disabled")) === 1, await shown("main"));
   await tab.evaluate("(() => { const all = [...document.querySelectorAll('.day')], at = all.findIndex((one) => one.classList.contains('to')); all[at].click(); })()");
-  await is("the day one leaves asked for", "document.querySelector('.turn .quiet').textContent.startsWith('And the day')");
+  await must("the day one leaves asked for", "document.querySelector('.turn .quiet').textContent.startsWith('And the day')");
   await tab.evaluate("(() => { const all = [...document.querySelectorAll('.day:not(:disabled)')], at = all.findIndex((one) => one.classList.contains('from')); all[at + 3].click(); })()");
-  await is("three nights", "document.querySelectorAll('.day.in').length === 2");
+  await must("three nights", "document.querySelectorAll('.day.in').length === 2");
   await click(".steps .press");
-  await is("the second step", second);
+  await must("the second step", second);
   await tab.evaluate("window.seen = []; new MutationObserver(() => { const now = document.querySelector('h1')?.textContent; if (now !== window.seen.at(-1)) window.seen.push(now); }).observe(document.body, { childList: true, subtree: true, characterData: true })");
   await click(".steps .press");
   check("other days: booked, and thanks", (await is("thanks", "document.querySelector('h1')?.textContent === 'It is yours'")) && /^\/trips\/\d+\?thanks=1$/.test(await path()), await shown("main"));
@@ -102,19 +102,19 @@ export async function bookedScripted(tab, at, { documents, go, shown, count, pat
   check("it is among the trips", await is("the list", "document.querySelectorAll('.trips li').length === 1"));
   check("no document was loaded in all that either", documents.length === pages && (await tab.evaluate("window.mark")) === "still here", `${documents.length - pages}`);
   await click(".known .more:last-of-type");
-  await is("the door", "document.querySelector('.door h1')?.textContent === 'Join us'");
+  await must("the door", "document.querySelector('.door h1')?.textContent === 'Join us'");
   for (const [name, value] of [["name", "Ann"], ["email", "scripted@x.example"], ["password", "a long secret"]]) await typed(tab, name, value);
   await click(".steps .press");
-  check("joined: a new document, the trip and what was kept still there", (await is("the list", "document.querySelector('.known')?.textContent.startsWith('You are Ann.')")) && (await tab.evaluate("window.mark")) === undefined && (await count(".trips li")) === 1 && (await count(".cards .card")) === 1, await shown("main"));
+  check("joined: a new document, the trip and what was kept still there", (await is("the list", "document.querySelector('.known')?.textContent.startsWith('You are Ann.')")) && (await tab.evaluate("window.mark === undefined")) && (await count(".trips li")) === 1 && (await count(".cards .card")) === 1, await shown("main"));
   await tab.evaluate("window.mark = 'still here'");
   await click(".trips a");
-  await is("the trip", "document.querySelector('.give') !== null");
+  await must("the trip", "document.querySelector('.give') !== null");
   await click(".give .press");
   check("given back in place", (await is("the word", "document.querySelector('.trip h1').textContent === 'Cancelled'")) && (await count(".give")) === 0 && (await tab.evaluate("window.mark")) === "still here");
   await click(".bar a[href='/trips']");
-  await is("the list", "document.querySelector('.known button') !== null");
+  await must("the list", "document.querySelector('.known button') !== null");
   await click(".known button");
-  check("signed out: a new document, with nothing of hers", (await is("the front page", "location.pathname === '/' && document.querySelector('.first') !== null")) && (await tab.evaluate("window.mark")) === undefined);
+  check("signed out: a new document, with nothing of hers", (await is("the front page", "location.pathname === '/' && document.querySelector('.first') !== null")) && (await tab.evaluate("window.mark === undefined")));
   await go("/trips");
   check("  nor among the trips", (await count(".trips li")) === 0 && (await count(".cards .card")) === 0);
   await atOnce(tab, { go, count, is }, check);

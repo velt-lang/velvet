@@ -102,6 +102,7 @@ export async function firefox(profile, limit, until, { scripts, keeps }) {
       const SITE = { strict: "Strict", lax: "Lax", none: "None" };
       return (await ask("storage.getCookies")).cookies.map((one) => ({ name: one.name, httpOnly: one.httpOnly, secure: one.secure, sameSite: SITE[one.sameSite] }));
     },
+    noCookies: () => ask("storage.deleteCookies"),
     picture: async () => (await ask("browsingContext.captureScreenshot", { context })).data,
     scripts(on) {
       if (on !== scripts) throw new Cannot("Firefox is told whether it runs scripts when it starts: withBrowser(…, { scripts: false })");
