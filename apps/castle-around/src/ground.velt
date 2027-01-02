@@ -1,0 +1,84 @@
+// castle-around: `Ground`, the land and the water as they are seen: for each pixel its place in the world, and where it looks.
+
+import { Blend, Compare, Format, GpuFunction, Pipeline, Texture, TextureUse } from "velvet/gpu";
+import type { GpuArray, Pass } from "velvet/gpu";
+import { MAPPED, MIDDLE_X, MIDDLE_Z, POINTS, SIDE, TIDE } from "./land";
+import type { mapped } from "./land";
+
+/** The squares along a side of the land. */
+const SQUARES: i32 = 144;
+
+const LAND: string = `
+@group(0) @binding(0) var<storage, read> eye: array<vec4f>;
+@group(0) @binding(1) var map: texture_2d<f32>;
+struct V { @builtin(position) pos: vec4f, @location(0) at: vec3f, @location(1) facing: vec3f }
+fn seen(at: vec3f) -> vec4f {
+  let p = vec4f(at, 1.);
+  return vec4f(dot(eye[0], p), dot(eye[1], p), 0.05, dot(eye[2], p));
+}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) row: u32) -> V {
+  let on = vec2u(v / 2u, row + (v & 1u));
+  let k = min(vec2i(on * ${POINTS / SQUARES}u), vec2i(${POINTS - 1}));
+  let m = textureLoad(map, k, 0);
+  let xz = (vec2f(k) + 0.5) * ${SIDE / (POINTS as f32)} - ${SIDE * 0.5} + vec2f(${MIDDLE_X}, ${MIDDLE_Z});
+  let at = vec3f(xz.x, m.x, xz.y);
+  return V(seen(at), at, vec3f(m.y, sqrt(max(1. - dot(m.yz, m.yz), 0.)), m.z));
+}
+struct P { @location(0) where_: vec4f, @location(1) facing: vec4f }
+@fragment fn fs(in: V) -> P { return P(vec4f(in.at, 0.), vec4f(normalize(in.facing), 1.)); }
+// The sea: one square. It asks for no light of the lamps (the last number), as it mirrors and isn't lit.
+@vertex fn sea(@builtin(vertex_index) v: u32) -> V {
+  let on = array<vec2f, 4>(vec2f(-1., -1.), vec2f(-1., 1.), vec2f(1., -1.), vec2f(1., 1.))[v] * 600.;
+  let at = vec3f(on.x, ${TIDE}, on.y);
+  return V(seen(at), at, vec3f(0., 1., 0.));
+}
+@fragment fn wet(in: V) -> P { return P(vec4f(in.at, -2.), vec4f(0., 1., 0., 0.)); }`;
+
+function pipelineOf(vertex: string, fragment: string): Pipeline {
+  return Pipeline.render(LAND, {
+    vertex,
+    fragment,
+    name: "land",
+    strip: true,
+    targets: [
+      { format: Format.Rgba32f, blend: Blend.None },
+      { format: Format.Rgba16f, blend: Blend.None },
+    ],
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    depthWrite: true,
+  });
+}
+
+export class Ground {
+  /** The land: how high, where it looks (x and z), and its grass. */
+  readonly map: Texture;
+  readonly #land: Pipeline = pipelineOf("vs", "fs");
+  readonly #sea: Pipeline = pipelineOf("sea", "wet");
+
+  constructor() {
+    this.map = Texture.create(
+      POINTS,
+      POINTS,
+      Format.Rgba16f,
+      TextureUse.Storage | TextureUse.Sampled | TextureUse.Read,
+    );
+    const made = new GpuFunction<typeof mapped>(MAPPED, { format: Format.Rgba16f });
+    made.run([this.map]);
+    made.dispose();
+  }
+
+  /** Into a pass with two targets, the place (its last number says what is there: 0 land, -2 water) and where it looks, and a depth that is 1 near. */
+  draw(pass: Pass, eye: GpuArray<f32>): void {
+    pass.pipeline(this.#land);
+    pass.bind(0, this.#land.bind(0, [eye, this.map]));
+    pass.draw((SQUARES + 1) * 2, SQUARES);
+    pass.pipeline(this.#sea);
+    pass.bind(0, this.#sea.bind(0, [eye]));
+    pass.draw(4);
+  }
+
+  dispose(): void {
+    this.map.dispose();
+  }
+}

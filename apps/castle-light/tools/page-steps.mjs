@@ -49,6 +49,10 @@ export default async function castle(hand) {
   await hand.wheel(W * 0.35, H * 0.36, -900);
   await until("it from nearer", async () => (await there()) && far(await squares([0, 0, 1, 1]), around) > 60, LIMIT);
   await hand.keep("castle-near");
+  const corner = (begins) => until(`"${begins}" in the corner`, () => tab.evaluate(`[...document.querySelectorAll("div")].some((d) => d.textContent.startsWith("${begins}"))`), LIMIT);
+  await corner("resting");
+  await hand.wheel(W * 0.35, H * 0.36, 300);
+  await until("no rest after a touch", () => tab.evaluate(`[...document.querySelectorAll("div")].every((d) => !d.textContent.startsWith("resting"))`), LIMIT);
   hand.check("the castle stands, breaks where it is hit, is built up again, and is seen from around and near", true);
   hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
 }
