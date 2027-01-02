@@ -7,7 +7,7 @@ import type { Child } from "velvet/core";
 import type { Usual } from "./entry";
 import type { Guard, Move, Way } from "./guard";
 import type { History } from "./history";
-import type { Item, Seat, Started } from "./seat";
+import type { Item, Seat } from "./seat";
 import { Spot } from "./spot";
 import { Steps } from "./steps";
 import { MOST, type Found, type Table } from "./table";
@@ -31,9 +31,12 @@ export abstract class Half {
   told(): any {
     return null;
   }
-  /** Shows another page, or the same with another query: `show`, now or in a moment. One that is called when another change has come first does nothing. */
-  changes(show: () => void, move: Move): void {
-    show();
+  /**
+   * Shows another page, or the same with another query: `show`, now or in a moment. One that is called when another change has come first does nothing. Null: what
+   * was asked last is over, shown or given up. (A first page has no `from`, and nothing stood there before it.)
+   */
+  changes(show: (() => void) | null, move: Move | null): void {
+    show?.();
   }
   /** The page one is at is about to change; what is on the screen is still the old one. */
   leaves(): void {}
@@ -53,12 +56,13 @@ export type Leaving = {
   readonly may: () => boolean | Promise<boolean>;
 };
 
-/** What is under way to be shown. `begun`: what waits for its data in `seat`; null: nothing is, as the levels are the same. `show`: once it has them. */
+/** What is under way to be shown: once it has its data, or not at all. */
 type Under = {
-  readonly seat: Seat | null;
-  readonly begun: Started | null;
-  readonly move: Move;
+  /** Null: it has them, and the target is asked to show it. */
+  move: Move | null;
   readonly show: () => void;
+  /** It is given up: what was begun for it ends. */
+  readonly end: () => void;
 };
 
 export class Moves {
@@ -84,8 +88,6 @@ export class Moves {
   isOpen: boolean = false;
   #turn: number = 0;
   #waits: Under | null = null;
-  /** The one of them that has its data, and is about to be shown. */
-  #comes: Under | null = null;
   /** Whom `afterEach` hasn't told yet. */
   #told: Move | null = null;
   /** For that move: the page stays scrolled as it is. */
@@ -177,19 +179,20 @@ export class Moves {
   /** What is begun has its data. */
   arrived(): void {
     const waits = this.#waits;
-    if (waits === null || waits === this.#comes) {
+    const move = waits?.move;
+    if (!waits || !move) {
       return;
     }
-    this.#comes = waits;
+    waits.move = null;
     const { half } = this;
     const show = (): void => {
       // (Another change may have come first: then this one is nobody's.)
       if (waits === this.#waits) {
-        this.#waits = null;
+        this.#over();
         waits.show();
       }
     };
-    half.changes(show, waits.move);
+    half.changes(show, move);
   }
 
   /** What is new stands in its place: `item`, where a level is. */
@@ -238,11 +241,14 @@ export class Moves {
 
   #drop(): void {
     const waits = this.#waits;
+    this.#over();
+    waits?.end();
+  }
+
+  /** Nothing is under way to be shown any more: and nothing holds what was. */
+  #over(): void {
     this.#waits = null;
-    if (waits?.seat) {
-      waits.seat.waits.value = null;
-      waits.begun?.end();
-    }
+    this.half.changes(null, null);
   }
 
   #rest(): void {
@@ -418,26 +424,24 @@ export class Moves {
           this.tell();
         }
       };
-      if (from === null) {
-        show();
-      } else {
-        this.#waits = { seat, begun: null, move, show };
-        this.arrived();
-      }
+      this.#waits = { move, show, end: () => {} };
+      this.arrived();
       return;
     }
     const item = seat.itemOf(to);
     const begun = seat.begins(this.half.around(item));
     this.#waits = {
-      seat,
-      begun,
       move,
       show: () => this.#show(to, way, still, () => seat.show(item, begun.shown)),
+      end: () => {
+        seat.waits.value = null;
+        begun.end();
+      },
     };
+    // (Also when it is ready, as an app may show it later: the place may go before that, and then it is given up.)
+    seat.waits.value = begun;
     if (untrack(() => begun.ready())) {
       this.arrived();
-    } else {
-      seat.waits.value = begun;
     }
   }
 
