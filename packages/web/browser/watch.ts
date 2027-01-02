@@ -7,8 +7,8 @@ type Watch = <T>(source: () => T, run: (now: T, before: T) => void) => void;expo
   let old: T, first = true;
   effect(() => {
     const now = source();
-    if (!first && !Object.is(now, old)) unread(() => run(now, old));
-    old = now;
+    // (What `run` changed itself it isn't told. But the next change is one from there.)
+    old = first || Object.is(now, old) ? now : unread(() => (run(now, old), source()));
     first = false;
   });
 };

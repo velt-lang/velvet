@@ -1,6 +1,6 @@
 // web: what a setup is given: refs, hooks, stores, error scopes, sleep and wake.
 
-import { component as core, type Context, defineInjectable, Define, hydrate, mount, ref } from "velvet/core";
+import { component as core, type Context, defineInjectable, Define, hydrate, mount, ref, type Signal } from "velvet/core";
 import { component } from "velvet/web/page";
 import { html, press, same, settled, shown, test, unheard } from "./kit";
 
@@ -159,4 +159,23 @@ test("a style with the same values in a new object leaves the element alone, and
   press(root);
   await settled();
   same([style.color, style.padding, style.width], ["blue", "1px", "5px"]);
+});
+
+test("a watch goes on from where its own `run` left what it watches", async (root) => {
+  const said: string[] = [];
+  let done!: Signal<boolean>;
+  await shown(component(({ signal, watch }) => {
+    done = signal(false);
+    watch(() => done.value, (now, before) => {
+      said.push(`${before} to ${now}`);
+      // (As who adds a thing and makes the form ready for the next.)
+      done.value = false;
+    });
+    return () => <p />;
+  }), root);
+  for (let i = 0; i < 2; i++) {
+    done.value = true;
+    await settled();
+  }
+  same(said, ["false to true", "false to true"]);
 });
