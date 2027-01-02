@@ -3,7 +3,8 @@
 Pages by their address, in layouts that stay standing when one goes from page to page. An address is a `route`, and its parameters are checked when a
 link is written. `Link` and `RouterProvider` are each target's own: `velvet/native/router` for a window, `velvet/web/router` for a page and a server.
 
-**Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a page's script only from a checkout of Velvet's repository so far, tested in Chromium.
+**Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64), and in a page's script
+in Chromium, Firefox and WebKitGTK.
 
 ```sh
 velt add velvet/router

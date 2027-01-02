@@ -3,8 +3,8 @@
 A function that runs on the server is called from a page, a window or a phone as if it stood beside the caller, with its types. The caller gets
 the call and never the body. What is decided and why: [E39](https://github.com/velt-lang/velvet/blob/main/docs/epics/E39-server-functions.md).
 
-**Runs on:** the server, wherever Velt does, tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64). Called from a window of `velvet/native` and from another server;
-from a page's script only from a checkout of Velvet's repository so far, tested in Chromium.
+**Runs on:** the server, wherever Velt does, tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64). Called from a window of `velvet/native`, from another server, and from
+a page's script, tested in Chromium, Firefox and WebKitGTK.
 
 ```sh
 velt add velvet/session

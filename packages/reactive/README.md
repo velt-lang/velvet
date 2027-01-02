@@ -2,7 +2,8 @@
 
 Signals, computed values and effects: what reads a signal runs again when it changes. Everything that is made in a scope goes with it.
 
-**Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64); in a page's script only from a checkout of Velvet's repository so far, tested in Chromium.
+**Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64), and in a page's script
+in Chromium, Firefox and WebKitGTK.
 
 ```sh
 velt add velvet/reactive

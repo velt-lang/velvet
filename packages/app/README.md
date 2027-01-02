@@ -4,7 +4,7 @@ What a system knows about an app: its name, icon, category and what it may do, i
 is packed. No program takes the packer in.
 
 **Runs on:** an app's own half wherever Velt does, tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64). It packs for Linux (tried on clean systems), and on Windows and macOS our own
-apps were packed and start; nothing is signed. The command for it, `velt pack`, comes with a coming Velt.
+apps were packed and start; nothing is signed. A project that has this package has the command for it, `velt pack`.
 
 ```sh
 velt add --dev velvet/app
