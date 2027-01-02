@@ -4,7 +4,7 @@ What a screen reader hears of an app: roles, nodes, and the changes among them a
 `velvet/native` tells of its elements by it.
 
 **Runs on:** wherever Velt does: it has no code of a system. Tested on macOS (Apple chips), Windows 11 (x64) and Linux (x64). What reads it: on Linux it works with Orca; on Windows buttons and menus are told, fields not yet; on
-macOS the system is told of everything. No reader was tried on those two.
+macOS the system is told of buttons, fields and tables. No reader was tried on those two.
 
 ```sh
 velt add velvet/a11y

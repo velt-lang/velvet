@@ -48,14 +48,8 @@ export VELT_TOOLCHAIN=$(sed -n 's/^VELT_TOOLCHAIN=//p' <<< "$looks"); [ -n "$VEL
 export VELT_REGISTRY=http://127.0.0.1:9
 app=$top/counter
 
-# readme <which>: that block of code in README.md's part "Your first app", counted from 1.
-readme() {
-  awk -v n="$1" '/^## / { on = $0 == "## Your first app" } on && /^```/ { in_it = !in_it; if (in_it) i++; next } on && in_it && i == n' "$root/README.md"
-}
-old() { echo "outside-test: README.md, \"Your first app\": $1" >&2; exit 1; }
-mkdir -p "$app/src"; cd "$app"
-readme 1 > src/main.velt; grep -q 'const Counter = component' src/main.velt || old "the first block isn't the Counter"
-readme 2 > package.velt; grep -q 'name: "counter"' package.velt || old "the second block isn't package.velt"
+commands=$(perl "$root/scripts/outside/first-app.pl" "$root/README.md" "$app") || exit 1
+cd "$app"
 cat > package.local.velt <<P
 import type { LocalPackage } from "velt/package";
 
@@ -110,12 +104,10 @@ step() { # <what> <command …>
 cd "$app"; echo "     outside: with $(velt --version)"
 while read -r line; do
   case $line in
-    "velt run") step check velt check src/main.velt < /dev/null; step "debug build" velt build < /dev/null; ran=1 ;;
-    velt\ *) step "${line#velt }" $line < /dev/null ;;
-    *) old "what is to be done with \"$line\"?" ;;
+    run) step check velt check src/main.velt < /dev/null; step "debug build" velt build < /dev/null ;;
+    *) step "$line" velt $line < /dev/null ;;
   esac
-done <<< "$(readme 3)"
-[ -n "${ran:-}" ] || old "the app isn't started"
+done <<< "$commands"
 # (What draws without a window is a package more, which only this test takes.)
 sed -i.bak 's#^  dependencies: { #&"velvet/testkit": "^'"$(sed -n 's/^  version: "\(.*\)",$/\1/p' "$root/velt.workspace.velt")"'", #' package.velt
 step "a picture" velt run src/drawn.velt
