@@ -5,9 +5,11 @@ import { onCleanup, Signal, untrack } from "velvet/core";
 import type { Child } from "velvet/core";
 import type { Line } from "./entry";
 import type { Moves } from "./moves";
-import type { Place } from "./route";
+import { Place } from "./route";
 import { Router } from "./router";
 import type { Comes } from "./pages";
+import { isList, isOfList, letIn, listAt, listOf, overList } from "./listed";
+import type { Named } from "./listed";
 import { Item, Seat } from "./seat";
 import type { Begins } from "./seat";
 import { Spot } from "./spot";
@@ -47,6 +49,23 @@ export type Stack = {
   readonly going: Going;
 };
 
+/** A list that asks the guards for a place, from where it is. */
+export class Asked {
+  readonly #item: KeptItem;
+  readonly #from: Spot;
+  readonly #chain: Chain;
+
+  constructor(item: KeptItem, chain: Chain) {
+    [this.#item, this.#from, this.#chain] = [item, item.last, chain];
+  }
+  /** It is somewhere else by now, or gone. */
+  get isOver(): boolean {
+    const { last, entry } = this.#item;
+    const { under, aside } = this.#chain;
+    return last !== this.#from || entry >= 0 && !under(entry) && aside(entry) !== true;
+  }
+}
+
 /**
  * How the change goes that is asked about now: its levels' routers note it when one of them is told to go somewhere, and read it when `beforeLeave` is
  * asked. (`Moves` doesn't say it to who asks, and a word there is one that a page's script pays for.)
@@ -61,6 +80,42 @@ export class Going {
   readonly was: Map<Line, string> = new Map<Line, string>();
   #to: number = 0;
   #named: number = 0;
+  /** One goes to a tab first, and on from there to a page that what lies there is asked about. */
+  isHalfway: boolean = false;
+  #asked: Asked | null = null;
+  #waits: (() => void)[] = [];
+  /** A list waits for the guards of what it is to look for. */
+  readonly isAsking: Signal<boolean> = new Signal<boolean>(false, true);
+
+  /** That list asks from now on, and who asked before is overtaken; null: nobody asks any more. */
+  asks(asked: Asked | null): void {
+    this.#asked = asked;
+    this.isAsking.value = asked !== null;
+    const waits = this.#waits;
+    this.#waits = [];
+    for (const done of waits) {
+      done();
+    }
+  }
+  /** What is shown has changed: an answer is for the place that asked, and for nobody once that is another one. */
+  looks(): void {
+    if (this.#asked?.isOver ?? false) {
+      this.asks(null);
+    }
+  }
+  /** Its answer is there. False: nobody waits for it any more. */
+  answers(asked: Asked): boolean {
+    const counts = this.#asked === asked;
+    if (counts) {
+      this.asks(null);
+    }
+    return counts;
+  }
+  answered(): Promise<void> {
+    return new Promise<void>((done) => {
+      this.#waits.push(done);
+    });
+  }
 
   /** A number that no seat and no level of the router has. */
   names(): number {
@@ -138,6 +193,22 @@ export class KeptRouter extends Router {
   get isBeside(): boolean {
     return this.isList && this.#stack.beside.value > 0;
   }
+  /** Where it was last, once its page is over: that one may still hear of where one is now, and the title it says then isn't the next one's. */
+  over: Spot | null = null;
+  /** The same of a level in one that is over. */
+  #gone(): Spot | null {
+    const around = this.#around;
+    return this.over ?? (around instanceof KeptRouter ? around.#gone() : null);
+  }
+  override titled(): Spot {
+    return this.#gone() ?? this.spot();
+  }
+  /** (Nobody else hears of the title of a page that isn't the one that is seen: it is named when it is.) */
+  override named(title: string): void {
+    if (this.#gone() === null && this.top) {
+      super.named(title);
+    }
+  }
   /** Whether something in its level isn't saved. */
   unsaved(): boolean {
     return this.#asks.some((asks) => asks());
@@ -147,6 +218,16 @@ export class KeptRouter extends Router {
     const { going, chain } = this.#stack;
     // (From a list beside its page: what is chosen takes that one's place, and back doesn't lead through each.)
     const beside = this.isBeside && !this.top;
+    const own = beside && replace ? listAt(this.moves, this, to) : null;
+    if (own !== null) {
+      this.#renames(own, still);
+      return;
+    }
+    const onto = beside || replace ? null : overList(this.moves, chain, to.href, false);
+    if (onto !== null) {
+      this.#goesOver(onto, to.href, still);
+      return;
+    }
     const isIn = beside && this.entry >= 0;
     const instead = replace || beside && !isIn;
     going.begins(
@@ -156,6 +237,87 @@ export class KeptRouter extends Router {
       isIn && !replace ? this.entry : null,
     );
     super.go(to, instead, still);
+  }
+  /** A link from outside leads to `address`: in a tab, or an app, with a list as one from another tab does. */
+  opens(address: string): void {
+    const { going, chain } = this.#stack;
+    const onto = overList(this.moves, chain, address, true);
+    if (onto === null) {
+      going.begins(chain, "push", address);
+      this.moves.go(address, "push");
+    } else {
+      this.#goesOver(onto, address, false);
+    }
+  }
+  /**
+   * To a page of a list from elsewhere than its tab: right over the list, as when its row is chosen. What lay there is over, and who is asked because of that has to
+   * see it: so its tab is gone to first, and who stays is there.
+   */
+  #goesOver(onto: number, address: string, still: boolean): void {
+    const { moves } = this;
+    const { going, chain } = this.#stack;
+    going.begins(chain, "push", address, onto);
+    const last = chain.rowOf(address, true).at(-1)?.address ?? address;
+    if (last === moves.history.address || !untrack(() => moves.unsaved)) {
+      moves.go(address, "push", still);
+      return;
+    }
+    going.begins(chain, "push", last);
+    going.isHalfway = true;
+    moves.go(last, "push");
+    void moves.settled().then(() => {
+      going.isHalfway = false;
+      // (Unless somebody went elsewhere meanwhile.)
+      if (moves.history.address === last) {
+        going.begins(chain, "push", address, onto);
+        moves.go(address, "push", still);
+      }
+    });
+  }
+  /** The list beside its page is at `own` from now on, if the guards let it. Where one sends elsewhere, that takes the page's place. */
+  #renames({ item, spot }: Named, still: boolean): void {
+    const { moves } = this;
+    const { going, chain } = this.#stack;
+    // (What it was asked before is overtaken.)
+    going.asks(null);
+    if (moves.guards(spot, item.last, "replace").length === 0) {
+      item.renamed(spot);
+      return;
+    }
+    const asked = new Asked(item, chain);
+    going.asks(asked);
+    void letIn(moves, spot, item.last, "replace").then(
+      (answer) => {
+        if (going.answers(asked)) {
+          if (answer instanceof Place) {
+            this.go(answer, false, still);
+          } else if (answer === null) {
+            item.renamed(spot);
+          }
+        }
+      },
+      (e) => {
+        if (going.answers(asked)) {
+          moves.fault.value = e instanceof Error ? e : new Error(`${e}`);
+        }
+      },
+    );
+  }
+  /** (Also while a list asks for itself.) */
+  override get pending(): boolean {
+    return super.pending || this.#stack.going.isAsking.value;
+  }
+  override async settled(): Promise<void> {
+    const { going } = this.#stack;
+    for (;;) {
+      // (Each may lead to a change that is waited for as well, and an answer may have come during this very wait.)
+      await this.moves.settled();
+      if (going.isAsking.peek()) {
+        await going.answered();
+      } else if (!going.isHalfway && !this.moves.under.peek()) {
+        return;
+      }
+    }
   }
   override back(): void {
     this.#stack.going.begins(this.#stack.chain, "step");
@@ -274,6 +436,13 @@ export class KeptItem extends Item {
     if (to.levels.length > this.depth && to.levels[this.depth].isSame(this.level)) {
       this.seen(to);
     }
+  }
+  /** It lies under another and is at `spot` from now on, of the same page. */
+  renamed(spot: Spot): void {
+    this.#stack.chain.renames(this.entry, spot.found.address);
+    this.last = spot;
+    this.at.value = spot.at;
+    holds(this.router, spot);
   }
   /** Those that are over are others' soon: a number is given again. */
   #forgets(): void {
@@ -408,6 +577,11 @@ export class StackSeat extends Seat {
       const { router, last } = was.item;
       holds(router, last);
       under = [...under, was];
+    } else if (was !== null && was.item !== item) {
+      const { router, last } = was.item;
+      if (router instanceof KeptRouter) {
+        router.over = last;
+      }
     }
     this.#under = this.#most(under);
     holds(item.router, null);
@@ -438,6 +612,7 @@ export class StackSeat extends Seat {
   /** What is shown of its levels from now on. */
   #gives(): void {
     const now = this.#now;
+    this.#stack.going.looks();
     if (now !== null) {
       this.shows.value = this.#stack.levels(
         [...this.#under.map((s) => kept(s, true)), kept(now, false)],
@@ -471,9 +646,9 @@ export class StackSeat extends Seat {
     } else if (this.#listAsked !== spot.place.href) {
       // (Its guards are asked as for any page that one gets to. Where they say no the page stands alone.)
       this.#listAsked = spot.place.href;
-      void moves.asked(spot, null, "push").then(
-        (to) => {
-          if (to.place.href !== spot.place.href) {
+      void letIn(moves, spot, null, "push").then(
+        (answer) => {
+          if (answer !== null) {
             return;
           }
           // (It may come when there is no room any more, or something else is seen: then it is asked for again when its time is there.)
@@ -544,6 +719,9 @@ export class StackSeat extends Seat {
   }
 
   override end(): void {
+    if (this.depth === 0) {
+      this.#stack.going.asks(null);
+    }
     this.#under = [];
     this.#now = null;
     this.#again.sets(null, null);
@@ -562,32 +740,6 @@ function holds(router: Router, spot: Spot | null): void {
   if (router instanceof KeptRouter) {
     router.hold(spot);
   }
-}
-
-/** Whether the page at `address` belongs to that list: then the list stays beside it. */
-function isOfList(moves: Moves, list: KeptRouter, address: string): boolean {
-  for (let at = moves.root?.item ?? null; at !== null; at = at.seat?.item ?? null) {
-    const { seat, depth } = at;
-    if (seat instanceof StackSeat && [...seat.under, seat.item].some((i) => i?.router === list)) {
-      const its = listOf(moves, new Spot(moves.all.table.reach(address), null, true), depth + 1);
-      return its !== null && its.place.href === listOf(moves, list.spot(), depth + 1)?.place.href;
-    }
-  }
-  return false;
-}
-
-/** In which the level at `depth` is the list that `spot` belongs to; null: it belongs to none. */
-function listOf(moves: Moves, spot: Spot, depth: number): Spot | null {
-  const line = depth > 0 && depth <= spot.levels.length ? spot.levels[depth - 1].line : null;
-  const route = line?.options?.list === undefined ? undefined : line?.inside?.[0].route;
-  const { table } = moves.all;
-  return route === undefined || route === null
-    ? null
-    : new Spot(table.reach(route.form.write(spot.found.params)), null, true);
-}
-
-function isList({ router }: Item): boolean {
-  return router instanceof KeptRouter && router.isList;
 }
 
 function isTab({ line }: Level): boolean {
