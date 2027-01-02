@@ -56,8 +56,10 @@ cp -R "$VELT_PACKAGES/http-server/package.velt" "$VELT_PACKAGES/http-server/src"
 cp "$VELT_PACKAGES"/../LICENSE-* "$top/publish/http-server/" 2> /dev/null || echo "start: Velt's licence isn't beside its packages" >&2
 # Before anything is installed or published: nothing says another registry than the trial's, or another place for a package; neither one of them nor a
 # file in a folder above, which velt would read too.
+perl "$root/scripts/publish/no-other-registry.pl" "$top/publish" || { echo "start: nothing was published" >&2; exit 2; }
 for it in "$top"/publish/*/package.velt; do
-  if grep -En 'registry|"workspace"|devDependencies|(path|git): ' "$it"; then echo "start: $it names a place of its own for packages. Nothing was published" >&2; exit 2; fi
+  # (Outside of a comment that has its line for itself.)
+  if grep -Ev '^ *//' "$it" | grep -E '"workspace"|devDependencies|(path|git): '; then echo "start: $it names a place of its own for packages. Nothing was published" >&2; exit 2; fi
 done
 above=$top
 while :; do

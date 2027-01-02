@@ -49,6 +49,8 @@ step "what it lacks is told of" scripts/web/host-modules-test.sh
 step "a page's mixer is made of our C" scripts/sound-web.sh --check
 step "one number for Velvet" scripts/velvet-version.pl
 step "another number is told of" scripts/velvet-version-test.sh
+step "others' licences go along with a package" perl scripts/publish/notices.pl
+step "what is published wrongly is told of" scripts/publish-rehearsal-test.sh
 step "the docs' example is the one that runs" scripts/docs-example.sh
 step "another one is told of" scripts/docs-example-test.sh
 step limits scripts/limit-test.sh
@@ -69,6 +71,8 @@ step "no array is a view" scripts/no-views.sh
 step "the gallery tuned" scripts/tune.sh test
 if [ "${1:-}" = --full ]; then
   step "no built app lets an editor in" no_editor
+  # (Into a registry of this machine alone; docs/epics/E15-publish-day.md.)
+  step "all published, in a rehearsal" scripts/publish-rehearsal.sh
   # (The one that this has built.)
   step "the code editor starts" scripts/starts.sh apps/code/target/velt/code
   # (After tune.sh, which makes files that one of them needs.)
