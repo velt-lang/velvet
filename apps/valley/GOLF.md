@@ -17,9 +17,13 @@ Press again to return to the same score, lie and disc.
 | Cabin | 3 | A shorter throw. Go around the cabin or lift the disc over the roof. |
 | Home | 4 | Throw over the pool or play along the south bank in two stages. |
 
-The walk says in its corner for some seconds that the game is there. In a
-browser the mouse can't be held: there the pointer aims and throws as it moves,
-with the same lengths, and **Tab** opens the settings as in a window.
+The walk says in its corner for some seconds that the game is there. The game has
+an afternoon's light, so that a disc is seen where it lies, and the walk its evening.
+A browser lets a click take the mouse, or refuses: then the free pointer aims and
+throws as it moves, with the same lengths.
+
+The basket to play to has a bright band, and while you aim from twelve metres or
+more a mark over it says how far it is.
 
 The four numbers beside the disc are speed, glide, turn and fade. The first
 choice at a lie is a putter below 20 m, midrange below 55 m and driver beyond.
@@ -54,6 +58,9 @@ Edit [the level](assets/shore.level.json) to change the route. Start at
 and south for the pin and practice basket. The mat's middle is `[x,0,z]`.
 The valley supplies heights. Bounds are west, north, east and south.
 Each mat points at its basket. The first one sets the map on the sign.
+
+A disc that lands on its edge rolls on. The grass holds it back, and as it slows
+it tips over by its round rim and lies. How much the grass holds is our own guess.
 
 A throw ends when everything settles or after 16 seconds of play. At that
 limit the last contact counts. The tray or chains must still support the
