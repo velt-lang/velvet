@@ -32,6 +32,9 @@ done
 # The guide for authors shows these packages: its code is theirs, line for line.
 perl "$root/scripts/outside/guide.pl"
 
+# The font of the package glyphs is what our marks make.
+(cd "$root" && "$root/scripts/limit.pl" 120 velt run scripts/outside/marks-font.velt --check) > "$top/said/marks-font.txt" 2>&1 || { cat "$top/said/marks-font.txt" >&2; exit 1; }
+
 # One command at a time. Even a failed publish goes only to the new directory.
 invoke() {
   [ "$VELT_REGISTRY" = "$top/registry" ] && [ -d "$VELT_REGISTRY" ] || exit 2
@@ -61,7 +64,7 @@ version=$(sed -n 's/^  version: "\([^"]*\)",$/\1/p' velt.workspace.velt)
 
 # Prepare independent publishers in dependency order. Only the current host
 # needs a native library. Test-only dependencies stay in the checkout.
-for name in reactive core router headless web-html web-ssr web a11y layout threads wasm gpu app platform text scene native; do
+for name in reactive core router headless web-html web-ssr web a11y layout threads files wasm gpu app platform text scene native; do
   dest="$top/publish/$name"
   copy_inputs "$root/packages/$name" "$dest" package.velt src native LICENSE LICENCE NOTICE
   (
@@ -73,14 +76,14 @@ for name in reactive core router headless web-html web-ssr web a11y layout threa
       echo "outside: check the manifest of $name before publishing"; exit 2
     fi
     case "$name" in
-      platform|text|gpu) grep -Fq "targets: [\"$host\"]" package.velt || exit 2 ;;
+      platform|text|gpu|files) grep -Fq "targets: [\"$host\"]" package.velt || exit 2 ;;
     esac
     step "install-$name" install
     step "publish-$name" publish
   )
 done
 
-for name in caption root-label icons icons-web icons-native outlines outlines-web outlines-native picker machine machine-web machine-native app; do
+for name in caption root-label icons icons-web icons-native outlines outlines-web outlines-native glyphs glyphs-web glyphs-font glyphs-native picker machine machine-web machine-native app; do
   copy_inputs "$root/scripts/outside/$name" "$top/$name" package.velt src native wrong tests
   (
     cd "$top/$name"
@@ -131,6 +134,10 @@ step outlines-server run src/outline-server.velt && grep -F "outlines: the ring 
 step outlines-window run src/outline-window.velt && grep -F "outlines: sharp at two scales, one picture for the same mark, none new for a colour" "$top/said/outlines-window.txt" || bad=1
 
 step outlines-many run src/outline-many.velt && grep -F "come back after a full card and a lost one" "$top/said/outlines-many.txt" || bad=1
+# Icons that are letters of a font the package brings, which an app says nothing of: in a server's HTML and in a window.
+step glyphs-server run src/glyph-server.velt && grep -F "glyphs: the letter and its rule, by a server" "$top/said/glyphs-server.txt" || bad=1
+step glyphs-font run src/glyph-font.velt && grep -F "glyphs: the font's file, for a server to give" "$top/said/glyphs-font.txt" || bad=1
+step glyphs-window run src/glyph-window.velt && grep -F "glyphs: a letter of the package's font, in its box and its colour" "$top/said/glyphs-window.txt" || bad=1
 # A package with C of its own: published here for every system it names, so from one machine; its window's half, and its web half on a server.
 for target in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
   [ -d "$VELT_REGISTRY/machine/native/1.0.0.native/$target" ] || { echo "FAIL outside: machine/native isn't there for $target" >&2; bad=1; }
@@ -157,15 +164,15 @@ for file in wrong/*.velt; do
 done
 
 # The same web entries without the window's dependencies or native permissions.
-# Check the resolved graph too, in case an indirect dependency brings them back.
+# Check the resolved graph too, in case an indirect dependency brings them back. (A font's file is read by C, so that is a package of its own: only the server that gives it takes it.)
 mkdir -p "$top/web-only/src"
-cp src/{trip,page,server,pick,outline,outline-server,machine-server}.velt "$top/web-only/src/"
-sed -E '/^  allowNative:/d; /^    "((icons|outlines|machine)\/native|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
+cp src/{trip,page,server,pick,outline,outline-server,glyph-server,machine-server}.velt "$top/web-only/src/"
+sed -E '/^  allowNative:/d; /^    "((icons|outlines|glyphs|machine)\/native|glyphs\/font|velvet\/(gpu|scene|native|platform))":/d' package.velt > "$top/web-only/package.velt"
 cd "$top/web-only"
-if grep -Eq 'allowNative|icons/native|outlines/native|machine/native|velvet/(gpu|scene|native|platform)' package.velt; then exit 2; fi
+if grep -Eq 'allowNative|icons/native|outlines/native|glyphs/(native|font)|machine/native|velvet/(gpu|scene|native|platform)' package.velt; then exit 2; fi
 step web-only-install install
 grep -Fq '"icons/web"' velt.lock.json || { echo "FAIL outside: icons/web missing from lock" >&2; exit 1; }
-if grep -En '"((icons|outlines|machine)/native|velvet/(gpu|scene|native|platform|text))"' velt.lock.json; then
+if grep -En '"((icons|outlines|glyphs|machine)/native|glyphs/font|velvet/(files|gpu|scene|native|platform|text))"' velt.lock.json; then
   echo "FAIL outside: a window dependency reached the web app" >&2
   exit 1
 fi
@@ -179,6 +186,9 @@ grep -F 'picker: nothing, then the boat' "$top/said/web-only-picker.txt"
 step web-only-outlines run src/outline.velt
 step web-only-outlines-server run src/outline-server.velt
 grep -F 'outlines: the ring as a picture of the page' "$top/said/web-only-outlines-server.txt"
+# (Nor do letters of a font: the page names it, and asks the server for it.)
+step web-only-glyphs run src/glyph-server.velt
+grep -F 'glyphs: the letter and its rule, by a server' "$top/said/web-only-glyphs.txt"
 # (Nor does a package with C: its web half names none, so nothing is allowed here and none is fetched.)
 step web-only-machine run src/machine-server.velt
 grep -F 'machine: a server says nothing of its own' "$top/said/web-only-machine.txt"

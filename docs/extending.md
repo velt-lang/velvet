@@ -414,7 +414,132 @@ when they are there. It is asked once for each loss: whoever may drop that work 
 as they are. Qt Quick's [`Image`](https://doc.qt.io/qt-6/qml-qtquick-image.html) draws a scalable file once at its `sourceSize` and warns
 that drawing it is slow beside showing a picture. **Taken:** a picture for each size in pixels, kept. Flutter's
 [`Icon`](https://api.flutter.dev/flutter/widgets/Icon-class.html) is a glyph of a font, drawn by what draws text. **Not taken:** a set
-would have to come as a font, and a mark of two colours could not be one.
+would have to come as a font, and a mark of two colours could not be one. (A set that is a font
+already: the next part.)
+
+### A font of its own
+
+Where a set comes as a font, or where a package brings one for its texts, the font is a file of the package, and an app says nothing of it. It is
+kind C again: `glyphs` has the icons, a letter each, `glyphs/web` and `glyphs/native` the halves, and `glyphs/font` the file. That one is a package
+of its own because a file is read by C: so a page takes none, and only who gives the bytes allows it.
+
+**`scripts/outside/glyphs/src/set.velt`**
+```ts
+export const ring: Glyph = { code: "\u{E005}" };
+```
+
+A package's files lie in `src/assets`, and it asks for them by its own name:
+
+**`scripts/outside/glyphs-font/src/lib.velt`**
+```ts
+import { packageAssets } from "velvet/files";
+
+/** The font's file, src/assets/marks.ttf. */
+export async function font(): Promise<u8[]> {
+  return await packageAssets("glyphs/font").read("marks.ttf");
+}
+```
+
+A window adds the font by its bytes, under a name that the package gives, its own: `addFontBytes(bytes, family)`. What the font calls itself is no
+matter, so two packages with fonts of one name don't meet. The first icon asks for it; until it is there the box is empty and as large.
+
+**`scripts/outside/glyphs-native/src/lib.velt`**
+```tsx
+// The font, once for the program: asked for by the first icon that is made.
+const there = signal<bool>(false);
+let asked = false;
+
+async function ask(): Promise<void> {
+  try {
+    there.value = await addFontBytes(await font(), FAMILY);
+    if (!there.value) {
+      console.error("glyphs: marks.ttf is no font here: its icons stay empty");
+    }
+  } catch (e) {
+    console.error(`glyphs: its icons stay empty: ${(e as Error).message}`);
+  }
+}
+```
+
+```tsx
+// A letter as large as its box, in the colour of the text around it and in nothing else like it: not slanted, no line under it, and no larger where the
+// person wants larger text, for its box isn't either. Until the font is there the box is empty and as large, so nothing moves.
+export const Icon = component<GlyphProps>(({ props }) => {
+  if (!asked) {
+    asked = true;
+    const _ = ask();
+  }
+  return () => (
+    <view silent style={{ width: props.size, height: props.size }}>
+      {there.value && (
+        <text
+          style={{
+            fontFamily: FAMILY,
+            fontSize: props.size,
+            fontWeight: 400,
+            lineHeight: 1,
+            italic: false,
+            underline: false,
+            strikethrough: false,
+            textSizeMost: 1,
+            textWrap: "nowrap",
+          }}
+        >
+          {props.glyph.code}
+        </text>
+      )}
+    </view>
+  );
+});
+```
+
+A page fetches it by a rule, which the app puts into a `<style>` once, with the address where its server gives the file:
+
+**`scripts/outside/glyphs-web/src/lib.velt`**
+```ts
+export function face(address: string): string {
+  // (What is encoded already stays as it is.)
+  const at = address
+    .split("%")
+    .map((part) => encodeURI(part))
+    .join("%")
+    .replaceAll("(", "%28")
+    .replaceAll(")", "%29")
+    .replaceAll("'", "%27");
+  return `@font-face { font-family: ${FAMILY}; src: url(${at}); font-display: block; }`;
+}
+```
+
+**`scripts/outside/app/src/glyph-font.velt`**
+```ts
+async function marks(): Promise<Response> {
+  return new Response(await font(), {
+    headers: { "content-type": "font/ttf", "cache-control": "max-age=86400" },
+  });
+}
+```
+
+- **Several files of one family** (regular, bold, slanted): `addFontBytes` once for each, with the same name. What a font says of its weight and
+  its slope is its place, and `fontWeight` and `italic` choose among them. A variable font is all of its weights.
+- **Letters for icons** are those that Unicode leaves free (from `\u{E000}` on), not the words that some fonts turn into a picture: a word would be
+  seen until the font is there, and read out. Keep the icon `silent`, or `aria-hidden`; the button it stands on has the name.
+- **Sharp edges:** let a font for icons count its size in parts that the drawing's box divides (960 for a box of 24), and let all of a letter lie above
+  the line. Then an edge that is whole in the drawing is whole on the screen, at every size that is a multiple of the box.
+- **How long a browser keeps the file:** a day here, for the address stays the same when the package's next version has one more icon. Give it a year
+  only at an address that changes with the file, by a version or a sum of its bytes.
+- **A file that is slow or missing:** in a page `block` shows nothing for some seconds, and then the sign that the browser has for a letter of no font,
+  until the file comes. In a window the box stays empty, and the log says why.
+- **An icon's size is its own.** It doesn't grow with the person's text size, as its box doesn't: who wants that makes `size` larger.
+- **Which files:** `.ttf` and `.otf`, and in a window `.ttc` too. A `.woff2` is for pages alone: a window doesn't read it. Bring as small a font as your icons need: all of it goes into the app.
+- **The font's licence**, where it is somebody else's, goes with the package: `export const needs = { notices: [{ title: "…", file: "…" }] };` in
+  `src/app.needs.velt`, and a packed app has it among its notices.
+
+**How others do it.** In Flutter a [package's font](https://docs.flutter.dev/cookbook/design/package-fonts) is listed by the app, and an
+[icon](https://api.flutter.dev/flutter/widgets/IconData-class.html) is a letter, a family and a package. **Taken:** the letter as a constant, and the
+package's name for the family. **Not taken:** the app's list. [.NET MAUI](https://learn.microsoft.com/en-us/dotnet/maui/user-interface/fonts) lets
+who adds a font name it. **Taken.** [Expo's](https://docs.expo.dev/develop/user-interface/fonts/) icons are invisible until their font is there.
+**Taken**, with their place kept. [Material Symbols](https://developers.google.com/fonts/docs/material_symbols) are words that the font turns into pictures.
+**Not taken**, as said above. A page's [`font-display`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@font-face/font-display) says what is shown before. **Taken:** `block`, nothing at first and the browser's own sign after some seconds.
 
 ## D. Something the system knows, with C of its own
 
