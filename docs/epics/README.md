@@ -39,6 +39,7 @@ How the work is split. Contracts: `docs/contracts/README.md`. Rules for agents: 
 | [E41](E41-one-form.md) | One form of velvet/reactive: the old names as thin functions over the framework's (a plan) | `packages/reactive` | E40 | 4 |
 | [E42](E42-screens.md) | Screens: how one page follows another, the swipe that leads back, a bar, tabs, a list beside its detail (a plan) | `packages/native-router`, `packages/native`, `packages/kit` | E38, E9 | 4 |
 | [E43](E43-castle.md) | The tide gate, a torchlit castle of 10,000 loose stones | `apps/castle`, `apps/castle-fall`, `apps/castle-layout` | E19, E33 | 4 |
+| [E44](E44-several-windows.md) | Several windows of one app, opened by the address of a page; on a phone and in a browser it goes there (a plan) | `packages/native`, `packages/platform` | E38 | later |
 
 The goal (2026-12-22): the best GUI framework for Velt, for UIs and 3D games, with best-class
 performance; waves follow each other without a stop until there are powerful demos of both.
