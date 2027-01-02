@@ -215,7 +215,8 @@ heardHost.page = (page, program) => {
   page.hears = (tell, signal) => {
     say = tell;
     const idle = globalThis.requestIdleCallback ?? ((f) => setTimeout(f, 200));
-    idle(() => signal.aborted || say({ kind: HEARD, a: 1, x: EVERY }));
+    // (After the next picture, with which the window's first size is told. Firefox has a moment to spare before it.)
+    requestAnimationFrame(() => idle(() => signal.aborted || say({ kind: HEARD, a: 1, x: EVERY })));
     signal.addEventListener("abort", clear);
   };
 };
