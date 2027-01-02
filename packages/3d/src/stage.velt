@@ -1,6 +1,6 @@
 // 3d (internal): `Stage`, the textures that a picture of one size is made in, and what its extras take.
 
-import { Blend, Compare, Format, Pipeline, PipelineOptions, Texture, TextureUse } from "velvet/gpu";
+import { Blend, Clear, ColorTarget, Compare, Format, Pipeline, PipelineOptions, Texture, TextureUse } from "velvet/gpu";
 import { Glare } from "./bloom";
 import { Chain, Effect } from "./effect";
 import { Small } from "./enlarging";
@@ -44,6 +44,9 @@ export class Stage implements Holds {
     return this.input.now;
   }
   readonly depth: Texture;
+  /** What the last pass that draws the light is given, so that `input.mean` is made in it: after one that clears, and as one that does. */
+  readonly more: ColorTarget[] = [];
+  readonly whole: ColorTarget[] = [];
   readonly uniforms: Uniforms = new Uniforms(16);
   readonly bindings: LightGroups;
   #glare: Glare | null = null;
@@ -51,7 +54,7 @@ export class Stage implements Holds {
   #small: Small | null = null;
   readonly #chains: Kept<Chain> = new Kept<Chain>(letGo);
 
-  /** `read`: something reads its depth. */
+  /** `read`: something reads its depth. `means`: `finish` takes the mean of its samples too. */
   constructor(
     width: i32,
     height: i32,
@@ -59,22 +62,33 @@ export class Stage implements Holds {
     finish: Pipeline,
     read: bool,
     history: bool = false,
+    means: bool = false,
   ) {
     const use = TextureUse.Target;
     [this.read, this.samples] = [read, samples];
     stagesEver += 1;
     this.number = stagesEver;
-    const light = (): Texture => Texture.create(
+    const light = (of: i32): Texture => Texture.create(
       width,
       height,
       Format.Rgba16f,
       use | TextureUse.Sampled,
-      samples,
+      of,
     );
-    this.input = new LightInput(light(), history ? light() : null);
+    const mean = means && samples > 1 ? light(1) : null;
+    this.input = new LightInput(light(samples), history ? light(samples) : null, mean);
+    if (mean !== null) {
+      const texture = this.input.first;
+      const clear: Clear = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+      this.more.push({ texture, resolve: mean, keep: true });
+      this.whole.push({ texture, resolve: mean, keep: true, clear });
+    }
     const deep = read ? use | TextureUse.Sampled : use;
     this.depth = Texture.create(width, height, Format.Depth32f, deep, samples);
-    this.bindings = new LightGroups(this.input, (t) => finish.bind(0, [this.uniforms.buffer, t]));
+    this.bindings = new LightGroups(this.input, (t) => finish.bind(
+      0,
+      mean === null ? [this.uniforms.buffer, t] : [this.uniforms.buffer, t, mean],
+    ));
   }
 
   /** What bloom takes, made when it is first asked for. */
@@ -167,6 +181,7 @@ export class Stage implements Holds {
     this.uniforms.dispose();
     this.input.first.dispose();
     this.input.second?.dispose();
+    this.input.mean?.dispose();
     this.depth.dispose();
   }
 }

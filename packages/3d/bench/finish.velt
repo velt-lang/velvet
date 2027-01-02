@@ -1,0 +1,136 @@
+// 3d (bench): what the last steps of a picture take of the card, each by itself and as fast as it goes: the light with four samples a pixel kept or made
+// one, the first step of bloom, all of bloom, the finish. In the package's folder:
+//   velt build --release --backend cranelift bench/finish.velt -o <file> && <file> [width] [height] [rounds]
+
+import {
+  Blend,
+  Compare,
+  Format,
+  Pass,
+  Pipeline,
+  Texture,
+  TextureUse,
+  waitForGpu,
+} from "velvet/gpu";
+import { Bloom, Glare, levelsOf } from "../src/bloom";
+import { LightInput } from "../src/light_input";
+import { finishOptions } from "../src/stage";
+import { shaderParts } from "../src/shader";
+import { Uniforms } from "../src/uniforms";
+
+/** A sky, and many small triangles in front of it, some of them very bright: about as many edges as a street has. */
+const SOMETHING = `
+struct Out { @builtin(position) at: vec4f, @location(0) color: vec3f }
+fn random(n: u32) -> f32 {
+  var x = n * 747796405u + 2891336453u;
+  x = ((x >> ((x >> 28u) + 4u)) ^ x) * 277803737u;
+  return f32((x >> 22u) ^ x) / 4294967295.0;
+}
+@vertex fn vs(@builtin(vertex_index) i: u32) -> Out {
+  let t = i / 3u;
+  let k = i % 3u;
+  if (t == 0u) {
+    return Out(vec4f(vec2f(f32((k << 1u) & 2u), f32(k & 2u)) * 2.0 - 1.0, 0.001, 1.0), vec3f(0.2, 0.3, 0.6));
+  }
+  let middle = vec2f(random(t * 5u), random(t * 5u + 1u)) * 2.0 - 1.0;
+  let size = 0.01 + 0.05 * random(t * 5u + 2u);
+  let turn = random(t * 5u + 3u) * 6.28 + f32(k) * 2.09;
+  let light = select(0.5, 8.0, t % 40u == 0u);
+  return Out(
+    vec4f(middle + vec2f(cos(turn), sin(turn)) * size, random(t * 5u + 4u), 1.0),
+    vec3f(random(t), random(t + 7u), random(t + 13u)) * light,
+  );
+}
+@fragment fn fs(in: Out) -> @location(0) vec4f {
+  return vec4f(in.color * (0.8 + 0.2 * sin(in.at.x * 0.02)), 1.0);
+}`;
+const TRIANGLES: i32 = 6000;
+
+/** So many times one behind the other, each time. */
+const TIMES = 40.0;
+/** A step is kept going for so many ms before it counts: until then a card's clock still goes up and down. */
+const SETTLES = 1000.0;
+
+const [WIDTH, HEIGHT, ROUNDS] = [2, 3, 4].map((n) => Number(process.argv[n] ?? "0"));
+
+type Step = { readonly name: string; readonly run: () => void; readonly took: f64[] };
+
+function main(): void {
+  const width = (WIDTH > 0.0 ? WIDTH : 1920.0) as i32;
+  const height = (HEIGHT > 0.0 ? HEIGHT : 1200.0) as i32;
+  const rounds = ROUNDS > 0.0 ? ROUNDS : 5.0;
+  shaderParts();
+  const both = TextureUse.Target | TextureUse.Sampled;
+  const samples = Texture.create(width, height, Format.Rgba16f, both, 4);
+  const one = Texture.create(width, height, Format.Rgba16f, both);
+  const depth = Texture.create(width, height, Format.Depth32f, TextureUse.Target, 4);
+  const picture = Texture.create(width, height, Format.Bgra8, TextureUse.Target);
+  const numbers = new Uniforms(16);
+  const d = numbers.data();
+  d[3] = 1.0;
+  d[4] = 1.0;
+  new Bloom().write(d, 8, levelsOf(one));
+  numbers.send();
+  const something = Pipeline.render(SOMETHING, {
+    format: Format.Rgba16f,
+    blend: Blend.None,
+    depthFormat: Format.Depth32f,
+    depthCompare: Compare.Greater,
+    samples: 4,
+  });
+  const world = (keep: bool, resolve: bool): void => {
+    const clear = { r: 0.0, g: 0.0, b: 0.0, a: 0.0 };
+    const target = resolve ? { texture: samples, resolve: one, clear, keep } : { texture: samples, clear };
+    const pass = new Pass({ targets: [target], depth, clearDepth: 0.0, dropDepth: true });
+    pass.pipeline(something);
+    pass.draw(TRIANGLES * 3);
+    pass.end();
+  };
+  const ofSamples = new Glare(new LightInput(samples, null, one), numbers.buffer, 4, finishOptions(Format.Bgra8));
+  const ofOne = new Glare(new LightInput(one), numbers.buffer, 1, finishOptions(Format.Bgra8));
+  const finish = (g: Glare): void => {
+    const pass = new Pass({ color: picture });
+    pass.pipeline(g.finish);
+    pass.bind(0, g.bindings.one);
+    pass.draw(3);
+    pass.end();
+  };
+  const steps: Step[] = [
+    { name: "light, samples kept", run: () => world(true, false), took: [] },
+    { name: "light, samples kept and their mean", run: () => world(true, true), took: [] },
+    { name: "light, their mean alone", run: () => world(false, true), took: [] },
+    { name: "bloom", run: () => ofOne.run(), took: [] },
+    { name: "finish with four samples a pixel", run: () => finish(ofSamples), took: [] },
+    { name: "finish with one", run: () => finish(ofOne), took: [] },
+  ];
+  for (let n = 0.0; n < rounds; n += 1.0) {
+    // (So that there are samples, whoever let go of them.)
+    world(true, true);
+    waitForGpu();
+    for (const s of steps) {
+      let begun = performance.now();
+      const until = begun + SETTLES;
+      let more = true;
+      while (more) {
+        more = performance.now() < until;
+        begun = performance.now();
+        for (let i = 0.0; i < TIMES; i += 1.0) {
+          s.run();
+        }
+        waitForGpu();
+      }
+      s.took.push((performance.now() - begun) / TIMES);
+      if (s.name.includes("alone")) {
+        world(true, true);
+        waitForGpu();
+      }
+    }
+  }
+  console.log(`${width} x ${height}, ${rounds} rounds: ms, the middle one and the best`);
+  for (const { name, took } of steps) {
+    const t = took.toSorted((a, b) => a - b);
+    console.log(`${name}: ${t[Math.trunc(t.length * 0.5) as i64].toFixed(3)} (${t[0].toFixed(3)})`);
+  }
+}
+
+main();
