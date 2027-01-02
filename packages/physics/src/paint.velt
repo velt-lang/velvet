@@ -34,12 +34,14 @@ export class Paint {
   readonly #board: shared<Board>;
   readonly #rests: Backoff = Backoff.create();
   readonly capacity: i64;
+  readonly alone: bool;
   /** Includes the lead. A claimed lane is counted only after the lead took the unclaimed ones. */
   workers: i64 = 1;
   phases: i64 = 0;
 
   constructor(bodies: i64, workers: i64, blocks: i32 = BLOCKS) {
     this.capacity = bodies;
+    this.alone = workers === 1;
     this.#count = blocks;
     this.#load = new Array<i64>(blocks).fill(0);
     this.#owner = new Array<i32>(blocks).fill(NONE);
@@ -74,6 +76,22 @@ export class Paint {
     }
   }
 
+  /** On one thread build interior rows immediately in the original arrays.
+   * Only the border waits until the end. */
+  defer(contacts: Contacts, k: i32, a: i32, b: i32, next: i32): bool {
+    const later = this.#blocks.inside(a, b) === NONE;
+    if (later) {
+      this.#contact.push(k);
+      this.#first.push(this.row.length as i32);
+    }
+    let j = next;
+    for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
+      this.row.push(j);
+      j += 1;
+    }
+    return later;
+  }
+
   add(contacts: Contacts, k: i32, a: i32, b: i32): void {
     const block = this.#blocks.inside(a, b);
     this.#block.push(block);
@@ -82,7 +100,7 @@ export class Paint {
     for (let p = contacts.patch[k]; p !== NONE; p = contacts.nextPatch[p]) {
       this.lane.push(0);
       this.row.push(0);
-      if (block !== NONE && this.all.length > 1) {
+      if (block !== NONE) {
         this.#load[block] += 2 + (contacts.points[p] as i64);
       }
     }
@@ -110,10 +128,20 @@ export class Paint {
   }
 
   prepare(s: Store, contacts: Contacts, own: Rows, softs: Softs, scale: f64): void {
-    const alone = this.all.length === 1;
-    if (!alone) {
-      this.#assign();
+    if (this.alone) {
+      for (let i: i64 = 0; i < (this.#contact.length as i64); i++) {
+        const k = this.#contact[i];
+        const x = s.slot[s.body[contacts.a[k]]] + 1;
+        const y = s.slot[s.body[contacts.b[k]]] + 1;
+        const from = own.rows.length as i32;
+        own.touch(s, contacts, k, x, y, softs, scale);
+        for (let j = from; j < (own.rows.length as i32); j++) {
+          this.row[this.#first[i] + j - from] = j;
+        }
+      }
+      return;
     }
+    this.#assign();
     const lead = this.all[0].stripe!;
     for (const border of [false, true]) {
       for (let i: i64 = 0; i < (this.#contact.length as i64); i++) {
@@ -121,14 +149,14 @@ export class Paint {
         if ((block === NONE) !== border) {
           continue;
         }
-        const at: i32 = alone || border ? 0 : this.#owner[block];
+        const at: i32 = border ? 0 : this.#owner[block];
         const lane = this.all[at];
         const k = this.#contact[i];
         const x = s.slot[s.body[contacts.a[k]]] + 1;
         const y = s.slot[s.body[contacts.b[k]]] + 1;
-        const a = alone ? x : slotOf(lane, own, x);
-        const b = alone ? y : slotOf(lane, own, y);
-        const rows = alone ? own : lane.rows;
+        const a = slotOf(lane, own, x);
+        const b = slotOf(lane, own, y);
+        const rows = lane.rows;
         const from = rows.rows.length as i32;
         rows.touch(s, contacts, k, a, b, softs, scale);
         for (let j = from; j < (rows.rows.length as i32); j++) {
@@ -146,9 +174,6 @@ export class Paint {
 
     // Only the lead can hold a second writable copy. Lay the exchanges
     // side by side, with a contiguous slice for each helper.
-    if (alone) {
-      return;
-    }
     for (let i: i32 = 1; i < (own.light.length as i32); i++) {
       const block = this.#blocks.block[i];
       const at = block === NONE ? 0 : this.#owner[block];
