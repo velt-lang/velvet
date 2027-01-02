@@ -7,6 +7,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer, request as ask } from "node:http";
+import { Cannot } from "./other-browsers.mjs";
 
 const PLACES = ["x86_64-linux-gnu", "aarch64-linux-gnu"].flatMap((at) => ["4.1", "4.0"].map((v) => `/usr/lib/${at}/webkit2gtk-${v}/MiniBrowser`)).concat("/usr/libexec/webkit2gtk-4.1/MiniBrowser");
 
@@ -129,9 +130,11 @@ export async function webkit(profile, limit, until, { scripts }) {
       await call("POST", url === null ? `${session}/refresh` : `${session}/url`, url === null ? {} : { url });
       await until(`WebKit to be at ${url}`, async () => { const at = await look(); return at && at[0] !== from?.[0]; }, limit);
     },
-    actions(actions) {
+    async actions(actions) {
       // (Its driver would make a mouse's click of it, and a test of fingers would say nothing.)
-      if (actions.some((one) => one.parameters?.pointerType === "touch")) throw new Error("web-test: WebKitGTK's driver has no fingers");
+      if (actions.some((one) => one.parameters?.pointerType === "touch")) throw new Cannot("WebKitGTK's driver has no fingers");
+      // (It holds every press back until the page has ended, which one that a server still writes doesn't.)
+      await until("the page's end", async () => (await look())?.[1] === "complete", 3000).catch(() => { throw new Cannot("WebKitGTK's driver presses nothing while a page still comes"); });
       return call("POST", `${session}/actions`, { actions });
     },
     /** (The window has a bar besides the page.) */
@@ -143,7 +146,7 @@ export async function webkit(profile, limit, until, { scripts }) {
     cookies: () => call("GET", `${session}/cookie`),
     picture: () => call("GET", `${session}/screenshot`),
     scripts(on) {
-      if (on !== scripts) throw new Error("web-test: WebKit is told whether it runs scripts when it starts: withBrowser(…, { scripts: false })");
+      if (on !== scripts) throw new Cannot("WebKit is told whether it runs scripts when it starts: withBrowser(…, { scripts: false })");
     },
     async close() {
       over = true;

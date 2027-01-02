@@ -1,9 +1,11 @@
 // web: Firefox without a window, by WebDriver BiDi (https://w3c.github.io/webdriver-bidi/), which it speaks itself. For other-browsers.mjs.
-// $FIREFOX: where it is, when `firefox` isn't it. (Ubuntu's package `firefox` only fetches another: Mozilla's own is at https://www.mozilla.org/firefox/.)
+// $FIREFOX: where it is, when `firefox` isn't it. $FIREFOX_SAYS: a file for what it says itself. (Ubuntu's package `firefox` only fetches another: Mozilla's own is at https://www.mozilla.org/firefox/.)
 
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Cannot } from "./other-browsers.mjs";
+import { openSocket } from "./socket.mjs";
 
 /** It asks nobody in the net for anything, its user wants light colours and motion, and a page may write its history as often as it likes. */
 const WANTS = { "browser.shell.checkDefaultBrowser": false, "datareporting.policy.dataSubmissionEnabled": false, "toolkit.telemetry.reportingpolicy.firstRun": false, "app.update.disabledForTesting": true,
@@ -30,16 +32,18 @@ export async function firefox(profile, limit, until) {
   const child = spawn(process.env.FIREFOX || "firefox", ["--headless", "--no-remote", "--remote-debugging-port=0", "--profile", profile, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   let failed = null, heard = "", address = null;
   child.on("error", (error) => { failed = error; });
-  child.stderr.on("data", (some) => { if (address === null) address = /WebDriver BiDi listening on (ws:\S+)/.exec(heard += some)?.[1] ?? null; });
+  child.stderr.on("data", (some) => {
+    if (process.env.FIREFOX_SAYS) appendFileSync(process.env.FIREFOX_SAYS, some);
+    if (address === null) address = /WebDriver BiDi listening on (ws:\S+)/.exec(heard += some)?.[1] ?? null;
+  });
   const pending = new Map(), driver = { child, tell: () => {} };
   let next = 0, socket, context;
   try {
     await until("Firefox's port", () => { if (failed) throw failed; return address; }, 60000);
-    socket = new WebSocket(`${address}/session`);
-    await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = () => reject(new Error("web-test: Firefox's socket")); });
+    socket = await openSocket(`${address}/session`, (text) => take(JSON.parse(text)), () => { for (const answer of pending.values()) answer(null); });
   } catch (error) { child.kill(); throw failed ?? error; }
   const ask = (method, params = {}) => new Promise((resolve, reject) => {
-    if (socket.readyState !== WebSocket.OPEN) return void reject(new Error(`web-test: Firefox has gone: ${method}`));
+    if (!socket.open) return void reject(new Error(`web-test: Firefox has gone: ${method}`));
     const id = ++next, late = setTimeout(() => { pending.delete(id); reject(new Error(`web-test: deadline waiting for Firefox's answer to ${method}`)); }, limit);
     pending.set(id, (answer) => {
       clearTimeout(late);
@@ -48,7 +52,6 @@ export async function firefox(profile, limit, until) {
     });
     socket.send(JSON.stringify({ id, method, params }));
   });
-  socket.onclose = () => { for (const answer of pending.values()) answer(null); };
   const KINDS = { document: "Document", style: "Stylesheet", script: "Script" };
   const events = {
     "browsingContext.load": (e) => e.context === context && driver.tell("load"),
@@ -59,15 +62,15 @@ export async function firefox(profile, limit, until) {
       response: { status: response.status, mimeType: response.mimeType.split(";")[0], url: response.url } }),
   };
   let committed = () => {};
-  socket.onmessage = ({ data }) => {
-    const message = JSON.parse(data);
+  const take = (message) => {
     if (message.type === "event") return void events[message.method]?.(message.params);
     pending.get(message.id)?.(message);
     pending.delete(message.id);
   };
   await ask("session.new", { capabilities: {} });
   await ask("session.subscribe", { events: Object.keys(events) });
-  context = (await ask("browsingContext.getTree")).contexts[0].context;
+  // (The one it began with never gets the focus, and no `focus` or `blur` is told in it.)
+  ({ context } = await ask("browsingContext.create", { type: "window" }));
   return Object.assign(driver, {
     async evaluate(expression) {
       const { type, result, exceptionDetails } = await ask("script.evaluate", { expression, target: { context }, awaitPromise: true, userActivation: true });
@@ -89,7 +92,7 @@ export async function firefox(profile, limit, until) {
     },
     picture: async () => (await ask("browsingContext.captureScreenshot", { context })).data,
     scripts(on) {
-      if (!on) throw new Error("web-test: Firefox can't be told to run no scripts once it runs");
+      if (!on) throw new Cannot("Firefox can't be told to run no scripts once it runs");
     },
     close: () => ask("browser.close").catch(() => {}),
   });

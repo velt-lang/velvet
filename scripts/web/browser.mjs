@@ -6,7 +6,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { firefox } from "./firefox.mjs";
-import { asChromium } from "./other-browsers.mjs";
+import { asChromium, Cannot } from "./other-browsers.mjs";
 import { serve } from "./serve.mjs";
 import { webkit } from "./webkit.mjs";
 
@@ -35,6 +35,8 @@ export async function until(what, ask, milliseconds) {
 
 /** What a page is told that its user wants: light colours, and motion. */
 export const CALM = [{ name: "prefers-color-scheme", value: "light" }, { name: "prefers-reduced-motion", value: "no-preference" }];
+
+export { Cannot };
 
 /** The other engines that a test may run in, by the word that $BROWSER has for them. */
 const OTHERS = { firefox, webkit };

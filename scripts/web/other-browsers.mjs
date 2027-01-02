@@ -4,6 +4,13 @@
 // `driver` is the engine (firefox.mjs, webkit.mjs): `evaluate(code)` gives { value } or { error }, `navigate(url)`, `actions(list)` as WebDriver has them, `size(width, height)`,
 // `cookies()`, `picture()`, `scripts(on)`, `close()`; and it calls `tell(event, what)` for "load", "said", "threw", "asked" and "answered".
 
+/** What can't be tried in an engine, by what its driver has: whoever runs tests says that it was left out, and doesn't count it as well. */
+export class Cannot extends Error {
+  constructor(what) {
+    super(`web-test: ${what}`);
+  }
+}
+
 /** WebDriver's letters for the keys that type nothing (https://w3c.github.io/webdriver/#keyboard-actions). */
 const KEYS = { Backspace: "\uE003", Tab: "\uE004", Enter: "\uE006", Shift: "\uE008", Control: "\uE009", Alt: "\uE00A", Escape: "\uE00C", PageUp: "\uE00E", PageDown: "\uE00F", End: "\uE010",
   Home: "\uE011", ArrowLeft: "\uE012", ArrowUp: "\uE013", ArrowRight: "\uE014", ArrowDown: "\uE015", Insert: "\uE016", Delete: "\uE017", Meta: "\uE03D" };
@@ -33,7 +40,7 @@ export function asChromium(driver, name, calm) {
   };
   /** Chromium is told which fingers are there; WebDriver what each of them does. */
   const touch = async ({ type, touchPoints }) => {
-    if (type === "touchCancel") throw new Error(`web-test: ${name} can't take a touch away`);
+    if (type === "touchCancel") throw new Cannot(`${name} can't take a touch away`);
     const now = new Map(touchPoints.map((at, i) => [at.id ?? i, at]));
     for (const id of [...down.keys()]) if (!now.has(id) || type === "touchEnd" && touchPoints.length === 0) {
       down.delete(id);
@@ -67,13 +74,13 @@ export function asChromium(driver, name, calm) {
     "Emulation.setDeviceMetricsOverride": ({ width, height }) => driver.size(width, height),
     "Emulation.setScriptExecutionDisabled": ({ value }) => driver.scripts(!value),
     "Emulation.setEmulatedMedia": ({ features }) => {
-      if (JSON.stringify(features) !== JSON.stringify(calm)) throw new Error(`web-test: ${name} can't be told what its user wants once it runs`);
+      if (JSON.stringify(features) !== JSON.stringify(calm)) throw new Cannot(`${name} can't be told what its user wants once it runs`);
     },
     "Network.getCookies": async () => ({ cookies: await driver.cookies() }),
   };
   const send = async (method, params = {}) => {
     if (ITSELF.includes(method)) return {};
-    if (!calls[method]) throw new Error(`web-test: ${name} has nothing for ${method}`);
+    if (!calls[method]) throw new Cannot(`${name} has nothing for ${method}`);
     return (await calls[method](params)) ?? {};
   };
   return { send, on: (method, fn) => heard.set(method, fn), leave: () => driver.close(), evaluate: async (expression) => (await send("Runtime.evaluate", { expression })).result.value };

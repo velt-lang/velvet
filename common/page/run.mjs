@@ -12,7 +12,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { basename } from "node:path";
-import { withBrowser } from "../../scripts/web/browser.mjs";
+import { Cannot, withBrowser } from "../../scripts/web/browser.mjs";
 import { faults, steps } from "../run/steps.mjs";
 import { startServer } from "../run/server.mjs";
 
@@ -48,6 +48,10 @@ const page = createServer((request, response) => {
   server.page(app, (part) => response.write(part), () => (mode === "held" ? (held = () => response.end()) : response.end()));
 });
 await new Promise((done) => page.listen(0, "127.0.0.1", done));
+/** What browsers call the same in other words, when they write a style out: as Chromium does it. */
+const SAME = [["stroke-width: 3px", "stroke-width: 3"], ["outline: medium", "outline: none"]];
+/** What the page looks like: its lines, by `ask`. */
+const looked = async (ask, expression = "common.look()") => (await ask(expression)).map((line) => SAME.reduce((text, [theirs, ours]) => text.replace(theirs, ours), line));
 const origin = `http://127.0.0.1:${page.address().port}`;
 server?.known(origin);
 
@@ -141,7 +145,7 @@ const CHANGES = {
 };
 
 const answers = ({ verb }) => verb === "answer" || verb === "refuse";
-let red = 0, green = 0;
+let red = 0, green = 0, left = 0;
 await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === "linux" ? ["--no-sandbox"] : [] }, async (tab) => {
   const heard = [];
   await tab.send("Runtime.enable");
@@ -163,8 +167,13 @@ await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === 
     for (const mode of modes) {
       heard.length = 0;
       server?.forget();
-      const begun = Date.now(), wrong = await (mode === "plain" ? plain(tab, ask, app, heard) : one(tab, ask, app, mode, all, heard, file)).catch((e) => [`${file}: ${e.message}`]);
+      const begun = Date.now(), wrong = await (mode === "plain" ? plain(tab, ask, app, heard) : one(tab, ask, app, mode, all, heard, file)).catch((e) => (e instanceof Cannot ? e : [`${file}: ${e.message}`]));
       if (wrong === null) continue;
+      if (wrong instanceof Cannot) {
+        left++;
+        console.log(`left out page ${app} ${mode}: ${wrong.message}`);
+        continue;
+      }
       if (wrong.length === 0) green++;
       else red++;
       console.log(`${wrong.length === 0 ? "ok  " : "RED "} page ${app} ${mode} ${Date.now() - begun} ms`);
@@ -174,7 +183,7 @@ await withBrowser(".", { path: process.env.BROWSER, flags: process.platform === 
 });
 page.close();
 server?.stop();
-console.log(`page: ${green} green, ${red} red`);
+console.log(`page: ${green} green, ${red} red${left > 0 ? `, ${left} left out` : ""}`);
 process.exit(red === 0 ? 0 : 1);
 
 /** Whether a step can be done in a page without its script, and is still there when that comes. `answered`: with what only the server hears. */
@@ -202,7 +211,7 @@ async function one(tab, ask, app, mode, all, heard, file) {
   const wrong = [], tell = (step, lines) => { if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines); };
   if (mode !== "fresh") {
     await until(() => ask(`common.look().length`));
-    tell(all[0], faults({ ...all[0], said: [] }, await ask("common.look()"), [], ""));
+    tell(all[0], faults({ ...all[0], said: [] }, await looked(ask), [], ""));
     if (mode === "written") {
       const said = server.said(app), wanted = all[0].said.filter((s) => ">?~&".includes(s.sign)).map((s) => s.line);
       if (said.join("\n") !== wanted.join("\n")) tell(all[0], [`    said:   ${said.join(" / ") || "nothing"}`, `    wanted: ${wanted.join(" / ") || "nothing"}`]);
@@ -226,9 +235,9 @@ async function one(tab, ask, app, mode, all, heard, file) {
       // (What a server began it asks for itself, also later: for what is late in something that came late.)
       const signs = mode !== "fresh" ? ">+~&" : ">+?~&";
       // The condition, then once more after everything that was asked for has run: nothing may follow.
-      await until(async () => (await ask("common.look()")).join("\n") === want.tree.join("\n"), false);
+      await until(async () => (await looked(ask)).join("\n") === want.tree.join("\n"), false);
       await ask("new Promise((done) => setTimeout(done, 0))");
-      const seen = await ask("common.look()"), said = await ask("taken()");
+      const seen = await looked(ask), said = await ask("taken()");
       tell(want, faults(i === 0 && from > 1 ? { ...want, said: [], last: said.at(-1) ?? null } : want, seen, said, signs));
       if (mode !== "fresh" && mode !== "changed" && i === 0) {
         const lost = await ask("common.lost()");
@@ -276,7 +285,7 @@ async function plain(tab, ask, app, heard) {
     }
     if (step.tree === null) continue;
     // (While the browser is on its way to another document, asking fails: that is "not yet".)
-    const seen = () => ask("globalThis.common && document.getElementById('app') ? common.look() : []");
+    const seen = () => looked(ask, "globalThis.common && document.getElementById('app') ? common.look() : []");
     await until(async () => (await seen()).join("\n") === step.tree.join("\n"), false);
     const lines = faults({ ...step, said: [] }, await seen(), [], "");
     if (lines.length > 0) wrong.push(`${file}:${step.at}: ${step.words}`, ...lines, `    the browser is at ${await ask("location.pathname + location.search").catch(() => "no page")}, which says: ${(await ask("document.body.innerText.slice(0, 200)").catch(() => "")).replace(/\s+/g, " ")}`);
