@@ -1,0 +1,93 @@
+// endless (bench): the course on a real card without a window, for where none can be shown: each picture is drawn into one of SIZE pixels (1920x1200), and
+// 'between' is the time from its begin until the card has done it. It isn't what somebody sees: that is measured in a window, by the key M. PACE: from
+// picture to picture, in ms (16.667); 0: as fast as it goes. SCALE: what part of its width and height the picture is drawn at (1). Last it tells what each
+// pass took of the card (bench/passes.velt says what is dear in them). In the app's folder:
+//   velt build --release --backend cranelift bench/card.velt -o <file> && SIZE=3420x2214 <file> [seed]
+
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet/gpu";
+import { cpuUsage } from "velt/process";
+import { Renderer, Unready } from "velvet/3d";
+import { City } from "../src/city";
+import { Course } from "../src/course";
+import { lens } from "../src/eye";
+
+function sleep(ms: f64): Promise<void> {
+  return new Promise((go) => {
+    setTimeout(async () => go(), ms);
+  });
+}
+
+async function main() {
+  const [width, height] = (process.env.SIZE ?? "1920x1200").split("x").map((n) => Number(n));
+  const pace = Number(process.env.PACE ?? "16.667");
+  const target = Texture.create(width as i32, height as i32, Format.Bgra8, TextureUse.Target);
+  const city = new City(Number(process.argv[2] ?? "7") as i64);
+  const scale = Number(process.env.SCALE ?? "1");
+  const renderer = new Renderer({ unready: Unready.LeaveOut, scale });
+  const camera = lens();
+  const course = new Course();
+  const begun = performance.now();
+  let pose = course.go(0.0);
+  while (!city.raise(pose.position)) {
+    await sleep(0.0);
+  }
+  await renderer.prepare(city.world, camera);
+  [camera.position, camera.rotation] = [pose.position, pose.rotation];
+  let n = 0;
+  while (n < 30 || (renderer.stats.waiting > 0 && n < 3000)) {
+    renderer.render(city.world, camera, target);
+    waitForGpu();
+    await sleep(1.0);
+    n += 1;
+  }
+  console.log(
+    `${width} x ${height}, a picture each ${pace} ms; there after ${(performance.now() - begun).toFixed(0)} ms: ${city.world.count} objects, ${renderer.stats.waiting} shaders missing, drawn at ${renderer.scale}`,
+  );
+  const timed = timeGpu(true);
+  const passes = new Map<string, f64[]>();
+  let last = performance.now();
+  let due = last;
+  while (!course.over) {
+    const start = performance.now();
+    const before = cpuUsage();
+    pose = course.go(Math.min(start - last, 100.0) * 0.001);
+    last = start;
+    [camera.position, camera.rotation] = [pose.position, pose.rotation];
+    city.world.time = (city.world.time + 0.0167) % 3200.0;
+    city.around(pose.position);
+    const between = performance.now();
+    renderer.render(city.world, camera, target);
+    const end = performance.now();
+    const did = cpuUsage(before);
+    waitForGpu();
+    course.note(
+      city.told(pose.position, {
+        between: performance.now() - start,
+        around: between - start,
+        draw: end - between,
+        busy: ((did.user + did.system) as f64) * 0.001,
+        sent: renderer.stats.sent,
+        seen: renderer.stats.objects,
+      }),
+    );
+    const sums = new Map<string, f64>();
+    for (const p of timed ? takeGpuTimes() : []) {
+      sums.set(p.name, (sums.get(p.name) ?? 0.0) + p.ms);
+    }
+    for (const [name, ms] of sums) {
+      const have = passes.get(name) ?? [];
+      have.push(ms);
+      passes.set(name, have);
+    }
+    due = Math.max(due + pace, performance.now() - 2.0 * pace);
+    await sleep(Math.max(due - performance.now(), 0.0));
+  }
+  console.log(course.text);
+  for (const [name, ms] of passes) {
+    const t = ms.toSorted((a, b) => a - b);
+    const at = (part: f64): string => t[Math.floor(part * (t.length - 1.0)) as i64].toFixed(2);
+    console.log(`${name}: ${at(0.0)} / ${at(0.5)} / ${at(0.99)} / ${at(1.0)}`);
+  }
+}
+
+await main();

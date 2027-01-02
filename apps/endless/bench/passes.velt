@@ -1,0 +1,139 @@
+// endless (bench): what each pass takes of the card, and what it takes without one thing after the other, from a few places where the eye stands still. So
+// one run says what is dear. One picture comes right behind the other: a card that waits makes its clock slower, and then all looks dear. What is measured
+// is the same picture, kept going until the clock has settled. In the app's folder:
+//   velt build --release --backend cranelift bench/passes.velt -o <file> && <file> [width] [height] [rounds]
+
+import { Format, takeGpuTimes, Texture, TextureUse, timeGpu, waitForGpu } from "velvet/gpu";
+import { Camera, Renderer, rgb, vec3, Vec3 } from "velvet/3d";
+import { City } from "../src/city";
+import { lens } from "../src/eye";
+
+const PLACES: readonly { name: string; from: Vec3; to: Vec3 }[] = [
+  { name: "street", from: vec3(2.0, 1.7, 30.0), to: vec3(0.0, 6.0, -60.0) },
+  { name: "low", from: vec3(0.0, 9.0, 0.0), to: vec3(0.0, 8.0, -100.0) },
+  { name: "avenue", from: vec3(0.0, 60.0, 0.0), to: vec3(0.0, 30.0, -100.0) },
+  { name: "above", from: vec3(-60.0, 260.0, 120.0), to: vec3(200.0, 40.0, -500.0) },
+];
+
+/** What is left out. */
+const WITHOUT =
+  [
+    "nothing",
+    "lamps",
+    "bloom",
+    "haze",
+    "4 samples",
+    "the houses' shader",
+    "the ground's shader",
+  ] as const;
+
+/** The same picture is kept going for so many ms before any counts: until then a card's clock still goes up and down. */
+const SETTLES = 3000.0;
+/** So many count. */
+const PICTURES = 40.0;
+/** So many are on their way before anyone waits for the card: it must never have to wait for the next one. */
+const AHEAD = 10.0;
+
+const [WIDTH, HEIGHT, ROUNDS] = [2, 3, 4].map((n) => Number(process.argv[n] ?? "0"));
+
+function middle(times: readonly f64[]): f64 {
+  const t = times.toSorted((a, b) => a - b);
+  return t.length === 0 ? 0.0 : t[Math.floor(t.length * 0.5) as i64];
+}
+
+/** One city with something left out, and what was measured of it, by the place's name. */
+class Variant {
+  readonly without: string;
+  readonly city: City;
+  readonly renderer: Renderer;
+  readonly camera: Camera = lens();
+  /** From one picture to the next, and of the card alone; and pass by pass. */
+  readonly each: Map<string, f64[]> = new Map();
+  readonly passes: Map<string, Map<string, f64[]>> = new Map();
+
+  constructor(without: string) {
+    this.without = without;
+    this.city = new City(7, without !== "lamps");
+    this.renderer = new Renderer({ samples: without === "4 samples" ? 1 : 4 });
+    const { world, looks } = this.city;
+    if (without === "bloom") {
+      this.camera.bloom = null;
+    } else if (without === "haze") {
+      world.fog = null;
+    } else if (without === "the houses' shader") {
+      looks.house.set({ shader: undefined, color: rgb(0x30303a) });
+    } else if (without === "the ground's shader") {
+      looks.ground.set({ shader: undefined, color: rgb(0x30303a) });
+    }
+  }
+
+  /** So many pictures behind each other; gives ms from one to the next. */
+  #draw(pictures: f64, target: Texture): f64 {
+    const begun = performance.now();
+    for (let n = 1.0; n <= pictures; n += 1.0) {
+      this.city.around(this.camera.position);
+      this.renderer.render(this.city.world, this.camera, target);
+      if (n % AHEAD === 0.0) {
+        waitForGpu();
+      }
+    }
+    waitForGpu();
+    return (performance.now() - begun) / pictures;
+  }
+
+  measure(name: string, target: Texture): void {
+    const begun = performance.now();
+    while (performance.now() - begun < SETTLES) {
+      const _ = this.#draw(AHEAD, target);
+    }
+    const _ = takeGpuTimes();
+    const each = this.each.get(name) ?? [];
+    each.push(this.#draw(PICTURES, target));
+    this.each.set(name, each);
+    const passes = this.passes.get(name) ?? new Map<string, f64[]>();
+    this.passes.set(name, passes);
+    for (const p of takeGpuTimes()) {
+      const have = passes.get(p.name) ?? [];
+      have.push(p.ms);
+      passes.set(p.name, have);
+    }
+  }
+}
+
+async function main() {
+  const width = WIDTH > 0.0 ? WIDTH : 1920.0;
+  const height = HEIGHT > 0.0 ? HEIGHT : 1200.0;
+  const rounds = ROUNDS > 0.0 ? ROUNDS : 2.0;
+  const target = Texture.create(width as i32, height as i32, Format.Bgra8, TextureUse.Target);
+  console.log(
+    `${width} x ${height}, ${rounds} rounds: ms from one picture to the next as fast as it goes, the middle round and the best; then the middle one of each of the card's passes`,
+  );
+  const _ = timeGpu(true);
+  const all = WITHOUT.map((w) => new Variant(w));
+  for (const { name, from, to } of PLACES) {
+    for (const v of all) {
+      while (!v.city.raise(from)) {
+        await new Promise<void>((go) => setTimeout(async () => go(), 0));
+      }
+      v.camera.position = from;
+      v.camera.lookAt(to);
+    }
+    for (let n = 0.0; n < rounds; n += 1.0) {
+      for (const v of all) {
+        v.measure(name, target);
+      }
+    }
+    for (const { without, each, passes } of all) {
+      const ms = each.get(name) ?? [];
+      const parts = [...passes.get(name) ?? new Map<string, f64[]>()]
+        .map(([pass, its]) => `${pass} ${middle(its).toFixed(2)}`)
+        .join(", ");
+      const best = ms.reduce((a, b) => Math.min(a, b), Infinity);
+      console.log(
+        `${name}, without ${without}: ${middle(ms).toFixed(2)} (${best.toFixed(2)}); ${parts}`,
+      );
+    }
+  }
+}
+
+await main();

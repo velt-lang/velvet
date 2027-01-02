@@ -652,7 +652,7 @@ async function street(ask: Ask): Promise<MadeThings> { … }             // ask:
    `holds` is **false**, not true as for a place without land.
 2. **The game's line has the `spawn`,** the package chooses the thread. So no function crosses to another thread, and no rule reads what lies
    on the game's side: tables go in as values or are made in the task. At most 32 squares are under way, also
-   those that nobody wants any more since somebody jumped, and one where there is one thread, but 32 behind a curtain. A cell
+   those that nobody wants any more since somebody jumped, and where there is one thread as many a picture as there is time for, two at least, but 32 behind a curtain. A cell
    nobody wants any more is thrown away when it comes. A function that throws is a cell that can't be read: told once, and `retry`.
 3. **Taken over within the budget.** Today a cell that was read is unpacked between two pictures, outside of any budget, which was the dearest
    picture of the flight above (5.8 ms). It becomes a slice of `make`, for files too.
@@ -683,8 +683,8 @@ async function street(ask: Ask): Promise<MadeThings> { … }             // ask:
     world's, so each has its own; they are saved one after the other. One file for both waits until a game needs it.
 14. **Large.** On the card places are 1 mm apart at 16 km. Beyond 8 km from the middle it moves, by whole 4,096 m, in one picture: all that stands hangs
     on one object of the game. What that costs is measured first. `physics` and the book count with 64 bits, up to a million km.
-15. **In a browser there may be one thread,** the one that draws. So a cell's function may take 1 ms there, one cell is made a picture, and
-    a rule that needs longer takes smaller squares.
+15. **In a browser there may be one thread,** the one that draws. So a cell's function may take 1 ms there, as many are made in a picture as fit into its time for making (two at
+    least: with one a picture a slow machine fell behind), and a rule that needs longer takes smaller squares.
 
 ### Goals
 
@@ -703,6 +703,10 @@ Mac (M4), 1920 x 1200 and its full size, and a real browser; median and dearest 
 **Measured of step a** (`packages/levels/bench/made.velt`, Linux, release by Cranelift, a shared machine, four threads; kinds that do nothing): 21,000 things in
 500 squares, 16,000 of them houses with values of their own. All is there after 0.3 s, 0.13 with a curtain. The dearest `around` of 1,500 pictures is 1.3 ms at 50 m/s and 1.5 at
 100; half of them cost 0.01. Nothing within 90 % was ever missing, and there and back it has as many squares as before.
+
+**What the city taught** (`apps/endless`, step b): what stands there by the ten thousand belongs into `many`, where it is rows of numbers. 12,000 houses as things with values of their own
+were some objects each that refer to others, and once a minute a picture took 15 ms, in which Velt looked through all of them. As one whole number for each house, its `seed`, that is gone,
+and all is there after 0.09 s in place of 0.16. Things with values of their own are for what the player changes: doors, chests, people.
 
 ### Steps
 

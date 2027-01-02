@@ -1,0 +1,187 @@
+// endless (internal): `Looks`, what the city is drawn with: one box for all houses, one sheet for all ground. Windows and the light under lamps
+// are worked out in the shader, so a house two kilometres away costs what its pixels cost.
+
+import { Geometry, Material, rgb, Shader } from "velvet/3d";
+import { carBody, Part } from "./car-body";
+import { crown, FAR_LEAVES, NEAR_LEAVES } from "./crown";
+import { HOUSE, HOUSE_CORNERS } from "./facade";
+import { LAMPS_TO, QUARTER } from "./rules";
+import { BRIGHT, f, LIGHT, SHARED } from "./shading";
+import { GROUND } from "./street";
+import { Body, HIP, walker } from "./walker";
+
+/** A lamp's head: it grows in over the last metres. */
+const HEAD = `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var to = s;
+  to.emissive = s.emissive * (1.0 - smoothstep(${f(LAMPS_TO * 0.85)}, ${f(LAMPS_TO)}, p.distance));
+  return to;
+}`;
+
+/** Made once a window is there: a shader is looked at at once, and that opens the card. */
+/** A car: its paint, windows, tyres and lamps, by what car-body.velt says a place is made of. */
+const CAR = `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var to = s;
+  let part = floor(p.uv.x + 0.5);
+  // (Most are white, grey or black.)
+  let paint = mix(mix(vec3f(0.02), vec3f(0.45), step(0.3, fract(p.object.x * 7.0))), 0.35 * (0.55 + 0.45 * cos(6.2832 * (p.object.x + vec3f(0.0, 0.33, 0.67)))),
+    step(0.6, fract(p.object.x * 13.0)));
+  to.color = vec4f(select(paint, vec3f(0.012), part > 0.5), 1.0);
+  to.roughness = select(select(0.3, 0.08, part == ${f(Part.Glass)}), 0.9, part == ${f(Part.Tyre)});
+  to.metalness = 0.0;
+  to.emissive = select(vec3f(0.0), vec3f(9.0, 8.6, 7.6), part == ${f(Part.Front)}) + select(vec3f(0.0), vec3f(4.0, 0.10, 0.05), part == ${f(Part.Rear)}) +
+    to.color.rgb * NIGHT * 0.6 + glow(p.position, p.distance);
+  return to;
+}`;
+
+/** Somebody who walks: the legs swing the way they go, and all of them goes up and down a little. */
+const STEPS = `
+fn vertex(v: Vertex, my: Values) -> Vertex {
+  var to = v;
+  // (Below 0: they stand.)
+  let own = abs(v.object.y);
+  let yaw = fract(own) / 0.999 * 6.2832;
+  let step = 6.2832 * (0.9 * time + fract(floor(own) * 0.618));
+  let part = floor(v.uv.x + 0.5);
+  let leg = select(0.0, 1.0, part == ${f(Body.Left)}) - select(0.0, 1.0, part == ${f(Body.Right)});
+  let low = clamp(1.0 - v.local.y / ${f(HIP)}, 0.0, 1.0);
+  let walks = select(0.0, 1.0, v.object.y >= 0.0);
+  let swing = sin(step) * leg * low * 0.34 * walks;
+  to.position += vec3f(-sin(yaw), 0.0, -cos(yaw)) * swing + vec3f(0.0, abs(swing) * 0.12 + 0.02 * abs(cos(step)) * (1.0 - low) * walks, 0.0);
+  return to;
+}`;
+const CLOTHES = `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var to = s;
+  let part = floor(p.uv.x + 0.5);
+  let own = fract(p.object.x * 31.0);
+  let hue = 0.5 + 0.5 * cos(6.2832 * (fract(p.object.x * 57.0) + vec3f(0.0, 0.33, 0.67)));
+  // (Mostly dark, and here and there a coat of a colour.)
+  let coat = mix(vec3f(0.03 + 0.10 * own), hue * 0.28, step(0.62, own));
+  let skin = mix(vec3f(0.10, 0.055, 0.035), vec3f(0.42, 0.26, 0.19), fract(p.object.x * 83.0));
+  var color = select(coat, skin, part == ${f(Body.Skin)});
+  color = select(color, vec3f(0.025, 0.027, 0.035), part == ${f(Body.Left)} || part == ${f(Body.Right)});
+  color = select(color, mix(vec3f(0.03), hue * 0.45, step(0.35, own)), part == ${f(Body.Umbrella)});
+  to.color = vec4f(color, 1.0);
+  to.roughness = select(0.85, 0.35, part == ${f(Body.Umbrella)});
+  to.emissive = color * NIGHT * 0.8 + glow(p.position, p.distance);
+  return to;
+}`;
+
+/** What lies under somebody's feet: no light gets there. */
+const SHADE = `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var to = s;
+  to.color = vec4f(0.0, 0.0, 0.0, 0.62 * smoothstep(1.0, 0.15, length(p.local.xz) * 2.0) * (1.0 - smoothstep(25.0, 45.0, p.distance)));
+  to.emissive = vec3f(0.0);
+  return to;
+}`;
+
+/** Leaves, each of its own green, some of them turning; and the dark between them. */
+const LEAVES = `
+fn surface(s: Surface, p: Pixel, my: Values) -> Surface {
+  var to = s;
+  let own = fract(p.uv.x + p.object.x);
+  let green = mix(mix(vec3f(0.030, 0.075, 0.018), vec3f(0.085, 0.140, 0.030), own), vec3f(0.20, 0.12, 0.025), step(0.97, own) * 0.7);
+  to.color = vec4f(mix(vec3f(0.010, 0.018, 0.007), green * mix(0.75, 1.25, fract(p.object.x * 7.0)), p.uv.y), 1.0);
+  to.roughness = 0.75;
+  to.emissive = to.color.rgb * NIGHT * 0.7 + glow(p.position, p.distance);
+  return to;
+}`;
+
+export class Looks {
+  readonly box: Geometry = Geometry.box();
+  /** (A little wider than a quarter: two that end at the same line leave a pixel open here and there, and the sky shows through it.) */
+  readonly sheet: Geometry = Geometry.ground(QUARTER + 0.02, QUARTER + 0.02);
+  readonly car: Geometry = carBody();
+  readonly paint: Material = new Material({
+    shader: new Shader({ name: "endless/car", functions: SHARED, surface: CAR }),
+  });
+  /** Without an umbrella, and with one. */
+  readonly walkers: readonly Geometry[] = [walker(false), walker(true)];
+  readonly clothes: Material = new Material({
+    shader: new Shader({
+      name: "endless/clothes",
+      functions: SHARED,
+      vertex: STEPS,
+      reach: 0.4,
+      surface: CLOTHES,
+    }),
+  });
+  /** As large as 1, flat on the ground. */
+  readonly spot: Geometry = Geometry.ground(1.0, 1.0);
+  readonly shade: Material = new Material({
+    color: rgb(0x000000),
+    transparent: true,
+    unlit: true,
+    fog: false,
+    shader: new Shader({ name: "endless/shade", surface: SHADE }),
+  });
+  readonly house: Material = new Material({
+    shader: new Shader({
+      name: "endless/house",
+      functions: SHARED,
+      vertex: HOUSE_CORNERS,
+      // (It moves none: they only carry what all pixels of a house share.)
+      reach: 0.001,
+      surface: HOUSE,
+      light: LIGHT,
+      values: { windows: 1.5 },
+    }),
+  });
+  readonly ground: Material = new Material({
+    shader: new Shader({
+      name: "endless/ground",
+      functions: SHARED,
+      surface: GROUND,
+      light: LIGHT,
+      // (As the lights of velvet/3d have it: what comes back of a dull surface is the light over π.)
+      values: { lamps: BRIGHT / Math.PI, windows: 1.5 },
+    }),
+  });
+  /** A tank on a roof: few corners do. */
+  readonly tank: Geometry = Geometry.cylinder(0.5, 1.0, 10);
+  readonly metal: Material = new Material({ color: rgb(0x3a3c42), roughness: 0.7 });
+  readonly stone: Material = new Material({ color: rgb(0x6a6058), roughness: 0.9 });
+  readonly crown: Geometry = crown(NEAR_LEAVES);
+  /** Right before the eye. */
+  readonly twigs: Geometry = crown(NEAR_LEAVES, true);
+  readonly farCrown: Geometry = crown(FAR_LEAVES);
+  readonly leaves: Material = new Material({
+    shader: new Shader({ name: "endless/leaves", functions: SHARED, surface: LEAVES }),
+  });
+  readonly trunk: Geometry = Geometry.cylinder(0.5, 1.0, 7, 0.3);
+  readonly bark: Material = new Material({ color: rgb(0x35291f), roughness: 0.95 });
+  /** What planes are to see. */
+  readonly warning: Material = new Material({
+    color: rgb(0x000000),
+    emissive: rgb(0xff2010),
+    emissiveIntensity: 8.0,
+  });
+  readonly post: Material = new Material({ color: rgb(0x202024), roughness: 0.6 });
+  readonly head: Material = new Material({
+    color: rgb(0x000000),
+    emissive: rgb(0xffb060),
+    emissiveIntensity: 9.0,
+    shader: new Shader({ name: "endless/head", surface: HEAD }),
+  });
+
+  /** All that anything of the city is made of. */
+  get materials(): readonly Material[] {
+    return [
+      this.paint,
+      this.clothes,
+      this.shade,
+      this.house,
+      this.ground,
+      this.metal,
+      this.stone,
+      this.leaves,
+      this.bark,
+      this.warning,
+      this.post,
+      this.head,
+    ];
+  }
+}

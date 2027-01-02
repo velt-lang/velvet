@@ -1,0 +1,241 @@
+// endless (internal): `Ride`, the eye in the city: it flies along the avenues by itself until somebody takes over, and then flies or walks as they say.
+
+import {
+  arrows,
+  CameraPose,
+  FirstPerson,
+  Input,
+  key,
+  mouseMove,
+  padButton,
+  stick,
+  wasd,
+} from "velvet/3d/game";
+import { Quat, Vec3, vec3 } from "velvet/math";
+import { Event, Key, PadButton } from "velvet/platform";
+import { Fingers } from "./fingers";
+import { AVENUE, BLOCK, heightAt, housesOf, PAVEMENT, roadOf, Use, useOf } from "./plan";
+
+/** Metres a second: by itself and by hand, and with Shift. */
+export const [FLIES, RACES]: [f64, f64] = [50.0, 100.0];
+/** So far one looks around with a finger that goes a point, in radians. */
+const A_POINT = 0.0042;
+/** So long nobody touches it before it flies by itself again, in seconds. */
+const PATIENCE = 25.0;
+/** So near to a wall one may come, in metres. */
+const ROOM = 0.5;
+/** Somebody who walks. */
+const TALL = 1.7;
+/** An avenue is a quarter wide from the next one. */
+const QUARTER = BLOCK * 4.0;
+
+/** Where the flight is after so many metres: along an avenue, weaving over its roofs and down between its houses. */
+export function flightAt(metres: f64): Vec3 {
+  const high = 46.0 + 34.0 * Math.sin(metres / 410.0) - 4.0 * Math.cos(metres / 130.0);
+  return vec3(5.0 * Math.sin(metres / 170.0), high, -metres);
+}
+
+/** As far as a flight is from the towers that it comes to, in metres: some twelve seconds. */
+const TO_TOWERS = 600.0;
+
+/**
+ * Where a flight over this city begins, in metres along its way: in a low old quarter, and soon between towers. Both are somewhere within some kilometres of
+ * nearly any place; else it begins where it may.
+ */
+export function beginOf(seed: i64): f64 {
+  for (let metres = 0.0; metres < 30000.0; metres += 128.0) {
+    if (heightAt(seed, 0.0, -metres) < 0.34 && heightAt(seed, 0.0, -metres - TO_TOWERS) > 0.62) {
+      return metres;
+    }
+  }
+  return 0.0;
+}
+
+export class Ride {
+  readonly input: Input = new Input();
+  readonly fingers: Fingers = new Fingers();
+  readonly me: FirstPerson = new FirstPerson({
+    eyeHeight: 0.0,
+    walk: 2.2,
+    run: 7.0,
+    acceleration: 40.0,
+    deceleration: 60.0,
+  });
+  readonly #seed: i64;
+  /** By itself; else by hand, in the air or on foot. */
+  alone: bool = true;
+  walking: bool = false;
+  /** Put somewhere by its address, and not to fly on by itself. */
+  stays: bool = false;
+  metres: f64 = 0.0;
+  /** Where the eye is, and was a step before. */
+  at: Vec3 = flightAt(0.0);
+  #before: Vec3 = flightAt(0.0);
+  #idle: f64 = 0.0;
+  #rotation: Quat = Quat.none;
+
+  constructor(seed: i64) {
+    this.#seed = seed;
+    this.metres = beginOf(seed);
+    [this.at, this.#before] = [flightAt(this.metres), flightAt(this.metres)];
+    this.input.map("go", [wasd(), arrows(), stick("left")]);
+    this.input.map("fast", [key(Key.LeftShift), padButton(PadButton.LeftStick)]);
+    this.input.map("up", [key(Key.Space), key(Key.E), padButton(PadButton.RightShoulder)]);
+    this.input.map("down", [key(Key.Q), padButton(PadButton.LeftShoulder)]);
+    this.input.map("look", [mouseMove(0.0022), stick("right", { perSecond: 2.4 })], "picture");
+  }
+
+  /** What somebody does. */
+  feed(e: Event): void {
+    this.input.feed(e);
+    if (e.kind !== "touch") {
+      return;
+    }
+    if (e.phase === "begin") {
+      this.fingers.press(e.finger, e.x, e.y);
+    } else if (e.phase === "move") {
+      this.fingers.move(e.finger, e.x, e.y);
+    } else {
+      this.fingers.lift(e.finger, e.phase === "cancel");
+    }
+  }
+
+  step(seconds: f64): void {
+    this.input.step(seconds);
+    this.#before = this.at;
+    if (this.fingers.tapped()) {
+      this.land();
+    }
+    const [keys, two] = [this.input.vector("go"), this.fingers.going];
+    const way = { x: keys.x + two.x, y: keys.y + two.z };
+    const up = (this.input.held("up") ? 1.0 : 0.0) - (this.input.held("down") ? 1.0 : 0.0) + two.y;
+    this.#idle += seconds;
+    if (way.x !== 0.0 || way.y !== 0.0 || up !== 0.0 || this.fingers.any && !this.alone) {
+      this.#touched();
+    }
+    if (!this.alone && !this.stays && this.#idle > PATIENCE) {
+      this.#leave();
+    }
+    if (this.alone) {
+      this.metres += FLIES * seconds;
+      this.at = flightAt(this.metres);
+      return;
+    }
+    const fast = this.input.held("fast");
+    if (this.walking) {
+      const go = this.me.step(way, seconds, fast);
+      this.#go(go, seconds);
+      this.at = vec3(this.at.x, TALL, this.at.z);
+      return;
+    }
+    const ahead = this.#rotation.rotate(vec3(way.x, 0.0, way.y)) + vec3(0.0, up, 0.0);
+    this.#go(ahead * ((fast ? RACES : FLIES) * seconds), seconds);
+    this.at = vec3(this.at.x, Math.min(Math.max(this.at.y, TALL), 600.0), this.at.z);
+  }
+
+  /** What is seen, `t` of the way from the step before to the last, `seconds` after the picture before. */
+  draw(t: f64, seconds: f64): CameraPose {
+    this.input.step(seconds, "picture");
+    const [mouse, finger] = [this.input.vector("look"), this.fingers.turned()];
+    const by = { x: mouse.x + finger.x * A_POINT, y: mouse.y + finger.y * A_POINT };
+    if (by.x !== 0.0 || by.y !== 0.0) {
+      this.#touched();
+    }
+    const position = this.#before.lerp(this.at, t);
+    if (this.alone) {
+      const to = flightAt(this.metres + 120.0);
+      this.#rotation = Quat.lookAlong(to - vec3(0.0, 14.0, 0.0) - position);
+    } else {
+      this.me.look(by.x, by.y);
+      this.#rotation = this.me.draw(position, seconds).rotation;
+    }
+    return { position, rotation: this.#rotation };
+  }
+
+  /** Puts somebody there, and they stay: `place` is `x,z`, and behind that how far they are turned to the right, in degrees, and how high they are. */
+  stand(place: string): bool {
+    const [x, z, turn, high] = [0, 1, 2, 3].map((n) => Number(place.split(",")[n] ?? "0"));
+    if (place.split(",").length < 2 || ![x, z, turn, high].every((v) => Math.abs(v) < 1e7)) {
+      return false;
+    }
+    [this.alone, this.walking, this.stays] = [false, high < 3.0, true];
+    this.at = vec3(x, this.walking ? TALL : high, z);
+    this.#before = this.at;
+    this.me.yaw = -turn * Math.PI / 180.0;
+    this.me.stop();
+    return true;
+  }
+
+  /** From the air to the street and back. */
+  land(): void {
+    this.#touched();
+    this.walking = !this.walking;
+    this.me.stop();
+    // (On the nearest avenue: below may be a house.)
+    const x = Math.round(this.at.x / QUARTER) * QUARTER;
+    this.at = this.walking ? vec3(x, TALL, this.at.z) : vec3(this.at.x, 30.0, this.at.z);
+    this.#before = this.at;
+  }
+
+  /** Somebody is there: they go on from where the flight is, and look as it did. */
+  #touched(): void {
+    this.#idle = 0.0;
+    if (this.alone) {
+      this.alone = false;
+      const ahead = this.#rotation.rotate(vec3(0.0, 0.0, -1.0));
+      this.me.yaw = Math.atan2(-ahead.x, -ahead.z);
+      this.me.pitch = Math.asin(Math.min(Math.max(ahead.y, -1.0), 1.0));
+      this.me.stop();
+    }
+  }
+
+  /** Nobody is there any more: the flight goes on from the nearest avenue. */
+  #leave(): void {
+    [this.alone, this.walking] = [true, false];
+    this.metres = -this.at.z;
+    this.#before = flightAt(this.metres);
+  }
+
+  /** Goes so far, each way by itself, so that one slides along a wall. */
+  #go(by: Vec3, seconds: f64): void {
+    const { x, y, z } = this.at;
+    // (In parts shorter than any house: nobody flies through one.)
+    const parts = Math.ceil(by.length() / 4.0);
+    let to = vec3(x, y, z);
+    for (let n = 0.0; n < parts; n += 1.0) {
+      const part = by * (1.0 / parts);
+      to = this.#free(to.x + part.x, to.y, to.z) ? vec3(to.x + part.x, to.y, to.z) : to;
+      to = this.#free(to.x, to.y, to.z + part.z) ? vec3(to.x, to.y, to.z + part.z) : to;
+      to = this.#free(to.x, to.y + part.y, to.z) ? vec3(to.x, to.y + part.y, to.z) : to;
+    }
+    if (this.walking && (to.x !== x + by.x || to.z !== z + by.z)) {
+      this.me.stop(vec3((to.x - x) / seconds, 0.0, (to.z - z) / seconds));
+    }
+    this.at = to;
+  }
+
+  /** Whether a street or a pavement is there, beside a river or over it. */
+  #banked(x: f64, z: f64): bool {
+    const [line, row] = [Math.round(x / BLOCK), Math.round(z / BLOCK)];
+    const over = line % 4.0 === 0.0 && Math.abs(x - line * BLOCK) < AVENUE + 2.0;
+    const beside =
+      row % 4.0 !== 2.0 &&
+      row % 4.0 !== -2.0 &&
+      Math.abs(z - row * BLOCK) < roadOf(row as i64) + PAVEMENT;
+    return over || beside;
+  }
+
+  /** Whether no house is there. (As the whole house is as wide as its foot: nobody sees that from a step above.) */
+  #free(x: f64, y: f64, z: f64): bool {
+    const [i, k] = [Math.floor(x / BLOCK) as i64, Math.floor(z / BLOCK) as i64];
+    if (this.walking && useOf(this.#seed, i, k) === Use.Water && !this.#banked(x, z)) {
+      return false;
+    }
+    return housesOf(this.#seed, i, k).every(
+      (h) =>
+        y > (h.floors as f64) * 3.0 + ROOM ||
+        Math.abs(x - h.x) > (h.wide as f64) * 0.5 + ROOM ||
+        Math.abs(z - h.z) > (h.deep as f64) * 0.5 + ROOM,
+    );
+  }
+}
