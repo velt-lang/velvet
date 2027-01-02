@@ -1,0 +1,80 @@
+// web: apps/valley in a browser, its round of disc golf played from the first mat to the last basket by a mouse (app-test.mjs). The moves are those of
+// apps/valley/tests/golf_player.velt, and the window's title says how each throw ends: as in the tests on the desktop, or the page plays another game.
+
+import { readFileSync } from "node:fs";
+import { until } from "./browser.mjs";
+
+const [WIDTH, HEIGHT] = [480, 300];
+const LIMIT = Number(process.env.LIMIT ?? 240) * 1000;
+const PLAYER = new URL("../../apps/valley/tests/golf_player.velt", import.meta.url);
+const ENDS = [["Shore", 3], ["Cabin", 3], ["Home", 4]];
+
+/** The same table as the tests read: a list for each hole, and in it each throw. */
+function round() {
+  const text = readFileSync(PLAYER, "utf8");
+  const table = text.slice(text.indexOf("= [", text.indexOf("export const ROUND")) + 2, text.lastIndexOf("];") + 1);
+  return new Function(`return ${table}`)();
+}
+
+export default async function valley(hand) {
+  const { tab } = hand;
+  const title = () => tab.evaluate("document.title");
+  const says = (what, has) => until(what, async () => { const now = await title(); return has(now) && now; }, LIMIT);
+  const key = async (key, code) => {
+    await tab.send("Input.dispatchKeyEvent", { type: "keyDown", key, code });
+    await tab.send("Input.dispatchKeyEvent", { type: "keyUp", key, code });
+  };
+  let at = [WIDTH / 2, HEIGHT / 2];
+  const mouse = (type, button = "none", buttons = 0) =>
+    tab.send("Input.dispatchMouseEvent", { type, x: at[0], y: at[1], button, buttons, clickCount: type === "mouseMoved" ? 0 : 1 });
+  /** From where nobody counts it: the pointer leaves, and comes back elsewhere. */
+  const begin = async (x, y) => {
+    await tab.evaluate(`document.querySelector("#app").dispatchEvent(new PointerEvent("pointerleave", { pointerType: "mouse" }))`);
+    at = [x, y];
+    await mouse("mouseMoved");
+  };
+  const by = async (x, y, buttons = 0) => {
+    at = [at[0] + x, at[1] + y];
+    await mouse("mouseMoved", buttons === 1 ? "left" : buttons === 2 ? "right" : "none", buttons);
+  };
+  await tab.send("Emulation.setDeviceMetricsOverride", { width: WIDTH, height: HEIGHT, deviceScaleFactor: 1, mobile: false });
+  await hand.open();
+  console.log(`first picture after ${await hand.started()} ms`);
+  const all = round();
+  hand.check("the table of throws has three holes", all.length === 3);
+  await until("the walk", async () => (await hand.look(0, 0, 0, 0)).colours > 5000, LIMIT);
+  await hand.keep("valley-walk");
+  await until("the game", async () => {
+    if ((await title()).includes("Shore")) return true;
+    await key("p", "KeyP");
+    await new Promise((done) => setTimeout(done, 3000));
+    return (await title()).includes("Shore");
+  }, LIMIT);
+  for (const [i, throws] of all.entries()) {
+    const [name, par] = ENDS[i];
+    for (const [n, s] of throws.entries()) {
+      await says(`${name}'s throw ${n + 1}`, (now) => now.includes(`${name}: throw ${n + 1}, `));
+      await begin(s.x > 0 ? 20 : WIDTH - 20, s.y > 0 ? 20 : HEIGHT - 20);
+      await key(`${s.disc + 1}`, `Digit${s.disc + 1}`);
+      await by(s.x, s.y);
+      if (s.tilt !== 0) {
+        await begin(s.tilt > 0 ? 20 : WIDTH - 20, HEIGHT / 2);
+        await mouse("mousePressed", "right", 2);
+        await by(s.tilt, 0, 2);
+        await mouse("mouseReleased", "right");
+      }
+      await begin(WIDTH / 2, 20);
+      if (n === 0) await hand.keep(`valley-${i + 1}-tee`);
+      await mouse("mousePressed", "left", 1);
+      await by(0, s.pull, 1);
+      await mouse("mouseReleased", "left");
+      const last = n === throws.length - 1;
+      const end = await says(`the end of ${name}'s throw ${n + 1}`, (now) => /lies|in after|out of bounds/.test(now));
+      hand.check(`${end}`, last ? end.includes(`${name}: in after ${n + 1}, par ${par}`) : end.includes(`throw ${n + 1} lies`));
+      if (last) await hand.keep(`valley-${i + 1}-card`);
+      if (process.exitCode) return;
+      if (!last || i < all.length - 1) await key("Enter", "Enter");
+    }
+  }
+  hand.check(`no fault: ${hand.faults.join("; ") || "none"}`, hand.faults.length === 0);
+}
